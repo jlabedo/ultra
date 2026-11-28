@@ -7,6 +7,7 @@ namespace Ultra\Coordination\Tests;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
+use Ultra\Coordination\InMemory\InMemoryRefreshPublication;
 use Ultra\Coordination\Refresh\RefreshStep;
 use Ultra\Coordination\Refresh\RefreshWorker;
 use Ultra\Coordination\Tests\Support\CoordinationTestCase;
@@ -20,6 +21,35 @@ use Ultra\Testing\PostgresConnectionSupport;
 #[CoversNamespace('Ultra\Coordination_Postgres')]
 final class RefreshPublicationTest extends CoordinationTestCase
 {
+    public function test_in_memory_publication_can_retry_a_failed_write_and_rejects_stale_revisions(): void
+    {
+        $publication = new InMemoryRefreshPublication();
+        $dirty = $this->tracker('memory');
+        $worker = new RefreshWorker($dirty, $publication);
+        $dirty->bump('account', 'subject');
+
+        try {
+            $worker->run('account', static fn(PendingKey $key) => new RefreshStep(static function (): void {
+                throw new \RuntimeException('Write failed.');
+            }, $key->counter));
+            static::fail('The write must fail.');
+        } catch (\RuntimeException $failure) {
+            static::assertSame('Write failed.', $failure->getMessage());
+        }
+
+        static::assertSame(0, $publication->revision('account'));
+        static::assertSame(1, $dirty->pendingForChannel('account')[0]->counter);
+        static::assertSame(1, $worker->run(
+            'account',
+            static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
+        ));
+        static::assertFalse($publication->publish('account', 0, static function (): void {
+            static::fail('A stale refresh must not run its write.');
+        }));
+        static::assertSame(1, $publication->revision('account'));
+        static::assertSame([], $dirty->pendingForChannel('account'));
+    }
+
     #[TestWith([false])]
     #[TestWith([true])]
     public function test_only_one_of_two_prepared_refreshes_can_publish_the_same_revision(bool $publishedBefore): void

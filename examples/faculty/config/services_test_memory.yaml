@@ -1,0 +1,11 @@
+services:
+    Ultra\EventStore\EventStore: '@Ultra\EventStore\InMemoryEventStore'
+    Ultra\Projection\Bundle\ProjectionImplementationInterface: '@Ultra\Projection\InMemory\InMemoryProjectionImplementation'
+
+    Ultra\UnitOfWork\NoTransactionManager: ~
+    Ultra\UnitOfWork\TransactionManager: '@Ultra\UnitOfWork\NoTransactionManager'
+
+    App\Faculty\Read\FacultyReadModelProjection:
+        autoconfigure: true
+        factory: ['App\Tests\FacultyReadModelFixture', 'projection']
+        arguments: ['@Ultra\Testing\InMemory\InMemoryTestSession']

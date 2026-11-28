@@ -48,3 +48,8 @@ or use `PostgresRefreshPublicationSchema` to install it directly. The tracker, p
 adapter and result writes must share a database connection. Keep revisions while workers run,
 and route all overlapping result writes through the same publication channel. Resetting
 materialized rows or progress outside that protocol is an offline operation.
+
+[`InMemoryRefreshPublication`](../../src/Coordination/Runtime/InMemory/InMemoryRefreshPublication.php)
+supports single-process tests. It rejects stale revisions and advances the channel after a successful
+callback. The callback owns any transaction around its application writes. The
+[in-memory test session](../testing/in-memory.md#application-wiring) shares revisions across kernel reboots.

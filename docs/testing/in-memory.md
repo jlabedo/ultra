@@ -1,0 +1,146 @@
+# In-memory test sessions
+
+`InMemoryTestBundle` provides defaults for Ultra's Event Store, async sender and receiver,
+projection implementation and coordination interfaces. The adapters use the active
+`InMemoryTestSession`. Successive kernels in a test share the events, queued messages, projection
+checkpoints and coordination state while their containers build their own handlers and
+unit-of-work buffers.
+
+## Symfony and PHPUnit
+
+The bundle and fixture are included in `ultra/ultra`. When installing individual packages, add
+`ultra/testing-in-memory` as a development dependency alongside the application's Ultra packages.
+The bundle uses the DependencyInjection kernel and bundle API introduced in Symfony 8.1.
+Register it in `config/bundles.php` for the in-memory test environment.
+
+```php
+Ultra\Testing\InMemory\InMemoryTestBundle::class => ['test' => true],
+```
+
+Explicit application service definitions and aliases take precedence over bundle defaults. If
+`services.yaml` already binds `EventStore`, select the memory adapter in `config/services_test.yaml`.
+The bundle registers its memory adapters under their concrete class names.
+
+```yaml
+services:
+    Ultra\EventStore\EventStore: '@Ultra\EventStore\InMemoryEventStore'
+```
+
+Keep `framework.test: true` in that environment. In PHPUnit, add the trait to an existing
+`WebTestCase` or shared base class. It opens a fresh session before `setUp()` and releases it
+after `tearDown()`.
+
+```php
+use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Ultra\Testing\InMemory\WithInMemoryTestSession;
+
+final class RegistrationTest extends WebTestCase
+{
+    use WithInMemoryTestSession;
+
+    public function test_registration_is_visible_on_the_next_request(): void
+    {
+        $client = static::createClient();
+        $client->jsonRequest('POST', '/registrations', ['id' => 'one']);
+        static::assertResponseIsSuccessful();
+
+        $client->request('GET', '/registrations/one');
+        static::assertResponseIsSuccessful();
+    }
+}
+```
+
+For manual lifecycle management, call `InMemoryTestSession::start()` before booting the first
+kernel in each test. Shut down the last kernel before calling `InMemoryTestSession::end()` in
+cleanup. The fixture also works without Symfony. `start()` returns the new session, which exposes
+the in-memory adapters for direct wiring. It accepts an optional Ultra clock for queues and
+leases. The active session is local to the PHP process, so each parallel test runner process has
+its own session.
+
+The [Faculty test configuration](../../examples/faculty/config/services_test_memory.yaml) selects
+memory adapters for the interfaces bound by the application. The
+[HTTP tests](../../examples/faculty/tests/FacultyHttpTest.php) use multiple requests, process
+pending projection work explicitly, and share the read model through the session. Run them from
+`examples/faculty` after `composer install`.
+
+```bash
+php bin/phpunit --filter FacultyHttpTest
+```
+
+## Standalone DependencyInjection
+
+`InMemoryTestBundle` implements Ultra's `ContainerExtension` and can be passed to
+`UltraLight::withExtension()`. The package requires `symfony/dependency-injection` 8.1 or later
+for Symfony's `BundleInterface`. In a standalone `ContainerBuilder`, call `build()` directly.
+
+```php
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\Testing\InMemory\InMemoryTestBundle;
+
+$container = new ContainerBuilder();
+new InMemoryTestBundle()->build($container);
+```
+
+Add the application's definitions and compile the container as usual. Start the session before
+using the memory services. The [standalone Composer test](../../src/Testing/Tests/ComposerConsumerTest.php)
+exercises this setup with Config and HttpKernel absent.
+
+## Application wiring
+
+Declare a custom adapter as an ordinary Symfony service and alias the interface to it in your
+test configuration.
+
+```yaml
+services:
+    App\Tests\RecordingEventStore:
+        arguments: ['@Ultra\Testing\InMemory\InMemoryTestSession']
+    Ultra\EventStore\EventStore: '@App\Tests\RecordingEventStore'
+```
+
+In the adapter's constructor, `getOrCreate()` can retrieve a backing object from the active session.
+For example, a recording adapter can delegate event storage to its own memory store.
+
+```php
+$this->storage = $session->getOrCreate(self::class, static fn () => new InMemoryEventStore());
+```
+
+Use a distinct ID for each backing object and keep its type consistent for that ID. The factory
+runs when the ID is first used in a session. After a kernel reboot the adapter receives the same
+backing object. Keep container-scoped dependencies such as connections on the adapter. A fresh
+session starts with an empty set of backing objects. The same method also works for application
+state outside Ultra's built-in interfaces.
+
+For named queues, define each test transport under the same service ID used by the application's
+sender and worker. Keep the sender tag so the compiled router can select the channel.
+
+```yaml
+services:
+    app.notifications.queue:
+        class: Ultra\MessageHandling\Async\InMemoryQueue
+        factory: ['@Ultra\Testing\InMemory\InMemoryTestSession', 'queue']
+        arguments: ['notifications']
+        tags:
+            - { name: ultra.message_async_sender, channel: notifications }
+```
+
+To store application rows in memory with MappedTable or StateStore, wire the adapter and
+transaction manager to the `InMemoryRowDatabase` service provided by the bundle.
+
+```yaml
+services:
+    Ultra\MappedTable\InMemoryMappedTableAdapter:
+        arguments: ['@Ultra\MappedTable\InMemoryRowDatabase']
+    Ultra\MappedTable\MappedTableAdapter: '@Ultra\MappedTable\InMemoryMappedTableAdapter'
+    Ultra\UnitOfWork\TransactionManager: '@Ultra\MappedTable\InMemoryRowDatabase'
+```
+
+The application owns the storage and cleanup of its models and any other writes its handlers
+perform. If projection handlers write to a database, configure their
+[`ProjectionTransactionManagerInterface`](../projections/README.md#projection-owned-persistence)
+for that database when they need a transaction. Keep tests of database isolation, atomic rollback
+across storage participants, and coordination between worker processes on the real database.
+
+The [session guarantee suite](../../src/Testing/Tests/InMemoryTestSessionTest.php) exercises
+successive instances of the same compiled Symfony container, persisted projection work and
+checkpoints, and isolation when a new session begins. It also exercises an application-defined
+Event Store with a backing object supplied by the session.

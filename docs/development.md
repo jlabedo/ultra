@@ -20,7 +20,7 @@ Ultra requires PHP 8.5 or later when installed as the complete monorepo. Git mus
 
 Merge these entries into the application's existing configuration, then run `composer update ultra/ultra --with-all-dependencies`. Commit the application's `composer.lock` to pin the installed commit. Review updates against the affected context contracts: the development branch has no backward compatibility guarantee.
 
-This installs the root package, including all building blocks and their runtime dependencies. Composer reads the repository's root manifest; it does not discover the packages under `src/` as separate VCS packages. The root package replaces their Composer names so other dependencies can require those components without installing duplicate copies. Individual package distribution and versioned releases are future work.
+This installs the root package, including all building blocks and their runtime dependencies. The root package requires Symfony DependencyInjection and HttpKernel 8.1 or later. Composer reads the repository's root manifest; it does not discover the packages under `src/` as separate VCS packages. The root package replaces their Composer names so other dependencies can require those components without installing duplicate copies. Individual package distribution and versioned releases are future work.
 
 Declare the VCS repository in each consuming application's root manifest. It takes precedence over Packagist by default, where the name `ultra/ultra` is already used by an unrelated project. Composer does not inherit repository declarations from dependencies. See [Composer's VCS repository documentation](https://getcomposer.org/doc/05-repositories.md#vcs).
 
@@ -120,7 +120,12 @@ bin/phpunit --coverage-text
 bin/phpunit src/StoredState/Tests
 ```
 
+For functional application tests with Ultra's storage in memory across Symfony kernel reboots,
+see [in-memory test sessions](testing/in-memory.md).
+
 The complete package's installation guarantee is owned by [ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php). It installs Ultra in a separate application without development dependencies and exercises mapper compilation, Symfony assembly, stores, projection commands and coordination. The test belongs to `slow`, requires Composer on `PATH` and network access to resolve its public dependencies. Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
+The same suite exercises standalone packages, including in-memory test services through
+DependencyInjection with Symfony Config and HttpKernel absent.
 
 Postgres tests use the local database through DBAL's `pdo_pgsql` driver by default; PHP must have `pdo_pgsql` enabled.
 Set `ULTRA_TEST_POSTGRES_DSN` to use another database or driver. An explicit `pgsql://` DSN keeps the native `pgsql` driver.

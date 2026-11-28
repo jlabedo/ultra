@@ -51,6 +51,20 @@ final class ComposerConsumerTest extends TestCase
         ], 'mapped-table.php');
     }
 
+    public function test_in_memory_testing_compiles_with_dependency_injection_without_config_or_http_kernel(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/in-memory-testing-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => [
+                'symfony/dependency-injection' => '8.1.*',
+                'ultra/testing-in-memory' => '*',
+            ],
+        ], 'testing-in-memory.php');
+    }
+
     /** @param array<string, mixed> $manifest */
     private function runConsumer(array $manifest, string $script): void
     {
