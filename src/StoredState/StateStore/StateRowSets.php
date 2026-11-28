@@ -16,7 +16,7 @@ final readonly class StateRowSets
     /** @param array<string, MappedRowSet> $tables Row sets indexed by physical table name. */
     public function __construct(
         private array $tables,
-        private MappedTableUnitOfWork $unitOfWork,
+        private ?MappedTableUnitOfWork $unitOfWork,
     ) {}
 
     public function tableFor(StateMetadata $metadata): MappedRowSet
@@ -63,12 +63,21 @@ final readonly class StateRowSets
 
     public function lock(string $table, MappedKey $key): void
     {
-        $this->unitOfWork->lockRow($table, $key);
+        $this->coordinator()->lockRow($table, $key);
     }
 
     /** @param callable(): mixed $query */
     public function expectQuery(callable $query, mixed $expected, ?string $name = null): void
     {
-        $this->unitOfWork->expectQuery($query, $expected, $name);
+        $this->coordinator()->expectQuery($query, $expected, $name);
+    }
+
+    private function coordinator(): MappedTableUnitOfWork
+    {
+        return (
+            $this->unitOfWork ?? throw new \LogicException(
+                'Manual state-store expectations require a mapped table adapter.',
+            )
+        );
     }
 }

@@ -296,6 +296,33 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         static::assertFalse($unitOfWork->hasPendingChanges());
     }
 
+    public function test_query_expectations_use_the_configured_adapter_without_mapped_row_sets(): void
+    {
+        $container = $this->stateStoreContainer();
+        $container->compile();
+        $database = $container->get(InMemoryRowDatabase::class);
+        $store = $container->get('test.state_store');
+        $unitOfWork = $container->get(UnitOfWork::class);
+
+        $store->expectQuery(static fn(): string => 'observed', 'expected');
+        static::assertTrue($unitOfWork->hasPendingChanges());
+        $this->expectException(ConcurrencyException::class);
+        $this->flush($database, $unitOfWork);
+    }
+
+    public function test_state_store_without_a_mapped_adapter_only_requires_it_for_manual_expectations(): void
+    {
+        $container = $this->stateStoreContainer();
+        $container->removeDefinition(MappedTableAdapter::class);
+        $container->compile();
+
+        static::assertFalse($container->get(UnitOfWork::class)->hasPendingChanges());
+        $store = $container->get('test.state_store');
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Manual state-store expectations require a mapped table adapter.');
+        $store->expectQuery(static fn(): string => 'observed', 'expected');
+    }
+
     public function test_state_observation_uses_mapper_representations_and_its_optimistic_projection(): void
     {
         $container = $this->createContainer(extraStates: [BundleOrderEnumView::class]);

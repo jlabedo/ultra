@@ -9,6 +9,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MappedTable\MappedRowSetMapping;
+use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Symfony\MappedRowSetCompilerPass;
 use Ultra\Mapper\RuntimeNormalizerInterface;
@@ -87,18 +88,18 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             $rowSets = new StateRowSetBindings($applicationMappings, $identityShapes, $normalizers);
             $bindings = $rowSets->compile($rootMetadata);
         }
-        if (!$container->hasDefinition(MappedTableUnitOfWork::class)) {
+        if (!$container->has(MappedTableUnitOfWork::class) && $container->has(MappedTableAdapter::class)) {
             // A StateStore used solely for manual query expectations still participates in the flush.
             $container
                 ->register(MappedTableUnitOfWork::class, MappedTableUnitOfWork::class)
-                ->setArguments([[]])
+                ->setArguments([[], new Reference(MappedTableAdapter::class)])
                 ->addTag(UnitOfWorkTagNames::UNIT_OF_WORK);
         }
         $container
             ->register(StateRowSets::class, StateRowSets::class)
             ->setArguments([
                 array_map(static fn(string $definition): Reference => new Reference($definition), $bindings),
-                new Reference(MappedTableUnitOfWork::class),
+                new Reference(MappedTableUnitOfWork::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             ]);
     }
 
