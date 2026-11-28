@@ -85,6 +85,23 @@ Add the application's definitions and compile the container as usual. Start the 
 using the memory services. The [standalone Composer test](../../src/Testing/Tests/ComposerConsumerTest.php)
 exercises this setup with Config and HttpKernel absent.
 
+## Synchronous projections
+
+The test bundle activates a synchronous projection just before the first append of an event it
+handles. For buffered writes this happens at flush. The projection initializer runs through the
+normal [managed activation](../projections/README.md#managed-reconstruction) path, which replays
+existing history before the new append updates the model in `Live`. Prepare any application-owned
+projection resources before that append. Later appends and kernel reboots reuse the live phase.
+
+For a scenario that reads preloaded history before sending a write, call
+`ProjectionRebuilder::activate()` after preparing the fixtures. To control the reconstruction
+lifecycle explicitly, set this parameter in the test environment.
+
+```yaml
+parameters:
+    ultra.testing.in_memory.activate_synchronous_projections: false
+```
+
 ## Application wiring
 
 Declare a custom adapter as an ordinary Symfony service and alias the interface to it in your

@@ -25,9 +25,15 @@ use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
+use Ultra\Projection\ProjectingEventStore;
+use Ultra\Projection\ProjectionCatalog;
+use Ultra\Projection\ProjectionRebuilder;
+use Ultra\Projection\ProjectionStateRepository;
 
 final class InMemoryTestBundle implements BundleInterface, ContainerExtension
 {
+    public const string ACTIVATE_SYNCHRONOUS_PROJECTIONS = 'ultra.testing.in_memory.activate_synchronous_projections';
+
     public function boot(): void {}
 
     public function shutdown(): void {}
@@ -85,5 +91,22 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
         $container->setAlias(CoordinatorLease::class, InMemoryCoordinatorLease::class);
         $container->setAlias(Activator::class, InMemoryActivator::class);
         $container->setAlias(RefreshPublication::class, InMemoryRefreshPublication::class);
+
+        if (!$container->hasParameter(self::ACTIVATE_SYNCHRONOUS_PROJECTIONS)) {
+            $container->setParameter(self::ACTIVATE_SYNCHRONOUS_PROJECTIONS, true);
+        }
+        $container
+            ->register(SynchronousProjectionEventStore::class, SynchronousProjectionEventStore::class)
+            ->setDecoratedService(
+                ProjectingEventStore::class,
+                invalidBehavior: ContainerBuilder::IGNORE_ON_INVALID_REFERENCE,
+            )
+            ->setArguments([
+                new Reference('.inner'),
+                new Reference(ProjectionCatalog::class),
+                new Reference(ProjectionStateRepository::class),
+                new Reference(ProjectionRebuilder::class),
+                '%' . self::ACTIVATE_SYNCHRONOUS_PROJECTIONS . '%',
+            ]);
     }
 }

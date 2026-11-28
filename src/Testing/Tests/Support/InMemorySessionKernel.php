@@ -27,7 +27,11 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\TagNames;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
+use Ultra\Projection\Attribute\ProjectionInitializer;
 use Ultra\Projection\Coordination\ProjectionActivity;
+use Ultra\Projection\ProjectionCatalog;
+use Ultra\Projection\ProjectionMode;
+use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionStateRepository;
 use Ultra\SymfonyBundle\UltraBundle;
@@ -68,6 +72,9 @@ final class InMemorySessionKernel extends AbstractKernel
 
     protected function configureContainer(ContainerConfigurator $container): void
     {
+        if ('test_manual_activation' === $this->getEnvironment()) {
+            $container->parameters()->set(InMemoryTestBundle::ACTIVATE_SYNCHRONOUS_PROJECTIONS, false);
+        }
         $services = $container->services();
         $session = service(InMemoryTestSession::class);
         if ('test_custom_store' === $this->getEnvironment()) {
@@ -77,6 +84,8 @@ final class InMemorySessionKernel extends AbstractKernel
 
         $services->set(SessionEvent::class)->autoconfigure();
         $services->set(SessionProjection::class)->autoconfigure()->public();
+        $services->set(SessionSynchronousEvent::class)->autoconfigure();
+        $services->set(SessionSynchronousProjection::class)->args([$session])->autoconfigure()->public();
         $services->set(SessionNotifier::class)->autoconfigure()->public();
         $services
             ->set('test.named_queue', InMemoryQueue::class)
@@ -94,6 +103,8 @@ final class InMemorySessionKernel extends AbstractKernel
             TransactionManager::class,
             UnitOfWorkRunner::class,
             QueueWorker::class,
+            ProjectionCatalog::class,
+            ProjectionRebuilder::class,
             ProjectionRunner::class,
             ProjectionStateRepository::class,
             ProjectionActivity::class,
@@ -125,6 +136,47 @@ final class SessionProjection
     public function apply(SessionEvent $event): void
     {
         $this->applied[] = $event->name;
+    }
+}
+
+#[Event('testing.session.synchronous_event')]
+final readonly class SessionSynchronousEvent
+{
+    public function __construct(
+        public string $name,
+    ) {}
+}
+
+final class SessionSynchronousReadModel
+{
+    public int $initializations = 0;
+
+    /** @var list<string> */
+    public array $applied = [];
+}
+
+#[Projection(name: self::NAME, partitionBy: 'course', mode: ProjectionMode::Synchronous)]
+final readonly class SessionSynchronousProjection
+{
+    public const string NAME = 'session_synchronous_projection';
+
+    public SessionSynchronousReadModel $readModel;
+
+    public function __construct(InMemoryTestSession $session)
+    {
+        $this->readModel = $session->getOrCreate(self::class, static fn() => new SessionSynchronousReadModel());
+    }
+
+    #[ProjectionInitializer]
+    public function initialize(): void
+    {
+        ++$this->readModel->initializations;
+    }
+
+    #[ProjectionHandler]
+    public function apply(SessionSynchronousEvent $event): void
+    {
+        $this->readModel->applied[] = $event->name;
     }
 }
 

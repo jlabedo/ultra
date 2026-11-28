@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Testing\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Filesystem\Filesystem;
 use Ultra\Coordination\Lease\CoordinatorLease;
@@ -21,7 +22,9 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\Projection\Coordination\ProjectionActivity;
+use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionPhase;
+use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionState;
 use Ultra\Projection\ProjectionStateRepository;
@@ -32,6 +35,7 @@ use Ultra\Testing\Tests\Support\SessionNotification;
 use Ultra\Testing\Tests\Support\SessionNotifier;
 use Ultra\Testing\Tests\Support\SessionProjection;
 use Ultra\Testing\Tests\Support\SessionRecordingEventStore;
+use Ultra\Testing\Tests\Support\SessionSynchronousProjection;
 use Ultra\UnitOfWork\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
@@ -72,6 +76,7 @@ final class InMemoryTestSessionTest extends TestCase
         $state = new ProjectionState('managed_projection', 3, ProjectionPhase::Live, 'fingerprint');
         $this->service(ProjectionStateRepository::class)->save($state);
         self::assertCount(1, $this->service(ProjectionActivity::class)->affected());
+        self::assertNull($this->service(ProjectionStateRepository::class)->find(SessionSynchronousProjection::NAME));
 
         $this->reboot();
         self::assertNotSame($firstContainer, $this->kernel->getContainer());
@@ -101,6 +106,52 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame([], $this->service(ProjectionRunner::class)->listSegments('session_projection'));
         self::assertSame([], $this->service(ProjectionActivity::class)->affected());
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_the_first_matching_append_activates_a_synchronous_projection(bool $hasHistory): void
+    {
+        if ($hasHistory) {
+            InMemoryTestSession::current()
+                ->eventStore()
+                ->append([self::synchronousEvent('history')]);
+        }
+        $readModel = $this->synchronousProjection()->readModel;
+        self::assertSame(0, $readModel->initializations);
+
+        $this->service(UnitOfWorkRunner::class)->run(function () use ($readModel): void {
+            $this->service(EventStore::class)->append([self::synchronousEvent('first')]);
+            self::assertSame([], $readModel->applied);
+        });
+
+        $expected = $hasHistory ? ['history', 'first'] : ['first'];
+        self::assertSame($expected, $readModel->applied);
+        self::assertSame(1, $readModel->initializations);
+        $state = $this->service(ProjectionStateRepository::class)->find(SessionSynchronousProjection::NAME);
+        self::assertSame(ProjectionPhase::Live, $state?->phase);
+        self::assertSame(0, $this->service(QueueWorker::class)->drain());
+
+        $this->reboot();
+        $this->appendSynchronousEvent('second');
+        self::assertSame([...$expected, 'second'], $this->synchronousProjection()->readModel->applied);
+        self::assertSame(1, $this->synchronousProjection()->readModel->initializations);
+    }
+
+    public function test_the_test_profile_can_leave_activation_to_the_scenario(): void
+    {
+        $this->kernel->shutdown();
+        $this->kernel = new InMemorySessionKernel('test_manual_activation', $this->cacheDirectory);
+        $this->kernel->boot();
+        $this->appendSynchronousEvent('history');
+        $readModel = $this->synchronousProjection()->readModel;
+        self::assertSame([], $readModel->applied);
+        self::assertNull($this->service(ProjectionStateRepository::class)->find(SessionSynchronousProjection::NAME));
+
+        $runtime = $this->service(ProjectionCatalog::class)->runtime(SessionSynchronousProjection::NAME);
+        self::assertSame(1, $this->service(ProjectionRebuilder::class)->activate($runtime));
+        $this->appendSynchronousEvent('live');
+        self::assertSame(['history', 'live'], $readModel->applied);
     }
 
     public function test_optional_storages_are_shared_by_the_kernels_in_one_session(): void
@@ -211,5 +262,25 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertInstanceOf(SessionProjection::class, $projection);
 
         return $projection;
+    }
+
+    private function synchronousProjection(): SessionSynchronousProjection
+    {
+        $projection = $this->kernel->getContainer()->get(SessionSynchronousProjection::class);
+        self::assertInstanceOf(SessionSynchronousProjection::class, $projection);
+
+        return $projection;
+    }
+
+    private function appendSynchronousEvent(string $name): void
+    {
+        $this->service(UnitOfWorkRunner::class)->run(function () use ($name): void {
+            $this->service(EventStore::class)->append([self::synchronousEvent($name)]);
+        });
+    }
+
+    private static function synchronousEvent(string $name): Event
+    {
+        return new Event('testing.session.synchronous_event', ['name' => $name], ['course' => 'ddd']);
     }
 }
