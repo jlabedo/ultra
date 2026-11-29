@@ -62,6 +62,31 @@ and restores the previous level after commit or rollback. Joined work uses the a
 transaction's isolation. Configure isolation through DBAL so its cached connection
 configuration remains consistent with the database session.
 
+### Shared in-memory storage
+
+[`ultra/in-memory-storage`](../../src/UnitOfWork/InMemory/composer.json) provides a
+process-local store and a transaction manager independent of Symfony or PHPUnit. Pass one
+`InMemoryStorage` to the in-memory adapters that should share state and to their transaction
+manager.
+
+Install `ultra/in-memory-storage` when using in-memory adapters from individual runtime
+packages. `ultra/ultra` already includes it, and `ultra/testing-in-memory` requires it.
+
+```php
+$storage = new InMemoryStorage();
+$events = new InMemoryEventStore(storage: $storage);
+$queue = new InMemoryQueue(storage: $storage);
+$transactions = new InMemoryTransactionManager($storage);
+```
+
+The manager restores the backing arrays together on rollback, including arrays first used
+during the failed transaction. Keep immutable values in those arrays or register a snapshot
+for mutable application objects. Pass an existing manager as the second constructor argument
+to coordinate with its transaction. The memory snapshots are kept until that manager
+finishes its commit or rollback. Open the enclosing scope through the shared-memory manager
+so it can observe finalization.
+
+For Symfony test lifecycle and clocks, see [in-memory test sessions](../testing/in-memory.md).
 
 ## UnitOfWorkRunner
 
@@ -201,6 +226,7 @@ The context's runtime and container guarantees live together under `src/UnitOfWo
 | --- | --- |
 | Components retain caller order for flush and clear; pending work is aggregated; work finishes before the flush transaction and always clears | [FlushCoordinationTest](../../src/UnitOfWork/Tests/FlushCoordinationTest.php): keyed arrays, generators with repeated keys, empty/clean/dirty components, success, work failure and flush failure |
 | The transaction manager controls ownership, rollback-only handling, and isolation | [TransactionOwnershipTest](../../src/UnitOfWork/Tests/TransactionOwnershipTest.php): owned, joined and transaction-free work, callback results and failures, and explicit isolation overrides |
+| The memory transaction manager restores existing and lazily created data together | [InMemoryStorageTest](../../src/UnitOfWork/Tests/InMemoryStorageTest.php): rollback and retry without a container or external transaction manager |
 | Nested work shares the outer boundary; caught failures or explicit rollback-only prevent flushing; later runs start clean | [NestedWorkTest](../../src/UnitOfWork/Tests/NestedWorkTest.php): success, propagated/caught failures, active and idle rollback-only requests, runner reuse |
 | Compiled handlers and hooks share one work boundary and retain caller context | [HandlerWorkBoundaryTest](../../src/UnitOfWork/Tests/HandlerWorkBoundaryTest.php): commands, queries, synchronous events, asynchronous consumers, hook writes and handler/flush failures |
 | Container assembly collects participants in priority order, optionally decorates the event store and supplies the runner and default transaction manager | [ContainerCompositionTest](../../src/UnitOfWork/Tests/ContainerCompositionTest.php): autoconfiguration, explicit tags, priority, absence of an event store, early/late definitions and aliases, flush and clear |

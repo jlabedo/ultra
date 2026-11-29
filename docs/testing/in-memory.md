@@ -1,10 +1,10 @@
 # In-memory test sessions
 
 `InMemoryTestBundle` provides defaults for Ultra's Event Store, async sender and receiver,
-projection implementation and coordination interfaces. The adapters use the active
-`InMemoryTestSession`. Successive kernels in a test share the events, queued messages, projection
-checkpoints and coordination state while their containers build their own handlers and
-unit-of-work buffers.
+projection implementation and coordination interfaces. The bundle keeps one
+`InMemoryStorage` per active test session. Successive kernels share events, queued messages,
+projection checkpoints and coordination data. Each container builds the adapters, their
+dependencies, handlers and unit-of-work buffers.
 
 ## Symfony and PHPUnit
 
@@ -50,12 +50,14 @@ final class RegistrationTest extends WebTestCase
 }
 ```
 
-For manual lifecycle management, call `InMemoryTestSession::start()` before booting the first
-kernel in each test. Shut down the last kernel before calling `InMemoryTestSession::end()` in
-cleanup. The fixture also works without Symfony. `start()` returns the new session, which exposes
-the in-memory adapters for direct wiring. It accepts an optional Ultra clock for queues and
-leases. The active session is local to the PHP process, so each parallel test runner process has
-its own session.
+For manual lifecycle management, call `InMemoryTestBundle::startStorage()` before booting the
+first kernel in each test. Shut down the last kernel before calling
+`InMemoryTestBundle::endStorage()` in cleanup. `startStorage()` returns the new backing store
+and `InMemoryTestBundle::storage()` retrieves the current one. Each parallel test runner process
+has its own storage.
+
+For manual adapter assembly, create an [`InMemoryStorage`](../transactions/README.md#shared-in-memory-storage)
+and inject it into the adapters that need to share data.
 
 The [Faculty test configuration](../../examples/faculty/config/services_test_memory.yaml) selects
 memory adapters for the interfaces bound by the application. The
@@ -66,6 +68,14 @@ pending projection work explicitly, and share the read model through the session
 ```bash
 php bin/phpunit --filter FacultyHttpTest
 ```
+
+## Clock
+
+Declare `Ultra\Time\ClockInterface` in the test container to control timestamps and timing
+for the Event Store, queues, leases and projections. The adapters resolve the clock from
+the current kernel, as in [Coworking's clock configuration](../../examples/coworking/config/services.yaml).
+To advance a single frozen clock across multiple requests, use a service factory that
+returns the clock owned by the current test on each boot.
 
 ## Standalone DependencyInjection
 
@@ -109,7 +119,7 @@ Each test session starts with all projections enabled. Disable projections by th
 For example, a test for faculty registration can skip KPI and notification projections.
 
 ```php
-InMemoryTestSession::current()->disableProjections('faculty_kpi', 'faculty_notifications');
+InMemoryTestBundle::disableProjections('faculty_kpi', 'faculty_notifications');
 
 $client = static::createClient();
 $client->jsonRequest('POST', '/registrations', ['id' => 'one']);
@@ -130,32 +140,33 @@ test configuration.
 ```yaml
 services:
     App\Tests\RecordingEventStore:
-        arguments: ['@Ultra\Testing\InMemory\InMemoryTestSession']
+        autowire: true
     Ultra\EventStore\EventStore: '@App\Tests\RecordingEventStore'
 ```
 
-In the adapter's constructor, `getOrCreate()` can retrieve a backing object from the active session.
-For example, a recording adapter can delegate event storage to its own memory store.
+Inject `InMemoryStorage` and any runtime dependencies in the adapter's constructor. A recording
+adapter can delegate event persistence to an Event Store with its own name in the shared storage.
 
 ```php
-$this->storage = $session->getOrCreate(self::class, static fn () => new InMemoryEventStore());
+$this->events = new InMemoryEventStore($clock, $storage, name: self::class);
 ```
 
-Use a distinct ID for each backing object and keep its type consistent for that ID. The factory
-runs when the ID is first used in a session. After a kernel reboot the adapter receives the same
-backing object. Keep container-scoped dependencies such as connections on the adapter. A fresh
-session starts with an empty set of backing objects. The same method also works for application
-state outside Ultra's built-in interfaces.
+Application-owned state can use `$storage->getOrCreate($id, $factory)`. Use a distinct ID
+for each backing object and keep its type consistent for that ID. The factory runs when
+the ID is first used in a session. The new adapter receives the existing backing object
+after a reboot. Keep dependencies such as clocks and connections on the adapter.
 
-For named queues, define each test transport under the same service ID used by the application's
-sender and worker. Keep the sender tag so the compiled router can select the channel.
+For named queues, define each test transport under the service ID used by the application's
+sender and worker. Give each queue a distinct `$name` in the shared storage and keep the
+sender tag so the compiled router can select the channel.
 
 ```yaml
 services:
     app.notifications.queue:
         class: Ultra\MessageHandling\Async\InMemoryQueue
-        factory: ['@Ultra\Testing\InMemory\InMemoryTestSession', 'queue']
-        arguments: ['notifications']
+        autowire: true
+        arguments:
+            $name: notifications
         tags:
             - { name: ultra.message_async_sender, channel: notifications }
 ```
@@ -173,11 +184,11 @@ services:
 
 ## Transaction rollback
 
-The bundle decorates the configured [`TransactionManager`](../transactions/README.md#transaction-manager).
-It snapshots the session's Event Store, queues, projection state and coordination state
-around owned transactions. A failed flush, projection batch or database commit restores
-these stores to their previous state. Synchronous projection work and the outbox participate
-in the enclosing flush when they use that manager.
+The bundle decorates the configured [`TransactionManager`](../transactions/README.md#transaction-manager)
+with the [shared-memory transaction manager](../transactions/README.md#shared-in-memory-storage).
+A failed flush, projection batch or database commit restores the data in the shared storage
+to its previous state. Synchronous projection work and the outbox participate in the
+enclosing flush when they use that manager.
 
 Keep the same DBAL transaction manager when application writes or projection handlers still
 use SQL. Those writes must use its connection. To enclose one or more runs in a transaction,
@@ -186,13 +197,13 @@ holds the snapshots until the enclosing commit or rollback. It rejects an alread
 transaction started directly on the underlying connection.
 
 The application owns the storage and cleanup of its models. Custom in-memory stores can
-participate by registering a snapshot when their session backing object is created. The
-snapshot callback captures the current state and returns a closure that restores it.
+participate by registering a snapshot when their backing object is created. The snapshot
+callback captures the current state and returns a closure that restores it.
 
 ```php
-$model = $session->getOrCreate(RegistrationModel::class, static function () use ($session) {
+$model = $storage->getOrCreate(RegistrationModel::class, static function () use ($storage) {
     $model = new RegistrationModel();
-    $session->transactions()->enlist($model->snapshot(...));
+    $storage->transactions()->enlist($model->snapshot(...));
 
     return $model;
 });

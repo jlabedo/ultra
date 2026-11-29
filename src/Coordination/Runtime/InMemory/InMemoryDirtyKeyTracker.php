@@ -6,25 +6,24 @@ namespace Ultra\Coordination\InMemory;
 
 use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Coordination\Tracking\PendingKey;
+use Ultra\InMemory\InMemoryArray;
+use Ultra\InMemory\InMemoryStorage;
 
 final class InMemoryDirtyKeyTracker implements DirtyKeyTracker
 {
-    /** @var array<array-key, array<array-key, int>> channel => key => counter; numeric strings become integer keys. */
-    private array $rows = [];
+    /** @var InMemoryArray<array<array-key, array<array-key, int>>> */
+    private readonly InMemoryArray $rows;
 
-    /** @return \Closure(): void */
-    public function snapshot(): \Closure
+    public function __construct(?InMemoryStorage $storage = null, string $name = 'default')
     {
-        $rows = $this->rows;
-
-        return function () use ($rows): void {
-            $this->rows = $rows;
-        };
+        /** @var array<array-key, array<array-key, int>> $rows */
+        $rows = [];
+        $this->rows = $storage?->array(self::class . ':' . $name, $rows) ?? new InMemoryArray($rows);
     }
 
     public function bump(string $channel, string $key): void
     {
-        $this->rows[$channel][$key] = ($this->rows[$channel][$key] ?? 0) + 1;
+        $this->rows->values[$channel][$key] = ($this->rows->values[$channel][$key] ?? 0) + 1;
     }
 
     public function bumpMany(array $keys): void
@@ -42,7 +41,7 @@ final class InMemoryDirtyKeyTracker implements DirtyKeyTracker
     public function pending(int $limit = 256): array
     {
         $all = [];
-        foreach (array_keys($this->rows) as $channel) {
+        foreach (array_keys($this->rows->values) as $channel) {
             array_push($all, ...$this->pendingForChannel((string) $channel, PHP_INT_MAX));
         }
 
@@ -65,7 +64,7 @@ final class InMemoryDirtyKeyTracker implements DirtyKeyTracker
     public function pendingForChannel(string $channel, int $limit = 256): array
     {
         $pending = [];
-        foreach ($this->rows[$channel] ?? [] as $key => $counter) {
+        foreach ($this->rows->values[$channel] ?? [] as $key => $counter) {
             if ($counter <= 0) {
                 continue;
             }
@@ -88,11 +87,11 @@ final class InMemoryDirtyKeyTracker implements DirtyKeyTracker
     {
         $drained = 0;
         foreach ($seen as $key => $seenCounter) {
-            $current = $this->rows[$channel][(string) $key] ?? 0;
+            $current = $this->rows->values[$channel][(string) $key] ?? 0;
             if ($current <= 0 || $seenCounter <= 0) {
                 continue;
             }
-            $this->rows[$channel][(string) $key] = max(0, $current - $seenCounter);
+            $this->rows->values[$channel][(string) $key] = max(0, $current - $seenCounter);
             ++$drained;
         }
 

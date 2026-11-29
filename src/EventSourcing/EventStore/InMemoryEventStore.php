@@ -5,20 +5,24 @@ declare(strict_types=1);
 namespace Ultra\EventStore;
 
 use Ultra\EventStore\Exception\ConcurrencyException;
+use Ultra\InMemory\InMemoryArray;
+use Ultra\InMemory\InMemoryStorage;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\SystemClock;
 
 final class InMemoryEventStore implements EventStore
 {
-    /** @var list<Event> */
-    private array $events = [];
+    /** @var InMemoryArray<list<Event>> */
+    private readonly InMemoryArray $events;
 
-    /** @return \Closure(): void */
-    public function snapshot(): \Closure
-    {
-        $events = $this->events;
-
-        return function () use ($events): void {
-            $this->events = $events;
-        };
+    public function __construct(
+        private readonly ClockInterface $clock = new SystemClock(),
+        ?InMemoryStorage $storage = null,
+        string $name = 'default',
+    ) {
+        /** @var list<Event> $events */
+        $events = [];
+        $this->events = $storage?->array(self::class . ':' . $name, $events) ?? new InMemoryArray($events);
     }
 
     public function load(
@@ -53,11 +57,11 @@ final class InMemoryEventStore implements EventStore
 
     private function appendOne(Event $event): void
     {
-        $this->events[] = new Event(
+        $this->events->values[] = new Event(
             eventType: $event->eventType,
             payload: $event->payload,
             domainIds: $event->domainIds,
-            recordedAt: new \DateTimeImmutable(),
+            recordedAt: $this->clock->now(),
             metadata: $event->metadata,
         );
     }
@@ -67,7 +71,7 @@ final class InMemoryEventStore implements EventStore
         $rows = [];
         $limit = $batchSize + 1;
 
-        foreach ($this->events as $index => $event) {
+        foreach ($this->events->values as $index => $event) {
             $sequence = new Sequence($index + 1);
             if (
                 !$query->matches($event)

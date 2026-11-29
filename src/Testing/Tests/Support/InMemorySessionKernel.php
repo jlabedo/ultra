@@ -19,6 +19,7 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\InMemory\InMemoryStorage;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\InMemoryQueue;
@@ -38,8 +39,9 @@ use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionStateRepository;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Testing\InMemory\InMemoryTestBundle;
-use Ultra\Testing\InMemory\InMemoryTestSession;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\StatickClock;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
@@ -51,6 +53,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 final class InMemorySessionKernel extends AbstractKernel
 {
     use KernelTrait;
+
+    public const string CLOCK_START = '2026-09-01T09:00:00+00:00';
 
     public function __construct(
         string $environment,
@@ -76,15 +80,21 @@ final class InMemorySessionKernel extends AbstractKernel
         yield new InMemoryTestBundle();
     }
 
+    public static function clock(): StatickClock
+    {
+        return new StatickClock(new \DateTimeImmutable(self::CLOCK_START));
+    }
+
     protected function configureContainer(ContainerConfigurator $container): void
     {
         if ('test_manual_activation' === $this->getEnvironment()) {
             $container->parameters()->set(InMemoryTestBundle::ACTIVATE_SYNCHRONOUS_PROJECTIONS, false);
         }
         $services = $container->services();
-        $session = service(InMemoryTestSession::class);
+        $storage = service(InMemoryStorage::class);
+        $services->set(ClockInterface::class, StatickClock::class)->factory([self::class, 'clock']);
         if ('test_custom_store' === $this->getEnvironment()) {
-            $services->set(SessionRecordingEventStore::class)->args([$session])->public();
+            $services->set(SessionRecordingEventStore::class)->autowire()->public();
             $services->alias(EventStore::class, SessionRecordingEventStore::class);
         }
         if ('test_rollback' === $this->getEnvironment()) {
@@ -104,22 +114,25 @@ final class InMemorySessionKernel extends AbstractKernel
         $services->set(SessionEvent::class)->autoconfigure();
         $services->set(SessionProjection::class)->autoconfigure()->public();
         $services->set(SessionSynchronousEvent::class)->autoconfigure();
-        $synchronous = $services->set(SessionSynchronousProjection::class)->args([$session])->autoconfigure()->public();
+        $synchronous = $services->set(SessionSynchronousProjection::class)->args([$storage])->autoconfigure()->public();
         if ('test_postgres_rollback' === $this->getEnvironment()) {
             $synchronous->arg('$connection', service(Connection::class));
         }
         $services->set(SessionNotifier::class)->autoconfigure()->public();
-        $services
-            ->set('test.named_queue', InMemoryQueue::class)
-            ->factory([$session, 'queue'])
-            ->args(['notifications'])
-            ->tag(TagNames::ASYNC_SENDER, ['channel' => 'notifications']);
+        $services->set('test.named_queue', InMemoryQueue::class)->autowire()->arg(
+            '$name',
+            'notifications',
+        )->tag(TagNames::ASYNC_SENDER, ['channel' => 'notifications']);
         $services
             ->set('test.named_worker', QueueWorker::class)
             ->args([service('test.named_queue'), service('service_container')])
             ->public();
         foreach ([
+            ClockInterface::class,
             EventStore::class,
+            InMemoryEventStore::class,
+            InMemoryQueue::class,
+            InMemoryStorage::class,
             AsyncMessageSender::class,
             MediatorInterface::class,
             TransactionManager::class,
@@ -199,14 +212,14 @@ final readonly class SessionSynchronousProjection
     public SessionSynchronousReadModel $readModel;
 
     public function __construct(
-        InMemoryTestSession $session,
+        InMemoryStorage $storage,
         private ?Connection $connection = null,
     ) {
-        $this->readModel = $session->getOrCreate(self::class, static function () use (
-            $session,
+        $this->readModel = $storage->getOrCreate(self::class, static function () use (
+            $storage,
         ): SessionSynchronousReadModel {
             $model = new SessionSynchronousReadModel();
-            $session->transactions()->enlist($model->snapshot(...));
+            $storage->transactions()->enlist($model->snapshot(...));
 
             return $model;
         });
@@ -252,9 +265,9 @@ final class SessionRecordingEventStore implements EventStore
 
     public int $appends = 0;
 
-    public function __construct(InMemoryTestSession $session)
+    public function __construct(InMemoryStorage $storage, ClockInterface $clock)
     {
-        $this->storage = $session->getOrCreate(self::class, static fn() => new InMemoryEventStore());
+        $this->storage = new InMemoryEventStore($clock, $storage, name: self::class);
     }
 
     public function load(

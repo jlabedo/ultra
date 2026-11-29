@@ -31,6 +31,7 @@
         "ultra/event-store": "dev-main",
         "ultra/event-store-postgres": "dev-main",
         "ultra/events": "dev-main",
+        "ultra/in-memory-storage": "dev-main",
         "ultra/mapper": "dev-main",
         "ultra/mapper-bundle": "dev-main",
         "ultra/mapper-compiler": "dev-main",

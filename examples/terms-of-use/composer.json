@@ -25,6 +25,7 @@
         "ultra/event-sourced-state-compiler": "dev-main",
         "ultra/event-store": "dev-main",
         "ultra/events": "dev-main",
+        "ultra/in-memory-storage": "dev-main",
         "ultra/mapper": "dev-main",
         "ultra/mapper-bundle": "dev-main",
         "ultra/mapper-compiler": "dev-main",
@@ -32,6 +33,7 @@
         "ultra/message-handling-compiler": "dev-main",
         "ultra/stateful-message-handling": "dev-main",
         "ultra/symfony-bundle": "dev-main",
+        "ultra/time": "dev-main",
         "ultra/unit-of-work": "dev-main"
     },
     "require-dev": {

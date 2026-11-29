@@ -15,6 +15,7 @@
         "ultra/time": "self.version"
     },
     "suggest": {
+        "ultra/in-memory-storage": "Required to use InMemoryQueue.",
         "ultra/unit-of-work": "Buffer async queue enqueues and flush them transactionally with the surrounding unit of work."
     },
     "autoload": {

@@ -122,6 +122,7 @@ final class ProjectionExtension implements ContainerExtension
 
         $container
             ->register(ProjectionCoordinator::class, ProjectionCoordinator::class)
+            ->setAutowired(true)
             ->setArguments([
                 new Reference(ProjectionCatalog::class),
                 new Reference(ProjectionRunner::class),

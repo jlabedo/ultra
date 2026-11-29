@@ -10,3 +10,7 @@ The flush and projections use the same transaction manager. Synchronous projecti
 the flush transaction, and standalone projection work can own a transaction with the same
 connection. Selecting storage adapters independently of that manager lets the in-memory test
 bundle extend rollback to its stores while keeping the application's database transaction.
+
+The test bundle retains backing data across kernel reboots. The current container creates
+the adapters and resolves dependencies such as clocks. The shared memory store and its
+transaction manager can also be used directly, independent of the test lifecycle.

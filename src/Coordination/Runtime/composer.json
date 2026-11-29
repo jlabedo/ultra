@@ -14,6 +14,9 @@
         "psr/clock": "^1.0",
         "ultra/time": "self.version"
     },
+    "suggest": {
+        "ultra/in-memory-storage": "Required to use the in-memory coordination adapters."
+    },
     "autoload": {
         "psr-4": {
             "Ultra\\Coordination\\": ""

@@ -1,0 +1,15 @@
+{
+    "name": "ultra/in-memory-storage",
+    "description": "Shared in-process storage and transaction management for Ultra adapters",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.5",
+        "ultra/transaction": "self.version"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\InMemory\\": ""
+        }
+    }
+}

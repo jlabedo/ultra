@@ -8,4 +8,4 @@ services:
     App\Faculty\Read\FacultyReadModelProjection:
         autoconfigure: true
         factory: ['App\Tests\FacultyReadModelFixture', 'projection']
-        arguments: ['@Ultra\Testing\InMemory\InMemoryTestSession']
+        arguments: ['@Ultra\InMemory\InMemoryStorage']

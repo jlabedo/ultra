@@ -9,6 +9,7 @@
         "ultra/container": "self.version",
         "ultra/coordination": "self.version",
         "ultra/event-store": "self.version",
+        "ultra/in-memory-storage": "self.version",
         "ultra/mapped-table": "self.version",
         "ultra/message-handling": "self.version",
         "ultra/projection": "self.version",

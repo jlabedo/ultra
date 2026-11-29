@@ -51,6 +51,21 @@ final class ComposerConsumerTest extends TestCase
         ], 'mapped-table.php');
     }
 
+    public function test_postgres_runtime_compiles_without_in_memory_storage(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/postgres-runtime-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => [
+                'ultra/event-store-postgres' => '*',
+                'ultra/message-handling-postgres-queue' => '*',
+                'ultra/projection-postgres' => '*',
+            ],
+        ], 'postgres-runtime.php');
+    }
+
     public function test_in_memory_testing_compiles_with_dependency_injection_without_config_or_http_kernel(): void
     {
         $this->runConsumer([

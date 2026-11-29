@@ -19,6 +19,8 @@ use Ultra\Coordination\Refresh\RefreshPublication;
 use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
+use Ultra\InMemory\InMemoryStorage;
+use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
@@ -35,6 +37,39 @@ use Ultra\Transaction\TransactionManager;
 final class InMemoryTestBundle implements BundleInterface, ContainerExtension
 {
     public const string ACTIVATE_SYNCHRONOUS_PROJECTIONS = 'ultra.testing.in_memory.activate_synchronous_projections';
+
+    private static ?InMemoryStorage $storage = null;
+
+    public static function startStorage(): InMemoryStorage
+    {
+        return self::$storage = new InMemoryStorage();
+    }
+
+    public static function storage(): InMemoryStorage
+    {
+        return (
+            self::$storage ?? throw new \LogicException(
+                'Start an Ultra in-memory test session before accessing its stores.',
+            )
+        );
+    }
+
+    public static function endStorage(): void
+    {
+        self::$storage = null;
+    }
+
+    /** Disable automatic execution for the rest of the current test. */
+    public static function disableProjections(string ...$projectionIds): void
+    {
+        InMemoryProjectionExecutionFilter::forStorage(self::storage())->disable(...$projectionIds);
+    }
+
+    /** @internal */
+    public static function rowDatabase(InMemoryStorage $storage): InMemoryRowDatabase
+    {
+        return $storage->getOrCreate(InMemoryRowDatabase::class, static fn() => new InMemoryRowDatabase());
+    }
 
     public function boot(): void {}
 
@@ -59,41 +94,35 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
 
     public function build(ContainerBuilder $container): void
     {
-        $container
-            ->register(InMemoryTestSession::class, InMemoryTestSession::class)
-            ->setFactory([InMemoryTestSession::class, 'current']);
+        $container->register(InMemoryStorage::class, InMemoryStorage::class)->setFactory([self::class, 'storage']);
 
-        $session = new Reference(InMemoryTestSession::class);
+        $storage = new Reference(InMemoryStorage::class);
         $container
             ->register(ProjectionExecutionFilter::class, InMemoryProjectionExecutionFilter::class)
-            ->setFactory([$session, 'projectionFilter']);
-        $container
-            ->register(InMemoryEventStore::class, InMemoryEventStore::class)
-            ->setFactory([$session, 'eventStore']);
-        $container
-            ->register(InMemoryProjectionImplementation::class, InMemoryProjectionImplementation::class)
-            ->setFactory([$session, 'projections']);
-        $container->register(InMemoryQueue::class, InMemoryQueue::class)->setFactory([$session, 'queue']);
-        $container
-            ->register(InMemoryDirtyKeyTracker::class, InMemoryDirtyKeyTracker::class)
-            ->setFactory([$session, 'dirtyKeys']);
-        $container
-            ->register(InMemoryCoordinatorLease::class, InMemoryCoordinatorLease::class)
-            ->setFactory([$session, 'leases']);
-        $container->register(InMemoryActivator::class, InMemoryActivator::class)->setFactory([$session, 'activator']);
-        $container
-            ->register(InMemoryRefreshPublication::class, InMemoryRefreshPublication::class)
-            ->setFactory([$session, 'refreshPublication']);
+            ->setFactory([InMemoryProjectionExecutionFilter::class, 'forStorage'])
+            ->setArguments([$storage]);
+        foreach ([
+            InMemoryEventStore::class,
+            InMemoryProjectionImplementation::class,
+            InMemoryQueue::class,
+            InMemoryDirtyKeyTracker::class,
+            InMemoryCoordinatorLease::class,
+            InMemoryActivator::class,
+            InMemoryRefreshPublication::class,
+        ] as $adapter) {
+            $container->register($adapter, $adapter)->setAutowired(true)->setArgument('$storage', $storage);
+        }
         $container
             ->register(InMemoryRowDatabase::class, InMemoryRowDatabase::class)
-            ->setFactory([$session, 'rowDatabase']);
+            ->setFactory([self::class, 'rowDatabase'])
+            ->setArguments([$storage]);
         $container
             ->register(InMemoryTransactionManager::class)
             ->setDecoratedService(
                 TransactionManager::class,
                 invalidBehavior: ContainerBuilder::IGNORE_ON_INVALID_REFERENCE,
             )
-            ->setArguments([new Reference('.inner'), $session]);
+            ->setArguments([$storage, new Reference('.inner')]);
 
         $container->setAlias(EventStore::class, InMemoryEventStore::class);
         $container->setAlias(ProjectionImplementationInterface::class, InMemoryProjectionImplementation::class);

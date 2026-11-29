@@ -12,12 +12,12 @@ trait WithInMemoryTestSession
     #[Before(priority: PHP_INT_MAX)]
     protected function startUltraInMemoryTestSession(): void
     {
-        InMemoryTestSession::start();
+        InMemoryTestBundle::startStorage();
     }
 
     #[After(priority: PHP_INT_MIN)]
     protected function endUltraInMemoryTestSession(): void
     {
-        InMemoryTestSession::end();
+        InMemoryTestBundle::endStorage();
     }
 }

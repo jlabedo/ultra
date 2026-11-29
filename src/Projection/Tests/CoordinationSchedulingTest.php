@@ -13,6 +13,7 @@ use Ultra\Coordination\Tracking\PendingKey;
 use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
+use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
@@ -20,6 +21,7 @@ use Ultra\Projection\Coordination\DefaultProjectionScalingPolicy;
 use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Projection\Coordination\ProjectionCoordinator;
 use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
+use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
@@ -31,6 +33,7 @@ use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\RuntimeProjection;
 use Ultra\Projection\Tests\Support\SecondaryRuntimeProjection;
 use Ultra\Projection\Tests\Support\TrackingProjection;
+use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
 use Ultra\Time\StatickClock;
 
@@ -291,9 +294,7 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
     public function test_the_leader_renews_its_lease_between_batches_and_cycles_when_due(): void
     {
         $clock = new StatickClock(new \DateTimeImmutable(self::CLOCK_START));
-        $fixture = $this->fixture('memory', $clock);
-        $runtime = new ProjectionRuntime(new CoordinatorProjection(), new UltraNormalizer());
-        $nextRuntime = new ProjectionRuntime(new RuntimeProjection(), new UltraNormalizer());
+        $store = new InMemoryEventStore();
         $renewals = 0;
         $leases = $this->createStub(CoordinatorLease::class);
         $leases
@@ -318,7 +319,7 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
         $eventStore
             ->method('load')
             ->willReturnCallback(static function (mixed ...$arguments) use (
-                $fixture,
+                $store,
                 $clock,
                 $elapsedPerLoad,
                 &$renewals,
@@ -327,25 +328,29 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
                 $clock->sleep(Duration::seconds($elapsedPerLoad[count($renewalsBeforeLoads)]));
                 $renewalsBeforeLoads[] = $renewals;
 
-                return $fixture->store->load(...$arguments);
+                return $store->load(...$arguments);
             });
-        $fixture->store->append([
+        $store->append([
             ...array_fill(0, 5, self::courseEvent('alpha', 'Math')),
             new Event('course.created', ['courseId' => 'beta', 'name' => 'Physics'], ['courseId' => 'beta']),
         ]);
-        $fixture->activity->bump($runtime->projectionId(), BucketHasher::bucketFor('alpha'));
-        $fixture->activity->bump($nextRuntime->projectionId(), BucketHasher::bucketFor('beta'));
-        $runner = new ProjectionRunner($eventStore, $fixture->segments, activityRepository: $fixture->activity);
-        $coordinator = new ProjectionCoordinator(
-            new ProjectionCatalog($runtime, $nextRuntime),
-            $runner,
-            $fixture->activity,
-            $leases,
-            $fixture->activator,
-            clock: $clock,
-        );
+        $container = $this
+            ->projectionUltraLight($eventStore, new InMemoryProjectionImplementation($clock))
+            ->withClass(CoordinatorProjection::class, RuntimeProjection::class)
+            ->withService($clock, ClockInterface::class)
+            ->withService($leases, CoordinatorLease::class)
+            ->withExtension(new class implements ContainerExtension {
+                public function build(ContainerBuilder $container): void
+                {
+                    $container->setAlias(ProjectionExtension::COORDINATOR_LEASE_ID, CoordinatorLease::class);
+                }
+            })
+            ->boot();
+        $activity = $container->projectionActivity();
+        $activity->bump('coordinator_projection', BucketHasher::bucketFor('alpha'));
+        $activity->bump('runtime_projection', BucketHasher::bucketFor('beta'));
 
-        $result = $coordinator->run('coordinator-1', batchSize: 1, maxCycles: 2);
+        $result = $container->projectionCoordinator()->run('coordinator-1', batchSize: 1, maxCycles: 2);
 
         static::assertSame(6, $result->processedEvents);
         static::assertSame([0, 0, 1, 1, 2, 3], $renewalsBeforeLoads);

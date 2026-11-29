@@ -9,7 +9,6 @@ use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Testing\InMemory\InMemoryTestBundle;
-use Ultra\Testing\InMemory\InMemoryTestSession;
 
 require __DIR__ . '/vendor/autoload.php';
 
@@ -26,7 +25,7 @@ $eventStore = static function (ContainerExtension $extension): EventStore {
     return $container->get('test.event_store');
 };
 
-InMemoryTestSession::start();
+InMemoryTestBundle::startStorage();
 try {
     $bundle = new InMemoryTestBundle();
     $eventStore($bundle)->append([new Event('consumer.created', ['name' => 'sample'], ['consumer' => 'sample'])]);
@@ -35,7 +34,7 @@ try {
         throw new LogicException('Expected the compiled container to reuse the in-memory event store.');
     }
 } finally {
-    InMemoryTestSession::end();
+    InMemoryTestBundle::endStorage();
 }
 
 echo "Consumer smoke passed.\n";

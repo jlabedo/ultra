@@ -15,6 +15,10 @@ a stream does not require exclusive ownership by a domain entity.
 - **LoadResult** – Result of `load()`: visible `Event` objects, the base `StreamQuery`, the next `Checkpoint`, `hasMore` for pagination, and `appendCondition()` for optimistic writes.
 - **AppendCondition** – Optimistic-concurrency expectation tied to one exact `StreamQuery` and the checkpoint that was loaded for it.
 
+The in-memory Event Store assigns `recordedAt` at append time using its configured clock.
+It defaults to `SystemClock`. Users of the standalone `ultra/event-store` package can install
+`ultra/in-memory-storage` and `ultra/time` to use this adapter.
+
 ## Event metadata
 
 The `metadata` array defaults to `[]`. For a direct append, supply metadata values

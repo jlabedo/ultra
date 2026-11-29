@@ -23,6 +23,7 @@
         "ultra/unit-of-work": "self.version"
     },
     "suggest": {
+        "ultra/in-memory-storage": "Required to use the in-memory projection persistence adapters.",
         "ultra/message-handling": "Enables mediator-based projection worker activation.",
         "ultra/message-handling-compiler": "Compiles the optional projection message handlers for Symfony applications."
     },

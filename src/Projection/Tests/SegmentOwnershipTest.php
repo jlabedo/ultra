@@ -10,7 +10,9 @@ use PHPUnit\Framework\Attributes\Group;
 use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Sequence;
+use Ultra\InMemory\InMemoryStorage;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Projection\InMemory\InMemoryProjectionSegmentRepository;
 use Ultra\Projection\ProjectionRunResult;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
@@ -165,6 +167,24 @@ final class SegmentOwnershipTest extends ProjectionTestCase
 
         static::assertSame(1, $repository->recoverExpiredClaims('courses'));
         static::assertNotNull($repository->claimSegment('courses', 0, 'worker-2', Duration::seconds(30)));
+    }
+
+    public function test_a_new_memory_adapter_does_not_reuse_a_claim_version_from_the_shared_storage(): void
+    {
+        $storage = new InMemoryStorage();
+        $first = new InMemoryProjectionSegmentRepository(storage: $storage);
+        $first->ensureInitialized('courses');
+        $stale = $first->claimSegment('courses', 0, 'worker');
+        static::assertNotNull($stale);
+
+        $second = new InMemoryProjectionSegmentRepository(storage: $storage);
+        $fresh = $second->claimSegment('courses', 0, 'worker');
+        static::assertNotNull($fresh);
+        $checkpoint = Checkpoint::at(new Sequence(10));
+
+        static::assertNull($first->completeClaimedSegment($stale, $checkpoint, 'worker', caughtUp: true));
+        static::assertSame(0, $second->completeClaimedSegment($fresh, $checkpoint, 'worker', caughtUp: true));
+        static::assertEquals($checkpoint, $first->listSegments('courses')[0]->checkpoint);
     }
 
     #[DataProvider('backends')]

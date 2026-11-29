@@ -6,6 +6,9 @@ namespace Ultra\Projection\InMemory;
 
 use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\EventStore\Checkpoint;
+use Ultra\InMemory\InMemoryArray;
+use Ultra\InMemory\InMemorySequence;
+use Ultra\InMemory\InMemoryStorage;
 use Ultra\Projection\ProjectionSegment;
 use Ultra\Projection\ProjectionSegmentRepositoryInterface;
 use Ultra\Time\ClockInterface;
@@ -15,31 +18,27 @@ use Ultra\Time\SystemClock;
 
 final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepositoryInterface
 {
-    /** @var array<string, array<int, array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|DatePoint, claimVersion?: string}>> */
-    private array $segments = [];
-    private int $claimSequence = 0;
+    /** @var InMemoryArray<array<string, array<int, array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|DatePoint, claimVersion?: string}>>> */
+    private readonly InMemoryArray $segments;
+    private readonly InMemorySequence $claimSequence;
 
     public function __construct(
         private ClockInterface $clock = new SystemClock(),
-    ) {}
-
-    /** @return \Closure(): void */
-    public function snapshot(): \Closure
-    {
-        $segments = $this->segments;
-
-        return function () use ($segments): void {
-            $this->segments = $segments;
-        };
+        ?InMemoryStorage $storage = null,
+    ) {
+        /** @var array<string, array<int, array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|DatePoint, claimVersion?: string}>> $segments */
+        $segments = [];
+        $this->segments = $storage?->array(self::class, $segments) ?? new InMemoryArray($segments);
+        $this->claimSequence = $storage?->sequence(self::class . ':claims') ?? new InMemorySequence();
     }
 
     public function ensureInitialized(string $projectionId): bool
     {
-        if (isset($this->segments[$projectionId]) && [] !== $this->segments[$projectionId]) {
+        if (isset($this->segments->values[$projectionId]) && [] !== $this->segments->values[$projectionId]) {
             return false;
         }
 
-        $this->segments[$projectionId] = [
+        $this->segments->values[$projectionId] = [
             0 => [
                 'bucketFrom' => 0,
                 'bucketTo' => 255,
@@ -54,7 +53,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
 
     public function deleteProjection(string $projectionId): void
     {
-        unset($this->segments[$projectionId]);
+        unset($this->segments->values[$projectionId]);
     }
 
     public function claimSegment(
@@ -65,15 +64,15 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         bool $requireOwned = false,
     ): ?ProjectionSegment {
         $leaseDuration ??= Duration::seconds(60);
-        $row = $this->segments[$projectionId][$bucketFrom] ?? null;
+        $row = $this->segments->values[$projectionId][$bucketFrom] ?? null;
         if (null === $row || $row['workerId'] !== $workerId && ($requireOwned || null !== $row['workerId'])) {
             return null;
         }
 
         $row['workerId'] = $workerId;
         $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
-        $row['claimVersion'] = (string) ++$this->claimSequence;
-        $this->segments[$projectionId][$bucketFrom] = $row;
+        $row['claimVersion'] = (string) $this->claimSequence->next();
+        $this->segments->values[$projectionId][$bucketFrom] = $row;
 
         return $this->toSegment($projectionId, $row, $row['claimVersion']);
     }
@@ -83,7 +82,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         string $workerId,
         Duration $leaseDuration = new Duration(seconds: 60),
     ): ?ProjectionSegment {
-        $row = $this->segments[$projectionId][0] ?? null;
+        $row = $this->segments->values[$projectionId][0] ?? null;
         $now = $this->clock->now();
         if (
             null === $row
@@ -95,8 +94,8 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
 
         $row['workerId'] = $workerId;
         $row['leaseExpiresAt'] = $now->add($leaseDuration);
-        $row['claimVersion'] = (string) ++$this->claimSequence;
-        $this->segments[$projectionId][0] = $row;
+        $row['claimVersion'] = (string) $this->claimSequence->next();
+        $this->segments->values[$projectionId][0] = $row;
 
         return $this->toSegment($projectionId, $row, $row['claimVersion']);
     }
@@ -112,7 +111,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         array $seenCounters = [],
     ): ?int {
         $leaseDuration ??= Duration::seconds(60);
-        $row = $this->segments[$segment->projectionId][$segment->bucketFrom] ?? null;
+        $row = $this->segments->values[$segment->projectionId][$segment->bucketFrom] ?? null;
         $now = $this->clock->now();
         if (
             null === $row
@@ -135,7 +134,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
             $row['workerId'] = null;
         }
 
-        $this->segments[$segment->projectionId][$segment->bucketFrom] = $row;
+        $this->segments->values[$segment->projectionId][$segment->bucketFrom] = $row;
 
         return $caughtUp && [] !== $seenCounters
             ? $activity?->drainSeen($segment->projectionId, $seenCounters) ?? 0
@@ -144,7 +143,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
 
     public function releaseClaimedSegment(ProjectionSegment $segment, string $workerId): void
     {
-        $row = $this->segments[$segment->projectionId][$segment->bucketFrom] ?? null;
+        $row = $this->segments->values[$segment->projectionId][$segment->bucketFrom] ?? null;
         if (
             null === $row
             || $row['workerId'] !== $workerId
@@ -157,15 +156,15 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         $row['workerId'] = null;
         $row['leaseExpiresAt'] = null;
         unset($row['claimVersion']);
-        $this->segments[$segment->projectionId][$segment->bucketFrom] = $row;
+        $this->segments->values[$segment->projectionId][$segment->bucketFrom] = $row;
     }
 
     public function recoverExpiredClaims(string $projectionId): int
     {
         $recovered = 0;
 
-        foreach (array_keys($this->segments[$projectionId] ?? []) as $bucketFrom) {
-            $row = $this->segments[$projectionId][$bucketFrom];
+        foreach (array_keys($this->segments->values[$projectionId] ?? []) as $bucketFrom) {
+            $row = $this->segments->values[$projectionId][$bucketFrom];
             if (null === $row['workerId']) {
                 continue;
             }
@@ -177,7 +176,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
             $row['workerId'] = null;
             $row['leaseExpiresAt'] = null;
             unset($row['claimVersion']);
-            $this->segments[$projectionId][$bucketFrom] = $row;
+            $this->segments->values[$projectionId][$bucketFrom] = $row;
             ++$recovered;
         }
 
@@ -186,7 +185,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
 
     public function splitSegment(string $projectionId, int $bucketFrom): void
     {
-        $row = $this->segments[$projectionId][$bucketFrom] ?? null;
+        $row = $this->segments->values[$projectionId][$bucketFrom] ?? null;
         if (null === $row) {
             throw new \InvalidArgumentException(sprintf(
                 'Segment [%d] not found for projection "%s".',
@@ -200,7 +199,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
 
     public function listSegments(string $projectionId): array
     {
-        $rows = $this->segments[$projectionId] ?? [];
+        $rows = $this->segments->values[$projectionId] ?? [];
         ksort($rows);
 
         return array_map(fn(array $row): ProjectionSegment => $this->toSegment(
@@ -221,11 +220,11 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         $this->assertSegmentsExactlyCoverRange($projectionId, $segments, $bucketFrom, $bucketTo);
 
         foreach ($segments as $segment) {
-            $row = $this->segments[$projectionId][$segment->bucketFrom];
+            $row = $this->segments->values[$projectionId][$segment->bucketFrom];
             $row['workerId'] = $ownerId;
             $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
             unset($row['claimVersion']);
-            $this->segments[$projectionId][$segment->bucketFrom] = $row;
+            $this->segments->values[$projectionId][$segment->bucketFrom] = $row;
         }
 
         return $segments;
@@ -250,17 +249,17 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         $this->assertSegmentsExactlyCoverRange($projectionId, $segments, $bucketFrom, $bucketTo);
 
         foreach ($segments as $segment) {
-            unset($this->segments[$projectionId][$segment->bucketFrom]);
+            unset($this->segments->values[$projectionId][$segment->bucketFrom]);
         }
 
-        $this->segments[$projectionId][$bucketFrom] = [
+        $this->segments->values[$projectionId][$bucketFrom] = [
             'bucketFrom' => $bucketFrom,
             'bucketTo' => $bucketTo,
             'checkpoint' => $checkpoint,
             'workerId' => null,
             'leaseExpiresAt' => null,
         ];
-        ksort($this->segments[$projectionId]);
+        ksort($this->segments->values[$projectionId]);
     }
 
     public function availableSegments(string $projectionId): array
@@ -283,23 +282,23 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         }
 
         $mid = $segment->bucketFrom + intdiv($rangeSize, 2);
-        unset($this->segments[$segment->projectionId][$segment->bucketFrom]);
+        unset($this->segments->values[$segment->projectionId][$segment->bucketFrom]);
 
-        $this->segments[$segment->projectionId][$segment->bucketFrom] = [
+        $this->segments->values[$segment->projectionId][$segment->bucketFrom] = [
             'bucketFrom' => $segment->bucketFrom,
             'bucketTo' => $mid - 1,
             'checkpoint' => $checkpoint,
             'workerId' => null,
             'leaseExpiresAt' => null,
         ];
-        $this->segments[$segment->projectionId][$mid] = [
+        $this->segments->values[$segment->projectionId][$mid] = [
             'bucketFrom' => $mid,
             'bucketTo' => $segment->bucketTo,
             'checkpoint' => $checkpoint,
             'workerId' => null,
             'leaseExpiresAt' => null,
         ];
-        ksort($this->segments[$segment->projectionId]);
+        ksort($this->segments->values[$segment->projectionId]);
     }
 
     /** @return list<ProjectionSegment> */
@@ -308,7 +307,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         return array_values(array_map(
             fn(array $row): ProjectionSegment => $this->toSegment($projectionId, $row),
             array_filter(
-                $this->segments[$projectionId] ?? [],
+                $this->segments->values[$projectionId] ?? [],
                 static fn(array $row): bool => $row['bucketFrom'] >= $bucketFrom && $row['bucketTo'] <= $bucketTo,
             ),
         ));

@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Ultra\Testing\InMemory;
+namespace Ultra\InMemory;
 
-/** Holds the rollback participants of a single test session. */
+/** Holds the rollback participants of one shared memory store. */
 final class InMemoryTransactions
 {
     /** @var list<\Closure(): (\Closure(): void)> */

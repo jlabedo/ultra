@@ -13,6 +13,10 @@
         "php": ">=8.5",
         "ultra/unit-of-work": "*"
     },
+    "suggest": {
+        "ultra/in-memory-storage": "Required to use InMemoryEventStore.",
+        "ultra/time": "Provides the clock used by InMemoryEventStore."
+    },
     "autoload": {
         "psr-4": {
             "Ultra\\EventStore\\": ""

@@ -16,19 +16,13 @@ use Ultra\Projection\Attribute\ProjectionResetter;
 #[Projection(name: 'faculty_read_model', partitionBy: 'faculty')]
 final class FacultyReadModelProjection
 {
-    /**
-     * @var array<string, array{name: string, capacity: int, subscribedStudents: int}>
-     */
-    private array $courses = [];
-
-    /**
-     * @var array<string, array{firstName: string, lastName: string, subscribedCourseIds: array<string, true>}>
-     */
-    private array $students = [];
+    public function __construct(
+        private readonly FacultyReadModelState $state = new FacultyReadModelState(),
+    ) {}
 
     public function course(string $courseId): ?CourseStatsView
     {
-        $course = $this->courses[$courseId] ?? null;
+        $course = $this->state->courses[$courseId] ?? null;
         if (null === $course) {
             return null;
         }
@@ -46,7 +40,7 @@ final class FacultyReadModelProjection
      */
     public function courses(): array
     {
-        $courses = $this->courses;
+        $courses = $this->state->courses;
         ksort($courses);
 
         $views = [];
@@ -64,7 +58,7 @@ final class FacultyReadModelProjection
 
     public function student(string $studentId): ?StudentProfileView
     {
-        $student = $this->students[$studentId] ?? null;
+        $student = $this->state->students[$studentId] ?? null;
         if (null === $student) {
             return null;
         }
@@ -80,7 +74,7 @@ final class FacultyReadModelProjection
      */
     public function students(): array
     {
-        $students = $this->students;
+        $students = $this->state->students;
         ksort($students);
 
         $views = [];
@@ -97,14 +91,14 @@ final class FacultyReadModelProjection
     #[ProjectionResetter]
     public function reset(): void
     {
-        $this->courses = [];
-        $this->students = [];
+        $this->state->courses = [];
+        $this->state->students = [];
     }
 
     #[ProjectionHandler]
     public function onCourseCreated(CourseCreated $event): void
     {
-        $this->courses[$event->courseId] = [
+        $this->state->courses[$event->courseId] = [
             'name' => $event->name,
             'capacity' => $event->capacity,
             'subscribedStudents' => 0,
@@ -114,51 +108,51 @@ final class FacultyReadModelProjection
     #[ProjectionHandler]
     public function onCourseCapacityChanged(CourseCapacityChanged $event): void
     {
-        if (!isset($this->courses[$event->courseId])) {
+        if (!isset($this->state->courses[$event->courseId])) {
             return;
         }
 
-        $this->courses[$event->courseId]['capacity'] = $event->capacity;
+        $this->state->courses[$event->courseId]['capacity'] = $event->capacity;
     }
 
     #[ProjectionHandler]
     public function onStudentEnrolledInFaculty(StudentEnrolledInFaculty $event): void
     {
-        $this->students[$event->studentId] = [
+        $this->state->students[$event->studentId] = [
             'firstName' => $event->firstName,
             'lastName' => $event->lastName,
-            'subscribedCourseIds' => $this->students[$event->studentId]['subscribedCourseIds'] ?? [],
+            'subscribedCourseIds' => $this->state->students[$event->studentId]['subscribedCourseIds'] ?? [],
         ];
     }
 
     #[ProjectionHandler]
     public function onStudentSubscribedToCourse(StudentSubscribedToCourse $event): void
     {
-        if (isset($this->courses[$event->courseId])) {
-            ++$this->courses[$event->courseId]['subscribedStudents'];
+        if (isset($this->state->courses[$event->courseId])) {
+            ++$this->state->courses[$event->courseId]['subscribedStudents'];
         }
 
-        if (!isset($this->students[$event->studentId])) {
+        if (!isset($this->state->students[$event->studentId])) {
             return;
         }
 
-        $this->students[$event->studentId]['subscribedCourseIds'][$event->courseId] = true;
+        $this->state->students[$event->studentId]['subscribedCourseIds'][$event->courseId] = true;
     }
 
     #[ProjectionHandler]
     public function onStudentUnsubscribedFromCourse(StudentUnsubscribedFromCourse $event): void
     {
-        if (isset($this->courses[$event->courseId])) {
-            $this->courses[$event->courseId]['subscribedStudents'] = max(
+        if (isset($this->state->courses[$event->courseId])) {
+            $this->state->courses[$event->courseId]['subscribedStudents'] = max(
                 0,
-                $this->courses[$event->courseId]['subscribedStudents'] - 1,
+                $this->state->courses[$event->courseId]['subscribedStudents'] - 1,
             );
         }
 
-        if (!isset($this->students[$event->studentId])) {
+        if (!isset($this->state->students[$event->studentId])) {
             return;
         }
 
-        unset($this->students[$event->studentId]['subscribedCourseIds'][$event->courseId]);
+        unset($this->state->students[$event->studentId]['subscribedCourseIds'][$event->courseId]);
     }
 }
