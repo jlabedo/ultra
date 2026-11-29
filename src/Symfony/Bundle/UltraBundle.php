@@ -15,6 +15,8 @@ use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Ultra\Container\ContainerExtension;
 use Ultra\Coordination_Postgres\PostgresCoordinationSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
+use Ultra\Mapper_Bundle\MapperCompilerPass;
+use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Migration\RunMigrationCommand;
@@ -48,6 +50,14 @@ final class UltraBundle extends AbstractBundle
         $schema->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
         $schema->scalarNode('metadata_table')->defaultValue('public.ultra_schema_migrations')->cannotBeEmpty();
 
+        if (class_exists(MapperExtension::class)) {
+            $definition
+                ->rootNode()
+                ->children()
+                ->arrayNode('mapper')
+                ->children()
+                ->booleanNode('allow_runtime_generation');
+        }
         if (class_exists(PostgresEventStoreHStore::class)) {
             PostgresEventStoreConfiguration::configure($definition);
         }
@@ -82,6 +92,12 @@ final class UltraBundle extends AbstractBundle
                 $schema['connection'] ?? null,
                 $schema['metadata_table'] ?? null,
             );
+        }
+
+        $mapper = $config['mapper'] ?? null;
+        $allowRuntimeGeneration = is_array($mapper) ? $mapper['allow_runtime_generation'] ?? null : null;
+        if (is_bool($allowRuntimeGeneration) || is_string($allowRuntimeGeneration)) {
+            $container->setParameter(MapperCompilerPass::ALLOW_RUNTIME_GENERATION_PARAMETER, $allowRuntimeGeneration);
         }
 
         $eventStore = $config['event_store'] ?? null;
@@ -135,7 +151,7 @@ final class UltraBundle extends AbstractBundle
             'Ultra\\Events\\EventsExtension',
             'Ultra\\MessageHandling\\MessageHandlingExtension',
             'Ultra\\UnitOfWork\\UnitOfWorkExtension',
-            'Ultra\\Mapper_Bundle\\MapperExtension',
+            MapperExtension::class,
             'Ultra\\EventSourcedState\\EventSourcedStateExtension',
             'Ultra\\Schema\\Symfony\\SchemaExtension',
             'Ultra\\MappedTable\\Symfony\\MappedTableExtension',

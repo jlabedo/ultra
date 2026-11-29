@@ -8,10 +8,13 @@ use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Mapper\GeneratedNormalizerName;
 use Ultra\Mapper\RuntimeNormalizerInterface;
+use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizerGenerator;
 
 final readonly class MapperCompilerPass implements CompilerPassInterface
 {
+    public const string ALLOW_RUNTIME_GENERATION_PARAMETER = 'ultra.mapper.allow_runtime_generation';
+
     public function __construct(
         private string $outputDir,
         private string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
@@ -19,6 +22,16 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
+        if (
+            $container->hasParameter(self::ALLOW_RUNTIME_GENERATION_PARAMETER)
+            && $container->hasDefinition(UltraNormalizer::class)
+        ) {
+            $container->getDefinition(UltraNormalizer::class)->setArgument(
+                '$allowRuntimeGeneration',
+                $container->getParameter(self::ALLOW_RUNTIME_GENERATION_PARAMETER),
+            );
+        }
+
         $classes = $this->collectTaggedClasses($container);
 
         $runtimeTypes = $this->collectRuntimeNormalizedTypes($container);

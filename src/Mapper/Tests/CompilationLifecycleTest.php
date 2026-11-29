@@ -54,6 +54,25 @@ final class CompilationLifecycleTest extends MapperTestCase
         static::assertSame([], $this->generatedFiles($cache));
     }
 
+    public function test_disabling_runtime_generation_reports_the_class_with_no_normalizer(): void
+    {
+        $cache = $this->directory . '/normalizers';
+        $normalizer = new UltraNormalizer(
+            $cache,
+            generationNamespace: $this->generationNamespace,
+            allowRuntimeGeneration: false,
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('No normalizer available for class ' . Foo::class);
+
+        try {
+            $normalizer->fromScalar(['id' => 42, 'name' => 'bar'], Foo::class);
+        } finally {
+            static::assertDirectoryDoesNotExist($cache);
+        }
+    }
+
     public function test_precompiled_file_is_loaded_without_being_regenerated(): void
     {
         $cache = $this->directory . '/normalizers';
@@ -70,7 +89,11 @@ final class CompilationLifecycleTest extends MapperTestCase
             touch($file, $compiledAt);
         }
         $includedBefore = get_included_files();
-        $normalizer = $this->normalizer();
+        $normalizer = new UltraNormalizer(
+            $cache,
+            generationNamespace: $this->generationNamespace,
+            allowRuntimeGeneration: false,
+        );
 
         static::assertEquals(new Foo(42, 'bar'), $normalizer->fromScalar(['id' => 42, 'name' => 'bar'], Foo::class));
 

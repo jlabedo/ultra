@@ -27,9 +27,10 @@ class UltraNormalizer
     public function __construct(
         string $cacheDir = __DIR__ . '/../../../var/normalizer_cache',
         private string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
+        private readonly bool $allowRuntimeGeneration = true,
     ) {
         $this->cacheDir = $cacheDir;
-        if (!is_dir($this->cacheDir)) {
+        if ($this->allowRuntimeGeneration && !is_dir($this->cacheDir)) {
             mkdir($this->cacheDir, 0o777, true);
         }
         $this->defaultDenormalizationContext = new DenormalizationContext();
@@ -94,6 +95,11 @@ class UltraNormalizer
         if (!class_exists($normalizerClass, false)) {
             $cacheFile = $this->cacheDir . '/' . GeneratedNormalizerName::cacheFileName($normalizerClass);
             if (!file_exists($cacheFile)) {
+                if (!$this->allowRuntimeGeneration) {
+                    throw new \RuntimeException(
+                        "No normalizer available for class {$className}. Runtime generation is disabled. Precompile or register a normalizer for this class.",
+                    );
+                }
                 if (!class_exists(NormalizerGenerator::class)) {
                     throw new \RuntimeException(
                         "Cannot generate normalizer for class '{$className}' on the fly because the ultra/mapper-compiler package is not installed. Try running \"composer require ultra/mapper-compiler\".",

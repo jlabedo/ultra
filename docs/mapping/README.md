@@ -4,7 +4,22 @@ Mapper has a role similar to the normalization part of Symfony Serializer: it tr
 
 Compiled normalizers are a central example of Ultra's preference for moving work to compilation. See the [compilation decision](../adr/0002-prefer-compiled-runtime-code.md).
 
-UltraNormalizer can generate a missing normalizer on first use when Mapper_Compiler is available, then cache and load the generated PHP class. This supports standalone use. Precompiling normalizers is the recommended production approach so generation does not occur on the first runtime call.
+By default, `UltraNormalizer` generates missing normalizers on first use when Mapper_Compiler is available,
+then caches and loads the generated PHP classes. Set `allowRuntimeGeneration: false` on `UltraNormalizer`
+or `MapperExtension` to require an available normalizer at runtime. With `UltraBundle`, set the option in
+`config/packages/ultra.yaml`.
+
+```yaml
+ultra:
+    mapper:
+        allow_runtime_generation: false
+```
+
+An explicit bundle setting takes precedence over the `MapperExtension` constructor argument. Precompiled
+normalizers, already loaded generated classes and registered runtime normalizers remain available.
+If a normalizer is missing, both `toScalar()` and `fromScalar()` throw a `RuntimeException` that names the class.
+To find types missing from compilation, rebuild in a clean directory and run the relevant tests in a fresh PHP
+process. Use the `ultra_mapper.normalizable` resource tag to include a type in the Symfony compilation.
 
 `UltraNormalizer`, `MapperCompilerPass` and `MapperExtension` accept a `generationNamespace` argument,
 defaulting to `Ultra\Normalizer\Generated`. Use a distinct namespace for each compilation or runtime
@@ -68,10 +83,10 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid UUIDs and version mismatches, custom normalizers and caller context; path construction with runtime variables. |
 | Traversal rejects cycles and accepts shared objects | [NormalizationSafetyTest](../../src/Mapper/Tests/NormalizationSafetyTest.php) | A circular graph, shared runtime-normalized properties, recovery after failure and repeated calls. |
 | Normalizer resolution respects configuration and the generated cache | [NormalizerResolutionTest](../../src/Mapper/Tests/NormalizerResolutionTest.php) | Exact registered types at root and in nested generated code, built-in UUID overrides, optional UID component absence, subclasses and late registration. |
-| Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files without regeneration and generated class names. |
+| Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files, missing artifacts with runtime generation disabled and generated class names. |
 | Compilation identities preserve independent configurations and types | [GenerationIdentityTest](../../src/Mapper/Tests/GenerationIdentityTest.php) | Different runtime configurations in one process and artifact directory; types with colliding flattened names or literal escape-like names through first-use generation and precompilation; moved precompiled artifacts retain their namespace. |
 | Shapes describe usable representations for storage compilation | [NormalizationShapeTest](../../src/Mapper/Tests/NormalizationShapeTest.php) | Stored fields, value wrappers, enums, property shapes, precise runtime return types and closed array shapes; rejection of ambiguous shapes. |
-| Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource tags, AsValue autoconfiguration, runtime type tags, class parameters, multiple types and invalid configuration. |
+| Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource tags, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
 
 Add cases to the suite owning their guarantee. Representation cases run once through UltraNormalizer;
 the compilation and container suites use a few focused scenarios rather than replaying every conversion.

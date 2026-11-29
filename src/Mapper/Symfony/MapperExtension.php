@@ -16,13 +16,18 @@ final class MapperExtension implements ContainerExtension
 {
     public function __construct(
         private readonly string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
+        private readonly bool $allowRuntimeGeneration = true,
     ) {}
 
     public function build(ContainerBuilder $container): void
     {
         $container
             ->register(UltraNormalizer::class, UltraNormalizer::class)
-            ->setArguments(['%kernel.build_dir%/mapper', $this->generationNamespace]);
+            ->setArguments([
+                '%kernel.build_dir%/mapper',
+                $this->generationNamespace,
+                '$allowRuntimeGeneration' => $this->allowRuntimeGeneration,
+            ]);
 
         $container
             ->registerForAutoconfiguration(RuntimeNormalizerInterface::class)

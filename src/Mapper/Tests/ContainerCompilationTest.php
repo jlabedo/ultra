@@ -11,6 +11,7 @@ use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\Uid\UuidV4;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\Tests\Fixtures\AssemblyRecord;
+use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\InnerValue;
 use Ultra\Mapper\Tests\Fixtures\MultiTypeRuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmail;
@@ -21,6 +22,7 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Mapper_Bundle\TagNames;
+use Ultra\SymfonyBundle\UltraBundle;
 
 /** @internal */
 #[CoversNamespace('Ultra\Mapper')]
@@ -33,7 +35,9 @@ final class ContainerCompilationTest extends MapperTestCase
         $container = new ContainerBuilder();
         $container->setParameter('kernel.build_dir', $this->directory . '/build');
         $container->setParameter('email_normalizer_class', MultiTypeRuntimeEmailNormalizer::class);
-        new MapperExtension(generationNamespace: $this->generationNamespace)->build($container);
+        new MapperExtension(generationNamespace: $this->generationNamespace, allowRuntimeGeneration: false)->build(
+            $container,
+        );
         $container->getDefinition(UltraNormalizer::class)->setPublic(true);
         $container->setDefinition('record', new Definition(\stdClass::class)->addResourceTag(TagNames::NORMALIZABLE, [
             'class' => AssemblyRecord::class,
@@ -82,6 +86,44 @@ final class ContainerCompilationTest extends MapperTestCase
         static::assertSame($uuidRepresentation, $normalizer->toScalar($uuidRecord));
         static::assertEquals($uuidRecord, $normalizer->fromScalar($uuidRepresentation, UuidRecord::class));
         static::assertSame($compiled, $this->generatedFiles($cache));
+    }
+
+    /** @param array{mapper?: array{allow_runtime_generation: bool}} $bundleConfig */
+    #[DataProvider('disabledRuntimeGeneration')]
+    public function test_configuration_can_disable_runtime_generation(
+        bool $extensionAllowsGeneration,
+        array $bundleConfig,
+    ): void {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory . '/build');
+        $bundle = new UltraBundle([new MapperExtension(
+            generationNamespace: $this->generationNamespace,
+            allowRuntimeGeneration: $extensionAllowsGeneration,
+        )]);
+        $bundle->build($container);
+        $container->registerExtension($bundle->getContainerExtension());
+        $container->loadFromExtension('ultra', $bundleConfig);
+        $container->getDefinition(UltraNormalizer::class)->setPublic(true);
+        $container->compile();
+
+        $normalizer = $container->get(UltraNormalizer::class);
+        static::assertInstanceOf(UltraNormalizer::class, $normalizer);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('No normalizer available for class ' . Foo::class);
+
+        $normalizer->toScalar(new Foo(42, 'bar'));
+    }
+
+    /** @return iterable<string, array{bool, array{mapper?: array{allow_runtime_generation: bool}}}> */
+    public static function disabledRuntimeGeneration(): iterable
+    {
+        yield 'mapper extension' => [false, []];
+        yield 'bundle configuration overrides the extension default' => [
+            true,
+            ['mapper' => [
+                'allow_runtime_generation' => false,
+            ]],
+        ];
     }
 
     #[DataProvider('invalidConfiguration')]
