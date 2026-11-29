@@ -30,10 +30,10 @@ use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\ConcurrencyCourseNamesProjection;
 use Ultra\Projection\Tests\Support\PostgresProjectionTestCase;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentRepository;
-use Ultra\Projection_Postgres\PostgresProjectionTransactionManager;
 use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
+use Ultra\UnitOfWork\DbalTransactionManager;
 
 /** @internal */
 #[CoversNothing]
@@ -141,7 +141,7 @@ final class ConcurrentExecutionTest extends PostgresProjectionTestCase
                 $runner = new ProjectionRunner(
                     $barrierStore,
                     new PostgresProjectionSegmentRepository($connection, $projectionPrefix),
-                    new PostgresProjectionTransactionManager($connection),
+                    new DbalTransactionManager($connection),
                     $activityRepository,
                 );
                 $coordinator = new ProjectionCoordinator(
@@ -193,7 +193,7 @@ final class ConcurrentExecutionTest extends PostgresProjectionTestCase
                 $runner = new ProjectionRunner(
                     PostgresTestSupport::storeForImplementation($connection, $eventStorePrefix, 'query-streams'),
                     new PostgresProjectionSegmentRepository($connection, $projectionPrefix),
-                    new PostgresProjectionTransactionManager($connection),
+                    new DbalTransactionManager($connection),
                     $activityRepository,
                 );
                 $runtime = new ProjectionRuntime(

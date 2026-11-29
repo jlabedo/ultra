@@ -11,6 +11,8 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Projection\Coordination\ProjectionActivityRecorder;
+use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
 
 /** The single projection integration point for direct and unit-of-work appends. */
 final readonly class ProjectingEventStore implements EventStore
@@ -19,7 +21,7 @@ final readonly class ProjectingEventStore implements EventStore
         private EventStore $inner,
         private ProjectionCatalog $catalog,
         private ProjectionActivityRecorder $activityRecorder,
-        private ProjectionTransactionManagerInterface $transactions,
+        private TransactionManager $transactions,
         private ProjectionStateRepository $states,
     ) {}
 
@@ -50,51 +52,57 @@ final readonly class ProjectingEventStore implements EventStore
 
         if ([] === $candidates) {
             $buckets = $this->activityRecorder->touchedBuckets($events);
-            $this->transactions->transactional(function () use ($events, $appendConditions, $buckets): void {
-                $this->inner->append($events, ...$appendConditions);
-                $this->activityRecorder->recordBuckets($buckets);
-            }, startIfNeeded: [] !== $buckets);
+            $this->transactions->transactional(
+                function () use ($events, $appendConditions, $buckets): void {
+                    $this->inner->append($events, ...$appendConditions);
+                    $this->activityRecorder->recordBuckets($buckets);
+                },
+                [] === $buckets ? TransactionMode::JoinIfActive : TransactionMode::JoinOrStart,
+            );
 
             return;
         }
 
-        $this->transactions->transactional(function () use ($events, $appendConditions, $candidates): void {
-            $projectionIds = [];
-            foreach ($candidates as [$runtime, $matching]) {
-                $definition = $runtime->definition();
-                foreach ($matching as $event) {
-                    if (!isset($event->domainIds[$definition->partitionDimension])) {
-                        throw new \InvalidArgumentException(
-                            'Managed projection events must carry their partition identifier.',
-                        );
+        $this->transactions->transactional(
+            function () use ($events, $appendConditions, $candidates): void {
+                $projectionIds = [];
+                foreach ($candidates as [$runtime, $matching]) {
+                    $definition = $runtime->definition();
+                    foreach ($matching as $event) {
+                        if (!isset($event->domainIds[$definition->partitionDimension])) {
+                            throw new \InvalidArgumentException(
+                                'Managed projection events must carry their partition identifier.',
+                            );
+                        }
+                    }
+                    $projectionIds[] = $definition->projectionId;
+                }
+                $this->states->lockForAppend($projectionIds);
+                // Read after the barriers are held so READ COMMITTED sees changes committed during the wait.
+                $states = $this->states->findMany($projectionIds);
+                $live = [];
+                foreach ($candidates as [$runtime, $matching]) {
+                    $id = $runtime->projectionId();
+                    $state = $states[$id] ?? null;
+                    if (null === $state) {
+                        continue;
+                    }
+                    if ($runtime->definition()->fingerprint !== $state->fingerprint) {
+                        throw new \LogicException('Writer has an incompatible managed projection "' . $id . '".');
+                    }
+                    if (ProjectionPhase::Live === $state->phase) {
+                        $live[] = [$runtime, $matching];
                     }
                 }
-                $projectionIds[] = $definition->projectionId;
-            }
-            $this->states->lockForAppend($projectionIds);
-            // Read after the barriers are held so READ COMMITTED sees changes committed during the wait.
-            $states = $this->states->findMany($projectionIds);
-            $live = [];
-            foreach ($candidates as [$runtime, $matching]) {
-                $id = $runtime->projectionId();
-                $state = $states[$id] ?? null;
-                if (null === $state) {
-                    continue;
+                $this->inner->append($events, ...$appendConditions);
+                $applied = [];
+                foreach ($live as [$runtime, $matching]) {
+                    $runtime->applyBatch($matching);
+                    $applied[] = $runtime->projectionId();
                 }
-                if ($runtime->definition()->fingerprint !== $state->fingerprint) {
-                    throw new \LogicException('Writer has an incompatible managed projection "' . $id . '".');
-                }
-                if (ProjectionPhase::Live === $state->phase) {
-                    $live[] = [$runtime, $matching];
-                }
-            }
-            $this->inner->append($events, ...$appendConditions);
-            $applied = [];
-            foreach ($live as [$runtime, $matching]) {
-                $runtime->applyBatch($matching);
-                $applied[] = $runtime->projectionId();
-            }
-            $this->activityRecorder->record($events, $applied);
-        });
+                $this->activityRecorder->record($events, $applied);
+            },
+            TransactionMode::JoinOrStart,
+        );
     }
 }

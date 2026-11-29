@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\Testing\Tests;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -19,8 +21,11 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
+use Ultra\MessageHandling\Async\AsyncEnvelope;
+use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MediatorInterface;
+use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionPhase;
@@ -31,12 +36,14 @@ use Ultra\Projection\ProjectionStateRepository;
 use Ultra\Testing\InMemory\InMemoryTestSession;
 use Ultra\Testing\InMemory\WithInMemoryTestSession;
 use Ultra\Testing\Tests\Support\InMemorySessionKernel;
+use Ultra\Testing\Tests\Support\SessionFlushCheck;
 use Ultra\Testing\Tests\Support\SessionNotification;
 use Ultra\Testing\Tests\Support\SessionNotifier;
 use Ultra\Testing\Tests\Support\SessionProjection;
 use Ultra\Testing\Tests\Support\SessionRecordingEventStore;
 use Ultra\Testing\Tests\Support\SessionSynchronousProjection;
-use Ultra\UnitOfWork\TransactionManager;
+use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** @internal */
@@ -163,7 +170,6 @@ final class InMemoryTestSessionTest extends TestCase
         $this->service(MediatorInterface::class)->send(new SessionNotification('ada'));
 
         $this->reboot();
-        self::assertSame($this->service(InMemoryRowDatabase::class), $this->service(TransactionManager::class));
         self::assertFalse($this->service(CoordinatorLease::class)->acquire('analytics', 'second-worker'));
         self::assertSame($key->values, $this->service(InMemoryRowDatabase::class)->rowByKey('courses', $key));
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
@@ -199,6 +205,179 @@ final class InMemoryTestSessionTest extends TestCase
         $this->reboot();
         self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
+    }
+
+    public function test_a_failed_flush_restores_events_relations_projections_and_outbox_before_retry(): void
+    {
+        $this->kernel->shutdown();
+        $this->kernel = new InMemorySessionKernel('test_rollback', $this->cacheDirectory);
+        $this->kernel->boot();
+        $session = InMemoryTestSession::current();
+        $store = $session->eventStore();
+        $store->append([self::synchronousEvent('history')]);
+        $rows = $session->rowDatabase();
+        $key = new MappedKey(['id' => 'ddd']);
+        $rows->seedRow('courses', 'id', [...$key->values, 'name' => 'existing']);
+        $model = $this->synchronousProjection()->readModel;
+        $queue = $session->queue();
+        $queue->enqueue(new AsyncEnvelope(new \stdClass(), MessageContext::empty()));
+
+        $flush = function (?\RuntimeException $failure) use ($store, $rows, $key, $model, $queue): void {
+            $this->service(UnitOfWorkRunner::class)->run(function () use (
+                $failure,
+                $store,
+                $rows,
+                $key,
+                $model,
+                $queue,
+            ): void {
+                $this->service(EventStore::class)->append([
+                    self::synchronousEvent('new'),
+                    new Event('testing.session.event', ['name' => 'asynchronous'], ['course' => 'ddd']),
+                ]);
+                $this->service(AsyncMessageSender::class)->enqueue(
+                    new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
+                );
+                $check = $this->kernel->getContainer()->get(SessionFlushCheck::class);
+                self::assertInstanceOf(SessionFlushCheck::class, $check);
+                $check->schedule(function () use ($failure, $store, $rows, $key, $model, $queue): void {
+                    self::assertTrue($rows->isTransactionActive());
+                    $rows->seedRow('courses', 'id', [...$key->values, 'name' => 'new']);
+                    self::assertCount(3, $store->load(StreamQuery::all())->events);
+                    self::assertSame(['history', 'new'], $model->applied);
+                    self::assertSame(3, $queue->count());
+                    self::assertCount(1, $this->service(ProjectionActivity::class)->affected());
+                    if (null !== $failure) {
+                        throw $failure;
+                    }
+                });
+            });
+        };
+
+        $failure = new \RuntimeException('Late flush failure');
+        try {
+            $flush($failure);
+            self::fail('The last flush participant must fail.');
+        } catch (\RuntimeException $caught) {
+            self::assertSame($failure, $caught);
+        }
+
+        self::assertSame([['name' => 'history']], array_column($store->load(StreamQuery::all())->events, 'payload'));
+        self::assertSame(['name' => 'existing'], $rows->rowByKey('courses', $key, ['name']));
+        self::assertSame([], $model->applied);
+        self::assertSame(0, $model->initializations);
+        self::assertNull($this->service(ProjectionStateRepository::class)->find(SessionSynchronousProjection::NAME));
+        self::assertSame([], $this->service(ProjectionRunner::class)->listSegments(SessionSynchronousProjection::NAME));
+        self::assertSame([], $this->service(ProjectionActivity::class)->affected());
+        self::assertSame(1, $queue->count());
+
+        $this->reboot();
+        $flush(null);
+        self::assertSame(['name' => 'new'], $rows->rowByKey('courses', $key, ['name']));
+        self::assertSame(1, $model->initializations);
+        self::assertSame(
+            ProjectionPhase::Live,
+            $this->service(ProjectionStateRepository::class)->find(SessionSynchronousProjection::NAME)?->phase,
+        );
+        self::assertFalse($rows->isTransactionActive());
+    }
+
+    public function test_a_caught_projection_failure_rolls_back_even_a_queue_first_opened_inside_the_transaction(): void
+    {
+        $session = InMemoryTestSession::current();
+        $transactions = $this->service(TransactionManager::class);
+        $failure = new \RuntimeException('Projection failed');
+
+        try {
+            $transactions->transactional(static function () use ($session, $transactions, $failure): void {
+                try {
+                    $transactions->transactional(static function () use ($session, $failure): void {
+                        $session->queue('late')->enqueue(new AsyncEnvelope(new \stdClass(), MessageContext::empty()));
+                        throw $failure;
+                    }, TransactionMode::JoinOrStart);
+                } catch (\RuntimeException $caught) {
+                    self::assertSame($failure, $caught);
+                }
+            });
+            self::fail('The joined failure must prevent the outer commit.');
+        } catch (\RuntimeException $caught) {
+            self::assertSame('The in-memory transaction was marked rollback-only.', $caught->getMessage());
+        }
+
+        self::assertSame(0, $session->queue('late')->count());
+    }
+
+    public function test_a_sql_commit_failure_rolls_back_a_projection_and_the_in_memory_stores(): void
+    {
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        if (false === $dsn || '' === $dsn) {
+            self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to exercise a failed SQL commit.');
+        }
+
+        $this->kernel->shutdown();
+        $this->kernel = new InMemorySessionKernel('test_postgres_rollback', $this->cacheDirectory);
+        $this->kernel->boot();
+        $connection = $this->kernel->getContainer()->get(Connection::class);
+        self::assertInstanceOf(Connection::class, $connection);
+        $connection->executeStatement('CREATE TEMP TABLE projection_names (name TEXT PRIMARY KEY)');
+        $connection->executeStatement('CREATE TEMP TABLE projection_rows (
+                name TEXT REFERENCES projection_names(name) DEFERRABLE INITIALLY DEFERRED
+            )');
+        $session = InMemoryTestSession::current();
+        $model = $this->synchronousProjection()->readModel;
+        $append = function (): void {
+            $this->service(UnitOfWorkRunner::class)->run(function (): void {
+                $this->service(EventStore::class)->append([self::synchronousEvent('new')]);
+                $this->service(AsyncMessageSender::class)->enqueue(
+                    new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
+                );
+            });
+        };
+
+        try {
+            $append();
+            self::fail('The deferred foreign key must fail at commit.');
+        } catch (ForeignKeyConstraintViolationException) {
+            self::assertFalse($connection->isTransactionActive());
+            self::assertSame([], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
+            self::assertSame([], $session->eventStore()->load(StreamQuery::all())->events);
+            self::assertSame([], $model->applied);
+            self::assertNull($this->service(ProjectionStateRepository::class)->find(
+                SessionSynchronousProjection::NAME,
+            ));
+            self::assertSame(0, $session->queue()->count());
+        }
+
+        $connection->insert('projection_names', ['name' => 'new']);
+        $append();
+        self::assertSame(['new'], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
+        self::assertSame(['new'], $model->applied);
+        self::assertCount(1, $session->eventStore()->load(StreamQuery::all())->events);
+        self::assertSame(1, $session->queue()->count());
+    }
+
+    public function test_a_transaction_opened_directly_on_the_connection_cannot_commit_test_memory(): void
+    {
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        if (false === $dsn || '' === $dsn) {
+            self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to exercise an externally owned transaction.');
+        }
+
+        $this->kernel->shutdown();
+        $this->kernel = new InMemorySessionKernel('test_postgres_rollback', $this->cacheDirectory);
+        $this->kernel->boot();
+        $connection = $this->kernel->getContainer()->get(Connection::class);
+        self::assertInstanceOf(Connection::class, $connection);
+        $connection->beginTransaction();
+        try {
+            $this->expectExceptionMessage('Open transactions through the decorated transaction manager');
+            $this->service(TransactionManager::class)->transactional(static fn() => self::fail(
+                'The decorated manager cannot finalize this transaction.',
+            ), TransactionMode::JoinOrStart);
+        } finally {
+            self::assertTrue($connection->isTransactionActive());
+            $connection->rollBack();
+        }
     }
 
     public function test_an_application_can_replace_the_event_store_and_share_its_own_state(): void

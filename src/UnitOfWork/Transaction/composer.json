@@ -1,0 +1,14 @@
+{
+    "name": "ultra/transaction",
+    "description": "Ultra Framework - Transaction contract",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\Transaction\\": ""
+        }
+    }
+}

@@ -19,13 +19,13 @@ use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionStateRepository;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentSchema;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
+use Ultra\Transaction\TransactionManager;
 
 final class AsyncProjectionEnvironment
 {
@@ -39,7 +39,7 @@ final class AsyncProjectionEnvironment
     public readonly string $eventTablePrefix;
     public readonly string $projectionTablePrefix;
 
-    private readonly ProjectionTransactionManagerInterface $transactions;
+    private readonly TransactionManager $transactions;
     private readonly CoordinatorLease $leases;
     private readonly ?ProjectionStateRepository $states;
     private readonly string $normalizerCache;
@@ -70,7 +70,7 @@ final class AsyncProjectionEnvironment
             $this->activity = new ProjectionActivity($projection->createDirtyKeyTracker());
             $this->activator = new InMemoryProjectionActivator();
             $this->leases = $projection->createCoordinatorLease();
-            $this->transactions = $projection->createTransactionManager();
+            $this->transactions = new \Ultra\UnitOfWork\DbalTransactionManager($this->connection);
             $this->states = method_exists($projection, 'createStateRepository')
                 ? $projection->createStateRepository()
                 : null;

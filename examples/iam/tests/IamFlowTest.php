@@ -25,9 +25,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\StatickClock;
+use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
-use Ultra\UnitOfWork\TransactionManager;
 
 /** Tests use an isolated Postgres schema, including a second connection for competing decisions. */
 final class IamFlowTest extends TestCase
@@ -616,13 +617,18 @@ final class IamFlowTest extends TestCase
                 private mixed $beforeFlush,
             ) {}
 
-            public function transactional(callable $callback): mixed
+            public function isTransactionActive(): bool
+            {
+                return $this->connection->isTransactionActive();
+            }
+
+            public function transactional(callable $callback, TransactionMode $mode = TransactionMode::Own): mixed
             {
                 ($this->beforeFlush)();
                 return new DbalTransactionManager(
                     $this->connection,
                     TransactionIsolationLevel::READ_COMMITTED,
-                )->transactional($callback);
+                )->transactional($callback, $mode);
             }
         };
         return new Runtime($this->connection, $this->clock, $transactions);

@@ -25,6 +25,9 @@ use Ultra\Projection\ProjectionState;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\SymfonyBundle\UltraBundle;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class PostgresProjectionSchemaTest extends TestCase
 {
@@ -54,6 +57,9 @@ final class PostgresProjectionSchemaTest extends TestCase
             $connection->executeStatement($creation);
 
             $first->set('test.connection', $connection);
+            $transactions = $first->get('test.transactions');
+            self::assertInstanceOf(DbalTransactionManager::class, $transactions);
+            self::assertTrue($transactions->isTransactionActive());
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
             $state = new ProjectionState('report', 1, ProjectionPhase::Building, 'fingerprint');
@@ -92,7 +98,7 @@ final class PostgresProjectionSchemaTest extends TestCase
     private function generate(string $directory, string $name, ?string $tablePrefix = null): Container
     {
         $builder = new ContainerBuilder();
-        $bundle = new UltraBundle([new SchemaExtension(), new ProjectionExtension()]);
+        $bundle = new UltraBundle([new SchemaExtension(), new UnitOfWorkExtension(), new ProjectionExtension()]);
         $bundle->build($builder);
         $builder->registerExtension($bundle->getContainerExtension());
         $builder->addCompilerPass(new AddConsoleCommandPass());
@@ -101,6 +107,7 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
         $builder->setAlias('database_connection', 'test.connection');
         $builder->setAlias('test.projection_implementation', ProjectionImplementationInterface::class)->setPublic(true);
+        $builder->setAlias('test.transactions', TransactionManager::class)->setPublic(true);
 
         $postgres = [];
         if (null !== $tablePrefix) {

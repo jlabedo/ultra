@@ -10,6 +10,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
+use Ultra\Transaction\TransactionManager;
 
 final class UnitOfWorkExtension implements ContainerExtension
 {
@@ -35,10 +36,7 @@ final class UnitOfWorkExtension implements ContainerExtension
 
         $container->setAlias(UnitOfWork::class, CompositeUnitOfWork::class);
 
-        if (!$container->has(TransactionManager::class)) {
-            $container->register(NoTransactionManager::class, NoTransactionManager::class);
-            $container->setAlias(TransactionManager::class, NoTransactionManager::class);
-        }
+        $container->addCompilerPass(new TransactionManagerDefaultsPass());
 
         $container
             ->register(TransactionalUnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class)

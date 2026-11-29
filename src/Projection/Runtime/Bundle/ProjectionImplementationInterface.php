@@ -7,7 +7,6 @@ namespace Ultra\Projection\Bundle;
 use Ultra\Coordination\Lease\CoordinatorLease;
 use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Projection\ProjectionSegmentRepositoryInterface;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
 
 interface ProjectionImplementationInterface
 {
@@ -18,6 +17,4 @@ interface ProjectionImplementationInterface
     public function createDirtyKeyTracker(): DirtyKeyTracker;
 
     public function createCoordinatorLease(): CoordinatorLease;
-
-    public function createTransactionManager(): ProjectionTransactionManagerInterface;
 }

@@ -32,9 +32,9 @@ use Ultra\StateStore\StateMetadataFactory;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateRowSets;
 use Ultra\StateStore\StateStore;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
-use Ultra\UnitOfWork\TransactionManager;
 
 /** Composes StateStore views and MappedTable row sets on one connection. */
 final readonly class Runtime

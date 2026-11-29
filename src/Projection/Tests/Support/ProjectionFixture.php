@@ -20,18 +20,18 @@ use Ultra\Projection\Coordination\ProjectionCoordinator;
 use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionActivator;
 use Ultra\Projection\InMemory\InMemoryProjectionSegmentRepository;
-use Ultra\Projection\NoOpProjectionTransactionManager;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\ProjectionSegmentRepositoryInterface;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentSchema;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\SystemClock;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\NoTransactionManager;
 
 final class ProjectionFixture
 {
@@ -41,7 +41,7 @@ final class ProjectionFixture
     public readonly DirtyKeyTracker $tracker;
     public readonly CoordinatorLease $leases;
     public readonly InMemoryProjectionActivator $activator;
-    public readonly ProjectionTransactionManagerInterface $transactions;
+    public readonly TransactionManager $transactions;
     public readonly ProjectionRunner $runner;
     public readonly ?Connection $connection;
     public readonly string $prefix;
@@ -64,7 +64,7 @@ final class ProjectionFixture
             $this->segments = new InMemoryProjectionSegmentRepository($clock);
             $this->tracker = new InMemoryDirtyKeyTracker();
             $this->leases = new InMemoryCoordinatorLease($clock);
-            $this->transactions = new NoOpProjectionTransactionManager();
+            $this->transactions = new NoTransactionManager();
         } else {
             $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
             if (false === $dsn || '' === $dsn) {
@@ -93,7 +93,7 @@ final class ProjectionFixture
             $this->segments = $implementation->createSegmentRepository();
             $this->tracker = $implementation->createDirtyKeyTracker();
             $this->leases = $implementation->createCoordinatorLease();
-            $this->transactions = $implementation->createTransactionManager();
+            $this->transactions = new \Ultra\UnitOfWork\DbalTransactionManager($this->connection);
         }
         $this->activity = new ProjectionActivity($this->tracker);
         $this->runner = new ProjectionRunner($this->store, $this->segments, $this->transactions, $this->activity);

@@ -7,13 +7,16 @@ namespace Ultra\Projection;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Coordination\ProjectionActivity;
+use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
+use Ultra\UnitOfWork\NoTransactionManager;
 
 final readonly class ProjectionRunner
 {
     public function __construct(
         private EventStore $eventStore,
         private ProjectionSegmentRepositoryInterface $segmentRepository,
-        private ProjectionTransactionManagerInterface $transactionManager = new NoOpProjectionTransactionManager(),
+        private TransactionManager $transactionManager = new NoTransactionManager(),
         private ?ProjectionActivity $activityRepository = null,
         private ProjectionStateRepository $states = new \Ultra\Projection\InMemory\InMemoryProjectionStateRepository(),
     ) {}
@@ -35,7 +38,7 @@ final readonly class ProjectionRunner
                 throw new \LogicException('Cannot split a live synchronous projection.');
             }
             $this->segmentRepository->splitSegment($projectionId, $bucketFrom);
-        });
+        }, TransactionMode::JoinOrStart);
     }
 
     public function mergeSegments(
@@ -64,7 +67,7 @@ final readonly class ProjectionRunner
                 }
             }
             $this->mergeSegmentsInTransaction($runtime, $bucketFrom, $bucketTo, $ownerId, $limit);
-        });
+        }, TransactionMode::JoinOrStart);
     }
 
     private function mergeSegmentsInTransaction(
@@ -101,7 +104,7 @@ final readonly class ProjectionRunner
                         $this->assertWorkerDefinition($runtime);
                     }
                     $runtime->applyBatch($result->events);
-                });
+                }, TransactionMode::JoinOrStart);
 
                 if ($result->checkpoint->serialize() === $checkpoint->serialize()) {
                     throw new \LogicException(sprintf(
@@ -156,7 +159,7 @@ final readonly class ProjectionRunner
             }
 
             return $this->segmentRepository->claimSegment($projectionId, $bucketFrom, $workerId);
-        });
+        }, TransactionMode::JoinOrStart);
     }
 
     public function ensureInitialized(ProjectionRuntime $runtime): void
@@ -193,7 +196,7 @@ final readonly class ProjectionRunner
             if ($created) {
                 $runtime->initialize();
             }
-        });
+        }, TransactionMode::JoinOrStart);
     }
 
     public function deleteProjection(ProjectionRuntime $runtime): void
@@ -223,7 +226,7 @@ final readonly class ProjectionRunner
                 $this->segmentRepository->ensureInitialized($definition->projectionId);
                 $runtime->initialize();
             }
-        });
+        }, TransactionMode::JoinOrStart);
     }
 
     public function isReplayable(ProjectionRuntime $runtime): bool
@@ -347,7 +350,7 @@ final readonly class ProjectionRunner
             $this->assertCompatibleState($runtime, $state);
 
             return $this->runClaimedOnceBatch($runtime, $projectionId, $bucketFrom, $workerId, $limit, $observation);
-        });
+        }, TransactionMode::JoinOrStart);
     }
 
     /** @param array{counters: array<int, int>, bucketTo: int, checkpoint: Checkpoint, ...}|null $observation */
@@ -432,7 +435,7 @@ final readonly class ProjectionRunner
                 }
 
                 return $acknowledged;
-            });
+            }, TransactionMode::JoinOrStart);
 
             $observation = [
                 'counters' => $seenCounters,
@@ -544,7 +547,7 @@ final readonly class ProjectionRunner
                 $this->assertCompatibleState($runtime, $state);
 
                 return $this->backfillClaimedOnceBatch($runtime, $projectionId, $bucketFrom, $workerId, $limit);
-            });
+            }, TransactionMode::JoinOrStart);
         } catch (ProjectionClaimLost) {
             return new ProjectionRunResult(0, false, null);
         }
@@ -588,7 +591,7 @@ final readonly class ProjectionRunner
                 ) {
                     throw new ProjectionClaimLost();
                 }
-            });
+            }, TransactionMode::JoinOrStart);
 
             return new ProjectionRunResult(
                 processedEvents: count($result->events),

@@ -15,7 +15,7 @@ use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionManager;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 

@@ -353,14 +353,14 @@ share a connection, catch-up advances the checkpoint, releases the segment and
 subtracts the observed counters in one statement. The counters are updated only
 when the checkpoint write succeeds under the current claim.
 
-`ProjectionRunner` accepts a [ProjectionTransactionManagerInterface.php](../../src/Projection/Runtime/ProjectionTransactionManagerInterface.php).
-The default [NoOpProjectionTransactionManager.php](../../src/Projection/Runtime/NoOpProjectionTransactionManager.php) keeps in-memory and custom
-storage usage lightweight. Postgres-backed read models should wire the DBAL-based transaction manager from
-`src/Projection/Postgres` with the same connection used by projection read-model repositories and the segment
-repository. This makes event application, `#[ProjectionFlush]`, and checkpoint advancement commit or roll back as
-one unit. First-time segment creation and `#[ProjectionInitializer]` execution are also wrapped together in the
-same transaction manager. Projection deletion likewise wraps `#[ProjectionResetter]` execution and segment-state
-deletion together.
+Projection execution and the unit-of-work flush share the
+[transaction manager](../transactions/README.md#transaction-manager). Projection storage is
+configured independently. If you assemble a PostgreSQL backend manually, use
+`DbalTransactionManager` with the same connection as the read-model and segment repositories.
+See [Symfony wiring](../transactions/symfony.md) for the default that accompanies
+`ultra.projection.postgres`. Event application, `#[ProjectionFlush]` and checkpoint advancement
+then commit or roll back together. The same applies to initialization with segment creation,
+and reset with segment deletion.
 
 ## Coordination
 

@@ -25,10 +25,10 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
-use Ultra\UnitOfWork\TransactionManager;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
@@ -301,30 +301,7 @@ final class FlushCoordinationTest extends RowSetTestCase
 
     private function transactions(Connection|InMemoryRowDatabase $storage): TransactionManager
     {
-        if ($storage instanceof Connection) {
-            return new DbalTransactionManager($storage);
-        }
-
-        return new class($storage) implements TransactionManager {
-            public function __construct(
-                private readonly InMemoryRowDatabase $storage,
-            ) {}
-
-            public function transactional(callable $callback): mixed
-            {
-                $this->storage->beginTransaction();
-                try {
-                    $result = $callback();
-                    $this->storage->commit();
-
-                    return $result;
-                } catch (\Throwable $exception) {
-                    $this->storage->rollBack();
-
-                    throw $exception;
-                }
-            }
-        };
+        return $storage instanceof Connection ? new DbalTransactionManager($storage) : $storage;
     }
 }
 

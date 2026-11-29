@@ -270,7 +270,7 @@ final class ActivationConcurrencyTest extends PostgresProjectionTestCase
                 new \Ultra\Coordination\InMemory\InMemoryCoordinatorLease(),
                 new InMemoryProjectionActivator(),
             ),
-            $implementation->createTransactionManager(),
+            new \Ultra\UnitOfWork\DbalTransactionManager($peer),
             $implementation->createStateRepository(),
         );
         $connection = $f->fixture->connection;
@@ -370,7 +370,7 @@ final class ActivationConcurrencyTest extends PostgresProjectionTestCase
         $store = PostgresTestSupport::storeForImplementation($connection, $prefix . 'event_', 'query-streams');
         $catalog = new ProjectionCatalog(...$runtimes);
         $states = $implementation->createStateRepository();
-        $transactions = $implementation->createTransactionManager();
+        $transactions = new \Ultra\UnitOfWork\DbalTransactionManager($connection);
         $segments = $implementation->createSegmentRepository();
         $activity = new ProjectionActivity($implementation->createDirtyKeyTracker());
         // Isolate projection barriers from the independent durable wake-debounce row.

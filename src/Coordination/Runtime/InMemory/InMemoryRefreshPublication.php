@@ -13,6 +13,16 @@ final class InMemoryRefreshPublication implements RefreshPublication
     private array $revisions = [];
     private bool $publishing = false;
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $revisions = $this->revisions;
+
+        return function () use ($revisions): void {
+            $this->revisions = $revisions;
+        };
+    }
+
     public function revision(string $channel): int
     {
         if ($this->publishing) {

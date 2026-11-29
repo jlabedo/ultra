@@ -34,9 +34,9 @@ use Ultra\Projection\Coordination\ProjectionCoordinator;
 use Ultra\Projection\InMemory\InMemoryProjectionActivator;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\SymfonyBundle\UltraBundle;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
-use Ultra\UnitOfWork\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 final class Kernel extends BaseKernel

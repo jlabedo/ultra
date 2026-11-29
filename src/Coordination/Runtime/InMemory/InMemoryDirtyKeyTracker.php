@@ -12,6 +12,16 @@ final class InMemoryDirtyKeyTracker implements DirtyKeyTracker
     /** @var array<array-key, array<array-key, int>> channel => key => counter; numeric strings become integer keys. */
     private array $rows = [];
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $rows = $this->rows;
+
+        return function () use ($rows): void {
+            $this->rows = $rows;
+        };
+    }
+
     public function bump(string $channel, string $key): void
     {
         $this->rows[$channel][$key] = ($this->rows[$channel][$key] ?? 0) + 1;

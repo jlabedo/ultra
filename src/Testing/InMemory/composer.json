@@ -12,7 +12,8 @@
         "ultra/mapped-table": "self.version",
         "ultra/message-handling": "self.version",
         "ultra/projection": "self.version",
-        "ultra/time": "self.version"
+        "ultra/time": "self.version",
+        "ultra/transaction": "self.version"
     },
     "suggest": {
         "phpunit/phpunit": "Runs the lifecycle hooks on WithInMemoryTestSession."

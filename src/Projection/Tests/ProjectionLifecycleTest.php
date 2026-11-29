@@ -9,9 +9,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\TrackingProjection;
+use Ultra\Transaction\TransactionManager;
 
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
@@ -30,7 +30,7 @@ final class ProjectionLifecycleTest extends ProjectionTestCase
         static::assertSame(1, $projection->initialized);
         static::assertCount(1, $fixture->segments->listSegments('tracking_projection'));
 
-        $transactions = $this->createMock(ProjectionTransactionManagerInterface::class);
+        $transactions = $this->createMock(TransactionManager::class);
         $transactions
             ->expects(static::once())
             ->method('transactional')

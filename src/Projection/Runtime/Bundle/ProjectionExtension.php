@@ -31,7 +31,8 @@ use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionSegmentRepositoryInterface;
 use Ultra\Projection\ProjectionStateRepository;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\TransactionManagerDefaultsPass;
 
 final class ProjectionExtension implements ContainerExtension
 {
@@ -76,10 +77,6 @@ final class ProjectionExtension implements ContainerExtension
             ->setArguments([new Reference(self::DIRTY_KEY_TRACKER_ID)]);
 
         $container
-            ->register(ProjectionTransactionManagerInterface::class)
-            ->setFactory([$factory, 'createTransactionManager']);
-
-        $container
             ->register(ProjectionActivityRecorder::class, ProjectionActivityRecorder::class)
             ->setArguments([
                 new Reference(ProjectionCatalog::class),
@@ -95,7 +92,7 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionCatalog::class),
                 new Reference(ProjectionActivityRecorder::class),
-                new Reference(ProjectionTransactionManagerInterface::class),
+                new Reference(TransactionManager::class),
                 new Reference(ProjectionStateRepository::class),
             ]);
 
@@ -104,7 +101,7 @@ final class ProjectionExtension implements ContainerExtension
             ->setArguments([
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionSegmentRepositoryInterface::class),
-                new Reference(ProjectionTransactionManagerInterface::class),
+                new Reference(TransactionManager::class),
                 new Reference(ProjectionActivity::class),
                 new Reference(ProjectionStateRepository::class),
             ]);
@@ -115,7 +112,7 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionSegmentRepositoryInterface::class),
                 new Reference(ProjectionStateRepository::class),
-                new Reference(ProjectionTransactionManagerInterface::class),
+                new Reference(TransactionManager::class),
                 new Reference(ProjectionRunner::class),
             ]);
 
@@ -153,6 +150,7 @@ final class ProjectionExtension implements ContainerExtension
 
         $container->addCompilerPass(new ProjectionCompilerPass(), priority: -20);
         $container->addCompilerPass(new ProjectionDefaultsCompilerPass());
+        $container->addCompilerPass(new TransactionManagerDefaultsPass());
         $container->addCompilerPass(new ProjectionPersistenceCompilerPass(), PassConfig::TYPE_BEFORE_REMOVING);
     }
 

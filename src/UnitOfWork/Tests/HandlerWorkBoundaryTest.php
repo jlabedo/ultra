@@ -15,12 +15,12 @@ use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageHandlingExtension;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\ContainerTestCase;
 use Ultra\UnitOfWork\Tests\Support\RecordingTransactionManager;
 use Ultra\UnitOfWork\Tests\Support\RecordingUnitOfWork;
 use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
-use Ultra\UnitOfWork\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class HandlerWorkBoundaryTest extends ContainerTestCase

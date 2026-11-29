@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Testing\Tests\Support;
 
+use Doctrine\DBAL\Connection;
 use Symfony\Component\DependencyInjection\Kernel\AbstractKernel;
 use Symfony\Component\DependencyInjection\Kernel\KernelTrait;
 use Symfony\Component\DependencyInjection\Kernel\ServicesBundle;
@@ -19,6 +20,7 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\Asynchronous;
@@ -37,7 +39,11 @@ use Ultra\Projection\ProjectionStateRepository;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Testing\InMemory\InMemoryTestBundle;
 use Ultra\Testing\InMemory\InMemoryTestSession;
-use Ultra\UnitOfWork\TransactionManager;
+use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
@@ -81,11 +87,27 @@ final class InMemorySessionKernel extends AbstractKernel
             $services->set(SessionRecordingEventStore::class)->args([$session])->public();
             $services->alias(EventStore::class, SessionRecordingEventStore::class);
         }
+        if ('test_rollback' === $this->getEnvironment()) {
+            $services->alias(TransactionManager::class, InMemoryRowDatabase::class);
+            $services->set(SessionFlushCheck::class)->tag(UnitOfWorkTags::UNIT_OF_WORK, ['priority' => -200])->public();
+        }
+        if ('test_postgres_rollback' === $this->getEnvironment()) {
+            $services
+                ->set(Connection::class)
+                ->factory([PostgresConnectionSupport::class, 'connection'])
+                ->args(['%env(ULTRA_TEST_POSTGRES_DSN)%'])
+                ->public();
+            $services->set(DbalTransactionManager::class)->args([service(Connection::class)]);
+            $services->alias(TransactionManager::class, DbalTransactionManager::class);
+        }
 
         $services->set(SessionEvent::class)->autoconfigure();
         $services->set(SessionProjection::class)->autoconfigure()->public();
         $services->set(SessionSynchronousEvent::class)->autoconfigure();
-        $services->set(SessionSynchronousProjection::class)->args([$session])->autoconfigure()->public();
+        $synchronous = $services->set(SessionSynchronousProjection::class)->args([$session])->autoconfigure()->public();
+        if ('test_postgres_rollback' === $this->getEnvironment()) {
+            $synchronous->arg('$connection', service(Connection::class));
+        }
         $services->set(SessionNotifier::class)->autoconfigure()->public();
         $services
             ->set('test.named_queue', InMemoryQueue::class)
@@ -96,9 +118,9 @@ final class InMemorySessionKernel extends AbstractKernel
             ->set('test.named_worker', QueueWorker::class)
             ->args([service('test.named_queue'), service('service_container')])
             ->public();
-        $services->alias(TransactionManager::class, InMemoryRowDatabase::class);
         foreach ([
             EventStore::class,
+            AsyncMessageSender::class,
             MediatorInterface::class,
             TransactionManager::class,
             UnitOfWorkRunner::class,
@@ -153,6 +175,18 @@ final class SessionSynchronousReadModel
 
     /** @var list<string> */
     public array $applied = [];
+
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $initializations = $this->initializations;
+        $applied = $this->applied;
+
+        return function () use ($initializations, $applied): void {
+            $this->initializations = $initializations;
+            $this->applied = $applied;
+        };
+    }
 }
 
 #[Projection(name: self::NAME, partitionBy: 'course', mode: ProjectionMode::Synchronous)]
@@ -162,9 +196,18 @@ final readonly class SessionSynchronousProjection
 
     public SessionSynchronousReadModel $readModel;
 
-    public function __construct(InMemoryTestSession $session)
-    {
-        $this->readModel = $session->getOrCreate(self::class, static fn() => new SessionSynchronousReadModel());
+    public function __construct(
+        InMemoryTestSession $session,
+        private ?Connection $connection = null,
+    ) {
+        $this->readModel = $session->getOrCreate(self::class, static function () use (
+            $session,
+        ): SessionSynchronousReadModel {
+            $model = new SessionSynchronousReadModel();
+            $session->transactions()->enlist($model->snapshot(...));
+
+            return $model;
+        });
     }
 
     #[ProjectionInitializer]
@@ -177,6 +220,7 @@ final readonly class SessionSynchronousProjection
     public function apply(SessionSynchronousEvent $event): void
     {
         $this->readModel->applied[] = $event->name;
+        $this->connection?->insert('projection_rows', ['name' => $event->name]);
     }
 }
 
@@ -224,5 +268,32 @@ final class SessionRecordingEventStore implements EventStore
     {
         $this->storage->append($events, ...$appendConditions);
         ++$this->appends;
+    }
+}
+
+final class SessionFlushCheck implements UnitOfWork
+{
+    /** @var (\Closure(): void)|null */
+    private ?\Closure $check = null;
+
+    /** @param \Closure(): void $check */
+    public function schedule(\Closure $check): void
+    {
+        $this->check = $check;
+    }
+
+    public function hasPendingChanges(): bool
+    {
+        return null !== $this->check;
+    }
+
+    public function flush(): void
+    {
+        $this->check?->__invoke();
+    }
+
+    public function clear(): void
+    {
+        $this->check = null;
     }
 }

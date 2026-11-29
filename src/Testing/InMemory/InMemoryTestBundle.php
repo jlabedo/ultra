@@ -29,6 +29,7 @@ use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionStateRepository;
+use Ultra\Transaction\TransactionManager;
 
 final class InMemoryTestBundle implements BundleInterface, ContainerExtension
 {
@@ -82,6 +83,13 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
         $container
             ->register(InMemoryRowDatabase::class, InMemoryRowDatabase::class)
             ->setFactory([$session, 'rowDatabase']);
+        $container
+            ->register(InMemoryTransactionManager::class)
+            ->setDecoratedService(
+                TransactionManager::class,
+                invalidBehavior: ContainerBuilder::IGNORE_ON_INVALID_REFERENCE,
+            )
+            ->setArguments([new Reference('.inner'), $session]);
 
         $container->setAlias(EventStore::class, InMemoryEventStore::class);
         $container->setAlias(ProjectionImplementationInterface::class, InMemoryProjectionImplementation::class);
@@ -106,6 +114,7 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
                 new Reference(ProjectionCatalog::class),
                 new Reference(ProjectionStateRepository::class),
                 new Reference(ProjectionRebuilder::class),
+                new Reference(TransactionManager::class),
                 '%' . self::ACTIVATE_SYNCHRONOUS_PROJECTIONS . '%',
             ]);
     }

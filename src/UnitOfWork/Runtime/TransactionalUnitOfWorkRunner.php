@@ -7,6 +7,7 @@ namespace Ultra\UnitOfWork;
 use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\MatchResult;
+use Ultra\Transaction\TransactionManager;
 
 final class TransactionalUnitOfWorkRunner implements UnitOfWorkRunner
 {

@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace Ultra\UnitOfWork\Tests;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\CommitFailedRollbackOnly;
 use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\NoTransactionManager;
-use Ultra\UnitOfWork\TransactionManager;
 
 final class TransactionOwnershipTest extends TestCase
 {
@@ -125,6 +127,55 @@ final class TransactionOwnershipTest extends TestCase
         } catch (\RuntimeException $exception) {
             static::assertSame($failure, $exception);
         }
+    }
+
+    #[DataProvider('joiningModes')]
+    public function test_a_caught_joined_failure_prevents_the_owning_transaction_from_committing(TransactionMode $mode): void
+    {
+        $this->connect();
+        $manager = new DbalTransactionManager($this->connection);
+        $failure = new \RuntimeException('failed joined work');
+        try {
+            $manager->transactional(function () use ($manager, $mode, $failure): void {
+                try {
+                    $manager->transactional(function () use ($manager, $failure): never {
+                        self::assertTrue($manager->isTransactionActive());
+                        self::assertSame(1, $this->connection->getTransactionNestingLevel());
+                        $this->connection->insert('unit_of_work_values', ['value' => 'joined']);
+                        throw $failure;
+                    }, $mode);
+                } catch (\RuntimeException $caught) {
+                    self::assertSame($failure, $caught);
+                }
+            });
+            self::fail('A caught joined failure must prevent commit.');
+        } catch (CommitFailedRollbackOnly) {
+            self::assertFalse($manager->isTransactionActive());
+            self::assertSame([], $this->connection->fetchFirstColumn('SELECT value FROM unit_of_work_values'));
+        }
+    }
+
+    /** @return iterable<string, array{TransactionMode}> */
+    public static function joiningModes(): iterable
+    {
+        yield 'join or start' => [TransactionMode::JoinOrStart];
+        yield 'join if active' => [TransactionMode::JoinIfActive];
+    }
+
+    public function test_join_if_active_does_not_start_a_transaction(): void
+    {
+        $this->connect();
+        $manager = new DbalTransactionManager($this->connection);
+
+        self::assertFalse($manager->transactional(
+            $this->connection->isTransactionActive(...),
+            TransactionMode::JoinIfActive,
+        ));
+        self::assertTrue($manager->transactional(
+            $this->connection->isTransactionActive(...),
+            TransactionMode::JoinOrStart,
+        ));
+        self::assertFalse($manager->isTransactionActive());
     }
 
     private function connect(): void

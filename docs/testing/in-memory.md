@@ -148,16 +148,39 @@ services:
     Ultra\MappedTable\InMemoryMappedTableAdapter:
         arguments: ['@Ultra\MappedTable\InMemoryRowDatabase']
     Ultra\MappedTable\MappedTableAdapter: '@Ultra\MappedTable\InMemoryMappedTableAdapter'
-    Ultra\UnitOfWork\TransactionManager: '@Ultra\MappedTable\InMemoryRowDatabase'
+    Ultra\Transaction\TransactionManager: '@Ultra\MappedTable\InMemoryRowDatabase'
 ```
 
-The application owns the storage and cleanup of its models and any other writes its handlers
-perform. If projection handlers write to a database, configure their
-[`ProjectionTransactionManagerInterface`](../projections/README.md#projection-owned-persistence)
-for that database when they need a transaction. Keep tests of database isolation, atomic rollback
-across storage participants, and coordination between worker processes on the real database.
+## Transaction rollback
+
+The bundle decorates the configured [`TransactionManager`](../transactions/README.md#transaction-manager).
+It snapshots the session's Event Store, queues, projection state and coordination state
+around owned transactions. A failed flush, projection batch or database commit restores
+these stores to their previous state. Synchronous projection work and the outbox participate
+in the enclosing flush when they use that manager.
+
+Keep the same DBAL transaction manager when application writes or projection handlers still
+use SQL. Those writes must use its connection. Start transactions through the decorated
+manager in these tests so it can observe the commit or rollback. It rejects an already active
+transaction started directly on the underlying connection.
+
+The application owns the storage and cleanup of its models. Custom in-memory stores can
+participate by registering a snapshot when their session backing object is created. The
+snapshot callback captures the current state and returns a closure that restores it.
+
+```php
+$model = $session->getOrCreate(RegistrationModel::class, static function () use ($session) {
+    $model = new RegistrationModel();
+    $session->transactions()->enlist($model->snapshot(...));
+
+    return $model;
+});
+```
+
+Use the real storage adapters in scenarios that verify database isolation or coordination
+between processes.
 
 The [session guarantee suite](../../src/Testing/Tests/InMemoryTestSessionTest.php) exercises
 successive instances of the same compiled Symfony container, persisted projection work and
-checkpoints, and isolation when a new session begins. It also exercises an application-defined
-Event Store with a backing object supplied by the session.
+checkpoints, and isolation when a new session begins. It exercises an application-defined
+Event Store and rollback after both a failed flush and a failed PostgreSQL commit.

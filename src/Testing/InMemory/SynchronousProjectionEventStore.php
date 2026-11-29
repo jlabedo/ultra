@@ -13,6 +13,8 @@ use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionPhase;
 use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionStateRepository;
+use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
 
 /** @internal Activates synchronous projections on demand in the in-memory test profile. */
 final readonly class SynchronousProjectionEventStore implements EventStore
@@ -22,6 +24,7 @@ final readonly class SynchronousProjectionEventStore implements EventStore
         private ProjectionCatalog $catalog,
         private ProjectionStateRepository $states,
         private ProjectionRebuilder $rebuilder,
+        private TransactionManager $transactions,
         private bool $activateSynchronousProjections,
     ) {}
 
@@ -36,6 +39,7 @@ final readonly class SynchronousProjectionEventStore implements EventStore
 
     public function append(array $events, AppendCondition ...$appendConditions): void
     {
+        $activate = [];
         if ($this->activateSynchronousProjections && [] !== $events) {
             foreach ($this->catalog->synchronousRuntimes() as $runtime) {
                 if (
@@ -45,10 +49,21 @@ final readonly class SynchronousProjectionEventStore implements EventStore
                     continue;
                 }
 
-                $this->rebuilder->activate($runtime);
+                $activate[] = $runtime;
             }
         }
 
-        $this->inner->append($events, ...$appendConditions);
+        if ([] === $activate) {
+            $this->inner->append($events, ...$appendConditions);
+
+            return;
+        }
+
+        $this->transactions->transactional(function () use ($activate, $events, $appendConditions): void {
+            foreach ($activate as $runtime) {
+                $this->rebuilder->activate($runtime);
+            }
+            $this->inner->append($events, ...$appendConditions);
+        }, TransactionMode::JoinOrStart);
     }
 }

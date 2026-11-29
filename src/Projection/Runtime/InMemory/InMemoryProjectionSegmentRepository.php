@@ -23,6 +23,16 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         private ClockInterface $clock = new SystemClock(),
     ) {}
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $segments = $this->segments;
+
+        return function () use ($segments): void {
+            $this->segments = $segments;
+        };
+    }
+
     public function ensureInitialized(string $projectionId): bool
     {
         if (isset($this->segments[$projectionId]) && [] !== $this->segments[$projectionId]) {

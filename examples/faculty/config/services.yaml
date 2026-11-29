@@ -34,8 +34,9 @@ services:
         arguments:
             $tablePrefix: '%app.faculty_event_store_table_prefix%'
 
-    Ultra\UnitOfWork\TransactionManager:
-        alias: App\Faculty\Infrastructure\DoctrineTransactionManager
+    Ultra\UnitOfWork\DbalTransactionManager:
+        arguments: ['@doctrine.dbal.default_connection']
+    Ultra\Transaction\TransactionManager: '@Ultra\UnitOfWork\DbalTransactionManager'
 
     test.queue_worker:
         alias: Ultra\MessageHandling\Async\QueueWorker

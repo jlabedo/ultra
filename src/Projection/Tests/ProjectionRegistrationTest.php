@@ -304,6 +304,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             : new PostgresProjectionImplementation($fixture->connection, $fixture->prefix);
         $container = $this
             ->projectionUltraLight($fixture->store, $implementation)
+            ->withService($fixture->transactions, \Ultra\Transaction\TransactionManager::class)
             ->withClass(StubProjection::class)
             ->boot();
 

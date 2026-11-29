@@ -51,7 +51,7 @@ final class OrmParticipationTest extends ContainerTestCase
             ->withService($this->registry)
             ->withService(new DbalTransactionManager($this->connection))
             ->withAlias(\Doctrine\Persistence\ManagerRegistry::class, Registry::class)
-            ->withAlias(\Ultra\UnitOfWork\TransactionManager::class, DbalTransactionManager::class)
+            ->withAlias(\Ultra\Transaction\TransactionManager::class, DbalTransactionManager::class)
             ->withClass(DoctrineUnitOfWork::class)
             ->withService($participant, 'test.ultra_participant')
             ->withAlias('test.orm', DoctrineUnitOfWork::class)

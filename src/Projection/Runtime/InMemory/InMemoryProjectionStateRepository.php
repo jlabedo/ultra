@@ -13,6 +13,16 @@ final class InMemoryProjectionStateRepository implements ProjectionStateReposito
     /** @var array<string, ProjectionState> */
     private array $states = [];
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $states = $this->states;
+
+        return function () use ($states): void {
+            $this->states = $states;
+        };
+    }
+
     public function lockForAppend(array $projectionIds): void {}
 
     public function lockRegistrationShared(): void {}

@@ -11,6 +11,16 @@ final class InMemoryEventStore implements EventStore
     /** @var list<Event> */
     private array $events = [];
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $events = $this->events;
+
+        return function () use ($events): void {
+            $this->events = $events;
+        };
+    }
+
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,

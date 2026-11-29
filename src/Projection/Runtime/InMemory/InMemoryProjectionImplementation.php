@@ -6,12 +6,7 @@ namespace Ultra\Projection\InMemory;
 
 use Ultra\Coordination\InMemory\InMemoryCoordinatorLease;
 use Ultra\Coordination\InMemory\InMemoryDirtyKeyTracker;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\NoOpProjectionTransactionManager;
-use Ultra\Projection\ProjectionSegmentRepositoryInterface;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\SystemClock;
 
@@ -19,8 +14,8 @@ final class InMemoryProjectionImplementation implements ProjectionImplementation
 {
     private ?InMemoryProjectionStateRepository $states = null;
     private ?InMemoryProjectionSegmentRepository $segments = null;
-    private ?DirtyKeyTracker $tracker = null;
-    private ?CoordinatorLease $lease = null;
+    private ?InMemoryDirtyKeyTracker $tracker = null;
+    private ?InMemoryCoordinatorLease $lease = null;
 
     public function __construct(
         private readonly ClockInterface $clock = new SystemClock(),
@@ -31,23 +26,18 @@ final class InMemoryProjectionImplementation implements ProjectionImplementation
         return $this->states ??= new InMemoryProjectionStateRepository();
     }
 
-    public function createSegmentRepository(): ProjectionSegmentRepositoryInterface
+    public function createSegmentRepository(): InMemoryProjectionSegmentRepository
     {
         return $this->segments ??= new InMemoryProjectionSegmentRepository($this->clock);
     }
 
-    public function createDirtyKeyTracker(): DirtyKeyTracker
+    public function createDirtyKeyTracker(): InMemoryDirtyKeyTracker
     {
         return $this->tracker ??= new InMemoryDirtyKeyTracker();
     }
 
-    public function createCoordinatorLease(): CoordinatorLease
+    public function createCoordinatorLease(): InMemoryCoordinatorLease
     {
         return $this->lease ??= new InMemoryCoordinatorLease($this->clock);
-    }
-
-    public function createTransactionManager(): ProjectionTransactionManagerInterface
-    {
-        return new NoOpProjectionTransactionManager();
     }
 }

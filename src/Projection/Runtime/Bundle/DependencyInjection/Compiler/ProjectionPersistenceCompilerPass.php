@@ -12,6 +12,8 @@ use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\DbalTransactionManager;
 
 /** @internal Checks references once Symfony has resolved autowiring, aliases and decorators. */
 final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
@@ -24,6 +26,7 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
         $providers = $container->getParameter(self::CONNECTION_PROVIDERS);
         $container->getParameterBag()->remove(self::CONNECTION_PROVIDERS);
         $services = [
+            TransactionManager::class => [DbalTransactionManager::class],
             ProjectionImplementationInterface::class => [PostgresProjectionImplementation::class],
             ProjectingEventStore::class . '.inner' => [
                 PostgresEventStoreQueryStreams::class,

@@ -29,16 +29,22 @@ interface UnitOfWork
 
 ## Transaction Manager
 
-`TransactionManager` is the minimal abstraction for code that needs to run a unit-of-work flush inside a transaction boundary:
+The PHP-only [`ultra/transaction`](../../src/UnitOfWork/Transaction/composer.json) package
+defines [`UltraTransactionTransactionManager`](../../src/UnitOfWork/Transaction/TransactionManager.php)
+for both the unit-of-work flush and projections. Configure one manager for resources that
+participate in the same transaction.
 
-```php
-interface TransactionManager
-{
-    public function transactional(callable $callback): mixed;
-}
-```
+| Mode | With an active transaction | Without an active transaction |
+| --- | --- | --- |
+| `Own` (default for the unit-of-work flush) | Reject the operation | Open and finalize a transaction |
+| `JoinOrStart` (projection work) | Join the current transaction | Open and finalize a transaction |
+| `JoinIfActive` (append without projection work) | Join the current transaction | Run the callback directly |
 
-Implementations commit when the callback returns and roll back when it throws. `NoTransactionManager` is provided for packages that do not need a real transaction boundary.
+An owned transaction commits on success and rolls back on failure. A failure in joined
+work marks the enclosing transaction rollback-only even when the caller catches the
+exception. Callbacks leave finalization to the transaction owner. The manager exposes
+`isTransactionActive()` so decorators can determine whether they can observe finalization.
+`NoTransactionManager` runs callbacks directly and always reports an inactive transaction.
 
 `DbalTransactionManager` is the optional Doctrine DBAL adapter (requires `doctrine/dbal`):
 
@@ -49,13 +55,11 @@ $transactions = new DbalTransactionManager(
 );
 ```
 
-It owns its transaction, commits and returns the callback result on success, and rolls back
-on failure. An already active connection transaction is rejected, rather than joining a
-boundary whose commit it cannot control. Nested work should join the unit-of-work runner
-before it reaches this adapter. Without an explicit isolation level, the connection's
-configuration is used. With one, the adapter temporarily sets it through DBAL and restores
-the previous level after commit or rollback. Configure isolation through DBAL as well so its
-cached connection configuration remains consistent with the database session.
+Without an explicit isolation level, the connection's configuration is used. When the
+adapter owns a transaction and has an isolation override, it temporarily sets it through DBAL
+and restores the previous level after commit or rollback. Joined work uses the active
+transaction's isolation. Configure isolation through DBAL so its cached connection
+configuration remains consistent with the database session.
 
 
 ## UnitOfWorkRunner
@@ -85,7 +89,7 @@ The runner owns finalization and asks the configured `TransactionManager` to ope
 only for the final flush. Participants must use the same connection and must not commit independently.
 Application reads and decisions belong inside the work scope, before this SQL transaction.
 Transactions opened directly during that preparation are outside the runner's atomicity guarantee.
-Joining application-owned SQL transactions is not supported by `DbalTransactionManager`.
+The flush uses `Own` and rejects an already active SQL transaction.
 
 The runner clears participants at the end of the outermost scope, including when preparation fails
 or nested work marks the scope rollback-only. A fresh scope must not reuse abandoned changes.
@@ -181,7 +185,7 @@ The context's runtime and container guarantees live together under `src/UnitOfWo
 | Guarantee | Suite and useful variants |
 | --- | --- |
 | Components retain caller order for flush and clear; pending work is aggregated; work finishes before the flush transaction and always clears | [FlushCoordinationTest](../../src/UnitOfWork/Tests/FlushCoordinationTest.php): keyed arrays, generators with repeated keys, empty/clean/dirty components, success, work failure and flush failure |
-| A transaction manager owns commit/rollback, preserves callback results and failures, rejects external transactions and restores isolation | [TransactionOwnershipTest](../../src/UnitOfWork/Tests/TransactionOwnershipTest.php): real Postgres transactions with connection, overridden and identical isolation; the no-op implementation preserves callback semantics |
+| The transaction manager controls ownership, rollback-only handling, and isolation | [TransactionOwnershipTest](../../src/UnitOfWork/Tests/TransactionOwnershipTest.php): owned, joined and transaction-free work, callback results and failures, and explicit isolation overrides |
 | Nested work shares the outer boundary; caught failures or explicit rollback-only prevent flushing; later runs start clean | [NestedWorkTest](../../src/UnitOfWork/Tests/NestedWorkTest.php): success, propagated/caught failures, active and idle rollback-only requests, runner reuse |
 | Compiled handlers and hooks share one work boundary and retain caller context | [HandlerWorkBoundaryTest](../../src/UnitOfWork/Tests/HandlerWorkBoundaryTest.php): commands, queries, synchronous events, asynchronous consumers, hook writes and handler/flush failures |
 | Container assembly collects participants in priority order, optionally decorates the event store and supplies the runner and default transaction manager | [ContainerCompositionTest](../../src/UnitOfWork/Tests/ContainerCompositionTest.php): autoconfiguration, explicit tags, priority, absence of an event store, early/late definitions and aliases, flush and clear |

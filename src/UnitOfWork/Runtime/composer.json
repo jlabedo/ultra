@@ -11,7 +11,8 @@
     ],
     "require": {
         "php": ">=8.5",
-        "ultra/container": "*"
+        "ultra/container": "*",
+        "ultra/transaction": "self.version"
     },
     "suggest": {
         "doctrine/dbal": "Required for DbalTransactionManager.",

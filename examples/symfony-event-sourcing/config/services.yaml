@@ -21,7 +21,7 @@ services:
         resource: '../src/Event/'
         autowire: false
 
-    Ultra\UnitOfWork\TransactionManager:
+    Ultra\Transaction\TransactionManager:
         class: Ultra\UnitOfWork\DbalTransactionManager
 
     Ultra\MappedTable\MappedTableAdapter:

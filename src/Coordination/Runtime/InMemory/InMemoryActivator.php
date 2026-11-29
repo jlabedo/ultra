@@ -10,6 +10,16 @@ final class InMemoryActivator implements Activator
 {
     private int $workSignals = 0;
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $workSignals = $this->workSignals;
+
+        return function () use ($workSignals): void {
+            $this->workSignals = $workSignals;
+        };
+    }
+
     public function signalWorkAvailable(): void
     {
         ++$this->workSignals;

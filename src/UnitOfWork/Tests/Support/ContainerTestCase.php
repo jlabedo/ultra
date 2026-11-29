@@ -9,7 +9,7 @@ use Symfony\Component\Filesystem\Filesystem;
 use Ultra\EventStore\EventStore;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
-use Ultra\UnitOfWork\TransactionManager;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 use Ultra\UnitOfWork\UnitOfWorkRunner;

@@ -15,6 +15,16 @@ final class InMemoryCoordinatorLease implements CoordinatorLease
     /** @var array<string, array{workerId: null|string, leaseExpiresAt: null|DatePoint, wakeEnqueuedUntil: null|DatePoint}> */
     private array $rows = [];
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $rows = $this->rows;
+
+        return function () use ($rows): void {
+            $this->rows = $rows;
+        };
+    }
+
     public function __construct(
         private readonly ClockInterface $clock = new SystemClock(),
     ) {}

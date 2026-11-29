@@ -37,6 +37,22 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         private readonly AsyncRetryPolicy $retryPolicy = new AsyncRetryPolicy(),
     ) {}
 
+    /** @return \Closure(): void */
+    public function snapshot(): \Closure
+    {
+        $messages = $this->messages;
+        $idsByKey = $this->idsByKey;
+        $keysById = $this->keysById;
+        $deadLetters = $this->deadLetters;
+
+        return function () use ($messages, $idsByKey, $keysById, $deadLetters): void {
+            $this->messages = $messages;
+            $this->idsByKey = $idsByKey;
+            $this->keysById = $keysById;
+            $this->deadLetters = $deadLetters;
+        };
+    }
+
     public function enqueue(AsyncEnvelope $envelope, ?AsyncEnqueueOptions $options = null): AsyncMessageId
     {
         $options ??= new AsyncEnqueueOptions();

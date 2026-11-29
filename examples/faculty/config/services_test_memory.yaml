@@ -3,7 +3,7 @@ services:
     Ultra\Projection\Bundle\ProjectionImplementationInterface: '@Ultra\Projection\InMemory\InMemoryProjectionImplementation'
 
     Ultra\UnitOfWork\NoTransactionManager: ~
-    Ultra\UnitOfWork\TransactionManager: '@Ultra\UnitOfWork\NoTransactionManager'
+    Ultra\Transaction\TransactionManager: '@Ultra\UnitOfWork\NoTransactionManager'
 
     App\Faculty\Read\FacultyReadModelProjection:
         autoconfigure: true

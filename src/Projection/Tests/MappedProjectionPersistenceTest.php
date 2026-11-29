@@ -42,8 +42,8 @@ use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
@@ -185,6 +185,11 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             MappedTableAdapter::class,
             true,
         ];
+        yield 'transaction manager on a separate connection' => [
+            PostgresEventStoreQueryStreams::class,
+            TransactionManager::class,
+            true,
+        ];
         yield 'autowired connection service is not shared' => [PostgresEventStoreQueryStreams::class, null, false];
     }
 
@@ -209,6 +214,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $container->setAlias(Connection::class, 'test.projection_connection');
         $container->setAlias('test.shared_connection_alias', 'test.projection_connection');
         foreach ([
+            TransactionManager::class => DbalTransactionManager::class,
             EventStore::class => $eventStore,
             ProjectionImplementationInterface::class => PostgresProjectionImplementation::class,
             MappedTableAdapter::class => PostgresMappedTableAdapter::class,

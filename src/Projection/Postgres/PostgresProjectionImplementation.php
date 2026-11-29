@@ -10,7 +10,6 @@ use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLease;
 use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTracker;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\ProjectionTransactionManagerInterface;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\SystemClock;
 
@@ -42,10 +41,5 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
     public function createCoordinatorLease(): CoordinatorLease
     {
         return new PostgresCoordinatorLease($this->connection, $this->tablePrefix . 'coordinator_lease', $this->clock);
-    }
-
-    public function createTransactionManager(): ProjectionTransactionManagerInterface
-    {
-        return new PostgresProjectionTransactionManager($this->connection);
     }
 }

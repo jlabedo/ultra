@@ -24,8 +24,9 @@ services:
         arguments:
             $connection: '@doctrine.dbal.default_connection'
 
-    Ultra\UnitOfWork\TransactionManager:
-        alias: App\Infrastructure\DoctrineTransactionManager
+    Ultra\UnitOfWork\DbalTransactionManager:
+        arguments: ['@doctrine.dbal.default_connection']
+    Ultra\Transaction\TransactionManager: '@Ultra\UnitOfWork\DbalTransactionManager'
 
     Ultra\Time\ClockInterface:
         class: Ultra\Time\SystemClock

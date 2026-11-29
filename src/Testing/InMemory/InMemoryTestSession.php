@@ -26,7 +26,7 @@ final class InMemoryTestSession
     private ?InMemoryCoordinatorLease $leases = null;
     private ?InMemoryActivator $activator = null;
     private ?InMemoryRefreshPublication $publication = null;
-    private ?InMemoryRowDatabase $rowDatabase = null;
+    private ?InMemoryTransactions $transactions = null;
 
     /** @var array<array-key, InMemoryQueue> */
     private array $queues = [];
@@ -79,41 +79,92 @@ final class InMemoryTestSession
 
     public function eventStore(): InMemoryEventStore
     {
-        return $this->eventStore ??= new InMemoryEventStore();
+        if (null === $this->eventStore) {
+            $store = new InMemoryEventStore();
+            $this->transactions()->enlist($store->snapshot(...));
+            $this->eventStore = $store;
+        }
+
+        return $this->eventStore;
     }
 
     public function queue(string $name = 'default'): InMemoryQueue
     {
-        return $this->queues[$name] ??= new InMemoryQueue($this->clock);
+        if (!isset($this->queues[$name])) {
+            $queue = new InMemoryQueue($this->clock);
+            $this->transactions()->enlist($queue->snapshot(...));
+            $this->queues[$name] = $queue;
+        }
+
+        return $this->queues[$name];
     }
 
     public function projections(): InMemoryProjectionImplementation
     {
-        return $this->projections ??= new InMemoryProjectionImplementation($this->clock);
+        if (null === $this->projections) {
+            $transactions = $this->transactions();
+            $projections = new InMemoryProjectionImplementation($this->clock);
+            $transactions->enlist($projections->createStateRepository()->snapshot(...));
+            $transactions->enlist($projections->createSegmentRepository()->snapshot(...));
+            $transactions->enlist($projections->createDirtyKeyTracker()->snapshot(...));
+            $transactions->enlist($projections->createCoordinatorLease()->snapshot(...));
+            $this->projections = $projections;
+        }
+
+        return $this->projections;
     }
 
     public function dirtyKeys(): InMemoryDirtyKeyTracker
     {
-        return $this->dirtyKeys ??= new InMemoryDirtyKeyTracker();
+        if (null === $this->dirtyKeys) {
+            $tracker = new InMemoryDirtyKeyTracker();
+            $this->transactions()->enlist($tracker->snapshot(...));
+            $this->dirtyKeys = $tracker;
+        }
+
+        return $this->dirtyKeys;
     }
 
     public function leases(): InMemoryCoordinatorLease
     {
-        return $this->leases ??= new InMemoryCoordinatorLease($this->clock);
+        if (null === $this->leases) {
+            $leases = new InMemoryCoordinatorLease($this->clock);
+            $this->transactions()->enlist($leases->snapshot(...));
+            $this->leases = $leases;
+        }
+
+        return $this->leases;
     }
 
     public function activator(): InMemoryActivator
     {
-        return $this->activator ??= new InMemoryActivator();
+        if (null === $this->activator) {
+            $activator = new InMemoryActivator();
+            $this->transactions()->enlist($activator->snapshot(...));
+            $this->activator = $activator;
+        }
+
+        return $this->activator;
     }
 
     public function refreshPublication(): InMemoryRefreshPublication
     {
-        return $this->publication ??= new InMemoryRefreshPublication();
+        if (null === $this->publication) {
+            $publication = new InMemoryRefreshPublication();
+            $this->transactions()->enlist($publication->snapshot(...));
+            $this->publication = $publication;
+        }
+
+        return $this->publication;
     }
 
     public function rowDatabase(): InMemoryRowDatabase
     {
-        return $this->rowDatabase ??= new InMemoryRowDatabase();
+        return $this->getOrCreate(InMemoryRowDatabase::class, static fn() => new InMemoryRowDatabase());
+    }
+
+    public function transactions(): InMemoryTransactions
+    {
+        return $this->transactions ??= new InMemoryTransactions();
     }
 }

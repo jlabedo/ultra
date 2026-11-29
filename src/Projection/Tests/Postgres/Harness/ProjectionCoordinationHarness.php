@@ -43,8 +43,8 @@ use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentRepository;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentSchema;
-use Ultra\Projection_Postgres\PostgresProjectionTransactionManager;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\UnitOfWork\DbalTransactionManager;
 
 #[EventAttribute('harness.course.created')]
 final readonly class HarnessCourseCreated
@@ -122,12 +122,7 @@ final class ProjectionCoordinationHarness
             $normalizer,
         );
         $catalog = new ProjectionCatalog($runtime);
-        $runner = new ProjectionRunner(
-            $eventStore,
-            $segments,
-            new PostgresProjectionTransactionManager($connection),
-            $activity,
-        );
+        $runner = new ProjectionRunner($eventStore, $segments, new DbalTransactionManager($connection), $activity);
         $consolePath ??= __DIR__ . '/projection-coordination-harness';
 
         $application = new Application('Projection Coordination Harness');

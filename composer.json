@@ -54,6 +54,7 @@
         "ultra/testing-in-memory": "self.version",
         "ultra/testing-postgres": "self.version",
         "ultra/time": "self.version",
+        "ultra/transaction": "self.version",
         "ultra/unit-of-work": "self.version"
     },
     "minimum-stability": "dev",
@@ -89,6 +90,7 @@
                 "src/Testing/Postgres/"
             ],
             "Ultra\\Time\\": "src/Time/Runtime/",
+            "Ultra\\Transaction\\": "src/UnitOfWork/Transaction/",
             "Ultra\\UnitOfWork\\": "src/UnitOfWork/Runtime/"
         },
         "exclude-from-classmap": [
