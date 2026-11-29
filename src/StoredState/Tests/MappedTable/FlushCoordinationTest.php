@@ -173,13 +173,25 @@ final class FlushCoordinationTest extends RowSetTestCase
         }
     }
 
-    public function test_known_child_write_conflicting_with_parent_removal_is_rejected_before_writing(): void
+    /** @return iterable<string, array{bool}> */
+    public static function parentRemovals(): iterable
+    {
+        yield 'deletion' => [false];
+        yield 'cancelled insertion' => [true];
+    }
+
+    #[DataProvider('parentRemovals')]
+    public function test_known_child_write_conflicting_with_parent_removal_is_rejected_before_writing(bool $cancel): void
     {
         [$parent, $child, $orders, $lines, $flush] = $this->tables('memory');
         $order = new MappedKey(['tenant' => 'one', 'id' => 'old']);
         $line = new MappedKey(['order_tenant' => 'one', 'order_id' => 'old', 'id' => 'line']);
         $parent->seed($order->values);
-        $orders->withKey($order)->delete();
+        $row = $orders->withKey($order);
+        if ($cancel) {
+            $row->insert();
+        }
+        $row->delete();
         $lines->withKey($line)->insert();
 
         $parent->storage->beginTransaction();

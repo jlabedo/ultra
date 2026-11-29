@@ -108,11 +108,13 @@ final class MembershipReconciliationTest extends RowSetTestCase
     {
         $fixture = $this->fixture($backend);
         $fixture->rows->reconcileRows([new MappedRow(new MappedKey(['id' => 'added']), ['status' => 'new'])]);
+        $fixture->rows->withKey('inserted')->insert();
         $fixture->rows->reconcileRows([]);
         $fixture->seed(['id' => 'late']);
         $fixture->flush();
         $fixture->rows->clear();
         static::assertFalse($fixture->stored('added'));
+        static::assertFalse($fixture->stored('inserted'));
         static::assertFalse($fixture->stored('late'));
     }
 

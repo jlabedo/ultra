@@ -102,6 +102,16 @@ final class ComplianceFlowTest extends TestCase
         self::assertSame(0, $this->runtime->refresh('acme'));
     }
 
+    public function test_projection_consumes_evidence_created_and_withdrawn_in_one_batch(): void
+    {
+        $this->runtime->compliance->provide('acme', 'ada', 'proof', 'passport');
+        $this->runtime->compliance->withdraw('acme', 'ada', 'proof');
+
+        self::assertSame(2, $this->runtime->project());
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM compliance_evidence'));
+        self::assertSame(0, $this->runtime->project());
+    }
+
     public function test_partial_recalculation_respects_alternatives_and_removes_the_last_match(): void
     {
         $compliance = $this->runtime->compliance;

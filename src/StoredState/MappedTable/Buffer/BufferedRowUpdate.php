@@ -19,6 +19,8 @@ final class BufferedRowUpdate
 {
     private ?string $expectedPresence = null;
 
+    private bool $preserveAbsence = false;
+
     private ?string $mode = null;
 
     /** @var array<string, mixed> */
@@ -60,6 +62,12 @@ final class BufferedRowUpdate
     public function initializesIncrements(): bool
     {
         return $this->replacesStoredRow() || RowUpdatePlan::MODE_UPSERT === $this->mode;
+    }
+
+    /** Keep the insert's precondition when a separate expectation relies on its row plan. */
+    public function preserveAbsenceExpectation(): void
+    {
+        $this->preserveAbsence = true;
     }
 
     /** @return array<string, mixed> */
@@ -106,6 +114,7 @@ final class BufferedRowUpdate
             )
         ) {
             $this->insert();
+            $this->preserveAbsenceExpectation();
 
             return;
         }
@@ -150,6 +159,10 @@ final class BufferedRowUpdate
     public function expectAbsent(): void
     {
         if ($this->isDeleted()) {
+            if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
+                $this->preserveAbsenceExpectation();
+            }
+
             return;
         }
 
@@ -170,6 +183,7 @@ final class BufferedRowUpdate
         }
 
         $this->expectedPresence = RowUpdatePlan::EXPECTED_ABSENT;
+        $this->preserveAbsenceExpectation();
     }
 
     public function expectPresent(): void
@@ -182,6 +196,10 @@ final class BufferedRowUpdate
             ));
         }
         if ($this->writes()) {
+            if (RowUpdatePlan::MODE_INSERT === $this->mode) {
+                $this->preserveAbsenceExpectation();
+            }
+
             return;
         }
         if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
@@ -228,7 +246,7 @@ final class BufferedRowUpdate
             return;
         }
         if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
-            // Deleting an expected-absent row only checks absence, including a cancelled insertion.
+            // Keep the key locally absent and discard the insertion's values.
             $this->mode = null;
             $this->locallyAbsent = true;
             $this->expectedColumns = [];
@@ -275,6 +293,9 @@ final class BufferedRowUpdate
                     (string) $this->key,
                     $column,
                 ));
+            }
+            if (RowUpdatePlan::MODE_INSERT === $this->mode) {
+                $this->preserveAbsenceExpectation();
             }
 
             return;
@@ -382,14 +403,15 @@ final class BufferedRowUpdate
 
     public function hasPendingChanges(): bool
     {
-        return null !== $this->expectedPresence || null !== $this->writeMode();
+        return null !== $this->expectedPresenceForFlush() || null !== $this->writeMode();
     }
 
     /** A write, a check-only plan, or null when nothing was registered. */
     public function toPlan(): ?RowUpdatePlan
     {
         $mode = $this->writeMode();
-        if (null === $mode && null === $this->expectedPresence) {
+        $expectedPresence = $this->expectedPresenceForFlush();
+        if (null === $mode && null === $expectedPresence) {
             return null;
         }
 
@@ -404,12 +426,25 @@ final class BufferedRowUpdate
 
         return new RowUpdatePlan(
             key: $this->key,
-            expectedPresence: $this->expectedPresence,
+            expectedPresence: $expectedPresence,
             mode: $mode ?? RowUpdatePlan::MODE_EXPECT,
             expectedColumns: $expected,
             setColumns: $values,
             increments: $increments,
         );
+    }
+
+    private function expectedPresenceForFlush(): ?string
+    {
+        if (
+            null === $this->mode
+            && RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
+            && !$this->preserveAbsence
+        ) {
+            return null;
+        }
+
+        return $this->expectedPresence;
     }
 
     private function writeMode(): ?string

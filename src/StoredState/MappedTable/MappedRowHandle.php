@@ -73,6 +73,7 @@ final readonly class MappedRowHandle
     /**
      * Expects the row to be absent in this unit of work's view: a row deleted by this unit of work satisfies it
      * immediately, a row written by it fails immediately, otherwise the committed row must be absent at flush.
+     * For a cancelled insertion, expecting its absence preserves the insert's original condition on storage.
      */
     public function expectAbsent(): self
     {

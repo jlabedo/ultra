@@ -57,7 +57,7 @@ final class BufferedMembership
             }
 
             $fingerprint = $update->key->fingerprint();
-            $written[$fingerprint] = $update->key;
+            $written[$fingerprint] = $update;
             if ($update->isDeleted() === isset($expected[$fingerprint])) {
                 throw new ConcurrencyException(
                     'Row-set key expectation differs from the rows written in this unit of work.',
@@ -68,7 +68,10 @@ final class BufferedMembership
         if (null === $this->expected) {
             ksort($written, SORT_STRING);
             $this->expected = array_values($committed);
-            $this->ignored = array_values($written);
+            foreach ($written as $update) {
+                $update->preserveAbsenceExpectation();
+                $this->ignored[] = $update->key;
+            }
 
             return;
         }

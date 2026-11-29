@@ -454,6 +454,12 @@ final class MappedRowSet
         $this->coordinated = true;
     }
 
+    /** @internal Local state can outlive a cancelled write until flush or clear. */
+    public function hasBufferedState(): bool
+    {
+        return [] !== $this->updates || [] !== $this->memberships;
+    }
+
     public function hasPendingChanges(): bool
     {
         if ([] !== $this->memberships) {

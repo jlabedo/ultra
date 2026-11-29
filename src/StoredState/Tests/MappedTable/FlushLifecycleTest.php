@@ -81,6 +81,21 @@ final class FlushLifecycleTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_cancelling_an_insertion_needs_no_transaction_and_flush_discards_the_local_overlay(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'row', 'status' => 'stored']);
+        $row = $fixture->rows->withKey('row');
+        $row->insert()->setColumn('status', 'local')->delete()->delete();
+        static::assertNull($row->get(['status']));
+        static::assertFalse($fixture->unit()->hasPendingChanges());
+
+        $fixture->unit()->flush();
+
+        static::assertSame(['status' => 'stored'], $fixture->rows->withKey('row')->get(['status']));
+    }
+
+    #[DataProvider('backends')]
     public function test_successive_flushes_consume_writes_membership_and_expectations(string $backend): void
     {
         $fixture = $this->fixture($backend);

@@ -148,8 +148,9 @@ or retention of a child whose parent the plan leaves absent. It also rejects phy
 a referenced definition, since replacement deletes the row before recreating it. Owner moves and dependencies
 on mutable columns are outside this model.
 
-A successful flush consumes all applied plans together. A later rollback undoes durable changes. If the flush
-fails partway, the caller rolls back and clears the pending buffers. The transactional runner handles both.
+A successful flush consumes all applied plans together and clears any cancelled insertions from the local view,
+including when no storage work was needed. A later rollback undoes durable changes. If the flush fails partway,
+the caller rolls back and clears the pending buffers. The transactional runner handles both.
 
 ## Reading and observing rows
 
@@ -250,8 +251,15 @@ $database->transactional($unitOfWork->flush(...));
 ```
 
 `withKey($key)->delete()` buffers a conditional deletion, retaining existing column and presence expectations.
-Without a prior absence expectation, the row must still exist at flush. Deleting an expected-absent row only
-checks absence; a buffered insertion for that key is cancelled, and a competing creation still causes a conflict.
+Deleting a row without a buffered insertion or absence expectation requires it to exist at flush.
+A deletion cancels a buffered insertion and keeps the row absent in the local view until flush or clear.
+When only the insertion required absence, the cancellation emits no SQL for that key. Any row already in
+storage is left in place.
+
+An explicit or observed absence survives cancellation. An observation of the buffered insertion or a
+membership expectation that delegates checking its key to the insertion's row plan also retains the
+absence check. Deleting an expected-absent row without a pending insertion checks that absence and
+rejects a competing creation.
 
 A row set without owner columns supports whole-table membership operations.
 `expectSameRowKeys(...)` buffers an optimistic expectation that the table's row-key set has not changed before

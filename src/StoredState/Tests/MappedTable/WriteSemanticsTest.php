@@ -62,7 +62,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_deletion_discards_increments_and_replacement_starts_at_zero(string $backend): void
     {
-        $fixture = $this->stock($backend, allowAbsentObservations: true);
+        $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'row', 'units' => 40, 'event_count' => 7]);
         $fixture
             ->rows
@@ -263,7 +263,7 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     public function test_later_operations_merge_or_cancel_buffered_changes(): void
     {
-        $fixture = $this->fixture(allowAbsentObservations: true);
+        $fixture = $this->fixture();
         $fixture->seed(['id' => 'row', 'status' => 'old', 'note' => 'draft']);
         $rows = $fixture->rows;
         $rows->withKey('row')->expectColumnValue('status', 'old')->setColumn('note', 'changed');

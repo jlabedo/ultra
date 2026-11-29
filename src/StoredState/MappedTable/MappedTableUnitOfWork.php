@@ -86,12 +86,16 @@ final readonly class MappedTableUnitOfWork implements UnitOfWork
     public function flush(): void
     {
         $plans = [];
+        $buffered = [];
         foreach ($this->rowSets as $definition => $rowSet) {
-            if (!$rowSet->hasPendingChanges()) {
+            if (!$rowSet->hasBufferedState()) {
                 continue;
             }
 
-            $plans[$definition] = $rowSet->updatePlan();
+            $buffered[] = $rowSet;
+            if ($rowSet->hasPendingChanges()) {
+                $plans[$definition] = $rowSet->updatePlan();
+            }
         }
 
         $this->assertSupported($plans);
@@ -110,8 +114,8 @@ final readonly class MappedTableUnitOfWork implements UnitOfWork
         }
 
         $this->guards->clear();
-        foreach (array_keys($plans) as $definition) {
-            $this->rowSets[$definition]->clear();
+        foreach ($buffered as $rowSet) {
+            $rowSet->clear();
         }
     }
 
@@ -168,15 +172,22 @@ final readonly class MappedTableUnitOfWork implements UnitOfWork
         foreach ($plans as $definition => $plan) {
             $mapping = $this->mappings[$definition];
             $owner = $mapping->owner;
-            if (
-                null === $owner
-                || !isset($absent[$owner->definition]) && !isset($retainedByMembership[$owner->definition])
-            ) {
+            if (null === $owner) {
                 continue;
             }
 
+            $parentRows = $this->rowSets[$owner->definition];
+            if (!$parentRows->hasBufferedState()) {
+                continue;
+            }
             $parent = $this->mappings[$owner->definition];
-            $check = static function (MappedKey $childKey) use ($owner, $parent, $absent, $retainedByMembership): void {
+            $check = static function (MappedKey $childKey) use (
+                $owner,
+                $parent,
+                $parentRows,
+                $absent,
+                $retainedByMembership,
+            ): void {
                 $parentKey = $owner->parentKey($childKey);
                 $fingerprint = $parentKey->fingerprint();
                 $removed = isset($absent[$owner->definition][$fingerprint]);
@@ -187,7 +198,7 @@ final readonly class MappedTableUnitOfWork implements UnitOfWork
                     $removed = $removed || null !== $retained && !isset($retained[$fingerprint]);
                 }
 
-                if ($removed) {
+                if ($removed || $parentRows->hasPendingDeletion($parentKey)) {
                     throw new \LogicException(sprintf(
                         'Cannot retain mapped row %s because the flush leaves its parent %s absent from "%s".',
                         $childKey,

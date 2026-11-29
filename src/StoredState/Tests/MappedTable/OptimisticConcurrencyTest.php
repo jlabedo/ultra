@@ -30,12 +30,26 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture->flush();
     }
 
-    #[DataProvider('backends')]
-    public function test_observing_a_new_counter_guards_the_absence_that_supplied_its_base(string $backend): void
+    /** @return iterable<string, array{string, bool}> */
+    public static function observedCounterWrites(): iterable
     {
-        $fixture = $this->stock($backend);
-        $fixture->rows->withKey('new')->upsert()->incrementColumn('units', 6)->incrementColumn('event_count', 1);
+        foreach (self::backends() as $name => [$backend]) {
+            yield "$name insertion" => [$backend, false];
+            yield "$name cancelled insertion" => [$backend, true];
+        }
+    }
+
+    #[DataProvider('observedCounterWrites')]
+    public function test_observing_a_new_counter_guards_the_absence_that_supplied_its_base(
+        string $backend,
+        bool $cancel,
+    ): void {
+        $fixture = $this->stock($backend, allowAbsentObservations: $cancel);
+        $row = $fixture->rows->withKey('new')->upsert()->incrementColumn('units', 6)->incrementColumn('event_count', 1);
         static::assertSame([['units' => 6]], $fixture->rows->observeMany(['new'], ['units']));
+        if ($cancel) {
+            $row->delete();
+        }
         $fixture->seed(['id' => 'new', 'units' => 10, 'event_count' => 1]);
 
         $this->expectException(ConcurrencyException::class);
@@ -144,7 +158,16 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     public static function unsupportedAbsenceChecks(): iterable
     {
         foreach (['memory', 'postgres'] as $backend) {
-            foreach (['expectAbsent', 'observe', 'delete', 'cancel'] as $operation) {
+            foreach ([
+                'expectAbsent',
+                'observe',
+                'delete',
+                'cancel',
+                'expect after cancel',
+                'observe after cancel',
+                'observe insert',
+                'expect local column',
+            ] as $operation) {
                 yield $backend . ' ' . $operation => [$backend, $operation];
             }
         }
@@ -163,7 +186,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             'observe' => $row->observe([]),
             'delete' => $row->expectAbsent()->delete(),
             'cancel' => $row->expectAbsent()->insert()->setColumn('status', 'cancelled')->delete(),
+            'expect after cancel' => $row->insert()->delete()->expectAbsent(),
+            'observe after cancel' => $row->insert()->delete()->observe([]),
+            'observe insert' => $row->insert()->observe([]),
+            'expect local column' => $row->insert()->setColumn('status', 'local')->expectColumnValue('status', 'local'),
         };
+        if ('observe insert' === $operation || 'expect local column' === $operation) {
+            $row->delete();
+        }
 
         static::assertCount(2, $fixture->rows->updatePlan()->rowUpdates);
 
@@ -534,6 +564,21 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $rows = $this->fixture()->rows;
         $this->expectException(\InvalidArgumentException::class);
         $rows->expectSameRowKeys(['row', 'row']);
+    }
+
+    #[DataProvider('backends')]
+    public function test_membership_observation_keeps_the_absence_check_of_a_cancelled_insert(string $backend): void
+    {
+        [$fixture, $rows] = $this->ownedRows($backend, allowAbsentObservations: true);
+        $owner = ['tenant' => 'tenant', 'owner' => 'order'];
+        $key = new MappedKey([...$owner, 'id' => 'line']);
+        $row = $rows->withKey($key)->insert();
+        static::assertEquals([$key], $rows->observeKeysForOwner($owner));
+        $row->delete();
+        $fixture->seed($key->values);
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush($rows);
     }
 
     public function test_a_second_membership_expectation_cannot_discard_the_first(): void
