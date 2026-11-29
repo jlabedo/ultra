@@ -35,9 +35,13 @@ use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MaybeEmail;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
 use Ultra\Mapper\Tests\Fixtures\MutableTemporalValue;
+use Ultra\Mapper\Tests\Fixtures\NullableRecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\NullableUuidShape;
 use Ultra\Mapper\Tests\Fixtures\OuterValue;
 use Ultra\Mapper\Tests\Fixtures\PromotedAndNonPromoted;
+use Ultra\Mapper\Tests\Fixtures\RecordUnionWithDefaults;
+use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
+use Ultra\Mapper\Tests\Fixtures\RecordWithMessage;
 use Ultra\Mapper\Tests\Fixtures\Status;
 use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
 use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
@@ -47,6 +51,7 @@ use Ultra\Mapper\Tests\Fixtures\UuidList;
 use Ultra\Mapper\Tests\Fixtures\UuidListRecord;
 use Ultra\Mapper\Tests\Fixtures\UuidListRecords;
 use Ultra\Mapper\Tests\Fixtures\UuidRecord;
+use Ultra\Mapper\Tests\Fixtures\VariadicRecordWithDefaults;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
 
 /** @internal */
@@ -80,6 +85,64 @@ final class RepresentationTest extends MapperTestCase
         $this->expectExceptionMessage('Cannot distinguish the branches');
 
         $this->normalizer()->toScalar(new AddressArrayUnion(new Address('Main', 'Paris', '75000')));
+    }
+
+    public function test_missing_properties_use_php_defaults(): void
+    {
+        $normalizer = $this->normalizer();
+        $data = ['id' => 42, 'region' => 'CA'];
+        $record = $normalizer->fromScalar($data, RecordWithDefaults::class);
+
+        static::assertEquals(new RecordWithDefaults(42, region: 'CA'), $record);
+        static::assertNotSame($record->address, $normalizer->fromScalar($data, RecordWithDefaults::class)->address);
+    }
+
+    public function test_present_properties_override_default_values_including_with_null(): void
+    {
+        $record = new RecordWithDefaults(42, name: null);
+        $record->label = null;
+        $record->addresses = [new Address('Secondary', 'Paris', '75001')];
+
+        static::assertEquals($record, $this->normalizer()->fromScalar([
+            'id' => 42,
+            'name' => null,
+            'label' => null,
+            'addresses' => [['street' => 'Secondary', 'city' => 'Paris', 'zip' => '75001']],
+        ], RecordWithDefaults::class));
+    }
+
+    public function test_union_accepts_an_object_with_omitted_defaulted_properties(): void
+    {
+        static::assertEquals(
+            new NullableRecordWithDefaults(new RecordWithDefaults(42)),
+            $this->normalizer()->fromScalar(['record' => ['id' => 42]], NullableRecordWithDefaults::class),
+        );
+    }
+
+    public function test_an_object_with_defaults_does_not_hide_another_union_branch(): void
+    {
+        $normalizer = $this->normalizer();
+        static::assertEquals(
+            new RecordUnionWithDefaults(new RecordWithMessage(42, 'hello')),
+            $normalizer->fromScalar(['record' => ['id' => 42, 'message' => 'hello']], RecordUnionWithDefaults::class),
+        );
+        static::assertEquals(
+            new RecordUnionWithDefaults(new RecordWithDefaults(42)),
+            $normalizer->fromScalar(['record' => ['id' => 42]], RecordUnionWithDefaults::class),
+        );
+    }
+
+    public function test_variadic_arguments_keep_their_positions_when_a_default_is_used(): void
+    {
+        $normalizer = $this->normalizer();
+        static::assertEquals(
+            new VariadicRecordWithDefaults('EU', 'main'),
+            $normalizer->fromScalar(['label' => 'main'], VariadicRecordWithDefaults::class),
+        );
+        static::assertEquals(
+            new VariadicRecordWithDefaults('CA', 'main'),
+            $normalizer->fromScalar(['region' => 'CA', 'label' => 'main'], VariadicRecordWithDefaults::class),
+        );
     }
 
     /** @return iterable<string, array{object, mixed}> */

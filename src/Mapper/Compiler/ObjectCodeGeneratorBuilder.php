@@ -34,6 +34,10 @@ class ObjectCodeGeneratorBuilder implements CodeGeneratorBuilder
         }
         $className = $type->getClassName();
         $ref = new \ReflectionClass($className);
+        $constructorParameters = [];
+        foreach ($ref->getConstructor()?->getParameters() ?? [] as $parameter) {
+            $constructorParameters[$parameter->getName()] = $parameter;
+        }
         // For each public stored property, create an ObjectPropertyCodeGenerator. Virtual (hooked) properties are
         // derived from stored ones, so they are neither written nor read.
         $properties = $ref->getProperties(\ReflectionProperty::IS_PUBLIC);
@@ -42,10 +46,13 @@ class ObjectCodeGeneratorBuilder implements CodeGeneratorBuilder
             if ($property->isVirtual()) {
                 continue;
             }
-            $propertyGenerators[$property->getName()] = new ObjectPropertyCodeGenerator(
-                $property->getName(),
+            $name = $property->getName();
+            $parameter = $constructorParameters[$name] ?? null;
+            $propertyGenerators[$name] = new ObjectPropertyCodeGenerator(
+                $name,
                 $registry->getCodeGenerator($property, $context),
                 $context->typeCheck,
+                optional: $parameter?->isDefaultValueAvailable() ?? $property->hasDefaultValue(),
             );
         }
 

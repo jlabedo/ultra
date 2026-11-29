@@ -19,6 +19,7 @@ use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
+use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
 use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
@@ -98,6 +99,12 @@ final class DenormalizationErrorsTest extends MapperTestCase
         ];
         yield 'required property' => [Foo::class, ['name' => 'bar'], 'Missing required property', '[id]'];
         yield 'missing nullable property' => [MaybeAddress::class, [], 'Missing required property', '[address]'];
+        yield 'explicit null for a non-nullable defaulted property' => [
+            RecordWithDefaults::class,
+            ['id' => 42, 'region' => null],
+            'expected string',
+            '[region]',
+        ];
         yield 'collection element' => [EmailList::class, ['a@example.test', 123], 'expected string', '[1]'];
         yield 'nested nullable collection element' => [
             MaybeAddressList::class,

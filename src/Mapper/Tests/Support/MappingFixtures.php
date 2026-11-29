@@ -222,6 +222,59 @@ class PromotedAndNonPromoted
     ) {}
 }
 
+class RecordWithDefaults
+{
+    public ?string $label = 'primary';
+
+    /** @var list<Address> */
+    public array $addresses = [];
+
+    public string $region;
+
+    public function __construct(
+        public int $id,
+        public ?string $name = 'anonymous',
+        public Address $address = new Address('Main', 'Paris', '75000'),
+        string $region = 'EU',
+    ) {
+        $this->region = $region;
+    }
+}
+
+readonly class NullableRecordWithDefaults
+{
+    public function __construct(
+        public ?RecordWithDefaults $record,
+    ) {}
+}
+
+readonly class RecordWithMessage
+{
+    public function __construct(
+        public int $id,
+        public string $message,
+    ) {}
+}
+
+readonly class RecordUnionWithDefaults
+{
+    public function __construct(
+        public RecordWithDefaults|RecordWithMessage $record,
+    ) {}
+}
+
+class VariadicRecordWithDefaults
+{
+    public string $label;
+
+    public function __construct(
+        public string $region = 'EU',
+        string ...$label,
+    ) {
+        $this->label = $label[0];
+    }
+}
+
 readonly class RuntimeEmail implements \Stringable
 {
     public function __construct(

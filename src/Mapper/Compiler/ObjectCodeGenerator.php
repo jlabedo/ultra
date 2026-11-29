@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\TypeInfo\Type;
+use Ultra\CodeGeneration\PhpCode;
 use Ultra\Mapper\Path;
 
 class ObjectCodeGenerator implements CodeGenerator
@@ -45,23 +46,56 @@ class ObjectCodeGenerator implements CodeGenerator
         }
 
         $code = "new \\{$this->refClass->getName()}(";
-        /** @var array<array-key, string> $constructorArgs */
         $constructorArgs = [];
-        if ($constructor) {
-            foreach ($constructor->getParameters() as $param) {
-                $name = $param->getName();
-                if (isset($this->properties[$name])) {
-                    $constructorArgs[$name] = $this->properties[$name]->generateDenormalization(
-                        $dataVar,
-                        $bodyBuilder,
-                        $path,
-                    );
-                } elseif ($param->allowsNull()) {
-                    $constructorArgs[] = 'null';
-                } else {
+        $constructorProperties = [];
+        $optionalArgs = null;
+        $positionalDefaults = $constructor?->isVariadic() ?? false;
+        foreach ($constructor?->getParameters() ?? [] as $param) {
+            $name = $param->getName();
+            $property = $this->properties[$name] ?? null;
+            if (null === $property) {
+                if ($param->isDefaultValueAvailable()) {
+                    if ($positionalDefaults) {
+                        $constructorArgs[] = $this->generateDefaultArgument($name);
+                    }
+                    continue;
+                }
+                if (!$param->allowsNull()) {
                     throw new \RuntimeException('Constructor missing prop');
                 }
+                $constructorArgs[] = 'null';
+                continue;
             }
+
+            $constructorProperties[$name] = true;
+            if (!$property->optional) {
+                $constructorArgs[] = $property->generateDenormalization($dataVar, $bodyBuilder, $path);
+                continue;
+            }
+
+            if ($positionalDefaults) {
+                // A variadic argument must keep its position after preceding defaults.
+                $argument = $bodyBuilder->newVariable();
+                $assignment = $property->generateAssignment($argument, $dataVar, $bodyBuilder, $path);
+                $default = $this->generateDefaultArgument($name);
+                $bodyBuilder->addStatement("{$assignment} else {\n    {$argument} = {$default};\n}");
+                $constructorArgs[] = $argument;
+                continue;
+            }
+
+            if (null === $optionalArgs) {
+                $optionalArgs = $bodyBuilder->newVariable();
+                $bodyBuilder->addStatement("{$optionalArgs} = []");
+            }
+            $bodyBuilder->addStatement($property->generateAssignment(
+                "{$optionalArgs}['{$name}']",
+                $dataVar,
+                $bodyBuilder,
+                $path,
+            ));
+        }
+        if (null !== $optionalArgs) {
+            $constructorArgs[] = "...{$optionalArgs}";
         }
         $code .= $constructorArgs ? "\n" . implode(",\n", $constructorArgs) . "\n)" : ')';
 
@@ -72,12 +106,11 @@ class ObjectCodeGenerator implements CodeGenerator
         $objectVar = $bodyBuilder->newVariable();
         $assignments = [];
         foreach ($this->properties as $name => $generator) {
-            if (isset($constructorArgs[$name])) {
+            if (isset($constructorProperties[$name])) {
                 continue;
             }
 
-            $value = $generator->generateDenormalization($dataVar, $bodyBuilder, $path);
-            $assignments[] = "{$objectVar}->{$name} = {$value}";
+            $assignments[] = $generator->generateAssignment("{$objectVar}->{$name}", $dataVar, $bodyBuilder, $path);
         }
         $bodyBuilder->addStatement("{$objectVar} = {$code}");
         foreach ($assignments as $assignment) {
@@ -87,11 +120,18 @@ class ObjectCodeGenerator implements CodeGenerator
         return $objectVar;
     }
 
+    private function generateDefaultArgument(string $name): string
+    {
+        $class = PhpCode::classLiteral($this->refClass->getName());
+
+        return "new \\ReflectionParameter([{$class}, '__construct'], '{$name}')->getDefaultValue()";
+    }
+
     public function getExpectedDenormalizedType(): Type
     {
         $shape = [];
         foreach ($this->properties as $name => $generator) {
-            $shape[$name] = $generator->getExpectedDenormalizedType();
+            $shape[$name] = ['type' => $generator->getExpectedDenormalizedType(), 'optional' => $generator->optional];
         }
 
         return Type::arrayShape($shape);

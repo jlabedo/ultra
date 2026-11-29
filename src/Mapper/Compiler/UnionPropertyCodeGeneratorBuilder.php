@@ -122,31 +122,56 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
             public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string
             {
                 $result = $bodyBuilder->newVariable();
+                $expectedTypes = array_map(
+                    static fn(array $entry): Type => $entry['codegen']->getExpectedDenormalizedType(),
+                    $this->typeCodeGens,
+                );
+                $competingArrays =
+                    count(array_filter($expectedTypes, static fn(Type $type): bool => $type instanceof CollectionType))
+                    > 1;
                 $branches = [];
-                $keyword = 'if';
-                foreach ($this->typeCodeGens as $entry) {
+                $fallbacks = [];
+                foreach ($this->typeCodeGens as $index => $entry) {
                     $codegen = $entry['codegen'];
-                    $condition = $this->getDiscriminatorCondition($dataVar, $codegen->getExpectedDenormalizedType());
+                    $type = $expectedTypes[$index];
+                    $condition = $this->getDiscriminatorCondition($dataVar, $type);
                     $branchBody = $bodyBuilder->newScope();
                     $value = $codegen->generateDenormalization($dataVar, $branchBody, $path);
                     $branchBody->addStatement("{$result} = {$value}");
                     $code = PhpCode::from($branchBody->getCode())->indent();
-                    $branches[] = "{$keyword} ({$condition}) {\n{$code}\n}";
+                    if ($competingArrays && $type instanceof ArrayShapeType) {
+                        $complete = $this->getDiscriminatorCondition($dataVar, $type, includeOptionalKeys: true);
+                        if ($complete !== $condition) {
+                            // Prefer complete representations before trying branches with omitted defaults.
+                            $fallbacks[] = [$condition, $code];
+                            $condition = $complete;
+                        }
+                    }
+                    $branches[] = [$condition, $code];
+                }
+
+                $keyword = 'if';
+                $statements = [];
+                foreach ([...$branches, ...$fallbacks] as [$condition, $code]) {
+                    $statements[] = "{$keyword} ({$condition}) {\n{$code}\n}";
                     $keyword = 'elseif';
                 }
                 $denormalizationException = DenormalizationException::class;
-                $branches[] = <<<PHP
+                $statements[] = <<<PHP
                     else {
                         throw new \\{$denormalizationException}('Data does not match any type in union at path ' . {$path->generateRuntimeContextCall()});
                     }
                     PHP;
-                $bodyBuilder->addStatement(implode(' ', $branches));
+                $bodyBuilder->addStatement(implode(' ', $statements));
 
                 return $result;
             }
 
-            private function getDiscriminatorCondition(string $var, Type $type): string
-            {
+            private function getDiscriminatorCondition(
+                string $var,
+                Type $type,
+                bool $includeOptionalKeys = false,
+            ): string {
                 // Null
                 if ($type instanceof BuiltinType && 'null' === $type->getTypeIdentifier()->value) {
                     return "{$var} === null";
@@ -171,7 +196,7 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                 if ($type instanceof ArrayShapeType) {
                     $conditions = ["is_array({$var})"];
                     foreach ($type->getShape() as $key => $field) {
-                        if ($field['optional']) {
+                        if ($field['optional'] && !$includeOptionalKeys) {
                             continue;
                         }
                         $literal = PhpCode::exportValue($key);
