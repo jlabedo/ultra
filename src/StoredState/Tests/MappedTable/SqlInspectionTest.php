@@ -191,7 +191,7 @@ final class SqlInspectionTest extends TestCase
         static::assertStringStartsWith('SELECT "id", "owner_id" FROM', $entries[0]->sql);
     }
 
-    public function test_batch_observation_reads_and_checks_once_even_with_canonicalized_postgres_keys(): void
+    public function test_batch_reads_and_observation_checks_each_use_one_query_with_canonicalized_keys(): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE observed_uuids (id UUID PRIMARY KEY, status TEXT)');
         $first = 'AAAA0000-0000-0000-0000-000000000001';
@@ -211,6 +211,17 @@ final class SqlInspectionTest extends TestCase
         ]);
         $rows = $adapter->compileRowSet(SchemaRowSet::fromTable($schema, 'observed_uuids'))();
         $unit = new MappedTableUnitOfWork(['observed_uuids' => $rows], $adapter);
+        $this->trace->clear();
+
+        static::assertSame([], $rows->getMany([]));
+        static::assertSame([], $this->trace->entries());
+        static::assertSame(
+            [['status' => 'second'], ['status' => 'first'], ['status' => 'second']],
+            $rows->getMany([$second, $first, strtolower($second)], ['status']),
+        );
+        $entries = $this->trace->entries();
+        static::assertCount(1, $entries);
+        static::assertCount(2, $entries[0]->parameters);
         $this->trace->clear();
 
         static::assertSame(

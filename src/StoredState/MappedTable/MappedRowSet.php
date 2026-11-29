@@ -67,6 +67,18 @@ final class MappedRowSet
     }
 
     /**
+     * Read known keys as a group without registering expectations, returning one result per key in input order.
+     *
+     * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
+     * @param list<string>|null $columns
+     * @return list<array<string, mixed>|null>
+     */
+    public function getMany(iterable $keys, ?array $columns = null): array
+    {
+        return $this->readMany($keys, $columns, observe: false);
+    }
+
+    /**
      * Observe known keys as a group, returning one result per requested key in input order.
      *
      * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
@@ -86,6 +98,17 @@ final class MappedRowSet
      * @return list<array<string, mixed>|null>
      */
     public function observeManyProjectedColumns(iterable $keys, ?array $columns, ?array $observedColumns): array
+    {
+        return $this->readMany($keys, $columns, observe: true, observedColumns: $observedColumns);
+    }
+
+    /**
+     * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
+     * @param list<string>|null $columns
+     * @param array<string, true>|null $observedColumns
+     * @return list<array<string, mixed>|null>
+     */
+    private function readMany(iterable $keys, ?array $columns, bool $observe, ?array $observedColumns = null): array
     {
         $order = [];
         $requested = [];
@@ -117,16 +140,18 @@ final class MappedRowSet
         foreach ($requested as $fingerprint => $key) {
             $pending = $this->updates[$fingerprint] ?? null;
             $row = $visible[$fingerprint]
-                ? $this->overlayRow($key, $stored[$fingerprint] ?? false, $pending, $projection, trackStorage: true)
+                ? $this->overlayRow($key, $stored[$fingerprint] ?? false, $pending, $projection, trackStorage: $observe)
                 : null;
-            $updates[$fingerprint] = $this->observedUpdate(
-                $key,
-                $pending,
-                $row['storedValues'] ?? null,
-                $observedColumns,
-                $row['initializedColumns'] ?? [],
-            );
             $results[$fingerprint] = $row['values'] ?? null;
+            if ($observe) {
+                $updates[$fingerprint] = $this->observedUpdate(
+                    $key,
+                    $pending,
+                    $row['storedValues'] ?? null,
+                    $observedColumns,
+                    $row['initializedColumns'] ?? [],
+                );
+            }
         }
         foreach ($updates as $fingerprint => $update) {
             $this->updates[$fingerprint] = $update;

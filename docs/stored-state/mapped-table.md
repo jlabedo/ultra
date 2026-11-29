@@ -178,10 +178,14 @@ It adds value expectations only for returned non-key columns read from storage, 
 `null`. Buffered column values leave existing storage expectations in place. Use `observe([])` to
 depend on existence alone.
 
-`observeMany($keys, $columns)` observes known keys of one table with a shared storage read and the
-same projection and provenance rules. It returns a list in input order, including repeated keys and
-`null` for each missing row. An empty input returns an empty list. A conflict while preparing the
-group leaves its new expectations unapplied. The operation observes only the supplied keys.
+`getMany($keys, $columns)` reads known keys of one table with the same projection and buffered view as
+`get()`. It shares a single storage read for keys that need it and registers no expectations. The result
+is a list in input order, including repeated keys and `null` for each missing row. An empty input
+returns an empty list without reading storage.
+
+`observeMany($keys, $columns)` performs the same grouped read and applies the observation rules of
+`observe()` to the supplied keys. A conflict while preparing the group leaves its new expectations
+unapplied.
 Use a membership observation or query guard when the decision depends on how the keys were selected.
 
 Use a fresh handle after the buffer is flushed or cleared.
@@ -212,7 +216,7 @@ Explicit inserts and replacements also initialize incremented columns from zero.
 the assigned value. Deletion discards pending deltas. Reconciliation keeps deltas for unspecified
 columns of retained rows and discards them for excluded rows.
 
-`get()` and owner reads show the incremented value when the base is known. When no stored row
+`get()`, `getMany()` and owner reads show the incremented value when the base is known. When no stored row
 exists, an upsert shows the initial value and a plain increment leaves the value unknown.
 `observe()` and `observeMany()` protect the stored value used to compute an observed result.
 An observation of a delta initialized by an upsert on an absent row checks absence by requiring

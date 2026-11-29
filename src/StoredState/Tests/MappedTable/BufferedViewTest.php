@@ -55,7 +55,10 @@ final class BufferedViewTest extends RowSetTestCase
         static::assertSame($firstKey->values, $first->get([]));
         static::assertSame('first', $first->get()['id']);
         static::assertSame('draft', $first->get()['note']);
-        static::assertNull($rows->withKey([...$owner, 'id' => 'missing'])->get([]));
+        $missing = [...$owner, 'id' => 'missing'];
+        static::assertNull($rows->withKey($missing)->get([]));
+        static::assertSame([$first->get(), null], $rows->getMany([$firstKey, $missing]));
+        static::assertSame([$firstKey->values, null], $rows->getMany([$firstKey, $missing], []));
         $all = $rows->rowsForOwner($owner, ['status', 'note']);
         static::assertSame(['first', 'second'], array_map(static fn($row) => $row->key->value('id'), $all));
         static::assertSame(
@@ -75,7 +78,7 @@ final class BufferedViewTest extends RowSetTestCase
     public function test_reads_overlay_updates_creations_and_deletions_without_writing_storage(string $backend): void
     {
         $fixture = $this->fixture($backend);
-        $fixture->seed(['id' => 'keep', 'status' => 'pending', 'note' => 'draft']);
+        $fixture->seed(['id' => 'keep', 'status' => 'pending', 'note' => 'draft', 'version_a' => null]);
         $fixture->seed(['id' => 'remove', 'status' => 'old']);
         $rows = $fixture->rows;
         $rows->withKey('keep')->setColumn('status', 'active');
@@ -88,6 +91,17 @@ final class BufferedViewTest extends RowSetTestCase
         static::assertSame(['id' => 'added'], $rows->withKey('added')->get([]));
         static::assertSame('added', $rows->withKey('added')->get()['id']);
         static::assertSame(['status' => 'new', 'note' => 'fresh'], $rows->withKey('added')->get(['status', 'note']));
+        $keys = new \ArrayIterator(['remove', 'keep', 'added', 'missing', new MappedKey(['id' => 'keep'])]);
+        static::assertSame(
+            [
+                null,
+                ['status' => 'active', 'version_a' => null],
+                ['status' => 'new'],
+                null,
+                ['status' => 'active', 'version_a' => null],
+            ],
+            $rows->getMany($keys, ['status', 'version_a']),
+        );
         static::assertSame(['status' => 'pending'], $fixture->stored('keep', ['status']));
         static::assertNotFalse($fixture->stored('remove'));
         static::assertFalse($fixture->stored('added'));
