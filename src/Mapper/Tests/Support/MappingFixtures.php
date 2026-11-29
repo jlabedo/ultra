@@ -204,6 +204,11 @@ readonly class MaybeAddressList
     ) {}
 }
 
+class StoredNullableAddress
+{
+    public ?Address $address;
+}
+
 #[AsValue]
 readonly class OuterValue
 {
@@ -239,6 +244,15 @@ class RecordWithDefaults
     ) {
         $this->region = $region;
     }
+}
+
+readonly class RecordWithNullableArgument
+{
+    public function __construct(
+        public ?string $label,
+        public int $id,
+        public bool $active = true,
+    ) {}
 }
 
 readonly class NullableRecordWithDefaults

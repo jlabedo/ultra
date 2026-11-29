@@ -48,11 +48,15 @@ class ObjectCodeGeneratorBuilder implements CodeGeneratorBuilder
             }
             $name = $property->getName();
             $parameter = $constructorParameters[$name] ?? null;
+            $optional = null === $parameter
+                ? $property->hasDefaultValue()
+                : $parameter->isDefaultValueAvailable()
+                || !$parameter->isVariadic() && ($parameter->getType()?->allowsNull() ?? false);
             $propertyGenerators[$name] = new ObjectPropertyCodeGenerator(
                 $name,
                 $registry->getCodeGenerator($property, $context),
                 $context->typeCheck,
-                optional: $parameter?->isDefaultValueAvailable() ?? $property->hasDefaultValue(),
+                optional: $optional,
             );
         }
 

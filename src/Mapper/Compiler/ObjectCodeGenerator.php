@@ -52,9 +52,10 @@ class ObjectCodeGenerator implements CodeGenerator
         $positionalDefaults = $constructor?->isVariadic() ?? false;
         foreach ($constructor?->getParameters() ?? [] as $param) {
             $name = $param->getName();
+            $hasDefault = $param->isDefaultValueAvailable();
             $property = $this->properties[$name] ?? null;
             if (null === $property) {
-                if ($param->isDefaultValueAvailable()) {
+                if ($hasDefault) {
                     if ($positionalDefaults) {
                         $constructorArgs[] = $this->generateDefaultArgument($name);
                     }
@@ -73,11 +74,11 @@ class ObjectCodeGenerator implements CodeGenerator
                 continue;
             }
 
-            if ($positionalDefaults) {
-                // A variadic argument must keep its position after preceding defaults.
+            if (!$hasDefault || $positionalDefaults) {
+                // Fill positions for required nullable arguments and before variadic arguments.
                 $argument = $bodyBuilder->newVariable();
                 $assignment = $property->generateAssignment($argument, $dataVar, $bodyBuilder, $path);
-                $default = $this->generateDefaultArgument($name);
+                $default = $hasDefault ? $this->generateDefaultArgument($name) : 'null';
                 $bodyBuilder->addStatement("{$assignment} else {\n    {$argument} = {$default};\n}");
                 $constructorArgs[] = $argument;
                 continue;

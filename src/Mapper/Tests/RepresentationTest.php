@@ -42,6 +42,7 @@ use Ultra\Mapper\Tests\Fixtures\PromotedAndNonPromoted;
 use Ultra\Mapper\Tests\Fixtures\RecordUnionWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RecordWithMessage;
+use Ultra\Mapper\Tests\Fixtures\RecordWithNullableArgument;
 use Ultra\Mapper\Tests\Fixtures\Status;
 use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
 use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
@@ -109,6 +110,24 @@ final class RepresentationTest extends MapperTestCase
             'label' => null,
             'addresses' => [['street' => 'Secondary', 'city' => 'Paris', 'zip' => '75001']],
         ], RecordWithDefaults::class));
+    }
+
+    public function test_missing_nullable_constructor_argument_is_passed_as_null(): void
+    {
+        static::assertEquals(
+            new RecordWithNullableArgument(null, 42, false),
+            $this->normalizer()->fromScalar(['id' => 42, 'active' => false], RecordWithNullableArgument::class),
+        );
+    }
+
+    public function test_missing_nullable_constructor_argument_is_accepted_in_a_union(): void
+    {
+        static::assertEquals(
+            new MaybeAddressList(['present' => new MaybeAddress(null), 'absent' => null]),
+            $this->normalizer()->fromScalar([
+                'addresses' => ['present' => [], 'absent' => null],
+            ], MaybeAddressList::class),
+        );
     }
 
     public function test_union_accepts_an_object_with_omitted_defaulted_properties(): void

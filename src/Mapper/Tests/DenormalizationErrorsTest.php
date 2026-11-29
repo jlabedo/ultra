@@ -21,6 +21,7 @@ use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
 use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmailNormalizer;
+use Ultra\Mapper\Tests\Fixtures\StoredNullableAddress;
 use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
 use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
 use Ultra\Mapper\Tests\Fixtures\User;
@@ -98,7 +99,18 @@ final class DenormalizationErrorsTest extends MapperTestCase
             true,
         ];
         yield 'required property' => [Foo::class, ['name' => 'bar'], 'Missing required property', '[id]'];
-        yield 'missing nullable property' => [MaybeAddress::class, [], 'Missing required property', '[address]'];
+        yield 'missing nullable stored property without a default' => [
+            StoredNullableAddress::class,
+            [],
+            'Missing required property',
+            '[address]',
+        ];
+        yield 'invalid nullable constructor argument' => [
+            MaybeAddress::class,
+            ['address' => 42],
+            'does not match any type',
+            '[address]',
+        ];
         yield 'explicit null for a non-nullable defaulted property' => [
             RecordWithDefaults::class,
             ['id' => 42, 'region' => null],

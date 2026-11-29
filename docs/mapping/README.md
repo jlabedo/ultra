@@ -74,10 +74,10 @@ The UID component is optional at runtime; it is a development dependency for the
 Register RuntimeNormalizerInterface implementations during configuration, before normalization or code generation. Registration uses exact handled types. Already generated normalizers take precedence in the in-memory cache, and registered runtime types influence generated code for nested values.
 
 Denormalization checks representation structure, including required properties and scalar types; it is not a business-rule validation engine.
-In an object's array representation, a key may be omitted if PHP supplies a default for the corresponding
-constructor parameter or stored property. Keys without a default are required, including for nullable properties.
-An explicit `null` is accepted for nullable properties and overrides their default. In a union of objects, Mapper tries
-complete representations before considering branches with omitted defaults.
+For an omitted non-variadic constructor argument, Mapper uses the PHP default when available. A nullable typed
+parameter without a default receives `null`. A stored property outside the constructor may be omitted if it has
+a PHP default. Other keys are required. An explicit `null` is accepted for nullable properties and overrides their
+default. In a union of objects, Mapper tries complete representations before considering branches with omitted keys.
 
 Normalization rejects references to objects still in the active traversal. An object can be shared
 by several properties and normalized at each occurrence once its previous normalization has completed.
