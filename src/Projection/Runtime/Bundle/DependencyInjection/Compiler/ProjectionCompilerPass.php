@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Bundle\DependencyInjection\Compiler;
 
+use Symfony\Component\DependencyInjection\Argument\ServiceClosureArgument;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
@@ -13,6 +14,7 @@ use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionDefinition;
+use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionHandlerDefinition;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -22,6 +24,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $runtimes = [];
+        $definitions = [];
         $owners = [];
         $providers = [];
 
@@ -74,21 +77,32 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                 $references[] = new Reference($participant);
             }
 
-            $runtime = new Definition(ProjectionRuntime::class, [
-                new Reference($serviceId),
-                new Reference(UltraNormalizer::class),
-                $this->compileMetadata(ProjectionDefinition::fromClass($class)),
-                $references,
-            ]);
-
+            $metadata = ProjectionDefinition::fromClass($class);
             $runtimeId = 'ultra.projection.runtime.' . $serviceId;
-            $container->setDefinition($runtimeId, $runtime);
+            $metadataId = 'ultra.projection.definition.' . $serviceId;
+            $container->setDefinition($metadataId, $this->compileMetadata($metadata));
+            $container
+                ->register($runtimeId, ProjectionRuntime::class)
+                ->setArguments([
+                    new Reference($serviceId),
+                    new Reference(UltraNormalizer::class),
+                    new Reference($metadataId),
+                    $references,
+                ]);
 
-            $runtimes[] = new Reference($runtimeId);
+            $definitions[$metadata->projectionId] = new Reference($metadataId);
+            $runtimes[$metadata->projectionId] = new ServiceClosureArgument(new Reference($runtimeId));
         }
 
         $container->setParameter(ProjectionPersistenceCompilerPass::CONNECTION_PROVIDERS, array_unique($providers));
-        $container->register(ProjectionCatalog::class, ProjectionCatalog::class)->setArguments($runtimes);
+        $container
+            ->register(ProjectionCatalog::class, ProjectionCatalog::class)
+            ->setFactory([ProjectionCatalog::class, 'fromCompiled'])
+            ->setArguments([
+                $definitions,
+                $runtimes,
+                new Reference(ProjectionExecutionFilter::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            ]);
     }
 
     private function compileMetadata(ProjectionDefinition $projection): Definition

@@ -27,6 +27,7 @@ use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
 use Ultra\Projection\MessageHandling\ProjectionMessageHandler;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
+use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionSegmentRepositoryInterface;
@@ -74,7 +75,10 @@ final class ProjectionExtension implements ContainerExtension
 
         $container
             ->register(ProjectionActivity::class, ProjectionActivity::class)
-            ->setArguments([new Reference(self::DIRTY_KEY_TRACKER_ID)]);
+            ->setArguments([
+                new Reference(self::DIRTY_KEY_TRACKER_ID),
+                new Reference(ProjectionExecutionFilter::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+            ]);
 
         $container
             ->register(ProjectionActivityRecorder::class, ProjectionActivityRecorder::class)

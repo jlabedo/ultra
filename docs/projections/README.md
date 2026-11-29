@@ -460,6 +460,8 @@ MessageHandling package is installed. The default scaling policy requests no add
 
 Supply the application's `EventStore` and `ProjectionImplementationInterface` services. The projection
 implementation creates its persistence and coordination adapters; declared projection handlers also require Mapper.
+The compiled catalog can route events from projection metadata before instantiating the
+projection services. For test-specific selection, see [projection isolation](../testing/in-memory.md#projection-isolation).
 
 ## In-Memory Implementations
 

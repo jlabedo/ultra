@@ -148,9 +148,11 @@ final readonly class SessionEvent
     ) {}
 }
 
-#[Projection(name: 'session_projection', partitionBy: 'course')]
+#[Projection(name: self::NAME, partitionBy: 'course')]
 final class SessionProjection
 {
+    public const string NAME = 'session_projection';
+
     /** @var list<string> */
     public array $applied = [];
 

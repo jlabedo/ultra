@@ -37,7 +37,7 @@ final readonly class ProjectionActivityRecorder
     {
         $touchedBuckets = [];
 
-        foreach ($this->catalog->definitions() as $definition) {
+        foreach ($this->catalog->enabledDefinitions() as $definition) {
             if (in_array($definition->projectionId, $excludedProjections, true)) {
                 continue;
             }

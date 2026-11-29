@@ -102,6 +102,26 @@ parameters:
     ultra.testing.in_memory.activate_synchronous_projections: false
 ```
 
+## Projection isolation
+
+Each test session starts with all projections enabled. Disable projections by their
+`#[Projection(name: ...)]` names before the part of the scenario that produces or processes events.
+For example, a test for faculty registration can skip KPI and notification projections.
+
+```php
+InMemoryTestSession::current()->disableProjections('faculty_kpi', 'faculty_notifications');
+
+$client = static::createClient();
+$client->jsonRequest('POST', '/registrations', ['id' => 'one']);
+static::assertResponseIsSuccessful();
+```
+
+The selection is shared by kernel reboots and resets with the next test session. For disabled
+projections, the test profile skips automatic activation, synchronous execution and recording
+activity for asynchronous scheduling. Workers also skip already queued work for those projections.
+Events are still persisted and enabled projections continue to receive them. Explicit calls to
+the projection runner and rebuilder remain available for scenarios that drive reconstruction themselves.
+
 ## Application wiring
 
 Declare a custom adapter as an ordinary Symfony service and alias the interface to it in your

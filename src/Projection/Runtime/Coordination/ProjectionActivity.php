@@ -6,6 +6,7 @@ namespace Ultra\Projection\Coordination;
 
 use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Coordination\Tracking\PendingKey;
+use Ultra\Projection\ProjectionExecutionFilter;
 
 /**
  * Projection-topology view over the generic dirty-key tracker.
@@ -24,6 +25,7 @@ final readonly class ProjectionActivity
 {
     public function __construct(
         public DirtyKeyTracker $tracker,
+        private ?ProjectionExecutionFilter $filter = null,
     ) {}
 
     public function bump(string $projectionId, int $bucket): void
@@ -53,6 +55,10 @@ final readonly class ProjectionActivity
     public function affected(int $limit = 256): array
     {
         $affected = $this->tracker->pending(PHP_INT_MAX);
+        $filter = $this->filter;
+        if (null !== $filter) {
+            $affected = array_filter($affected, static fn(PendingKey $key): bool => $filter->isEnabled($key->channel));
+        }
 
         usort($affected, static function (PendingKey $a, PendingKey $b): int {
             $projectionOrder = $a->channel <=> $b->channel;

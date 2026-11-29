@@ -27,6 +27,7 @@ use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
+use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionStateRepository;
 use Ultra\Transaction\TransactionManager;
@@ -63,6 +64,9 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
             ->setFactory([InMemoryTestSession::class, 'current']);
 
         $session = new Reference(InMemoryTestSession::class);
+        $container
+            ->register(ProjectionExecutionFilter::class, InMemoryProjectionExecutionFilter::class)
+            ->setFactory([$session, 'projectionFilter']);
         $container
             ->register(InMemoryEventStore::class, InMemoryEventStore::class)
             ->setFactory([$session, 'eventStore']);

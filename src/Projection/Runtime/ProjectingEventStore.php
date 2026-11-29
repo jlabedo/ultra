@@ -43,10 +43,10 @@ final readonly class ProjectingEventStore implements EventStore
             return;
         }
         $candidates = [];
-        foreach ($this->catalog->synchronousRuntimes() as $runtime) {
-            $matching = array_values(array_filter($events, $runtime->definition()->handles(...)));
+        foreach ($this->catalog->enabledDefinitions(synchronousOnly: true) as $definition) {
+            $matching = array_values(array_filter($events, $definition->handles(...)));
             if ([] !== $matching) {
-                $candidates[] = [$runtime, $matching];
+                $candidates[] = [$definition, $matching];
             }
         }
 
@@ -66,8 +66,7 @@ final readonly class ProjectingEventStore implements EventStore
         $this->transactions->transactional(
             function () use ($events, $appendConditions, $candidates): void {
                 $projectionIds = [];
-                foreach ($candidates as [$runtime, $matching]) {
-                    $definition = $runtime->definition();
+                foreach ($candidates as [$definition, $matching]) {
                     foreach ($matching as $event) {
                         if (!isset($event->domainIds[$definition->partitionDimension])) {
                             throw new \InvalidArgumentException(
@@ -81,17 +80,19 @@ final readonly class ProjectingEventStore implements EventStore
                 // Read after the barriers are held so READ COMMITTED sees changes committed during the wait.
                 $states = $this->states->findMany($projectionIds);
                 $live = [];
-                foreach ($candidates as [$runtime, $matching]) {
-                    $id = $runtime->projectionId();
-                    $state = $states[$id] ?? null;
+                foreach ($candidates as [$definition, $matching]) {
+                    $projectionId = $definition->projectionId;
+                    $state = $states[$projectionId] ?? null;
                     if (null === $state) {
                         continue;
                     }
-                    if ($runtime->definition()->fingerprint !== $state->fingerprint) {
-                        throw new \LogicException('Writer has an incompatible managed projection "' . $id . '".');
+                    if ($definition->fingerprint !== $state->fingerprint) {
+                        throw new \LogicException(
+                            'Writer has an incompatible managed projection "' . $projectionId . '".',
+                        );
                     }
                     if (ProjectionPhase::Live === $state->phase) {
-                        $live[] = [$runtime, $matching];
+                        $live[] = [$this->catalog->runtime($projectionId), $matching];
                     }
                 }
                 $this->inner->append($events, ...$appendConditions);

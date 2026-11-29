@@ -57,6 +57,21 @@ final class InMemoryTestSession
         self::$current = null;
     }
 
+    /** Disable automatic execution for the rest of this test session. */
+    public function disableProjections(string ...$projectionIds): void
+    {
+        $this->projectionFilter()->disable(...$projectionIds);
+    }
+
+    /** @internal */
+    public function projectionFilter(): InMemoryProjectionExecutionFilter
+    {
+        return $this->getOrCreate(
+            InMemoryProjectionExecutionFilter::class,
+            static fn() => new InMemoryProjectionExecutionFilter(),
+        );
+    }
+
     /**
      * Reuse a backing object across kernel boots. Each ID must use the same state type throughout the test.
      *

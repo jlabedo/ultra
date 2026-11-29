@@ -31,11 +31,11 @@ final readonly class ProjectionMessageHandler
     #[Asynchronous]
     public function handleRunProjectionSegment(RunProjectionSegment $message): void
     {
-        $runtime = $this->catalog->runtime($message->projectionId);
-        if ($this->maxCycles < 1) {
+        if (!$this->catalog->isEnabled($message->projectionId) || $this->maxCycles < 1) {
             return;
         }
 
+        $runtime = $this->catalog->runtime($message->projectionId);
         foreach ($this->runner->runClaimedBatches(
             $runtime,
             $message->projectionId,

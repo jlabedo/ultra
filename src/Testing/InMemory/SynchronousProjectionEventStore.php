@@ -41,15 +41,15 @@ final readonly class SynchronousProjectionEventStore implements EventStore
     {
         $activate = [];
         if ($this->activateSynchronousProjections && [] !== $events) {
-            foreach ($this->catalog->synchronousRuntimes() as $runtime) {
+            foreach ($this->catalog->enabledDefinitions(synchronousOnly: true) as $definition) {
                 if (
-                    !array_any($events, $runtime->definition()->handles(...))
-                    || ProjectionPhase::Live === $this->states->find($runtime->projectionId())?->phase
+                    !array_any($events, $definition->handles(...))
+                    || ProjectionPhase::Live === $this->states->find($definition->projectionId)?->phase
                 ) {
                     continue;
                 }
 
-                $activate[] = $runtime;
+                $activate[] = $this->catalog->runtime($definition->projectionId);
             }
         }
 

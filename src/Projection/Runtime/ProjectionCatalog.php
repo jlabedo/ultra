@@ -6,11 +6,16 @@ namespace Ultra\Projection;
 
 final class ProjectionCatalog
 {
-    /** @var array<array-key, ProjectionRuntime> */
+    /** @var array<array-key, ProjectionRuntime|\Closure(): ProjectionRuntime> */
     private array $runtimes = [];
 
-    /** @var list<ProjectionRuntime> Ordered by ID for transaction-scoped activation barriers. */
-    private array $synchronousRuntimes = [];
+    /** @var array<array-key, ProjectionDefinition> */
+    private array $definitions = [];
+
+    /** @var list<ProjectionDefinition> Ordered by ID for transaction-scoped activation barriers. */
+    private array $synchronousDefinitions = [];
+
+    private ?ProjectionExecutionFilter $filter = null;
 
     public function __construct(ProjectionRuntime ...$runtimes)
     {
@@ -19,10 +24,98 @@ final class ProjectionCatalog
         }
     }
 
+    /**
+     * @internal Uses the metadata and persistence ownership validated at container compilation.
+     * @param array<array-key, ProjectionDefinition> $definitions
+     * @param array<array-key, \Closure(): ProjectionRuntime> $runtimes
+     */
+    public static function fromCompiled(array $definitions, array $runtimes, ?ProjectionExecutionFilter $filter): self
+    {
+        $catalog = new self();
+        $catalog->definitions = $definitions;
+        $catalog->runtimes = $runtimes;
+        $catalog->filter = $filter;
+        $catalog->sortSynchronousDefinitions();
+
+        return $catalog;
+    }
+
     public function add(ProjectionRuntime $runtime): void
     {
+        $this->assertExclusivePersistence($runtime);
+        $id = $runtime->projectionId();
+        $this->runtimes[$id] = $runtime;
+        $this->definitions[$id] = $runtime->definition();
+        $this->sortSynchronousDefinitions();
+    }
+
+    /**
+     * @internal
+     * @return list<ProjectionDefinition>
+     */
+    public function enabledDefinitions(bool $synchronousOnly = false): array
+    {
+        $definitions = $synchronousOnly ? $this->synchronousDefinitions : $this->definitions();
+        if (null === $this->filter) {
+            return $definitions;
+        }
+
+        return array_values(array_filter($definitions, fn(ProjectionDefinition $definition): bool => $this->isEnabled($definition->projectionId)));
+    }
+
+    /** @internal */
+    public function isEnabled(string $projectionId): bool
+    {
+        return $this->filter?->isEnabled($projectionId) ?? true;
+    }
+
+    public function runtime(string $projectionId): ProjectionRuntime
+    {
+        $runtime = $this->runtimes[$projectionId] ?? throw new \InvalidArgumentException(sprintf(
+            'Unknown projection "%s".',
+            $projectionId,
+        ));
+
+        if ($runtime instanceof \Closure) {
+            $runtime = $runtime();
+            $this->assertExclusivePersistence($runtime);
+            $this->runtimes[$projectionId] = $runtime;
+        }
+
+        return $runtime;
+    }
+
+    public function definition(string $projectionId): ProjectionDefinition
+    {
+        return (
+            $this->definitions[$projectionId] ?? throw new \InvalidArgumentException(sprintf(
+                'Unknown projection "%s".',
+                $projectionId,
+            ))
+        );
+    }
+
+    /** @return list<ProjectionDefinition> */
+    public function definitions(): array
+    {
+        return array_values($this->definitions);
+    }
+
+    /** @return list<ProjectionRuntime> */
+    public function runtimes(): array
+    {
+        $runtimes = [];
+        foreach (array_keys($this->runtimes) as $id) {
+            $runtimes[] = $this->runtime((string) $id);
+        }
+
+        return $runtimes;
+    }
+
+    private function assertExclusivePersistence(ProjectionRuntime $runtime): void
+    {
         foreach ($this->runtimes as $registered) {
-            if ($registered->projectionId() === $runtime->projectionId()) {
+            if (!$registered instanceof ProjectionRuntime || $registered->projectionId() === $runtime->projectionId()) {
                 continue;
             }
             foreach ($registered->persistenceParticipants() as $existing) {
@@ -33,60 +126,15 @@ final class ProjectionCatalog
                 }
             }
         }
-        $id = $runtime->projectionId();
-        $replaced = $this->runtimes[$id] ?? null;
-        $this->runtimes[$id] = $runtime;
-
-        if (
-            ProjectionMode::Synchronous === $runtime->definition()->mode
-            || ProjectionMode::Synchronous === $replaced?->definition()->mode
-        ) {
-            $synchronous = array_filter(
-                $this->runtimes,
-                static fn(ProjectionRuntime $candidate): bool => (
-                    ProjectionMode::Synchronous === $candidate->definition()->mode
-                ),
-            );
-            ksort($synchronous, SORT_STRING);
-            $this->synchronousRuntimes = array_values($synchronous);
-        }
     }
 
-    /**
-     * @internal Sorted once when synchronous registrations change.
-     * @return list<ProjectionRuntime>
-     */
-    public function synchronousRuntimes(): array
+    private function sortSynchronousDefinitions(): void
     {
-        return $this->synchronousRuntimes;
-    }
-
-    public function runtime(string $projectionId): ProjectionRuntime
-    {
-        if (!isset($this->runtimes[$projectionId])) {
-            throw new \InvalidArgumentException(sprintf('Unknown projection "%s".', $projectionId));
-        }
-
-        return $this->runtimes[$projectionId];
-    }
-
-    public function definition(string $projectionId): ProjectionDefinition
-    {
-        return $this->runtime($projectionId)->definition();
-    }
-
-    /** @return list<ProjectionDefinition> */
-    public function definitions(): array
-    {
-        return array_map(
-            static fn(ProjectionRuntime $r): ProjectionDefinition => $r->definition(),
-            array_values($this->runtimes),
+        $synchronous = array_filter(
+            $this->definitions,
+            static fn(ProjectionDefinition $definition): bool => ProjectionMode::Synchronous === $definition->mode,
         );
-    }
-
-    /** @return list<ProjectionRuntime> */
-    public function runtimes(): array
-    {
-        return array_values($this->runtimes);
+        ksort($synchronous, SORT_STRING);
+        $this->synchronousDefinitions = array_values($synchronous);
     }
 }

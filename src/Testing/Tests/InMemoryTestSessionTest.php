@@ -27,6 +27,8 @@ use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\Coordination\ProjectionActivity;
+use Ultra\Projection\MessageHandling\RunProjectionSegment;
+use Ultra\Projection\MessageHandling\WakeProjectionCoordinator;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionPhase;
 use Ultra\Projection\ProjectionRebuilder;
@@ -42,6 +44,7 @@ use Ultra\Testing\Tests\Support\SessionNotifier;
 use Ultra\Testing\Tests\Support\SessionProjection;
 use Ultra\Testing\Tests\Support\SessionRecordingEventStore;
 use Ultra\Testing\Tests\Support\SessionSynchronousProjection;
+use Ultra\Testing\Tests\Support\SessionSynchronousReadModel;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
@@ -113,6 +116,81 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame([], $this->service(ProjectionRunner::class)->listSegments('session_projection'));
         self::assertSame([], $this->service(ProjectionActivity::class)->affected());
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
+    }
+
+    #[TestWith([false], 'before activation')]
+    #[TestWith([true], 'with a live projection')]
+    public function test_a_disabled_synchronous_projection_stays_idle_across_kernel_reboots(bool $live): void
+    {
+        $projectionId = SessionSynchronousProjection::NAME;
+        $catalog = $this->service(ProjectionCatalog::class);
+        $states = $this->service(ProjectionStateRepository::class);
+        $previousState = null;
+        if ($live) {
+            $previousState = new ProjectionState(
+                $projectionId,
+                1,
+                ProjectionPhase::Live,
+                $catalog->definition($projectionId)->fingerprint,
+            );
+            $states->save($previousState);
+        }
+        $session = InMemoryTestSession::current();
+        $session->disableProjections($projectionId);
+        $container = $this->kernel->getContainer();
+        $this->appendSynchronousEvent('first');
+        $this->reboot();
+        self::assertSame($container::class, $this->kernel->getContainer()::class);
+        $this->appendSynchronousEvent('second');
+
+        self::assertEquals($previousState, $this->service(ProjectionStateRepository::class)->find($projectionId));
+        self::assertSame([], $this->service(ProjectionRunner::class)->listSegments($projectionId));
+        self::assertSame(
+            ['first', 'second'],
+            array_map(
+                static fn(Event $event): mixed => $event->payload['name'],
+                $this->service(EventStore::class)->load(StreamQuery::all())->events,
+            ),
+        );
+        $readModel = new SessionSynchronousReadModel();
+        self::assertSame($readModel, $session->getOrCreate(
+            SessionSynchronousProjection::class,
+            static fn() => $readModel,
+        ));
+
+        $this->kernel->shutdown();
+        InMemoryTestSession::start();
+        $this->kernel->boot();
+        self::assertSame($container::class, $this->kernel->getContainer()::class);
+        $this->appendSynchronousEvent('enabled in a new test');
+        self::assertSame(['enabled in a new test'], $this->synchronousProjection()->readModel->applied);
+    }
+
+    public function test_a_disabled_asynchronous_projection_ignores_appends_and_queued_work(): void
+    {
+        $projectionId = SessionProjection::NAME;
+        $session = InMemoryTestSession::current();
+        $session->disableProjections($projectionId);
+        $event = new Event('testing.session.event', ['name' => 'stored'], ['course' => 'ddd']);
+        $this->service(UnitOfWorkRunner::class)->run(function () use ($event): void {
+            $this->service(EventStore::class)->append([$event, self::synchronousEvent('enabled projection')]);
+        });
+        $activity = $this->service(ProjectionActivity::class);
+        self::assertSame([], $activity->tracker->pendingForChannel($projectionId));
+        self::assertSame(0, $session->queue()->count());
+        self::assertSame(['enabled projection'], $this->synchronousProjection()->readModel->applied);
+
+        $activity->bump($projectionId, 0);
+        $mediator = $this->service(MediatorInterface::class);
+        $this->service(UnitOfWorkRunner::class)->run(static function () use ($mediator, $projectionId): void {
+            $mediator->send(new WakeProjectionCoordinator('coordinator'));
+            $mediator->send(new RunProjectionSegment($projectionId, 0, 'worker'));
+        });
+
+        self::assertSame(2, $this->service(QueueWorker::class)->drain());
+        self::assertSame([], $this->service(ProjectionRunner::class)->listSegments($projectionId));
+        self::assertSame([], $this->projection()->applied);
+        self::assertCount(2, $this->service(EventStore::class)->load(StreamQuery::all())->events);
     }
 
     #[TestWith([false])]
