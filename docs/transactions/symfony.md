@@ -12,7 +12,7 @@ unit-of-work participants still flush and clear normally.
 
 When MessageHandlingExtension is installed, the runner's around advice wraps compiled handlers. A read-only handler opens no transaction unless the unit of work reports pending work. The extension defaults to NoTransactionManager if no TransactionManager service exists. Configure a real transaction manager for the same connection as participating database resources.
 
-The unit-of-work runner and projections resolve the same `UltraTransactionTransactionManager`
+The unit-of-work runner and projections resolve the same `Ultra\Transaction\TransactionManager`
 service. Configuring `ultra.projection.postgres` supplies a DBAL transaction manager for
 the configured projection connection. An application service definition or alias for the
 contract takes precedence.

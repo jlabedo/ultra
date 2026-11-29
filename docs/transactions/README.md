@@ -25,19 +25,20 @@ interface UnitOfWork
 - Flushing does not commit the surrounding transaction. A later rollback still undoes its writes, but does
   not restore consumed buffers. On flush or commit failure, roll back and clear before starting fresh work.
 - `clear()` abandons pending work and clears in-memory tracking, without rolling back executed writes.
-  The runner calls it after commit or rollback to finish the work scope.
+  The runner calls it at the end of the work scope. An enclosing application transaction can
+  still be active at that point.
 
 ## Transaction Manager
 
 The PHP-only [`ultra/transaction`](../../src/UnitOfWork/Transaction/composer.json) package
-defines [`UltraTransactionTransactionManager`](../../src/UnitOfWork/Transaction/TransactionManager.php)
+defines [`Ultra\Transaction\TransactionManager`](../../src/UnitOfWork/Transaction/TransactionManager.php)
 for both the unit-of-work flush and projections. Configure one manager for resources that
 participate in the same transaction.
 
 | Mode | With an active transaction | Without an active transaction |
 | --- | --- | --- |
-| `Own` (default for the unit-of-work flush) | Reject the operation | Open and finalize a transaction |
-| `JoinOrStart` (projection work) | Join the current transaction | Open and finalize a transaction |
+| `Own` (default transaction manager mode) | Reject the operation | Open and finalize a transaction |
+| `JoinOrStart` (unit-of-work flush and projection work) | Join the current transaction | Open and finalize a transaction |
 | `JoinIfActive` (append without projection work) | Join the current transaction | Run the callback directly |
 
 An owned transaction commits on success and rolls back on failure. A failure in joined
@@ -83,13 +84,22 @@ The outermost runner call defines which buffered changes must succeed or be aban
 With MessageHandling integration, this scope is established automatically around compiled handlers,
 including ordinary handlers and queries, not only decision handlers. Nested handlers using the same
 runner join the current scope. Wrap several message dispatches in an explicit `run()` to group them;
-successive top-level dispatches otherwise finish their work independently.
+successive top-level dispatches otherwise flush and clear independently.
 
-The runner owns finalization and asks the configured `TransactionManager` to open the SQL transaction
-only for the final flush. Participants must use the same connection and must not commit independently.
-Application reads and decisions belong inside the work scope, before this SQL transaction.
-Transactions opened directly during that preparation are outside the runner's atomicity guarantee.
-The flush uses `Own` and rejects an already active SQL transaction.
+The runner flushes with `JoinOrStart`. When it opens a SQL transaction, it does so after the
+work callback and finalizes it before returning. When the application opens a transaction
+first, the flush joins it. A successful `run()` leaves commit to the application, so errors
+at commit can surface after it returns. A failed flush marks the joined transaction rollback-only
+even if the caller catches the exception. All participants must use the transaction's connection.
+
+To give several runs one commit, open the transaction through the same configured manager:
+
+```php
+$transactions->transactional(function () use ($runner, $first, $second): void {
+    $runner->run($first);
+    $runner->run($second);
+});
+```
 
 The runner clears participants at the end of the outermost scope, including when preparation fails
 or nested work marks the scope rollback-only. A fresh scope must not reuse abandoned changes.
@@ -115,7 +125,7 @@ determines when its flush runs relative to other participants.
   modifications to already managed entities. Enrolling ORM therefore requests a flush transaction
   even when the application work made no changes.
 - `flush()` resolves the current manager through the registry and calls its `flush()` inside the
-  runner's transaction. It does not own the final commit.
+  transaction shared with the other participants. The transaction owner controls the final commit.
 - `clear()` resolves the current manager and calls its `clear()` after success or failure. Managed
   entities become detached, including entities returned from the outermost work callback.
 
@@ -130,7 +140,12 @@ See [Symfony wiring](symfony.md#doctrine-orm) for explicit service registration.
 
 ## Ordering and limits
 
-Reads and decisions run before the flush transaction so transactions remain short and buffered work can be ordered together. CompositeUnitOfWork follows caller-provided component order; StateStore orders declared query guards and manual guards. Ordering reduces deadlock risks but does not eliminate conflicts with other writers or locks acquired in a different order. Read [query guards](../stored-state/query-guards.md) when changing those protocols and the [ADR](../adr/0003-defer-transactions-to-ordered-flush.md) for rationale.
+In a standalone run, reads and decisions precede the flush transaction. An application transaction
+opened before the run also encloses its reads and decisions. CompositeUnitOfWork follows
+caller-provided component order. StateStore orders declared query guards and manual guards.
+Ordering reduces deadlock risks but does not eliminate conflicts with other writers or locks
+acquired in a different order. Read [query guards](../stored-state/query-guards.md) when changing
+those protocols and the [ADR](../adr/0003-defer-transactions-to-ordered-flush.md) for rationale.
 
 ## CompositeUnitOfWork
 
@@ -189,6 +204,6 @@ The context's runtime and container guarantees live together under `src/UnitOfWo
 | Nested work shares the outer boundary; caught failures or explicit rollback-only prevent flushing; later runs start clean | [NestedWorkTest](../../src/UnitOfWork/Tests/NestedWorkTest.php): success, propagated/caught failures, active and idle rollback-only requests, runner reuse |
 | Compiled handlers and hooks share one work boundary and retain caller context | [HandlerWorkBoundaryTest](../../src/UnitOfWork/Tests/HandlerWorkBoundaryTest.php): commands, queries, synchronous events, asynchronous consumers, hook writes and handler/flush failures |
 | Container assembly collects participants in priority order, optionally decorates the event store and supplies the runner and default transaction manager | [ContainerCompositionTest](../../src/UnitOfWork/Tests/ContainerCompositionTest.php): autoconfiguration, explicit tags, priority, absence of an event store, early/late definitions and aliases, flush and clear |
-| ORM participates in the shared transaction and cleanup without owning manager renewal | [OrmParticipationTest](../../src/UnitOfWork/Tests/OrmParticipationTest.php): container enrollment, loaded-entity updates, nested work, preparation/participant/ORM failures, rollback and reuse, default/named manager replacement |
+| ORM participates in the runner's transaction and cleanup, including when the application owns commit | [OrmParticipationTest](../../src/UnitOfWork/Tests/OrmParticipationTest.php): container enrollment, loaded-entity updates, nested work, application commit and rollback, rollback-only after flush failure, and default/named manager replacement |
 
 [Local support](../../src/UnitOfWork/Tests/Support) shares call recording and container setup without moving assertions out of the suites. Compiled test artifacts use a separate directory per case; Postgres tables are temporary and scoped to each connection. Storage semantics remain owned by EventStore, MappedTable, StateStore and MessageHandling; these suites verify their coordination boundaries and assembly. Follow the shared [test-refactoring rules](../development.md#refactoring-tests) when changing this map.

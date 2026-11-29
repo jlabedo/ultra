@@ -160,8 +160,9 @@ these stores to their previous state. Synchronous projection work and the outbox
 in the enclosing flush when they use that manager.
 
 Keep the same DBAL transaction manager when application writes or projection handlers still
-use SQL. Those writes must use its connection. Start transactions through the decorated
-manager in these tests so it can observe the commit or rollback. It rejects an already active
+use SQL. Those writes must use its connection. To enclose one or more runs in a transaction,
+open it through the decorated manager. The flush joins that transaction and the decorator
+holds the snapshots until the enclosing commit or rollback. It rejects an already active
 transaction started directly on the underlying connection.
 
 The application owns the storage and cleanup of its models. Custom in-memory stores can
@@ -183,4 +184,5 @@ between processes.
 The [session guarantee suite](../../src/Testing/Tests/InMemoryTestSessionTest.php) exercises
 successive instances of the same compiled Symfony container, persisted projection work and
 checkpoints, and isolation when a new session begins. It exercises an application-defined
-Event Store and rollback after both a failed flush and a failed PostgreSQL commit.
+Event Store, rollback after a failed flush, and rollback when PostgreSQL fails at commit
+with either the runner or the application owning the transaction.

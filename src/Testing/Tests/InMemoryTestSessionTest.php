@@ -307,7 +307,9 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame(0, $session->queue('late')->count());
     }
 
-    public function test_a_sql_commit_failure_rolls_back_a_projection_and_the_in_memory_stores(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_a_sql_commit_failure_rolls_back_a_projection_and_the_in_memory_stores(bool $applicationOwnsTransaction): void
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
@@ -333,11 +335,33 @@ final class InMemoryTestSessionTest extends TestCase
                 );
             });
         };
+        $flushReturnedInsideTransaction = false;
+        $write = function () use (
+            $applicationOwnsTransaction,
+            $append,
+            $connection,
+            &$flushReturnedInsideTransaction,
+        ): void {
+            if (!$applicationOwnsTransaction) {
+                $append();
+
+                return;
+            }
+            $this->service(TransactionManager::class)->transactional(static function () use (
+                $append,
+                $connection,
+                &$flushReturnedInsideTransaction,
+            ): void {
+                $append();
+                $flushReturnedInsideTransaction = $connection->isTransactionActive();
+            });
+        };
 
         try {
-            $append();
+            $write();
             self::fail('The deferred foreign key must fail at commit.');
         } catch (ForeignKeyConstraintViolationException) {
+            self::assertSame($applicationOwnsTransaction, $flushReturnedInsideTransaction);
             self::assertFalse($connection->isTransactionActive());
             self::assertSame([], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
             self::assertSame([], $session->eventStore()->load(StreamQuery::all())->events);
@@ -349,7 +373,7 @@ final class InMemoryTestSessionTest extends TestCase
         }
 
         $connection->insert('projection_names', ['name' => 'new']);
-        $append();
+        $write();
         self::assertSame(['new'], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
         self::assertSame(['new'], $model->applied);
         self::assertCount(1, $session->eventStore()->load(StreamQuery::all())->events);

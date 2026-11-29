@@ -11,6 +11,7 @@ use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\Mapping\Driver\AttributeDriver;
 use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\UnitOfWork\CompositeUnitOfWork;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\DoctrineUnitOfWork;
@@ -93,9 +94,43 @@ final class OrmParticipationTest extends ContainerTestCase
         static::assertFalse($this->manager->contains($record));
     }
 
-    #[DataProvider('failedStages')]
-    public function test_abandoned_work_rolls_back_and_clears_without_closing_the_manager(string $stage): void
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_the_application_can_commit_or_roll_back_a_joined_flush(bool $commit): void
     {
+        $runner = new TransactionalUnitOfWorkRunner(new CompositeUnitOfWork([
+            new DoctrineUnitOfWork($this->registry),
+            $this->ultraParticipant(),
+        ]), new DbalTransactionManager($this->connection));
+        $record = new Record('one', 'joined');
+        $this->connection->beginTransaction();
+        $this->connection->insert('ultra_records', ['value' => 'application']);
+
+        $runner->run(fn() => $this->manager->persist($record));
+
+        static::assertSame(1, $this->connection->getTransactionNestingLevel());
+        static::assertSame(['joined'], $this->connection->fetchFirstColumn('SELECT value FROM orm_records'));
+        static::assertFalse($this->manager->contains($record));
+        if ($commit) {
+            $this->connection->commit();
+        } else {
+            $this->connection->rollBack();
+        }
+        static::assertSame(
+            $commit ? ['joined'] : [],
+            $this->connection->fetchFirstColumn('SELECT value FROM orm_records'),
+        );
+        static::assertSame(
+            $commit ? ['application', 'ultra'] : [],
+            $this->connection->fetchFirstColumn('SELECT value FROM ultra_records ORDER BY value'),
+        );
+    }
+
+    #[DataProvider('failedStages')]
+    public function test_abandoned_work_rolls_back_and_clears_without_closing_the_manager(
+        string $stage,
+        bool $applicationOwnsTransaction,
+    ): void {
         $failure = new \RuntimeException('failed ' . $stage);
         $participant = $this->ultraParticipant('work' === $stage ? null : $failure);
         $orm = new DoctrineUnitOfWork($this->registry);
@@ -105,6 +140,9 @@ final class OrmParticipationTest extends ContainerTestCase
             new DbalTransactionManager($this->connection),
         );
         $record = new Record('one', 'abandoned');
+        if ($applicationOwnsTransaction) {
+            $this->connection->beginTransaction();
+        }
         try {
             $runner->run(function () use ($stage, $failure, $record): void {
                 $this->manager->persist($record);
@@ -115,6 +153,12 @@ final class OrmParticipationTest extends ContainerTestCase
             static::fail('The original exception must propagate.');
         } catch (\RuntimeException $exception) {
             static::assertSame($failure, $exception);
+        }
+
+        if ($applicationOwnsTransaction) {
+            static::assertTrue($this->connection->isTransactionActive());
+            static::assertTrue($this->connection->isRollbackOnly());
+            $this->connection->rollBack();
         }
 
         static::assertSame([], $this->connection->fetchFirstColumn('SELECT value FROM orm_records'));
@@ -128,12 +172,13 @@ final class OrmParticipationTest extends ContainerTestCase
         static::assertSame(['fresh'], $this->connection->fetchFirstColumn('SELECT value FROM orm_records'));
     }
 
-    /** @return iterable<string, array{string}> */
+    /** @return iterable<string, array{string, bool}> */
     public static function failedStages(): iterable
     {
         foreach (['work', 'before orm', 'after orm'] as $stage) {
-            yield $stage => [$stage];
+            yield $stage => [$stage, false];
         }
+        yield 'after orm in an application transaction' => ['after orm', true];
     }
 
     public function test_an_orm_flush_failure_leaves_the_manager_closed_until_the_application_replaces_it(): void

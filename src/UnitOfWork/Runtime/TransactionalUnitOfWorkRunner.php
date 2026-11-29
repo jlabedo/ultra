@@ -8,6 +8,7 @@ use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionMode;
 
 final class TransactionalUnitOfWorkRunner implements UnitOfWorkRunner
 {
@@ -45,7 +46,7 @@ final class TransactionalUnitOfWorkRunner implements UnitOfWorkRunner
             if (!$this->rollbackOnly && $this->unitOfWork->hasPendingChanges()) {
                 $this->transactionManager->transactional(function (): void {
                     $this->unitOfWork->flush();
-                });
+                }, TransactionMode::JoinOrStart);
             }
 
             return $result;

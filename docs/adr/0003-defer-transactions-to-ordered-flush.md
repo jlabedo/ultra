@@ -1,6 +1,10 @@
 # Defer transactions to the ordered flush
 
-Ultra executes application reads and decisions before opening the transaction for the unit-of-work flush. This keeps transactions short and allows buffered work to be ordered together, reducing deadlock risks while checking optimistic expectations at write time. Ordering does not eliminate every deadlock; the design aims to provide tools for handling the remaining limits rather than placing the entire application operation inside a long transaction.
+When Ultra owns the transaction, it executes application reads and decisions before opening it for
+the unit-of-work flush. This keeps transactions short and allows buffered work to be ordered together,
+reducing deadlock risks while checking optimistic expectations at write time. An application that
+needs a wider atomic operation can open the transaction itself. The flush joins it and the
+application owns its final commit or rollback.
 
 The flush and projections use the same transaction manager. Synchronous projections join
 the flush transaction, and standalone projection work can own a transaction with the same
