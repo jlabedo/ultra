@@ -38,6 +38,12 @@ Generated class names escape underscores as `__` and namespace separators as `_s
 names such as `Acme\A_sB` also remain distinct from `Acme\A\B`. Precompiled artifacts must use
 the naming scheme of the runtime version loading them.
 
+## Unions with collections
+
+Unions such as `string|array|null` and `string|list<Item>|null` can contain one array collection alongside
+branches with distinct string, integer, float, boolean or null representations. Mapper uses the representation
+type to choose the branch during denormalization. An array keeps its keys, and declared item types determine
+how its elements are converted. Compilation rejects branches with overlapping representation types in these unions.
 
 ## Dates
 

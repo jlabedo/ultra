@@ -317,6 +317,28 @@ class MultiUnion
     ) {}
 }
 
+readonly class StringArrayUnion
+{
+    public function __construct(
+        public string|array|null $value,
+    ) {}
+}
+
+readonly class StringAddressCollectionUnion
+{
+    /** @param string|array<array-key, Address> $value */
+    public function __construct(
+        public string|array $value,
+    ) {}
+}
+
+readonly class AddressArrayUnion
+{
+    public function __construct(
+        public Address|array $value,
+    ) {}
+}
+
 readonly class CustomerWithRuntimeEmail
 {
     public function __construct(

@@ -20,6 +20,8 @@ use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmailNormalizer;
+use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
+use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
 use Ultra\Mapper\Tests\Fixtures\User;
 use Ultra\Mapper\Tests\Fixtures\UuidList;
 use Ultra\Mapper\Tests\Fixtures\UuidListRecords;
@@ -127,6 +129,20 @@ final class DenormalizationErrorsTest extends MapperTestCase
             ['value' => ['invalid']],
             'does not match any type',
             '[payload][value]',
+            true,
+        ];
+        yield 'wrong type in a string, array and null union' => [
+            StringArrayUnion::class,
+            ['value' => false],
+            'does not match any type',
+            '[payload][value]',
+            true,
+        ];
+        yield 'invalid element of a collection in a union' => [
+            StringAddressCollectionUnion::class,
+            ['value' => ['home' => ['street' => 'Main', 'city' => 'Paris', 'zip' => 75_000]]],
+            'expected string',
+            '[payload][value][home][zip]',
             true,
         ];
         yield 'custom normalizer with caller context' => [

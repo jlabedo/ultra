@@ -8,7 +8,6 @@ use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\ArrayShapeType;
 use Symfony\Component\TypeInfo\Type\BuiltinType;
 use Symfony\Component\TypeInfo\Type\CollectionType;
-use Symfony\Component\TypeInfo\Type\NullableType;
 use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\Type\UnionType;
 use Symfony\Component\TypeInfo\TypeIdentifier;
@@ -40,21 +39,13 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
             ];
         }
 
-        $wrappedType = $type instanceof NullableType ? $type->getWrappedType() : null;
-        $isNullableArray =
-            $wrappedType instanceof CollectionType
-            && !$wrappedType instanceof ArrayShapeType
-            && $wrappedType->isIdentifiedBy(TypeIdentifier::ARRAY);
-
-        return new class($typeCodeGens, $isNullableArray) implements CodeGenerator {
+        return new class($typeCodeGens) implements CodeGenerator {
             /** @var array<array{type: Type, codegen: CodeGenerator}> */
             private array $typeCodeGens;
 
             /** @param array<array{type: Type, codegen: CodeGenerator}> $typeCodeGens */
-            public function __construct(
-                array $typeCodeGens,
-                private bool $isNullableArray,
-            ) {
+            public function __construct(array $typeCodeGens)
+            {
                 $this->typeCodeGens = $typeCodeGens;
             }
 
@@ -72,7 +63,16 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
  )}";
                         continue;
                     }
-                    if ($subType instanceof CollectionType && $this->isNullableArray) {
+                    if (
+                        $subType instanceof CollectionType
+                        && !$subType instanceof ArrayShapeType
+                        && $subType->isIdentifiedBy(TypeIdentifier::ARRAY)
+                    ) {
+                        if (!$this->canDiscriminateArrayBranch($subType)) {
+                            throw new \RuntimeException(
+                                'Cannot distinguish the branches of this array collection union during denormalization.',
+                            );
+                        }
                         $cases[] = "    is_array({$objectVar}) => {$codegen->generateNormalization($objectVar)}";
                         continue;
                     }
@@ -87,6 +87,36 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                     : "    default => throw new \\InvalidArgumentException('Value does not match any type in union')";
 
                 return "match (true) {\n" . implode(",\n", $cases) . "\n}";
+            }
+
+            private function canDiscriminateArrayBranch(CollectionType $arrayBranch): bool
+            {
+                $scalarTypes = [];
+                foreach ($this->typeCodeGens as $entry) {
+                    if ($entry['type'] === $arrayBranch) {
+                        continue;
+                    }
+                    $expectedType = $entry['codegen']->getExpectedDenormalizedType();
+                    if (
+                        !$expectedType instanceof BuiltinType
+                        || !$expectedType->isIdentifiedBy(
+                            TypeIdentifier::NULL,
+                            TypeIdentifier::INT,
+                            TypeIdentifier::STRING,
+                            TypeIdentifier::FLOAT,
+                            TypeIdentifier::BOOL,
+                        )
+                    ) {
+                        return false;
+                    }
+                    $identifier = $expectedType->getTypeIdentifier()->value;
+                    if (isset($scalarTypes[$identifier])) {
+                        return false;
+                    }
+                    $scalarTypes[$identifier] = true;
+                }
+
+                return true;
             }
 
             public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string

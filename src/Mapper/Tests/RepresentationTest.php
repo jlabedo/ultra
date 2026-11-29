@@ -17,6 +17,7 @@ use Symfony\Component\Uid\UuidV6;
 use Symfony\Component\Uid\UuidV7;
 use Symfony\Component\Uid\UuidV8;
 use Ultra\Mapper\Tests\Fixtures\Address;
+use Ultra\Mapper\Tests\Fixtures\AddressArrayUnion;
 use Ultra\Mapper\Tests\Fixtures\ArrayOfArrayOfObject;
 use Ultra\Mapper\Tests\Fixtures\ArrayOfArrays;
 use Ultra\Mapper\Tests\Fixtures\Complex;
@@ -38,6 +39,8 @@ use Ultra\Mapper\Tests\Fixtures\NullableUuidShape;
 use Ultra\Mapper\Tests\Fixtures\OuterValue;
 use Ultra\Mapper\Tests\Fixtures\PromotedAndNonPromoted;
 use Ultra\Mapper\Tests\Fixtures\Status;
+use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
+use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
 use Ultra\Mapper\Tests\Fixtures\TemporalValue;
 use Ultra\Mapper\Tests\Fixtures\User;
 use Ultra\Mapper\Tests\Fixtures\UuidList;
@@ -71,6 +74,14 @@ final class RepresentationTest extends MapperTestCase
         $this->normalizer()->toScalar($object);
     }
 
+    public function test_unions_with_indistinguishable_array_branches_are_rejected(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cannot distinguish the branches');
+
+        $this->normalizer()->toScalar(new AddressArrayUnion(new Address('Main', 'Paris', '75000')));
+    }
+
     /** @return iterable<string, array{object, mixed}> */
     public static function representations(): iterable
     {
@@ -96,6 +107,17 @@ final class RepresentationTest extends MapperTestCase
         yield 'union object' => [new MultiUnion(new Email('a@example.test')), ['value' => 'a@example.test']];
         yield 'union scalar' => [new MultiUnion(42), ['value' => 42]];
         yield 'union null' => [new MultiUnion(null), ['value' => null]];
+        yield 'string in an array union' => [new StringArrayUnion('hello'), ['value' => 'hello']];
+        yield 'array with keys in a scalar union' => [
+            new StringArrayUnion(['name' => 'Ada', 7 => ['count' => 2]]),
+            ['value' => ['name' => 'Ada', 7 => ['count' => 2]]],
+        ];
+        yield 'empty array in a scalar union' => [new StringArrayUnion([]), ['value' => []]];
+        yield 'null in an array union' => [new StringArrayUnion(null), ['value' => null]];
+        yield 'typed collection in a scalar union' => [
+            new StringAddressCollectionUnion(['home' => $address]),
+            ['value' => ['home' => $addressData]],
+        ];
         yield 'value collection preserves keys' => [
             new EmailList(['work' => new Email('a@example.test'), 7 => new Email('b@example.test')]),
             [
