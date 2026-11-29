@@ -115,19 +115,15 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     {
         $this->policy->assertSupported($plan, $this->tableName);
 
-        $writes = [];
         $checks = [];
         foreach ($plan->rowUpdates as $update) {
             $this->assertKey($update->key);
-            if ($update->writes()) {
-                $writes[] = $update;
-
-                continue;
+            if (!$update->writes()) {
+                $checks[] = $update;
             }
-            $checks[] = $update;
         }
 
-        $this->lockAbsentKeys($checks, $writes);
+        $this->lockAbsentKeys($plan->rowUpdates);
         foreach ($plan->memberships as $membership) {
             $this->assertExpectedRowKeys($membership);
         }
@@ -417,46 +413,47 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /**
-     * A row cannot be locked before it exists, so rows expected absent and rows a write may create (insert, upsert)
-     * lock their key with a transaction-scoped advisory lock: an absent check then holds back a concurrent creation of
-     * the row until its transaction ends, and the other way around. Keys are locked in sorted order, in one statement.
+     * Share the key lock between absence checks. Inserts and upserts take an exclusive lock on the same key.
+     * Acquire locks in hash order and use the strongest mode when several keys share a hash.
      *
-     * @param list<RowUpdatePlan> $checks
-     * @param list<RowUpdatePlan> $writes
+     * @param list<RowUpdatePlan> $updates
      */
-    private function lockAbsentKeys(array $checks, array $writes): void
+    private function lockAbsentKeys(array $updates): void
     {
         if (!$this->policy->allowAbsentObservations) {
             return;
         }
 
-        $lockKeys = [];
-        foreach ($checks as $check) {
-            if (RowUpdatePlan::EXPECTED_ABSENT !== $check->expectedPresence) {
+        $locks = [];
+        foreach ($updates as $update) {
+            $forWrite = RowUpdatePlan::MODE_INSERT === $update->mode || RowUpdatePlan::MODE_UPSERT === $update->mode;
+            if (!$forWrite && ($update->writes() || RowUpdatePlan::EXPECTED_ABSENT !== $update->expectedPresence)) {
                 continue;
             }
 
-            $lockKeys[] = $check->key->lockIdentifier();
-        }
-        foreach ($writes as $write) {
-            if (!(RowUpdatePlan::MODE_INSERT === $write->mode || RowUpdatePlan::MODE_UPSERT === $write->mode)) {
-                continue;
-            }
-
-            $lockKeys[] = $write->key->lockIdentifier();
+            $locks[] = ['key' => $update->key->lockIdentifier(), 'for_write' => $forWrite];
         }
 
-        if ([] === $lockKeys) {
+        if ([] === $locks) {
             return;
         }
-        $lockKeys = array_values(array_unique($lockKeys));
-        sort($lockKeys, SORT_STRING);
-        // jsonb_array_elements_text() yields the keys in array order, so the locks are taken in sorted order.
         $this->connection->executeQuery(
-            'SELECT count(pg_advisory_xact_lock(hashtext(?), hashtext(lock_key))) FROM jsonb_array_elements_text(?::jsonb) AS locks(lock_key)',
+            <<<'SQL'
+                SELECT count(CASE WHEN for_write
+                    THEN pg_advisory_xact_lock(hashtext(?), key_hash)
+                    ELSE pg_advisory_xact_lock_shared(hashtext(?), key_hash)
+                END)
+                FROM (
+                    SELECT hashtext(key) AS key_hash, bool_or(for_write) AS for_write
+                    FROM jsonb_to_recordset(?::jsonb) AS requests(key text, for_write boolean)
+                    GROUP BY key_hash
+                    ORDER BY key_hash
+                ) AS locks
+                SQL,
             [
                 $this->sql->absentRowLockNamespace,
-                json_encode($lockKeys, JSON_THROW_ON_ERROR),
+                $this->sql->absentRowLockNamespace,
+                json_encode($locks, JSON_THROW_ON_ERROR),
             ],
         );
     }

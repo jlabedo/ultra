@@ -47,7 +47,7 @@ final class RowSetFixture
         public readonly string $tableName,
         private readonly array $keyColumns = ['id'],
         array $columnTypes = [],
-        bool $allowAbsentObservations = true,
+        bool $allowAbsentObservations = false,
         ?MappedTableAdapter $adapter = null,
     ) {
         $types = array_replace(
@@ -72,7 +72,9 @@ final class RowSetFixture
         }
         $this->definition = new TableDefinition($tableName, columns: $columns, primaryKey: $keyColumns);
 
-        $tablePolicies = [$tableName => new MappedTablePolicy($allowAbsentObservations)];
+        $tablePolicies = $allowAbsentObservations
+            ? [$tableName => new MappedTablePolicy(allowAbsentObservations: true)]
+            : [];
         if ($storage instanceof Connection) {
             foreach (new PostgresSqlGenerator()->generate([new CreateTable($this->definition)]) as $sql) {
                 $storage->executeStatement($sql);

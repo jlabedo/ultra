@@ -16,6 +16,9 @@ The signature can declare event-sourced states, stored states, or neither. An ev
 
 For `#[DecisionHandler]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. The event batch, when there is one to append, is guarded by the append conditions from all event-sourced loading rounds. Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
 
+Enable [absence observations](../stored-state/mapped-table.md#table-policy) on tables whose missing states can
+remain check-only in the flush plan. This includes nullable states that can be missing in CHECK mode.
+
 `#[StateReader]` resolves bindings and loads stored states without registering the decision handler's optimistic expectations. Enroll those dependencies explicitly when a reader participates in a decision.
 
 This is only part of a decision's consistency boundary. The caller is responsible for additional dependencies, including reads performed by services and queries that need explicit expectations or query guards. See [StateStore](../stored-state/README.md) for those mechanisms.

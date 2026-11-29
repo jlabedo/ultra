@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
@@ -388,7 +389,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 PostgresConnectionSupport::resetSharedConnection($other);
                 $connection->rollBack();
             }
-        });
+        }, new MappedTablePolicy(allowAbsentObservations: true));
     }
 
     public function test_manual_guards_require_a_transaction_when_flushed(): void

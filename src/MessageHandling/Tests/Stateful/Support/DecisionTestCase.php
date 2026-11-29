@@ -12,6 +12,7 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper_Bundle\MapperExtension;
@@ -71,6 +72,9 @@ abstract class DecisionTestCase extends TestCase
         }
         if ($stored) {
             $database = new InMemoryRowDatabase();
+            $adapter = new InMemoryMappedTableAdapter($database, tablePolicies: [
+                DecisionSchema::ORDERS => new MappedTablePolicy(allowAbsentObservations: true),
+            ]);
             $application = $application
                 ->withBundle(
                     new SchemaExtension(),
@@ -79,7 +83,7 @@ abstract class DecisionTestCase extends TestCase
                 )
                 ->withClass(DecisionSchema::class)
                 ->withService($database, InMemoryRowDatabase::class)
-                ->withService(new InMemoryMappedTableAdapter($database), InMemoryMappedTableAdapter::class)
+                ->withService($adapter, InMemoryMappedTableAdapter::class)
                 ->withAlias(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)
                 ->withAlias('test.state_store', StateStore::class)
                 ->withAlias('test.state_tables', MappedTableUnitOfWork::class);

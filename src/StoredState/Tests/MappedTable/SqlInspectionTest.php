@@ -16,7 +16,6 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -66,9 +65,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement('CREATE TEMP TABLE stock (id TEXT PRIMARY KEY, units INTEGER NOT NULL,
                 event_count BIGINT NOT NULL, tags TEXT[], payload JSONB)');
         $this->connection->executeStatement("INSERT INTO stock VALUES ('a', 20, 1), ('c', 30, 2), ('d', 40, 3)");
-        $adapter = new PostgresMappedTableAdapter($this->connection, tablePolicies: [
-            'stock' => new MappedTablePolicy(allowAbsentObservations: false),
-        ]);
+        $adapter = new PostgresMappedTableAdapter($this->connection);
         $schema = new SchemaDefinition([
             new TableDefinition(
                 'stock',
@@ -139,7 +136,7 @@ final class SqlInspectionTest extends TestCase
         static::assertStringContainsString('Pending plan', $report);
         static::assertStringContainsString('[setup]', $report);
         static::assertStringContainsString('[cleanup]', $report);
-        static::assertStringContainsString('Scenario: 3 SQL execution call(s)', $report);
+        static::assertStringContainsString('Scenario: 2 SQL execution call(s)', $report);
         static::assertStringContainsString('Result: OK', $report);
     }
 

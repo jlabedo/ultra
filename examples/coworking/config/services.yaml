@@ -23,6 +23,11 @@ services:
         class: Ultra\MappedTable\PostgresMappedTableAdapter
         arguments:
             $connection: '@doctrine.dbal.default_connection'
+            $tablePolicies:
+                cw_ss_bookings: !service
+                    class: Ultra\MappedTable\MappedTablePolicy
+                    arguments:
+                        $allowAbsentObservations: true
 
     Ultra\UnitOfWork\DbalTransactionManager:
         arguments: ['@doctrine.dbal.default_connection']

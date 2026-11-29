@@ -22,8 +22,8 @@ the native driver; `pdo-pgsql://` selects PDO. The collector works with both.
 
 | Scenario | What to look for |
 | --- | --- |
-| [batch-writes](scenarios/batch-writes.php) | Repeated changes to `a` merge in the plan; `a` and `b` share an INSERT, while `c` uses different columns and starts another batch. |
-| [check-only](scenarios/check-only.php) | A read precedes BEGIN. Unchanged values and presence expectations cause checks and locks, with no row writes during the scenario. |
+| [batch-writes](scenarios/batch-writes.php) | Repeated changes to `a` merge in the plan. Its absence expectation is enforced by the INSERT it shares with `b`. Different columns put `c` in a second batch. |
+| [check-only](scenarios/check-only.php) | A read precedes BEGIN. The scenario enables standalone absence checks, which take shared advisory locks. |
 | [optimistic-conflict](scenarios/optimistic-conflict.php) | The plan contains three updates, but the second fails its expectation. The trace ends with ROLLBACK; the third update never executes. This demonstration exits with status 1. |
 
 The report prints the immutable plan captured after application work, before flush and clear. It lists row
@@ -82,6 +82,8 @@ dedicated connection. Reads and decisions run before the flush transaction; succ
 rolls back through `TransactionalUnitOfWorkRunner`. Cleanup drops the temporary table and closes the
 connection. The example addresses one row set with the default `id` key. For different keys, owner
 collections or column codecs, reuse the collector below in a PHP script assembling the corresponding row set.
+Use the scenario's `tablePolicy` to enable
+[check-only absence observations](../../docs/stored-state/mapped-table.md#table-policy).
 
 ## Reuse the collector
 

@@ -34,7 +34,7 @@ abstract class RowSetTestCase extends TestCase
         string $backend = 'memory',
         array $keyColumns = ['id'],
         array $columnTypes = [],
-        bool $allowAbsentObservations = true,
+        bool $allowAbsentObservations = false,
         Connection|InMemoryRowDatabase|null $storage = null,
         ?MappedTableAdapter $adapter = null,
     ): RowSetFixture {
@@ -59,10 +59,10 @@ abstract class RowSetTestCase extends TestCase
     }
 
     /** @return array{RowSetFixture, MappedRowSet} */
-    protected function ownedRows(string $backend): array
+    protected function ownedRows(string $backend, bool $allowAbsentObservations = false): array
     {
         $keys = ['tenant', 'owner', 'id'];
-        $fixture = $this->fixture($backend, $keys);
+        $fixture = $this->fixture($backend, $keys, allowAbsentObservations: $allowAbsentObservations);
 
         $schema = new SchemaDefinition([
             new TableDefinition(
@@ -86,12 +86,16 @@ abstract class RowSetTestCase extends TestCase
         return [$fixture, $rows];
     }
 
-    protected function stock(string $backend): RowSetFixture
+    protected function stock(string $backend, bool $allowAbsentObservations = false): RowSetFixture
     {
-        return $this->fixture($backend, columnTypes: [
-            'units' => new ColumnDefinition('units', type: ColumnType::Int32),
-            'event_count' => new ColumnDefinition('event_count', type: ColumnType::Int64),
-        ]);
+        return $this->fixture(
+            $backend,
+            columnTypes: [
+                'units' => new ColumnDefinition('units', type: ColumnType::Int32),
+                'event_count' => new ColumnDefinition('event_count', type: ColumnType::Int64),
+            ],
+            allowAbsentObservations: $allowAbsentObservations,
+        );
     }
 
     protected function tearDown(): void

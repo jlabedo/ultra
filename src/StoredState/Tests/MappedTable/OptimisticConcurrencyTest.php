@@ -60,7 +60,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_grouped_observation_preserves_order_and_the_buffered_view(string $backend): void
     {
-        [$fixture, $rows] = $this->ownedRows($backend);
+        [$fixture, $rows] = $this->ownedRows($backend, allowAbsentObservations: true);
         $a = ['tenant' => 'shop', 'owner' => 'a', 'id' => 'same'];
         $b = ['tenant' => 'shop', 'owner' => 'b', 'id' => 'same'];
         $created = ['tenant' => 'shop', 'owner' => 'a', 'id' => 'new'];
@@ -110,7 +110,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     #[DataProvider('concurrentGroupChanges')]
     public function test_grouped_observation_guards_stored_null_and_absence(string $backend, bool $create): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, allowAbsentObservations: true);
         $fixture->seed(['id' => 'present', 'note' => null]);
         static::assertSame([null, ['note' => null]], $fixture->rows->observeMany(['missing', 'present'], ['note']));
         $fixture->seed(['id' => $create ? 'missing' : 'present', 'note' => 'concurrent']);
@@ -144,35 +144,39 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     public static function unsupportedAbsenceChecks(): iterable
     {
         foreach (['memory', 'postgres'] as $backend) {
-            foreach (['expectAbsent', 'delete', 'cancel'] as $operation) {
+            foreach (['expectAbsent', 'observe', 'delete', 'cancel'] as $operation) {
                 yield $backend . ' ' . $operation => [$backend, $operation];
             }
         }
     }
 
     #[DataProvider('unsupportedAbsenceChecks')]
-    public function test_table_policy_rejects_final_absence_observations_before_writing(
+    public function test_default_policy_rejects_final_absence_observations_before_writing(
         string $backend,
         string $operation,
     ): void {
-        $fixture = $this->fixture($backend, allowAbsentObservations: false);
+        $fixture = $this->fixture($backend);
         $fixture->rows->withKey('first')->insert()->setColumn('status', 'new');
-        $row = $fixture->rows->withKey('absent')->expectAbsent();
-        if ('cancel' === $operation) {
-            $row->insert()->setColumn('status', 'cancelled');
-        }
-        if ('expectAbsent' !== $operation) {
-            $row->delete();
-        }
+        $row = $fixture->rows->withKey('absent');
+        match ($operation) {
+            'expectAbsent' => $row->expectAbsent(),
+            'observe' => $row->observe([]),
+            'delete' => $row->expectAbsent()->delete(),
+            'cancel' => $row->expectAbsent()->insert()->setColumn('status', 'cancelled')->delete(),
+        };
 
         static::assertCount(2, $fixture->rows->updatePlan()->rowUpdates);
 
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('Check-only absence observations are disabled');
+        $fixture->storage->beginTransaction();
         try {
-            $fixture->flush();
-        } finally {
+            $fixture->unit()->flush();
+        } catch (\LogicException $exception) {
             static::assertFalse($fixture->stored('first'));
+            throw $exception;
+        } finally {
+            $fixture->storage->rollBack();
         }
     }
 
@@ -193,7 +197,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         string $expectation,
         bool $observe,
     ): void {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, allowAbsentObservations: 'absent' === $expectation);
         $rows = $fixture->rows;
         if ('absent' !== $expectation) {
             $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => null]);

@@ -29,7 +29,10 @@ final readonly class Inspector
         $this->trace->clear();
         $tableName = 'ultra_sql_' . bin2hex(random_bytes(8));
         $quoted = $this->connection->quoteSingleIdentifier($tableName);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(
+            $this->connection,
+            tablePolicies: null === $scenario->tablePolicy ? [] : [$tableName => $scenario->tablePolicy],
+        );
         $schema = new SchemaDefinition([
             new TableDefinition(
                 $tableName,

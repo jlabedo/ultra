@@ -318,8 +318,7 @@ For locally constructed projection row sets, see the
 
 `MappedTablePolicy` defines the operations a table supports, independently of its storage backend.
 Both included adapters accept `tablePolicies`, keyed by table name, and apply each policy to manual and
-compiled row sets. Unspecified tables use the default policy,
-which allows check-only absence observations.
+compiled row sets. Check-only absence observations require explicit activation on each table.
 
 ```php
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
@@ -327,7 +326,7 @@ use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 
 $tablePolicies = [
-    'course_names' => new MappedTablePolicy(allowAbsentObservations: false),
+    'course_names' => new MappedTablePolicy(allowAbsentObservations: true),
 ];
 $postgres = new PostgresMappedTableAdapter($connection, tablePolicies: $tablePolicies);
 $memory = new InMemoryMappedTableAdapter($database, tablePolicies: $tablePolicies);
@@ -335,10 +334,10 @@ $memory = new InMemoryMappedTableAdapter($database, tablePolicies: $tablePolicie
 
 Only the adapters receive the policy. `MappedRowSet` buffers expectations and mutations, and `updatePlan()`
 remains an inspectable snapshot without lock instructions or policy validation. At flush, both adapters
-validate the final plan through the policy before checking storage or applying writes. When absence observations
-are disabled, a check-only absence plan throws `LogicException`. `expectAbsent()->insert()` remains allowed;
-`expectAbsent()->insert()->delete()` becomes a check-only absence plan and is rejected. Contradictions with
-buffered operations or expectations can still fail immediately when registered.
+validate the final plan through the policy before checking that table or applying row writes. With the default
+policy, a check-only absence expectation throws `LogicException` at flush. This includes an absence recorded by
+`observe()` and an insertion cancelled by `expectAbsent()->insert()->delete()`. A final insertion enforces its own
+absence expectation through the primary key and works with the default policy.
 
 All adapters accessing the same physical table must use the same policy across processes. An adapter's
 concurrency protocol relies on every writer participating when absence observations
@@ -372,11 +371,17 @@ $table = $adapter->compileRowSet($definition)();
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
 Row-set key expectations use a transaction-scoped advisory lock and therefore require an active transaction.
 
-Check-only rows are checked in one `SELECT ... FOR SHARE` per table, so they stay locked against concurrent writers until the transaction ends. An absent row cannot be locked, so rows expected absent, and rows an insert or upsert may create, take a transaction-scoped advisory lock on their key (one statement, keys in sorted order): an absent check holds back a concurrent creation of the row until its transaction ends, and the other way around.
+Present rows with check-only expectations are checked in one `SELECT ... FOR SHARE` per table and stay locked
+against concurrent writers until the transaction ends.
 
-When the table policy disables [absence observations](#table-policy), inserts and upserts skip these per-key
-advisory locks. SQL constraints, affected-row checks, present-row locks, row-set expectations and caller-owned
-transactions remain in force.
+With [absence observations](#table-policy) enabled, check-only absence expectations take a shared
+transaction-scoped advisory lock on the key. Inserts and upserts take an exclusive advisory lock on the same
+key. Multiple transactions can check the same absence concurrently, and a creation waits for the checks to
+finish. The adapter acquires these locks in one statement per table, ordered by hash, before checking absence.
+Use `READ COMMITTED` so the check sees inserts committed while it waited for the lock. A later flush that creates
+a previously checked key in the same transaction upgrades its lock, which can deadlock with another upgrade.
+
+With the default policy, inserts and upserts skip these advisory locks.
 
 `MappedRowSet` buffers row mutations and optimistic expectations. `updatePlan()` exposes a detached snapshot
 for inspection. Defined row sets in a coordinated unit of work can participate in
@@ -498,7 +503,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Preparation, flush, clear and transactions retain their separate responsibilities | [FlushLifecycleTest](../../src/StoredState/Tests/MappedTable/FlushLifecycleTest.php) | Preparation without I/O, sorted immutable snapshots, check-only writes, successive flushes consuming completed work, complete cleanup, external rollback and in-memory transaction snapshots. |
 | Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, colliding IDs and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
-| Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two real Postgres connections, present/absent checks, insert/upsert/update contention, release, transaction requirements and table-wide absence protection. |
+| Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
 | Standalone inspection preserves pending plans and distinguishes actual SQL, failures and fixture work | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Merged batches, reads before transactions, checks without writes, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
 
 Add or change a case in the suite owning its guarantee. A new file needs a distinct guarantee, rather than a

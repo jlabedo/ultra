@@ -23,18 +23,12 @@ final class PersistenceLockingTest extends RowSetTestCase
 {
     public function test_competing_postgres_upserts_add_their_deltas_to_the_row_created_by_another_writer(): void
     {
-        $fixture = $this->fixture(
-            'postgres',
-            columnTypes: [
-                'units' => new ColumnDefinition('units', type: ColumnType::Int64),
-            ],
-            allowAbsentObservations: false,
-        );
+        $fixture = $this->fixture('postgres', columnTypes: [
+            'units' => new ColumnDefinition('units', type: ColumnType::Int64),
+        ]);
         $connection = $fixture->connection();
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
-        $adapter = new PostgresMappedTableAdapter($other, tablePolicies: [
-            $fixture->tableName => new MappedTablePolicy(allowAbsentObservations: false),
-        ]);
+        $adapter = new PostgresMappedTableAdapter($other);
         $competing = $fixture->newRows($adapter);
         $writer = new MappedTableUnitOfWork([$fixture->tableName => $competing], $adapter);
         $fixture->rows->withKey('row')->upsert()->incrementColumn('units', 10);
@@ -60,6 +54,35 @@ final class PersistenceLockingTest extends RowSetTestCase
             if ($connection->isTransactionActive()) {
                 $connection->rollBack();
             }
+            $other->close();
+        }
+    }
+
+    public function test_two_transactions_can_flush_an_absence_check_for_the_same_key(): void
+    {
+        $fixture = $this->fixture('postgres', allowAbsentObservations: true);
+        $connection = $fixture->connection();
+        $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
+        $adapter = new PostgresMappedTableAdapter($other, tablePolicies: [
+            $fixture->tableName => new MappedTablePolicy(allowAbsentObservations: true),
+        ]);
+        $rows = $fixture->newRows($adapter);
+        $reader = new MappedTableUnitOfWork([$fixture->tableName => $rows], $adapter);
+        $fixture->rows->withKey('missing')->expectAbsent();
+        $fixture->rows->withKey('created')->insert();
+        $rows->withKey('missing')->expectAbsent();
+
+        $connection->beginTransaction();
+        try {
+            $fixture->unit()->flush();
+            $other->transactional(static function () use ($other, $reader): void {
+                $other->executeStatement("SET LOCAL lock_timeout = '10ms'");
+                $reader->flush();
+            });
+            static::assertFalse($reader->hasPendingChanges());
+            static::assertTrue($connection->isTransactionActive());
+        } finally {
+            $connection->rollBack();
             $other->close();
         }
     }
@@ -138,23 +161,19 @@ final class PersistenceLockingTest extends RowSetTestCase
     #[DataProvider('absenceProtectionPolicies')]
     public function test_table_policy_controls_creation_locks(bool $protected, string $operation): void
     {
-        $fixture = $this->fixture('postgres', ['tenant', 'id']);
+        $fixture = $this->fixture('postgres', ['tenant', 'id'], allowAbsentObservations: $protected);
         $connection = $fixture->connection();
-        $factory = new PostgresMappedTableAdapter($connection, tablePolicies: [
-            $protected ? 'another_table' : $fixture->tableName => new MappedTablePolicy(allowAbsentObservations: false),
-        ]);
-        $rows = $fixture->newRows($factory);
-        $unit = new MappedTableUnitOfWork([$fixture->tableName => $rows], $factory);
         foreach (['first', 'second'] as $id) {
-            $rows
-                ->withKey(new MappedKey(['tenant' => 'tenant-1', 'id' => $id]))
-                ->{$operation}()
-                ->setColumn('status', 'new');
+            $row = $fixture->rows->withKey(new MappedKey(['tenant' => 'tenant-1', 'id' => $id]));
+            if ('insert' === $operation) {
+                $row->expectAbsent();
+            }
+            $row->{$operation}()->setColumn('status', 'new');
         }
 
         $connection->beginTransaction();
         try {
-            $unit->flush();
+            $fixture->unit()->flush();
             static::assertSame(2, (int) $connection->fetchOne('SELECT count(*) FROM ' . $fixture->tableName));
             static::assertSame(
                 $protected ? 2 : 0,
@@ -169,7 +188,7 @@ final class PersistenceLockingTest extends RowSetTestCase
 
     public function test_disabled_absence_protection_preserves_row_set_expectations(): void
     {
-        $fixture = $this->fixture('postgres', allowAbsentObservations: false);
+        $fixture = $this->fixture('postgres');
         $fixture->rows->expectSameRowKeys([]);
         $fixture->connection()->beginTransaction();
         try {
@@ -200,13 +219,14 @@ final class PersistenceLockingTest extends RowSetTestCase
     #[DataProvider('transactionScopedObservations')]
     public function test_postgres_observation_locks_require_an_active_transaction(string $expectation): void
     {
-        $fixture = $this->fixture('postgres');
+        $fixture = $this->fixture('postgres', allowAbsentObservations: 'absence' === $expectation);
         if ('absence' === $expectation) {
             $fixture->rows->withKey('row')->expectAbsent();
         } else {
             $fixture->rows->expectSameRowKeys([]);
         }
         $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Mapped table flush requires an active transaction.');
         $fixture->unit()->flush();
     }
 }

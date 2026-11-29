@@ -11,7 +11,7 @@ use Ultra\MappedTable\Plan\RowUpdatePlan;
 final readonly class MappedTablePolicy
 {
     public function __construct(
-        public bool $allowAbsentObservations = true,
+        public bool $allowAbsentObservations = false,
     ) {}
 
     /** Validate the final plan before the adapter checks storage or applies writes. */
@@ -24,7 +24,7 @@ final readonly class MappedTablePolicy
         foreach ($plan->rowUpdates as $update) {
             if (!$update->writes() && RowUpdatePlan::EXPECTED_ABSENT === $update->expectedPresence) {
                 throw new \LogicException(sprintf(
-                    'Check-only absence observations are disabled for table "%s".',
+                    'Check-only absence observations are disabled for table "%s". Set allowAbsentObservations to true in its MappedTablePolicy.',
                     $tableName,
                 ));
             }

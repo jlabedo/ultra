@@ -60,6 +60,9 @@ pending work, are checked at flush even without a save, and are consumed by a su
 expectations against storage. The caller still handles
 a null result and chooses any manual guards required for set-based rules.
 
+When a missing row stays an absence check in the final plan, enable
+[absence observations for its table](mapped-table.md#table-policy).
+
 ## Save Semantics
 
 - `save($state)` buffers an upsert for the mapped row
