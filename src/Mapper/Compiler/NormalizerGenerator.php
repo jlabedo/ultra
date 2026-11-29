@@ -21,21 +21,30 @@ class NormalizerGenerator
         string $normalizerClass,
         array $availableRuntimeNormalizer,
     ): GeneratedNormalizerFile {
-        $codeGen = new CodeGeneratorBuilderRegistry($availableRuntimeNormalizer)->getCodeGenerator(
+        $registry = new CodeGeneratorBuilderRegistry($availableRuntimeNormalizer);
+        $codeGen = $registry->getCodeGenerator(
             Type::object($originClassname),
             CodeGeneratorContext::new(inline: true, typeCheck: true),
         );
 
-        return self::generate($codeGen, $normalizerClass);
+        $classToAutoload = self::sharesSourceFileWithMappedType($originClassname, $registry->getObjectTypes())
+            ? $originClassname
+            : null;
+
+        return self::generate($codeGen, $normalizerClass, $classToAutoload);
     }
 
     /**
      * Generate a normalizer class for the given target class.
      *
      * @param string $normalizerClass The FQCN of the generated normalizer
+     * @param class-string|null $classToAutoload
      */
-    private static function generate(CodeGenerator $codeGen, string $normalizerClass): GeneratedNormalizerFile
-    {
+    private static function generate(
+        CodeGenerator $codeGen,
+        string $normalizerClass,
+        ?string $classToAutoload,
+    ): GeneratedNormalizerFile {
         $toScalarBody = self::encloseInReturnStatement($codeGen->generateNormalization('$value'));
         $fromScalarBody = $codeGen->generateDenormalization(
             '$value',
@@ -44,7 +53,35 @@ class NormalizerGenerator
         );
         $bodyBuilder->setReturn($fromScalarBody);
 
-        return new GeneratedNormalizerFile($normalizerClass, $toScalarBody, $bodyBuilder->getCode());
+        return new GeneratedNormalizerFile($normalizerClass, $toScalarBody, $bodyBuilder->getCode(), $classToAutoload);
+    }
+
+    /**
+     * @param class-string $className
+     * @param list<class-string> $mappedTypes
+     */
+    private static function sharesSourceFileWithMappedType(string $className, array $mappedTypes): bool
+    {
+        if (count($mappedTypes) < 2 || !class_exists($className, false)) {
+            return false;
+        }
+        $class = new \ReflectionClass($className);
+        $sourceFile = $class->getFileName();
+        if (false === $sourceFile) {
+            return false;
+        }
+
+        foreach ($mappedTypes as $mappedType) {
+            if ($mappedType === $className || !class_exists($mappedType, false)) {
+                continue;
+            }
+            $mappedClass = new \ReflectionClass($mappedType);
+            if ($sourceFile === $mappedClass->getFileName() && $class->getName() !== $mappedClass->getName()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function encloseInReturnStatement(string $code): string

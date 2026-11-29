@@ -14,21 +14,26 @@ use Ultra\Mapper\UltraNormalizer;
  */
 readonly class GeneratedNormalizerFile
 {
+    /** @param class-string|null $classToAutoload */
     public function __construct(
         private string $normalizerClass,
         private string $toScalarBody,
         private string $fromScalarBody,
+        private ?string $classToAutoload = null,
     ) {}
 
     public function generate(): string
     {
         [$namespace, $shortName] = self::splitClassName($this->normalizerClass);
         $namespaceDeclaration = $namespace === null ? '' : "\nnamespace {$namespace};\n";
+        $autoloadStatement = $this->classToAutoload === null
+            ? ''
+            : sprintf("\\class_exists(\\%s::class);\n\n", ltrim($this->classToAutoload, '\\'));
 
         return sprintf(<<<'PHP'
             <?php
             %s
-            class %s implements \%s
+            %sclass %s implements \%s
             {
                 public function toScalar(mixed $value, \%s $normalizer): array|bool|float|int|string|null
                 {
@@ -41,7 +46,7 @@ readonly class GeneratedNormalizerFile
                 }
             }
 
-            PHP, $namespaceDeclaration, $shortName, NormalizerInterface::class, UltraNormalizer::class, PhpCode::from($this->toScalarBody)->indent(2), UltraNormalizer::class, DenormalizationContext::class, PhpCode::from($this->fromScalarBody)->indent(2));
+            PHP, $namespaceDeclaration, $autoloadStatement, $shortName, NormalizerInterface::class, UltraNormalizer::class, PhpCode::from($this->toScalarBody)->indent(2), UltraNormalizer::class, DenormalizationContext::class, PhpCode::from($this->fromScalarBody)->indent(2));
     }
 
     /**

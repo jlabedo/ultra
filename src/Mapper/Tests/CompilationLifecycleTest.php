@@ -10,8 +10,10 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\Process\Process;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Tests\Fixtures\Foo;
+use Ultra\Mapper\Tests\Fixtures\OrderWithLines;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
@@ -104,6 +106,50 @@ final class CompilationLifecycleTest extends MapperTestCase
             static::assertSame($compiledAt, filemtime($file));
         }
         static::assertSame($compiled, $this->generatedFiles($cache));
+    }
+
+    public function test_precompiled_normalizer_loads_colocated_classes_before_hydration(): void
+    {
+        $cache = $this->directory . '/normalizers';
+        $container = new ContainerBuilder();
+        $container->setDefinition('order', new Definition(\stdClass::class)->addResourceTag(TagNames::NORMALIZABLE, [
+            'class' => OrderWithLines::class,
+        ]));
+        new MapperCompilerPass($cache, generationNamespace: $this->generationNamespace)->process($container);
+        static::assertCount(1, $this->generatedFiles($cache));
+
+        $process = new Process([
+            PHP_BINARY,
+            '-r',
+            <<<'PHP'
+                use Ultra\Mapper\Tests\Fixtures\OrderLine;
+                use Ultra\Mapper\Tests\Fixtures\OrderWithLines;
+                use Ultra\Mapper\UltraNormalizer;
+
+                [, $autoload, $cache, $namespace] = $argv;
+                require $autoload;
+                if (class_exists(OrderLine::class)) {
+                    throw new LogicException('The secondary class must depend on loading the order file.');
+                }
+
+                $mapper = new UltraNormalizer($cache, $namespace, allowRuntimeGeneration: false);
+                $order = $mapper->fromScalar(['lines' => [['sku' => 'A']]], OrderWithLines::class);
+                echo $order->lines[0]->sku;
+                PHP,
+            dirname(__DIR__, 3) . '/vendor/autoload.php',
+            $cache,
+            $this->generationNamespace,
+        ]);
+
+        static::assertSame(0, $process->run(), $process->getErrorOutput());
+        static::assertSame('A', $process->getOutput());
+    }
+
+    public function test_unmapped_classes_in_the_same_file_do_not_trigger_an_autoload_call(): void
+    {
+        $file = NormalizerGenerator::for(Foo::class, $this->generationNamespace . '\\Record', []);
+
+        static::assertStringNotContainsString('class_exists(', $file->generate());
     }
 
     #[DataProvider('generatedClassNames')]

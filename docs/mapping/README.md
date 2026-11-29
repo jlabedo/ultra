@@ -21,6 +21,11 @@ If a normalizer is missing, both `toScalar()` and `fromScalar()` throw a `Runtim
 To find types missing from compilation, rebuild in a clean directory and run the relevant tests in a fresh PHP
 process. Use the `ultra_mapper.normalizable` resource tag to include a type in the Symfony compilation.
 
+When a nested mapped type shares the root type's source file, the compiler emits a `class_exists()` check
+for the root type. PHP executes the check when the normalizer file is first loaded, so classes from the same
+source file are available before hydrating nested objects, including items in collections. The usual
+autoloader must be able to load the root type.
+
 `UltraNormalizer`, `MapperCompilerPass` and `MapperExtension` accept a `generationNamespace` argument,
 defaulting to `Ultra\Normalizer\Generated`. Use a distinct namespace for each compilation or runtime
 configuration that can coexist in a PHP process. The namespace and handled type identify both the generated
@@ -83,7 +88,7 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid UUIDs and version mismatches, custom normalizers and caller context; path construction with runtime variables. |
 | Traversal rejects cycles and accepts shared objects | [NormalizationSafetyTest](../../src/Mapper/Tests/NormalizationSafetyTest.php) | A circular graph, shared runtime-normalized properties, recovery after failure and repeated calls. |
 | Normalizer resolution respects configuration and the generated cache | [NormalizerResolutionTest](../../src/Mapper/Tests/NormalizerResolutionTest.php) | Exact registered types at root and in nested generated code, built-in UUID overrides, optional UID component absence, subclasses and late registration. |
-| Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files, missing artifacts with runtime generation disabled and generated class names. |
+| Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files and shared source files, missing artifacts with runtime generation disabled and generated class names. |
 | Compilation identities preserve independent configurations and types | [GenerationIdentityTest](../../src/Mapper/Tests/GenerationIdentityTest.php) | Different runtime configurations in one process and artifact directory; types with colliding flattened names or literal escape-like names through first-use generation and precompilation; moved precompiled artifacts retain their namespace. |
 | Shapes describe usable representations for storage compilation | [NormalizationShapeTest](../../src/Mapper/Tests/NormalizationShapeTest.php) | Stored fields, value wrappers, enums, property shapes, precise runtime return types and closed array shapes; rejection of ambiguous shapes. |
 | Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource tags, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
@@ -91,8 +96,8 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 Add cases to the suite owning their guarantee. Representation cases run once through UltraNormalizer;
 the compilation and container suites use a few focused scenarios rather than replaying every conversion.
 Tests that generate normalizers use a distinct generation namespace and temporary directory per case,
-so a previously loaded class or cache file cannot make another test pass. Only the standalone default-cache
-case requires a fresh process to exercise the default namespace before a class is loaded. The shared setup
+so a previously loaded class or cache file cannot make another test pass. The standalone default-cache
+and shared source file cases use a fresh process to exercise class loading. The shared setup
 manages the namespaces and directories and contains no assertions.
 
 See [development verification](../development.md#tests) for commands and the

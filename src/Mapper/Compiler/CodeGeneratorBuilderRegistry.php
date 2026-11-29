@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\TypeInfo\Type;
+use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 
 /**
@@ -16,6 +17,9 @@ class CodeGeneratorBuilderRegistry
 
     /** @var CodeGeneratorBuilder[] */
     private array $builders = [];
+
+    /** @var array<class-string, true> */
+    private array $objectTypes = [];
 
     /**
      * @param array<class-string, true> $runtimeNormalizers
@@ -46,6 +50,9 @@ class CodeGeneratorBuilderRegistry
         if (!$type instanceof Type) {
             $type = $this->typeResolver->resolve($type);
         }
+        if ($type instanceof ObjectType) {
+            $this->objectTypes[$type->getClassName()] = true;
+        }
         foreach ($this->builders as $builder) {
             if ($builder->supports($type, $context)) {
                 return $builder->build($type, $this, $context);
@@ -53,5 +60,11 @@ class CodeGeneratorBuilderRegistry
         }
 
         throw new \LogicException('No builder found for type ' . $type::class);
+    }
+
+    /** @return list<class-string> */
+    public function getObjectTypes(): array
+    {
+        return array_keys($this->objectTypes);
     }
 }
