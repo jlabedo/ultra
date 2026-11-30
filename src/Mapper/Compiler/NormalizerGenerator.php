@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\TypeInfo\Type;
+use Ultra\CodeGeneration\PhpCode;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
+use Ultra\Mapper\MappingDirections;
 use Ultra\Mapper\Path;
 
 /**
@@ -20,40 +23,47 @@ class NormalizerGenerator
         string $originClassname,
         string $normalizerClass,
         array $availableRuntimeNormalizer,
+        ?MappingDirections $directions = null,
     ): GeneratedNormalizerFile {
-        $registry = new CodeGeneratorBuilderRegistry($availableRuntimeNormalizer);
+        $directions ??= new MappingDirections();
+        $direction = $directions->forType($originClassname);
+        $registry = new CodeGeneratorBuilderRegistry($availableRuntimeNormalizer, $directions);
         $codeGen = $registry->getCodeGenerator(
             Type::object($originClassname),
-            CodeGeneratorContext::new(inline: true, typeCheck: true),
+            CodeGeneratorContext::new(direction: $direction, path: $originClassname),
         );
 
         $classToAutoload = self::sharesSourceFileWithMappedType($originClassname, $registry->getObjectTypes())
             ? $originClassname
             : null;
 
-        return self::generate($codeGen, $normalizerClass, $classToAutoload);
+        $toScalarBody = $direction->allowsNormalization()
+            ? 'return ' . $codeGen->generateNormalization('$value') . ';'
+            : self::unsupportedDirectionBody($originClassname, 'normalization');
+        $fromScalarBody = $direction->allowsDenormalization()
+            ? self::denormalizationBody($codeGen)
+            : self::unsupportedDirectionBody($originClassname, 'denormalization');
+
+        return new GeneratedNormalizerFile($normalizerClass, $toScalarBody, $fromScalarBody, $classToAutoload);
     }
 
-    /**
-     * Generate a normalizer class for the given target class.
-     *
-     * @param string $normalizerClass The FQCN of the generated normalizer
-     * @param class-string|null $classToAutoload
-     */
-    private static function generate(
-        CodeGenerator $codeGen,
-        string $normalizerClass,
-        ?string $classToAutoload,
-    ): GeneratedNormalizerFile {
-        $toScalarBody = self::encloseInReturnStatement($codeGen->generateNormalization('$value'));
-        $fromScalarBody = $codeGen->generateDenormalization(
-            '$value',
-            $bodyBuilder = new MethodBodyBuilder(),
-            Path::new(),
-        );
-        $bodyBuilder->setReturn($fromScalarBody);
+    private static function denormalizationBody(CodeGenerator $codeGen): string
+    {
+        $bodyBuilder = new MethodBodyBuilder();
+        $bodyBuilder->setReturn($codeGen->generateDenormalization('$value', $bodyBuilder, Path::new()));
 
-        return new GeneratedNormalizerFile($normalizerClass, $toScalarBody, $bodyBuilder->getCode(), $classToAutoload);
+        return $bodyBuilder->getCode();
+    }
+
+    /** @param class-string $class */
+    private static function unsupportedDirectionBody(string $class, string $operation): string
+    {
+        return sprintf(
+            'throw %s::forType(%s, %s);',
+            PhpCode::fqcn(UnsupportedMappingDirectionException::class),
+            PhpCode::classLiteral($class),
+            PhpCode::exportValue($operation),
+        );
     }
 
     /**
@@ -82,10 +92,5 @@ class NormalizerGenerator
         }
 
         return false;
-    }
-
-    private static function encloseInReturnStatement(string $code): string
-    {
-        return "return {$code};";
     }
 }

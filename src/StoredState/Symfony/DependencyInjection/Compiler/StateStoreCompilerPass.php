@@ -12,8 +12,10 @@ use Ultra\MappedTable\MappedRowSetMapping;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Symfony\MappedRowSetCompilerPass;
+use Ultra\Mapper\MappingDirections;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\TagNames as MapperTagNames;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
 use Ultra\StateStore\Attribute\StateCollection;
@@ -35,7 +37,11 @@ final class StateStoreCompilerPass implements CompilerPassInterface
     {
         $stateClasses = $this->collectStateClasses($container);
         $normalizers = $this->collectRuntimeNormalizers($container);
-        $shapeAnalyzer = new NormalizationShapeAnalyzer($normalizers);
+        /** @var array<class-string, string> $configuredDirections */
+        $configuredDirections = $container->hasParameter(MapperCompilerPass::DIRECTIONS_PARAMETER)
+            ? $container->getParameter(MapperCompilerPass::DIRECTIONS_PARAMETER)
+            : [];
+        $shapeAnalyzer = new NormalizationShapeAnalyzer($normalizers, new MappingDirections($configuredDirections));
         $identityShapes = $this->identityShapes($stateClasses, $shapeAnalyzer);
         $metadataFactory = $this->metadataFactory ?? new StateMetadataFactory($identityShapes);
         $allMetadata = [];

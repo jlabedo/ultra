@@ -7,6 +7,9 @@ namespace Ultra\Mapper_Compiler;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
+use Ultra\Mapper\MappingDirection;
+use Ultra\Mapper\MappingDirections;
 
 /**
  * Generates high-performance normalizer classes for objects and value objects.
@@ -24,8 +27,10 @@ class CodeGeneratorBuilderRegistry
     /**
      * @param array<class-string, true> $runtimeNormalizers
      */
-    public function __construct(array $runtimeNormalizers = [])
-    {
+    public function __construct(
+        array $runtimeNormalizers = [],
+        private readonly ?MappingDirections $directions = null,
+    ) {
         $this->typeResolver = TypeResolver::create();
         // Register default builders in order of specificity
         $this->registerBuilder(new RuntimeNormalizerCallCodeGeneratorBuilder($runtimeNormalizers));
@@ -47,11 +52,25 @@ class CodeGeneratorBuilderRegistry
 
     public function getCodeGenerator(mixed $type, CodeGeneratorContext $context): CodeGenerator
     {
+        if ($type instanceof \ReflectionProperty) {
+            if (null === $context->path) {
+                $context = $context->with(path: $type->getDeclaringClass()->getName());
+            }
+            $context = $context->withPathSegment($type->getName());
+        }
         if (!$type instanceof Type) {
             $type = $this->typeResolver->resolve($type);
         }
         if ($type instanceof ObjectType) {
-            $this->objectTypes[$type->getClassName()] = true;
+            $class = $type->getClassName();
+            $direction = $this->directions?->forType($class) ?? MappingDirection::Both;
+            if ($context->direction->allowsNormalization() && !$direction->allowsNormalization()) {
+                throw UnsupportedMappingDirectionException::forType($class, 'normalization', $context->path);
+            }
+            if ($context->direction->allowsDenormalization() && !$direction->allowsDenormalization()) {
+                throw UnsupportedMappingDirectionException::forType($class, 'denormalization', $context->path);
+            }
+            $this->objectTypes[$class] = true;
         }
         foreach ($this->builders as $builder) {
             if ($builder->supports($type, $context)) {

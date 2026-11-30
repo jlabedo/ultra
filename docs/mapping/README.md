@@ -17,7 +17,7 @@ ultra:
 
 An explicit bundle setting takes precedence over the `MapperExtension` constructor argument. Precompiled
 normalizers, already loaded generated classes and registered runtime normalizers remain available.
-If a normalizer is missing, both `toScalar()` and `fromScalar()` throw a `RuntimeException` that names the class.
+A missing normalizer causes a `RuntimeException` that names the class, regardless of the requested direction.
 To find types missing from compilation, rebuild in a clean directory and run the relevant tests in a fresh PHP
 process. Use the `ultra_mapper.normalizable` resource tag to include a type in the Symfony compilation.
 
@@ -38,12 +38,64 @@ Generated class names escape underscores as `__` and namespace separators as `_s
 names such as `Acme\A_sB` also remain distinct from `Acme\A\B`. Precompiled artifacts must use
 the naming scheme of the runtime version loading them.
 
+## Mapping directions
+
+Each type supports both `toScalar()` and `fromScalar()` by default. Use `#[Mappable]` to select
+`MappingDirection::NormalizeOnly` for `toScalar()`, `MappingDirection::DenormalizeOnly` for `fromScalar()`,
+or `MappingDirection::Both` for both. `#[Mappable]` can be combined with `#[AsValue]` to select the direction
+and the representation independently.
+
+```php
+use Ultra\Mapper\Attribute\Mappable;
+use Ultra\Mapper\MappingDirection;
+
+#[Mappable(direction: MappingDirection::NormalizeOnly)]
+final readonly class OrderSummary
+{
+    public function __construct(
+        public int $orderCount,
+        private string $source,
+    ) {}
+}
+```
+
+To configure a third-party class or override its attribute, pass a class-to-direction map to `UltraNormalizer`.
+
+```php
+use Ultra\Mapper\UltraNormalizer;
+
+$mapper = new UltraNormalizer(directions: [
+    \Vendor\Import\ImportRow::class => MappingDirection::DenormalizeOnly,
+]);
+```
+
+With `UltraBundle`, set per-type directions in `config/packages/ultra.yaml`. Accepted values are `both`,
+`normalize_only` and `denormalize_only`. Symfony precompiles configured types and types discovered through
+`#[Mappable]` autoconfiguration.
+
+```yaml
+ultra:
+    mapper:
+        types:
+            'Vendor\Import\ImportRow': denormalize_only
+```
+
+Explicit configuration takes precedence over the attribute. The compiler validates and generates only the
+enabled conversions. For example, `NormalizeOnly` can export public properties even if reconstruction requires
+an additional constructor argument. The resolved normalizer throws `UnsupportedMappingDirectionException`
+with the type and operation when called in a disabled direction. When an enabled conversion includes a nested
+property, collection item or union branch that forbids that direction, compilation raises the same exception
+with the path to the nested type.
+Normalization shape analysis requires a type that supports normalization. Regenerate cached normalizers when
+mapping directions change.
+
 ## Unions with collections
 
 Unions such as `string|array|null` and `string|list<Item>|null` can contain one array collection alongside
 branches with distinct string, integer, float, boolean or null representations. Mapper uses the representation
 type to choose the branch during denormalization. An array keeps its keys, and declared item types determine
-how its elements are converted. Compilation rejects branches with overlapping representation types in these unions.
+how its elements are converted. Compilation of denormalization rejects branches with overlapping representation
+types in these unions.
 
 ## Dates
 
@@ -93,6 +145,7 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Guarantee | Suite | Cases |
 | --- | --- | --- |
 | Representations preserve values in both directions | [RepresentationTest](../../src/Mapper/Tests/RepresentationTest.php) | Scalars, nested objects and value wrappers, keyed collections, unions, nulls, dates, Symfony UUIDs, enums, constructor and stored properties, virtual properties. |
+| A type supports the directions it declares | [MappingDirectionTest](../../src/Mapper/Tests/MappingDirectionTest.php) | One-way generated conversions, configuration precedence, unions with overlapping output representations and paths to incompatible nested types. |
 | Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid UUIDs and version mismatches, custom normalizers and caller context; path construction with runtime variables. |
 | Traversal rejects cycles and accepts shared objects | [NormalizationSafetyTest](../../src/Mapper/Tests/NormalizationSafetyTest.php) | A circular graph, shared runtime-normalized properties, recovery after failure and repeated calls. |
 | Normalizer resolution respects configuration and the generated cache | [NormalizerResolutionTest](../../src/Mapper/Tests/NormalizerResolutionTest.php) | Exact registered types at root and in nested generated code, built-in UUID overrides, optional UID component absence, subclasses and late registration. |

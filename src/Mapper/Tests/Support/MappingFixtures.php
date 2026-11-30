@@ -7,8 +7,10 @@ namespace Ultra\Mapper\Tests\Fixtures;
 use Symfony\Component\Uid\Uuid;
 use Symfony\Component\Uid\UuidV4;
 use Ultra\Mapper\Attribute\AsValue;
+use Ultra\Mapper\Attribute\Mappable;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Exception\DenormalizationException;
+use Ultra\Mapper\MappingDirection;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
 
@@ -171,6 +173,40 @@ readonly class Foo
     public function __construct(
         public int $id,
         public string $name,
+    ) {}
+}
+
+#[Mappable(direction: MappingDirection::NormalizeOnly)]
+readonly class ExportRecord
+{
+    public function __construct(
+        public int $id,
+        private string $source,
+    ) {}
+}
+
+#[Mappable(direction: MappingDirection::NormalizeOnly)]
+readonly class ExportBatch
+{
+    /** @param list<ExportRecord> $items */
+    public function __construct(
+        public array $items,
+    ) {}
+}
+
+#[AsValue]
+#[Mappable(direction: MappingDirection::DenormalizeOnly)]
+readonly class ImportToken
+{
+    public function __construct(
+        public string $value,
+    ) {}
+}
+
+readonly class ImportEnvelope
+{
+    public function __construct(
+        public ?ImportToken $token,
     ) {}
 }
 

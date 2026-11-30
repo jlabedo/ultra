@@ -34,9 +34,12 @@ class ObjectCodeGeneratorBuilder implements CodeGeneratorBuilder
         }
         $className = $type->getClassName();
         $ref = new \ReflectionClass($className);
+        $denormalize = $context->direction->allowsDenormalization();
         $constructorParameters = [];
-        foreach ($ref->getConstructor()?->getParameters() ?? [] as $parameter) {
-            $constructorParameters[$parameter->getName()] = $parameter;
+        if ($denormalize) {
+            foreach ($ref->getConstructor()?->getParameters() ?? [] as $parameter) {
+                $constructorParameters[$parameter->getName()] = $parameter;
+            }
         }
         // For each public stored property, create an ObjectPropertyCodeGenerator. Virtual (hooked) properties are
         // derived from stored ones, so they are neither written nor read.
@@ -47,11 +50,14 @@ class ObjectCodeGeneratorBuilder implements CodeGeneratorBuilder
                 continue;
             }
             $name = $property->getName();
-            $parameter = $constructorParameters[$name] ?? null;
-            $optional = null === $parameter
-                ? $property->hasDefaultValue()
-                : $parameter->isDefaultValueAvailable()
-                || !$parameter->isVariadic() && ($parameter->getType()?->allowsNull() ?? false);
+            $optional = false;
+            if ($denormalize) {
+                $parameter = $constructorParameters[$name] ?? null;
+                $optional = null === $parameter
+                    ? $property->hasDefaultValue()
+                    : $parameter->isDefaultValueAvailable()
+                    || !$parameter->isVariadic() && ($parameter->getType()?->allowsNull() ?? false);
+            }
             $propertyGenerators[$name] = new ObjectPropertyCodeGenerator(
                 $name,
                 $registry->getCodeGenerator($property, $context),
