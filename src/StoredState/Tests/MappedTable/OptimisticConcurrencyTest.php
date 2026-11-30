@@ -615,6 +615,38 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_owner_expectations_ignore_local_writes_only_in_their_collection(string $backend): void
+    {
+        [$fixture, $rows] = $this->ownedRows($backend);
+        $empty = ['tenant' => 'a', 'owner' => 'order'];
+        $observed = ['tenant' => 'b', 'owner' => 'order'];
+        $line = new MappedKey([...$observed, 'id' => 'line']);
+        $local = new MappedKey([...$observed, 'id' => 'local']);
+        $outside = new MappedKey(['tenant' => 'c', 'owner' => 'order', 'id' => 'line']);
+        foreach ([$line, $local, $outside] as $key) {
+            $fixture->seed([...$key->values, 'status' => 'original']);
+        }
+
+        $rows->withKey($local)->setColumn('status', 'local');
+        $rows->expectSameRowKeysForOwner($observed, [$line, $local]);
+        $rows->expectSameRowKeysForOwner($empty, []);
+        $fixture->flush($rows);
+        static::assertSame(['status' => 'local'], $fixture->stored($local, ['status']));
+        static::assertSame(['status' => 'original'], $fixture->stored($outside, ['status']));
+
+        $rows->withKey($local)->setColumn('status', 'rejected');
+        $rows->expectSameRowKeysForOwner($observed, [$line, $local]);
+        $rows->expectSameRowKeysForOwner($empty, []);
+        $fixture->delete($line);
+        $this->expectException(ConcurrencyException::class);
+        try {
+            $fixture->flush($rows);
+        } finally {
+            static::assertSame(['status' => 'local'], $fixture->stored($local, ['status']));
+        }
+    }
+
+    #[DataProvider('backends')]
     public function test_owner_membership_observations_precede_mutations_and_survive_local_reconciliation(string $backend): void
     {
         [$fixture, $rows] = $this->ownedRows($backend);

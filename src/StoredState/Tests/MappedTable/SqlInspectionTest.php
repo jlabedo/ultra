@@ -15,7 +15,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
+use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -127,16 +129,19 @@ final class SqlInspectionTest extends TestCase
             $this->scenarioEntries($inspection),
             static fn(SqlTraceEntry $entry): bool => str_starts_with($entry->sql ?? '', 'INSERT'),
         ));
-        static::assertCount(2, $inserts);
-        static::assertSame(['a', 'active', 'b', 'active'], array_values($inserts[0]->parameters));
-        static::assertStringContainsString('VALUES (?, ?), (?, ?)', $inserts[0]->sql);
+        static::assertCount(1, $inserts);
+        static::assertSame(['a', 'active', 'b', 'active', 'c', 'note only'], array_values($inserts[0]->parameters));
+        static::assertStringContainsString(
+            'VALUES (?, ?, DEFAULT), (?, ?, DEFAULT), (?, DEFAULT, ?)',
+            $inserts[0]->sql,
+        );
         static::assertSame('commit', array_last($this->scenarioEntries($inspection))->operation);
         $this->assertCleanedUp($inspection);
         $report = TextReport::render($inspection);
         static::assertStringContainsString('Pending plan', $report);
         static::assertStringContainsString('[setup]', $report);
         static::assertStringContainsString('[cleanup]', $report);
-        static::assertStringContainsString('Scenario: 2 SQL execution call(s)', $report);
+        static::assertStringContainsString('Scenario: 1 SQL execution call(s)', $report);
         static::assertStringContainsString('Result: OK', $report);
     }
 
@@ -189,6 +194,56 @@ final class SqlInspectionTest extends TestCase
         $entries = $this->trace->entries();
         static::assertCount(1, $entries);
         static::assertStringStartsWith('SELECT "id", "owner_id" FROM', $entries[0]->sql);
+    }
+
+    /** @return iterable<string, array{int, int}> */
+    public static function ownerMembershipBatches(): iterable
+    {
+        yield 'single owner' => [1, 1];
+        yield 'several owners' => [3, 1];
+        yield 'more than one batch' => [257, 2];
+    }
+
+    #[DataProvider('ownerMembershipBatches')]
+    public function test_owner_membership_locks_precede_one_key_read_per_batch(int $ownerCount, int $batches): void
+    {
+        $table = 'owner_membership_rows';
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE owner_membership_rows
+                (tenant TEXT, owner_id INTEGER, id TEXT, PRIMARY KEY (tenant, owner_id, id))',
+        );
+        $this->connection->executeStatement(
+            "INSERT INTO owner_membership_rows
+                SELECT 'current', owner_id, 'line' FROM generate_series(1, ?) AS owner_id WHERE owner_id % 2 = 1",
+            [$ownerCount],
+        );
+        $this->connection->insert($table, ['tenant' => 'outside', 'owner_id' => 1, 'id' => 'outside']);
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                $table,
+                ['tenant', 'owner_id', 'id'],
+                ['tenant', 'owner_id', 'id'],
+                codecs: ['owner_id' => new IntegerCodec()],
+                ownerColumns: ['tenant', 'owner_id'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
+        for ($ownerId = $ownerCount; $ownerId > 0; --$ownerId) {
+            $owner = ['tenant' => 'current', 'owner_id' => $ownerId];
+            $rows->expectSameRowKeysForOwner($owner, 1 === ($ownerId % 2) ? [[...$owner, 'id' => 'line']] : []);
+        }
+        $this->trace->clear();
+
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(2 * $batches, $sql);
+        foreach (array_chunk($sql, 2) as [$lock, $read]) {
+            static::assertStringContainsString('pg_advisory_xact_lock(', $lock);
+            static::assertStringContainsString('"owner_membership_rows"', $read);
+            static::assertStringNotContainsString('pg_advisory_xact_lock(', $read);
+        }
     }
 
     public function test_batch_reads_and_observation_checks_each_use_one_query_with_canonicalized_keys(): void

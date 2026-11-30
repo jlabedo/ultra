@@ -92,3 +92,36 @@ PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with `pdo_pgsql`, using one client ov
 At size 1,000, throughput rose from 5,932 to 55,462 deletes/s (9.4×), from 5,416 to 29,727 owners/s
 (5.5×) and from 8,652 to 206,286 locks/s (23.8×). The reconciliation count includes one upsert in both runs,
 so the cleanup phase alone went from 1,000 statements to four.
+
+## Owner membership checks and mixed inserts
+
+Use the same comparison procedure with baseline `67a008a` and the workloads below. The `insert` workload
+serves as a same-shape control.
+
+```bash
+php "$benchmark" owner-memberships insert-alternating insert --rows=10,100,1000 --samples=21
+```
+
+- `owner-memberships` registers an expectation of two existing keys per owner. The timed flush only checks
+  membership. The size is the number of owners, and the count includes both advisory locking and reads.
+- `insert-alternating` supplies `status` on alternate keys and `note` on the others. The size is the number
+  of new rows, and the count includes the advisory lock statement for absence protection.
+
+PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with `pdo_pgsql`, using one client over loopback.
+
+| Workload | Size | SQL executions before → after | Median ms before → after |
+| --- | ---: | ---: | ---: |
+| Owner membership checks | 10 | 20 → 2 | 3.374 → 0.497 |
+| Owner membership checks | 100 | 200 → 2 | 35.106 → 1.646 |
+| Owner membership checks | 1,000 | 2,000 → 8 | 350.830 → 14.882 |
+| Alternating insert columns | 10 | 11 → 2 | 1.565 → 0.472 |
+| Alternating insert columns | 100 | 101 → 2 | 14.621 → 1.596 |
+| Alternating insert columns | 1,000 | 1,001 → 5 | 137.883 → 12.645 |
+| Already grouped inserts | 1,000 | 2 → 2 | 10.442 → 11.857 |
+
+At size 1,000, throughput rose from 2,850 to 67,194 owners/s (23.6×) and from 7,253 to 79,084 mixed
+inserts/s (10.9×). Each membership batch uses two statements, one for locks and one for the key read.
+Mixed inserts use four insert statements and one advisory lock statement.
+
+In two repeat runs per revision with 51 samples each, the same-shape control stayed at two SQL executions.
+Its 1,000-row medians were 11.167–11.205 ms before and 11.014–11.847 ms after.

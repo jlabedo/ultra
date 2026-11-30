@@ -382,8 +382,14 @@ $table = $adapter->compileRowSet($definition)();
 
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
 Row-set key expectations use a transaction-scoped advisory lock and therefore require an active transaction.
+For owner-scoped expectations, PostgreSQL handles up to 256 owners per batch, subject to the bind parameter
+limit. It first acquires the owner locks in plan order, then reads the complete row keys for those owners
+in a separate statement. Under `READ COMMITTED` the read takes its snapshot after any wait for those locks.
 
 Consecutive updates with the same ordered lists of written and expected columns can share a statement.
+Consecutive inserts can share a statement across different column lists. PostgreSQL uses `DEFAULT` for
+columns omitted by a row, and binds an explicit `null` as SQL `NULL`. Batches with different column lists
+contain up to 256 inserts, subject to the bind parameter limit.
 Explicit deletes share a statement even when their expectations compare different columns. Each row
 keeps its own predicates. Batches with absolute updates or conditional deletes are capped at 256 rows and
 at the PostgreSQL bind parameter limit. The limit for batches of
