@@ -36,11 +36,9 @@ final class MapperExtension implements ContainerExtension
         $container->registerAttributeForAutoconfiguration(AsValue::class, static function (
             ChildDefinition $definition,
             AsValue $attribute,
-            \Reflector $reflector,
+            \ReflectionClass $reflector,
         ): void {
-            if ($reflector instanceof \ReflectionClass) {
-                $definition->addResourceTag(TagNames::NORMALIZABLE, ['class' => $reflector->getName()]);
-            }
+            $definition->addResourceTag(TagNames::NORMALIZABLE, ['class' => $reflector->getName()]);
         });
 
         $buildDir = $container->getParameter('kernel.build_dir');

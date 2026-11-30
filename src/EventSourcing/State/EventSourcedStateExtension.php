@@ -14,14 +14,8 @@ final class EventSourcedStateExtension implements ContainerExtension
 {
     public function build(ContainerBuilder $container): void
     {
-        $container->registerAttributeForAutoconfiguration(EventSourcedEntity::class, static function (
-            ChildDefinition $definition,
-            EventSourcedEntity $attribute,
-            \Reflector $reflector,
-        ): void {
-            if ($reflector instanceof \ReflectionClass) {
-                $definition->addResourceTag(TagNames::ENTITY);
-            }
+        $container->registerAttributeForAutoconfiguration(EventSourcedEntity::class, static function (ChildDefinition $definition): void {
+            $definition->addResourceTag(TagNames::ENTITY);
         });
 
         $buildDir = $container->getParameter('kernel.build_dir');

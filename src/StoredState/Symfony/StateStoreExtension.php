@@ -23,12 +23,10 @@ final class StateStoreExtension implements ContainerExtension
         $container->registerAttributeForAutoconfiguration(State::class, static function (
             ChildDefinition $definition,
             State $attribute,
-            \Reflector $reflector,
+            \ReflectionClass $reflector,
         ): void {
-            if ($reflector instanceof \ReflectionClass) {
-                $definition->addResourceTag(TagNames::STATE, ['class' => $reflector->getName()]);
-                $definition->addResourceTag(MapperTagNames::NORMALIZABLE, ['class' => $reflector->getName()]);
-            }
+            $definition->addResourceTag(TagNames::STATE, ['class' => $reflector->getName()]);
+            $definition->addResourceTag(MapperTagNames::NORMALIZABLE, ['class' => $reflector->getName()]);
         });
 
         $container

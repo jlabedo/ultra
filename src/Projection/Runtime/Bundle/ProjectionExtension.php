@@ -45,11 +45,7 @@ final class ProjectionExtension implements ContainerExtension
 
     public function build(ContainerBuilder $container): void
     {
-        $container->registerAttributeForAutoconfiguration(Projection::class, static function (
-            ChildDefinition $definition,
-            Projection $attribute,
-            \Reflector $reflector,
-        ): void {
+        $container->registerAttributeForAutoconfiguration(Projection::class, static function (ChildDefinition $definition): void {
             $definition->addTag(TagNames::PROJECTION);
         });
 

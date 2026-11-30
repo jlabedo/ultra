@@ -20,7 +20,7 @@ final class MessageHandlingExtension implements ContainerExtension
         $container->registerAttributeForAutoconfiguration(Advice::class, static function (
             ChildDefinition $definition,
             Advice $attribute,
-            \Reflector $reflector,
+            \ReflectionMethod $reflector,
         ): void {
             $definition->addTag(TagNames::ASPECT);
         });
@@ -28,27 +28,24 @@ final class MessageHandlingExtension implements ContainerExtension
         $container->registerAttributeForAutoconfiguration(EventHandler::class, static function (
             ChildDefinition $definition,
             EventHandler $attribute,
-            \Reflector $reflector,
+            \ReflectionMethod $reflector,
         ): void {
-            assert($reflector instanceof \ReflectionMethod, 'Handler attributes apply to methods.');
             $definition->addTag(TagNames::HANDLER, ['method' => $reflector->getName()]);
         });
 
         $container->registerAttributeForAutoconfiguration(Handles::class, static function (
             ChildDefinition $definition,
             Handles $attribute,
-            \Reflector $reflector,
+            \ReflectionMethod $reflector,
         ): void {
-            assert($reflector instanceof \ReflectionMethod, 'Handler attributes apply to methods.');
             $definition->addTag(TagNames::HANDLER, ['method' => $reflector->getName()]);
         });
 
         $container->registerAttributeForAutoconfiguration(SelfHandler::class, static function (
             ChildDefinition $definition,
             SelfHandler $attribute,
-            \Reflector $reflector,
+            \ReflectionMethod $reflector,
         ): void {
-            assert($reflector instanceof \ReflectionMethod, 'Handler attributes apply to methods.');
             $definition->addResourceTag(TagNames::SELF_HANDLER, ['method' => $reflector->getName()]);
         });
 

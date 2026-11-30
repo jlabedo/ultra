@@ -27,9 +27,8 @@ final class SchemaExtension implements ContainerExtension
         $container->registerAttributeForAutoconfiguration(DefineSchema::class, static function (
             ChildDefinition $definition,
             DefineSchema $attribute,
-            \Reflector $reflector,
+            \ReflectionMethod $reflector,
         ): void {
-            assert($reflector instanceof \ReflectionMethod, 'DefineSchema applies to methods.');
             $definition->addTag(SchemaCompilerPass::FRAGMENT_TAG, ['method' => $reflector->getName()]);
         });
 

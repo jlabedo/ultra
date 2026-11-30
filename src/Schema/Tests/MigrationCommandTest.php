@@ -223,8 +223,9 @@ final class MigrationCommandTest extends TestCase
             $this->directory . '/migrations/000003-rename-receipt',
         );
         self::assertSame(1, $refused->run());
-        self::assertStringContainsString('predecessor "000002-rename-accounts:', $refused->getErrorOutput());
-        self::assertStringContainsString('000001-create-tables:', $refused->getErrorOutput());
+        $error = $refused->getErrorOutput();
+        self::assertMatchesRegularExpression('/Expected\s+predecessor\s+"000002-rename-accounts:/', $error);
+        self::assertMatchesRegularExpression('/found\s+"000001-create-tables:/', $error);
         self::assertDirectoryDoesNotExist($this->directory . '/migrations/000004-continue');
     }
 

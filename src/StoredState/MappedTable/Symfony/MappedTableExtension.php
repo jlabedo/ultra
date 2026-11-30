@@ -35,9 +35,8 @@ final readonly class MappedTableExtension implements ContainerExtension
             $container->registerAttributeForAutoconfiguration(DefineMappedRowSet::class, static function (
                 ChildDefinition $definition,
                 DefineMappedRowSet $attribute,
-                \Reflector $method,
+                \ReflectionMethod $method,
             ): void {
-                assert($method instanceof \ReflectionMethod, 'DefineMappedRowSet applies to methods.');
                 $definition->addTag(MappedRowSetCompilerPass::FACTORY_TAG, [
                     'method' => $method->getName(),
                     'id' => $attribute->id,
