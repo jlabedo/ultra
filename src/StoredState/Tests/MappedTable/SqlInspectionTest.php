@@ -248,17 +248,41 @@ final class SqlInspectionTest extends TestCase
         static::assertInstanceOf(ConcurrencyException::class, $inspection->error);
         static::assertCount(3, $inspection->plan->rowUpdates);
         $entries = $this->scenarioEntries($inspection);
-        $updates = array_values(array_filter($entries, static fn(SqlTraceEntry $entry): bool => str_starts_with(
-            $entry->sql ?? '',
-            'UPDATE',
-        )));
-        static::assertCount(2, $updates);
-        static::assertSame(['active', 'b', 'pending'], array_values($updates[1]->parameters));
-        // The SQL succeeded with zero affected rows; the adapter then reported the optimistic conflict.
-        static::assertNull($updates[1]->errorClass);
+        $statements = array_values(array_filter(
+            $entries,
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(1, $statements);
+        static::assertStringContainsString('UPDATE ', $statements[0]->sql);
+        static::assertSame(
+            ['a', 'active', 'pending', 'b', 'active', 'pending'],
+            array_values($statements[0]->parameters),
+        );
+        // The SQL succeeded with one affected row; the adapter then reported the optimistic conflict.
+        static::assertNull($statements[0]->errorClass);
         static::assertSame('rollback', array_last($entries)->operation);
         $this->assertCleanedUp($inspection);
         static::assertStringContainsString(ConcurrencyException::class, TextReport::render($inspection));
+    }
+
+    public function test_consecutive_conditional_deletes_share_one_statement(): void
+    {
+        $inspection = new Inspector($this->connection, $this->trace)->run(
+            new Scenario(static function (MappedRowSet $rows): void {
+                $rows->withKey('a')->expectColumnValue('status', 'pending')->delete();
+                $rows->withKey('b')->expectColumnValue('status', null)->delete();
+            }, initialRows: [['id' => 'a', 'status' => 'pending'], ['id' => 'b', 'status' => null]]),
+        );
+
+        static::assertTrue($inspection->succeeded());
+        $entries = $this->scenarioEntries($inspection);
+        $statements = array_values(array_filter(
+            $entries,
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(1, $statements);
+        static::assertStringStartsWith('DELETE ', $statements[0]->sql);
+        static::assertSame(['a', 'pending', 'b', null], array_values($statements[0]->parameters));
     }
 
     public function test_work_failure_preserves_pending_changes_and_a_later_run_starts_clean(): void

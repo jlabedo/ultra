@@ -24,7 +24,7 @@ the native driver; `pdo-pgsql://` selects PDO. The collector works with both.
 | --- | --- |
 | [batch-writes](scenarios/batch-writes.php) | Repeated changes to `a` merge in the plan. Its absence expectation is enforced by the INSERT it shares with `b`. Different columns put `c` in a second batch. |
 | [check-only](scenarios/check-only.php) | A read precedes BEGIN. The scenario enables standalone absence checks, which take shared advisory locks. |
-| [optimistic-conflict](scenarios/optimistic-conflict.php) | The plan contains three updates, but the second fails its expectation. The trace ends with ROLLBACK; the third update never executes. This demonstration exits with status 1. |
+| [optimistic-conflict](scenarios/optimistic-conflict.php) | The first two updates share one statement. A stale expectation leaves the batch one row short, so the caller rolls it back and the third update never executes. This demonstration exits with status 1. |
 
 The report prints the immutable plan captured after application work, before flush and clear. It lists row
 keys, resolved modes, expected presence and columns, writes, expected membership, ignored keys and retained
@@ -48,6 +48,9 @@ using a monotonic clock. They exclude connection setup, successful statement pre
 hydration, and include network time and lock waits. Failed preparation is shown as `PREPARE FAILED` when
 the driver detects an error at that stage. These observations are diagnostic measurements, not a benchmark
 or an explanation of the PostgreSQL execution plan.
+
+Use the [flush benchmark](../../docs/stored-state/mapped-table-postgres-benchmark.md) to compare statement
+counts and throughput across revisions.
 
 ## Write a scenario
 

@@ -8,9 +8,9 @@ use Ultra\MappedTable\MappedRowSet;
 return new Scenario(
     static function (MappedRowSet $rows): void {
         $rows->withKey('a')->expectColumnValue('status', 'pending')->setColumn('status', 'active');
-        // A stale expectation fails after the first UPDATE, so that write must roll back.
+        // The first batch contains a stale expectation, so its successful write must roll back.
         $rows->withKey('b')->expectColumnValue('status', 'pending')->setColumn('status', 'active');
-        $rows->withKey('c')->expectColumnValue('status', 'pending')->setColumn('status', 'active');
+        $rows->withKey('c')->expectColumnValue('status', 'pending')->setColumn('note', 'next batch');
     },
     initialRows: [
         ['id' => 'a', 'status' => 'pending'],

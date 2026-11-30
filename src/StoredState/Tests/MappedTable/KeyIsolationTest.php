@@ -87,9 +87,13 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertEquals($key, new MappedKey($one)->mergedWith(['id' => 'same']));
         static::assertSame($key->values, $rows->withKey($key->values)->get([]));
         static::assertEquals([$key], $rows->observeKeysForOwner($one));
+        $other = [...$two, 'id' => 'other'];
+        $fixture->seed([...$other, 'status' => 'draft']);
+        $rows->withKey($other)->setColumn('status', 'published');
         $rows->withKey($key)->setColumn('status', 'updated');
         $fixture->flush($rows);
 
+        static::assertSame(['status' => 'published'], $rows->withKey($other)->get(['status']));
         static::assertSame(['status' => 'updated'], $rows->withKey($key)->get(['status']));
         $rows->withKey($key)->delete();
         $fixture->flush($rows);

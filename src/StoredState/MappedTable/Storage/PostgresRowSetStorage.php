@@ -18,6 +18,7 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final readonly class PostgresRowSetStorage implements RowSetStorage
 {
     private const int MAX_PARAMETERS = 65_535;
+    private const int MAX_CONDITIONAL_BATCH_ROWS = 256;
 
     /** @param list<string> $keyColumns Validated and ordered by the mapping. */
     public function __construct(
@@ -143,7 +144,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 RowUpdatePlan::MODE_INSERT => $this->flushBatchInsert($batch),
                 RowUpdatePlan::MODE_REPLACE => $this->flushBatchReplace($batch),
                 RowUpdatePlan::MODE_UPSERT => $this->flushUpsert($batch),
-                RowUpdatePlan::MODE_UPDATE => $this->flushBatchIncrement($batch),
+                RowUpdatePlan::MODE_UPDATE => $this->flushBatchUpdate($batch),
                 default => array_map($this->flushOne(...), $batch),
             };
         }
@@ -205,7 +206,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $limit = PHP_INT_MAX;
         foreach ($updates as $update) {
             $increments = [] !== $update->increments;
-            $key = $increments
+            $conditionalBatch =
+                RowUpdatePlan::MODE_UPDATE === $update->mode
+                || RowUpdatePlan::MODE_DELETE === $update->mode && [] !== $update->expectedColumns;
+            $key = $increments || $conditionalBatch
                 ? serialize([
                     $update->mode,
                     array_keys($update->setColumns),
@@ -219,9 +223,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     RowUpdatePlan::MODE_INSERT, RowUpdatePlan::MODE_UPSERT => $update->mode
                         . ':'
                         . implode(',', array_keys($update->setColumns)),
-                    RowUpdatePlan::MODE_DELETE => [] === $update->expectedColumns
-                        ? 'delete'
-                        : 'delete:' . $update->key->fingerprint(),
+                    RowUpdatePlan::MODE_DELETE => 'delete',
                     RowUpdatePlan::MODE_REPLACE => [] === $update->expectedColumns
                         ? 'replace:' . implode(',', array_keys($update->setColumns))
                         : 'replace:' . $update->key->fingerprint(),
@@ -233,15 +235,19 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 }
                 $currentKey = $key;
                 $current = [];
-                $limit = $increments
-                    ? intdiv(
+                $limit = PHP_INT_MAX;
+                if ($increments || $conditionalBatch) {
+                    $limit = intdiv(
                         self::MAX_PARAMETERS,
                         count($this->keyColumns)
                         + count($update->setColumns)
                         + count($update->increments)
                         + count($update->expectedColumns),
-                    )
-                    : PHP_INT_MAX;
+                    );
+                    if (!$increments) {
+                        $limit = min($limit, self::MAX_CONDITIONAL_BATCH_ROWS);
+                    }
+                }
             }
             $current[] = $update;
         }
@@ -258,8 +264,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $branches = [];
         $params = [];
         foreach ($updates as $update) {
-            $branches[] = '(' . $this->sql->keyPredicate . ')';
-            array_push($params, ...$this->encodedKeyValues($update->key));
+            [$where, $values] = $this->conditionalWhere($update);
+            $branches[] = '(' . implode(' AND ', $where) . ')';
+            array_push($params, ...$values);
         }
         $affected = $this->connection->executeStatement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
@@ -341,7 +348,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /** @param list<RowUpdatePlan> $updates */
-    private function flushBatchIncrement(array $updates): void
+    private function flushBatchUpdate(array $updates): void
     {
         $first = $updates[0];
         $keyColumns = $this->keyColumns();
@@ -391,23 +398,49 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $params[] = $this->encodeColumnValue($column, $value);
             }
         }
-        $affected = $this->connection->executeStatement(
-            sprintf(
-                'UPDATE %s AS mapped_target SET %s FROM (VALUES %s) AS incoming (%s) WHERE %s',
-                $this->sql->table,
-                implode(', ', $set),
-                implode(', ', $tuples),
-                implode(', ', $aliases),
-                implode(' AND ', $where),
-            ),
-            $params,
+        $valuesSql = 'VALUES ' . implode(', ', $tuples);
+        $aliasesSql = implode(', ', $aliases);
+        $updateSql = sprintf(
+            'UPDATE %s AS mapped_target SET %s FROM %s WHERE %s',
+            $this->sql->table,
+            implode(', ', $set),
+            [] === $increments ? 'incoming' : sprintf('(%s) AS incoming (%s)', $valuesSql, $aliasesSql),
+            implode(' AND ', $where),
         );
-        if ($affected !== count($updates)) {
+        if ([] !== $increments) {
+            $affected = $this->connection->executeStatement($updateSql, $params);
+        } else {
+            $sql = <<<'SQL'
+                WITH incoming (%s) AS (%s),
+                duplicate_keys AS (SELECT 1 FROM incoming WHERE active GROUP BY %s HAVING count(*) > 1),
+                changed AS (%s AND NOT EXISTS (SELECT 1 FROM duplicate_keys) RETURNING 1)
+                SELECT CASE WHEN EXISTS (SELECT 1 FROM duplicate_keys) THEN NULL ELSE (SELECT count(*) FROM changed) END
+                SQL;
+            $affected = $this->connection->fetchOne(
+                sprintf(
+                    $sql,
+                    $aliasesSql,
+                    $valuesSql,
+                    implode(', ', array_slice($aliases, 1, count($keyColumns))),
+                    $updateSql,
+                ),
+                $params,
+            );
+            if (null === $affected) {
+                // Native mappings can supply two spellings for one PostgreSQL key. Apply those writes in plan order.
+                foreach ($updates as $update) {
+                    $this->flushUpdate($update);
+                }
+
+                return;
+            }
+        }
+        if ((int) $affected !== count($updates)) {
             throw new ConcurrencyException(sprintf(
                 'Batch conditional update failed for table "%s": expected %d updates, got %d.',
                 $this->tableName,
                 count($updates),
-                $affected,
+                (int) $affected,
             ));
         }
     }
