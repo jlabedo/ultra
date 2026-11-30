@@ -62,7 +62,7 @@ final class SqlInspectionTest extends TestCase
         }
     }
 
-    public function test_increment_writes_batch_by_shape_without_reading_rows(): void
+    public function test_increment_writes_batch_by_shape_after_ordered_locking(): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE stock (id TEXT PRIMARY KEY, units INTEGER NOT NULL,
                 event_count BIGINT NOT NULL, tags TEXT[], payload JSONB)');
@@ -101,11 +101,12 @@ final class SqlInspectionTest extends TestCase
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(2, $sql);
-        static::assertStringStartsWith('INSERT', $sql[0]);
-        static::assertStringContainsString('VALUES (?, ?, ?), (?, ?, ?)', $sql[0]);
-        static::assertStringStartsWith('UPDATE', $sql[1]);
-        static::assertStringContainsString('(TRUE, ?, ?, ?, ?), (TRUE, ?, ?, ?, ?)', $sql[1]);
+        static::assertCount(3, $sql);
+        static::assertStringContainsString('ORDER BY mapped_target."id" FOR UPDATE', $sql[0]);
+        static::assertStringStartsWith('INSERT', $sql[1]);
+        static::assertStringContainsString('VALUES (?, ?, ?), (?, ?, ?)', $sql[1]);
+        static::assertStringStartsWith('UPDATE', $sql[2]);
+        static::assertStringContainsString('(TRUE, ?, ?, ?, ?), (TRUE, ?, ?, ?, ?)', $sql[2]);
         static::assertSame(
             [
                 ['id' => 'a', 'units' => 17, 'event_count' => 2, 'tags' => null],
@@ -307,14 +308,15 @@ final class SqlInspectionTest extends TestCase
             $entries,
             static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
         ));
-        static::assertCount(1, $statements);
-        static::assertStringContainsString('UPDATE ', $statements[0]->sql);
+        static::assertCount(2, $statements);
+        static::assertStringContainsString('ORDER BY mapped_target."id" FOR UPDATE', $statements[0]->sql);
+        static::assertStringContainsString('UPDATE ', $statements[1]->sql);
         static::assertSame(
             ['a', 'active', 'pending', 'b', 'active', 'pending'],
-            array_values($statements[0]->parameters),
+            array_values($statements[1]->parameters),
         );
         // The SQL succeeded with one affected row; the adapter then reported the optimistic conflict.
-        static::assertNull($statements[0]->errorClass);
+        static::assertNull($statements[1]->errorClass);
         static::assertSame('rollback', array_last($entries)->operation);
         $this->assertCleanedUp($inspection);
         static::assertStringContainsString(ConcurrencyException::class, TextReport::render($inspection));
@@ -336,9 +338,36 @@ final class SqlInspectionTest extends TestCase
             $entries,
             static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
         ));
-        static::assertCount(1, $statements);
-        static::assertStringStartsWith('DELETE ', $statements[0]->sql);
-        static::assertSame(['a', 'pending', 'b', null, 'c'], array_values($statements[0]->parameters));
+        static::assertCount(2, $statements);
+        static::assertStringContainsString('ORDER BY mapped_target."id" FOR UPDATE', $statements[0]->sql);
+        static::assertStringStartsWith('DELETE ', $statements[1]->sql);
+        static::assertSame(['a', 'pending', 'b', null, 'c'], array_values($statements[1]->parameters));
+    }
+
+    public function test_table_lock_order_is_independent_of_row_set_order(): void
+    {
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rowSets = [];
+        foreach (['first' => 'z_rows', 'second' => 'a_rows'] as $name => $table) {
+            $this->connection->executeStatement(sprintf(
+                'CREATE TEMP TABLE %s (id TEXT PRIMARY KEY, status TEXT)',
+                $table,
+            ));
+            $this->connection->insert($table, ['id' => 'row', 'status' => 'pending']);
+            $rows = $adapter->compileRowSet(new MappedRowSetDefinition($table, ['id', 'status'], ['id']))();
+            $rows->withKey('row')->setColumn('status', 'done');
+            $rowSets[$name] = $rows;
+        }
+        $unit = new MappedTableUnitOfWork($rowSets, $adapter);
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(4, $sql);
+        static::assertStringContainsString('FROM "a_rows" AS mapped_target', $sql[0]);
+        static::assertStringContainsString('FROM "z_rows" AS mapped_target', $sql[1]);
+        static::assertStringStartsWith('UPDATE "z_rows"', $sql[2]);
+        static::assertStringStartsWith('UPDATE "a_rows"', $sql[3]);
     }
 
     public function test_work_failure_preserves_pending_changes_and_a_later_run_starts_clean(): void

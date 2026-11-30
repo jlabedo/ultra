@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Storage;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\SQL\Parser\Visitor;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
@@ -129,6 +130,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $this->lockAbsentKeys($plan->rowUpdates);
         $this->assertExpectedMemberships($plan->memberships);
+        $this->lockWriteTargets($plan);
         $this->checkRows($checks);
     }
 
@@ -580,6 +582,175 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         );
     }
 
+    private function lockWriteTargets(RowSetUpdatePlan $plan): void
+    {
+        $required = [];
+        $optional = [];
+        $presentChecks = [];
+        foreach ($plan->rowUpdates as $row) {
+            if (RowUpdatePlan::MODE_UPSERT === $row->mode) {
+                $optional[] = $row->key;
+            } elseif ($row->writes() && RowUpdatePlan::MODE_INSERT !== $row->mode) {
+                $required[] = $row->key;
+            } elseif (!$row->writes() && RowUpdatePlan::EXPECTED_ABSENT !== $row->expectedPresence) {
+                $presentChecks[] = $row->key;
+            }
+        }
+
+        $owners = [];
+        $wholeTable = false;
+        foreach ($plan->memberships as $membership) {
+            if (null === $membership->retainedRowKeys) {
+                continue;
+            }
+            if (null === $membership->owner) {
+                $wholeTable = true;
+            } else {
+                $owners[] = $membership->owner;
+            }
+        }
+        if ([] === $required && [] === $optional && [] === $owners && !$wholeTable) {
+            return;
+        }
+
+        // Use the strongest row lock in a mixed read/write plan so check-only rows do not introduce an upgrade.
+        array_push($required, ...$presentChecks);
+        $this->lockRowsInKeyOrder($required, $optional, $owners, $wholeTable);
+    }
+
+    /**
+     * @param list<MappedKey> $required
+     * @param list<MappedKey> $optional
+     * @param list<MappedKey> $owners
+     */
+    private function lockRowsInKeyOrder(array $required, array $optional, array $owners, bool $wholeTable): void
+    {
+        $order = [];
+        $types = ['NULL::boolean'];
+        $aliases = ['required'];
+        $join = [];
+        foreach ($this->keyColumns as $index => $column) {
+            $name = $this->quoteColumn($column);
+            $alias = 'key_' . $index;
+            $order[] = 'mapped_target.' . $name;
+            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            $aliases[] = $alias;
+            $join[] = 'mapped_target.' . $name . ' = requested.' . $alias;
+        }
+
+        $keys = [...$required, ...$optional];
+        $tuples = ['(' . implode(', ', $types) . ')'];
+        $placeholders = implode(', ', array_fill(0, count($this->keyColumns), '?'));
+        $params = [];
+        foreach ($keys as $index => $key) {
+            $tuples[] = sprintf('(%s, %s)', $index < count($required) ? 'TRUE' : 'FALSE', $placeholders);
+            array_push($params, ...$this->encodedKeyValues($key));
+        }
+        $where = 'requested.required IS NOT NULL';
+        if ($wholeTable) {
+            $where = 'TRUE';
+        } elseif ([] !== $owners) {
+            [$scope, $ownerParams] = $this->reconciliationScope($owners);
+            $where .= ' OR ' . $scope;
+            array_push($params, ...$ownerParams);
+        }
+
+        // LEFT JOIN keeps scoped rows without an explicit plan. Count each required request, including aliases.
+        $sql = sprintf(
+            'SELECT count(*) FILTER (WHERE required) FROM ('
+            . 'SELECT requested.required FROM %s AS mapped_target LEFT JOIN (VALUES %s) AS requested (%s) ON %s '
+            . 'WHERE %s ORDER BY %s FOR UPDATE OF mapped_target) AS locked_rows',
+            $this->sql->table,
+            implode(', ', $tuples),
+            implode(', ', $aliases),
+            implode(' AND ', $join),
+            $where,
+            implode(', ', $order),
+        );
+        if (count($params) > self::MAX_PARAMETERS) {
+            // A large plan still needs a single global row order. Splitting the lock selection can invert it.
+            $sql = $this->inlineLockParameters($sql, $params);
+            $params = [];
+        }
+        $matched = (int) $this->connection->fetchOne($sql, $params);
+        if ($matched !== count($required)) {
+            throw new ConcurrencyException(sprintf(
+                'Row lock expectation failed for table "%s": expected %d required rows, locked %d.',
+                $this->tableName,
+                count($required),
+                $matched,
+            ));
+        }
+    }
+
+    /**
+     * @param non-empty-list<MappedKey> $owners
+     * @return array{string, list<mixed>}
+     */
+    private function reconciliationScope(array $owners): array
+    {
+        $types = [];
+        $aliases = [];
+        $matches = [];
+        foreach ($this->sql->ownerColumns as $index => $column) {
+            $name = $this->quoteColumn($column);
+            $alias = 'owner_' . $index;
+            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            $aliases[] = $alias;
+            $matches[] = 'mapped_target.' . $name . ' = scopes.' . $alias;
+        }
+        $tuple = '(' . implode(', ', array_fill(0, count($aliases), '?')) . ')';
+        $params = [];
+        foreach ($owners as $owner) {
+            array_push($params, ...$this->ownerParams($owner));
+        }
+
+        return [
+            sprintf(
+                'EXISTS (SELECT 1 FROM (VALUES (%s), %s) AS scopes (%s) WHERE %s)',
+                implode(', ', $types),
+                implode(', ', array_fill(0, count($owners), $tuple)),
+                implode(', ', $aliases),
+                implode(' AND ', $matches),
+            ),
+            $params,
+        ];
+    }
+
+    /** @param list<mixed> $params */
+    private function inlineLockParameters(string $sql, array $params): string
+    {
+        $visitor = new class($this->connection, $params) implements Visitor {
+            public string $sql = '';
+            private int $position = 0;
+
+            /** @param list<mixed> $params */
+            public function __construct(
+                private readonly Connection $connection,
+                private readonly array $params,
+            ) {}
+
+            public function acceptPositionalParameter(string $sql): void
+            {
+                $value = $this->params[$this->position++];
+                $this->sql .= null === $value ? 'NULL' : $this->connection->quote((string) $value);
+            }
+
+            public function acceptNamedParameter(string $sql): void
+            {
+                $this->acceptOther($sql);
+            }
+
+            public function acceptOther(string $sql): void
+            {
+                $this->sql .= $sql;
+            }
+        };
+        $this->connection->getDatabasePlatform()->createSQLParser()->parse($sql, $visitor);
+
+        return $visitor->sql;
+    }
+
     /**
      * Checks the rows that are only expected: present rows with their expected columns, locked FOR SHARE until the
      * transaction ends, and absent rows, whose keys lockAbsentKeys() holds.
@@ -601,7 +772,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$whereParams);
             }
             $matched = $this->connection->fetchAllAssociative(
-                sprintf('SELECT 1 FROM %s WHERE %s FOR SHARE', $this->sql->table, implode(' OR ', $branches)),
+                sprintf(
+                    'SELECT 1 FROM %s WHERE %s ORDER BY %s FOR SHARE',
+                    $this->sql->table,
+                    implode(' OR ', $branches),
+                    $this->sql->keyList,
+                ),
                 $params,
             );
             if (count($matched) !== count($present)) {
