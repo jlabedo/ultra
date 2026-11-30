@@ -265,13 +265,14 @@ final class SqlInspectionTest extends TestCase
         static::assertStringContainsString(ConcurrencyException::class, TextReport::render($inspection));
     }
 
-    public function test_consecutive_conditional_deletes_share_one_statement(): void
+    public function test_deletes_with_different_expectations_share_one_statement(): void
     {
         $inspection = new Inspector($this->connection, $this->trace)->run(
             new Scenario(static function (MappedRowSet $rows): void {
                 $rows->withKey('a')->expectColumnValue('status', 'pending')->delete();
-                $rows->withKey('b')->expectColumnValue('status', null)->delete();
-            }, initialRows: [['id' => 'a', 'status' => 'pending'], ['id' => 'b', 'status' => null]]),
+                $rows->withKey('b')->expectColumnValue('note', null)->delete();
+                $rows->withKey('c')->delete();
+            }, initialRows: [['id' => 'a', 'status' => 'pending'], ['id' => 'b'], ['id' => 'c']]),
         );
 
         static::assertTrue($inspection->succeeded());
@@ -282,7 +283,7 @@ final class SqlInspectionTest extends TestCase
         ));
         static::assertCount(1, $statements);
         static::assertStringStartsWith('DELETE ', $statements[0]->sql);
-        static::assertSame(['a', 'pending', 'b', null], array_values($statements[0]->parameters));
+        static::assertSame(['a', 'pending', 'b', null, 'c'], array_values($statements[0]->parameters));
     }
 
     public function test_work_failure_preserves_pending_changes_and_a_later_run_starts_clean(): void

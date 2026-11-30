@@ -140,20 +140,22 @@ final class QueryGuardWork
     /** @param array<array-key, array<array-key, GuardLockMode>> $requests */
     private function acquire(array $requests, MappedTableAdapter $adapter): void
     {
+        $locks = [];
         foreach ($this->rules->namespaces as $name => $namespace) {
             $values = $requests[$name] ?? [];
             ksort($values, SORT_STRING);
             foreach ($values as $value => $mode) {
-                $adapter->acquireGuardLock($namespace, (string) $value, $mode);
+                $locks[] = ['namespace' => $namespace, 'key' => (string) $value, 'mode' => $mode];
             }
         }
         ksort($this->rowLocks, SORT_STRING);
         foreach ($this->rowLocks as $table => $keys) {
             ksort($keys, SORT_STRING);
             foreach (array_keys($keys) as $key) {
-                $adapter->acquireGuardLock($table . ':manual', $key, GuardLockMode::EXCLUSIVE);
+                $locks[] = ['namespace' => $table . ':manual', 'key' => $key, 'mode' => GuardLockMode::EXCLUSIVE];
             }
         }
+        $adapter->acquireGuardLocks($locks);
     }
 
     public function hasPendingChanges(): bool

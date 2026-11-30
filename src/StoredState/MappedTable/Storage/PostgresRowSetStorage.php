@@ -19,6 +19,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 {
     private const int MAX_PARAMETERS = 65_535;
     private const int MAX_CONDITIONAL_BATCH_ROWS = 256;
+    private const int MAX_RECONCILIATION_OWNERS = 256;
 
     /** @param list<string> $keyColumns Validated and ordered by the mapping. */
     public function __construct(
@@ -152,18 +153,33 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function deleteExcludedRows(RowSetUpdatePlan $plan): void
     {
+        $branches = [];
+        $params = [];
         foreach ($plan->memberships as $membership) {
-            $this->deleteRowsOutside($membership->retainedRowKeys, $membership->owner);
+            if (null === $membership->retainedRowKeys) {
+                continue;
+            }
+            [$predicate, $values] = $this->excludedRowPredicate($membership->retainedRowKeys, $membership->owner);
+            if (
+                count($branches) === self::MAX_RECONCILIATION_OWNERS
+                || (count($params) + count($values)) > self::MAX_PARAMETERS
+            ) {
+                $this->deleteExcludedBatch($branches, $params);
+                $branches = [];
+                $params = [];
+            }
+            $branches[] = $predicate;
+            array_push($params, ...$values);
         }
+        $this->deleteExcludedBatch($branches, $params);
     }
 
-    /** @param list<MappedKey>|null $keys */
-    private function deleteRowsOutside(?array $keys, ?MappedKey $owner): void
+    /**
+     * @param list<MappedKey> $keys
+     * @return array{string, list<mixed>}
+     */
+    private function excludedRowPredicate(array $keys, ?MappedKey $owner): array
     {
-        if (null === $keys) {
-            return;
-        }
-
         $where = null === $owner ? [] : $this->sql->ownerPredicates;
         $params = $this->ownerParams($owner);
         $retained = [];
@@ -176,8 +192,21 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $where[] = 'NOT (' . implode(' OR ', $retained) . ')';
         }
 
+        return [[] === $where ? 'TRUE' : '(' . implode(' AND ', $where) . ')', $params];
+    }
+
+    /**
+     * @param list<string> $branches
+     * @param list<mixed> $params
+     */
+    private function deleteExcludedBatch(array $branches, array $params): void
+    {
+        if ([] === $branches) {
+            return;
+        }
+
         $this->connection->executeStatement(
-            sprintf('DELETE FROM %s%s', $this->sql->table, [] === $where ? '' : ' WHERE ' . implode(' AND ', $where)),
+            sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
             $params,
         );
     }
@@ -204,12 +233,14 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $currentKey = null;
         $current = [];
         $limit = PHP_INT_MAX;
+        $deleteParams = 0;
         foreach ($updates as $update) {
             $increments = [] !== $update->increments;
-            $conditionalBatch =
-                RowUpdatePlan::MODE_UPDATE === $update->mode
-                || RowUpdatePlan::MODE_DELETE === $update->mode && [] !== $update->expectedColumns;
-            $key = $increments || $conditionalBatch
+            $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
+            $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
+            $conditionalDelete = $delete && [] !== $update->expectedColumns;
+            $paramsForDelete = $delete ? count($this->keyColumns) + count($update->expectedColumns) : 0;
+            $key = $increments || $updateBatch
                 ? serialize([
                     $update->mode,
                     array_keys($update->setColumns),
@@ -229,14 +260,20 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                         : 'replace:' . $update->key->fingerprint(),
                     default => $update->mode . ':' . $update->key->fingerprint(),
                 };
-            if ($key !== $currentKey || count($current) >= $limit) {
+            if (
+                $key !== $currentKey
+                || count($current) >= $limit
+                || $conditionalDelete && count($current) >= self::MAX_CONDITIONAL_BATCH_ROWS
+                || ($deleteParams + $paramsForDelete) > self::MAX_PARAMETERS
+            ) {
                 if ([] !== $current) {
                     $groups[] = $current;
                 }
                 $currentKey = $key;
                 $current = [];
                 $limit = PHP_INT_MAX;
-                if ($increments || $conditionalBatch) {
+                $deleteParams = 0;
+                if ($increments || $updateBatch) {
                     $limit = intdiv(
                         self::MAX_PARAMETERS,
                         count($this->keyColumns)
@@ -250,6 +287,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 }
             }
             $current[] = $update;
+            $deleteParams += $paramsForDelete;
+            if ($conditionalDelete) {
+                $limit = self::MAX_CONDITIONAL_BATCH_ROWS;
+            }
         }
         if ([] !== $current) {
             $groups[] = $current;

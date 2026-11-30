@@ -79,6 +79,9 @@ to the shared mapped table adapter. PostgreSQL uses transaction-scoped advisory 
 name/value order, followed by manual row locks in table/key order. Use `READ COMMITTED` for replay to see
 commits that precede lock acquisition.
 
+PostgreSQL acquires up to 1,000 cooperative lock requests per statement in that order. Query callbacks
+replay after the lock statements finish. See the [flush benchmark](mapped-table-postgres-benchmark.md).
+
 Direct SQL, independently flushed row sets and other external writers need to follow the same protocol for
 the invariant to hold. Acquisition is cooperative. The database remains responsible for its constraints.
 The coordinator consumes the guards and query expectations on successful flush. The runner clears pending

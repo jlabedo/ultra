@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -27,6 +28,8 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\SqlTrace;
+use Ultra\Testing\SqlTraceMiddleware;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -140,6 +143,68 @@ final class QueryGuardTest extends RowSetTestCase
         static::assertFalse($unit->hasPendingChanges());
         $unit->flush();
         static::assertCount(9, $trace->getArrayCopy());
+    }
+
+    public function test_postgres_acquires_mixed_guard_modes_in_one_statement_before_replay(): void
+    {
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        if (false === $dsn || '' === $dsn) {
+            self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run the Postgres guarantee cases.');
+        }
+        $trace = new SqlTrace();
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $connection = PostgresConnectionSupport::connection($dsn, $configuration);
+        try {
+            $table = 'guarded_' . bin2hex(random_bytes(4));
+            $connection->executeStatement(
+                "CREATE TEMP TABLE {$table} (id TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, version_a TEXT)",
+            );
+            $adapter = new PostgresMappedTableAdapter($connection);
+            $rows = GuardedSchema::bookings($adapter, $table);
+            $unit = new MappedTableUnitOfWork([GuardedSchema::BOOKINGS => $rows], $adapter, queryGuards: [
+                new QueryGuardDefinition($table, [new QueryGuardDependency(GuardedSchema::BOOKINGS, 'id', [])]),
+            ]);
+            $guard = $unit->queryGuard($table);
+            $guard->lock('writer');
+            $readKey = "reader's";
+            $guard->observe($readKey, static fn(): int => (int) $connection->fetchOne('SELECT 1'));
+            $manual = new MappedKey(['id' => 'manual']);
+            $unit->lockRow($table, $manual);
+            $rows->withKey('writer')->insert()->setColumn('status', 'new');
+
+            $connection->beginTransaction();
+            $trace->clear();
+            $unit->flush();
+
+            $entries = $trace->entries();
+            $namespace = 'ultra:query_guard:' . $table;
+            static::assertCount(3, $entries);
+            static::assertStringContainsString('ORDER BY position', $entries[0]->sql);
+            static::assertSame(
+                [$namespace, $readKey, $namespace, 'writer', $table . ':manual', $manual->lockIdentifier()],
+                array_values($entries[0]->parameters),
+            );
+            static::assertSame('SELECT 1', $entries[1]->sql);
+            static::assertStringStartsWith('INSERT', $entries[2]->sql);
+
+            $lockModeSql = <<<'SQL'
+                SELECT mode FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()
+                  AND classid = hashtext(?)::oid AND objid = hashtext(?)::oid AND objsubid = 2 AND granted
+                SQL;
+            foreach ([
+                [$namespace, $readKey, 'ShareLock'],
+                [$namespace, 'writer', 'ExclusiveLock'],
+                [$table . ':manual', $manual->lockIdentifier(), 'ExclusiveLock'],
+            ] as [$lockNamespace, $key, $mode]) {
+                static::assertSame($mode, $connection->fetchOne($lockModeSql, [$lockNamespace, $key]));
+            }
+        } finally {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            $connection->close();
+        }
     }
 
     /** @return iterable<string, array{string, int|string, ?class-string<\Throwable>}> */

@@ -226,8 +226,12 @@ final class MembershipReconciliationTest extends RowSetTestCase
         $two = new MappedKey(['tenant' => 'two', 'owner' => 'order']);
         $oneLine = $one->mergedWith(new MappedKey(['id' => 'line']));
         $twoLine = $two->mergedWith(new MappedKey(['id' => 'line']));
+        $twoRemoved = $two->mergedWith(new MappedKey(['id' => 'late']));
+        $outside = new MappedKey(['tenant' => 'three', 'owner' => 'order', 'id' => 'line']);
         $fixture->seed([...$oneLine->values, 'status' => 'old']);
         $fixture->seed([...$twoLine->values, 'status' => 'old', 'note' => 'kept']);
+        $fixture->seed($twoRemoved->values);
+        $fixture->seed([...$outside->values, 'status' => 'outside']);
 
         $rows->reconcileForOwner($two, []);
         $rows->reconcileForOwner($one, [new MappedRow($oneLine, ['status' => 'superseded'])]);
@@ -242,7 +246,9 @@ final class MembershipReconciliationTest extends RowSetTestCase
         static::assertSame([], $rows->rowsForOwner($one));
         $fixture->flush($rows);
         static::assertSame([], $rows->rowsForOwner($one));
+        static::assertFalse($fixture->stored($twoRemoved));
         static::assertSame(['status' => 'later', 'note' => 'kept'], $fixture->stored($twoLine, ['status', 'note']));
+        static::assertSame(['status' => 'outside'], $fixture->stored($outside, ['status']));
     }
 
     public function test_an_invalid_owner_reconciliation_leaves_the_previous_overlay_intact(): void

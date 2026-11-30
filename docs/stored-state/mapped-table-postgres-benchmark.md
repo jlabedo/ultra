@@ -19,8 +19,8 @@ to the baseline revision and run it against the same database with the same sett
 git worktree add --detach /tmp/ultra-flush-before 7ec9fb7
 cp "$benchmark" "/tmp/ultra-flush-before/$benchmark"
 cp composer.lock /tmp/ultra-flush-before/
-(cd /tmp/ultra-flush-before && composer install && php "$benchmark" --rows=10,100,1000 --samples=21)
-php "$benchmark" --rows=10,100,1000 --samples=21
+(cd /tmp/ultra-flush-before && composer install && php "$benchmark" update update-alternating delete checks insert --rows=10,100,1000 --samples=21)
+php "$benchmark" update update-alternating delete checks insert --rows=10,100,1000 --samples=21
 ```
 
 ## What is measured
@@ -28,7 +28,7 @@ php "$benchmark" --rows=10,100,1000 --samples=21
 The timer covers `MappedTableUnitOfWork::flush()` inside an open transaction, including plan construction,
 SQL execution and fetching results. Fixture setup, mapping compilation, buffering and transaction boundaries
 are outside the timed interval. Each sample rolls back to the same committed data. Throughput divides the
-number of row operations by the median duration of 21 samples after five warm-ups. A separate traced sample
+workload size by the median duration of 21 samples after five warm-ups. A separate traced sample
 counts SQL executions through the DBAL driver. This count excludes transaction calls and may differ from the
 number of network round trips for a particular driver.
 
@@ -56,6 +56,39 @@ Baseline `7ec9fb7` compared with the batched flush on PostgreSQL 18.6, PHP 8.5.1
 | Already grouped inserts | 1,000 | 2 → 2 | 14.562 → 15.409 |
 
 At 1,000 rows, update throughput rose from 4,839 to 55,648 rows/s (11.5×) and delete throughput rose from
-5,701 to 72,552 rows/s (12.7×). Batches follow the sorted row plan, so a change of column shape starts a
+5,701 to 72,552 rows/s (12.7×). Updates follow the sorted row plan, so a change of column shape starts a
 new statement. The alternating workload illustrates this limit. At this size the three controls kept the
 same SQL counts and their medians varied by up to 6% between runs.
+
+## Mixed deletes, owner reconciliation and guard locks
+
+Use the same comparison procedure with baseline `03f0fe1` and workloads `delete-mixed`, `reconcile-owners`
+and `guard-locks`.
+
+```bash
+php "$benchmark" delete-mixed reconcile-owners guard-locks --rows=10,100,1000 --samples=21
+```
+
+- `delete-mixed` alternates a status expectation, a nullable note expectation and a presence-only delete
+  in flush order. The size is the number of row deletes.
+- `reconcile-owners` starts with two rows per owner, empties half the owners and keeps one row for each of
+  the others. The size is the number of owners. The SQL count includes the upsert phase.
+- `guard-locks` requests one manual row lock per key in a single flush. The size is the number of locks.
+
+PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with `pdo_pgsql`, using one client over loopback.
+
+| Workload | Size | SQL executions before → after | Median ms before → after |
+| --- | ---: | ---: | ---: |
+| Mixed deletes | 10 | 10 → 1 | 1.680 → 0.244 |
+| Mixed deletes | 100 | 100 → 1 | 17.494 → 1.459 |
+| Mixed deletes | 1,000 | 1,000 → 4 | 168.590 → 18.030 |
+| Owner reconciliation | 10 | 11 → 2 | 1.462 → 0.472 |
+| Owner reconciliation | 100 | 101 → 2 | 14.985 → 2.507 |
+| Owner reconciliation | 1,000 | 1,001 → 5 | 184.630 → 33.639 |
+| Guard locks | 10 | 10 → 1 | 1.144 → 0.290 |
+| Guard locks | 100 | 100 → 1 | 7.827 → 0.668 |
+| Guard locks | 1,000 | 1,000 → 1 | 115.580 → 4.848 |
+
+At size 1,000, throughput rose from 5,932 to 55,462 deletes/s (9.4×), from 5,416 to 29,727 owners/s
+(5.5×) and from 8,652 to 206,286 locks/s (23.8×). The reconciliation count includes one upsert in both runs,
+so the cleanup phase alone went from 1,000 statements to four.

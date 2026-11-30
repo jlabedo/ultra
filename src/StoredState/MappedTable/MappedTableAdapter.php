@@ -44,6 +44,17 @@ abstract class MappedTableAdapter
     abstract public function acquireGuardLock(string $namespace, string $key, GuardLockMode $mode): void;
 
     /**
+     * @internal Acquire the guards in request order before replaying queries.
+     * @param list<array{namespace: string, key: string, mode: GuardLockMode}> $locks
+     */
+    public function acquireGuardLocks(array $locks): void
+    {
+        foreach ($locks as $lock) {
+            $this->acquireGuardLock($lock['namespace'], $lock['key'], $lock['mode']);
+        }
+    }
+
+    /**
      * @internal
      * @param list<string> $columns
      * @return array<string, mixed>|false
