@@ -397,8 +397,9 @@ at the PostgreSQL bind parameter limit. The limit for batches of
 for batched updates. If two absolute updates in a batch address the same PostgreSQL key under different
 spellings, the adapter applies the row writes individually in plan order.
 
-Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
-complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
+Reconciliation can clean up several owners in one `DELETE`. PostgreSQL joins the target rows to the owner
+scopes and uses `NOT EXISTS` to remove keys outside each scope's retained set. A batch groups up to 1,000
+owners subject to the bind parameter budget and keeps each owner's complete retained set together.
 
 A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back the transaction on
 conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
