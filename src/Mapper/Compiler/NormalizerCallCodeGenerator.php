@@ -15,7 +15,7 @@ class NormalizerCallCodeGenerator implements CodeGenerator
 
     public function generateNormalization(string $objectVar): string
     {
-        return "\$normalizer->toScalar({$objectVar})";
+        return "\$normalizer->toScalar({$objectVar}, \$context)";
     }
 
     public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string

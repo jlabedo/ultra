@@ -14,6 +14,7 @@ use Symfony\Component\Process\Process;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\OrderWithLines;
+use Ultra\Mapper\Tests\Fixtures\RuntimeFormattedDate;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
@@ -80,7 +81,7 @@ final class CompilationLifecycleTest extends MapperTestCase
         $cache = $this->directory . '/normalizers';
         $container = new ContainerBuilder();
         $container->setDefinition('record', new Definition(\stdClass::class)->addResourceTag(TagNames::NORMALIZABLE, [
-            'class' => Foo::class,
+            'class' => RuntimeFormattedDate::class,
         ]));
         new MapperCompilerPass($cache, generationNamespace: $this->generationNamespace)->process($container);
         $compiled = $this->generatedFiles($cache);
@@ -97,7 +98,11 @@ final class CompilationLifecycleTest extends MapperTestCase
             allowRuntimeGeneration: false,
         );
 
-        static::assertEquals(new Foo(42, 'bar'), $normalizer->fromScalar(['id' => 42, 'name' => 'bar'], Foo::class));
+        $context = ['date_format' => 'd/m/Y'];
+        $representation = ['date' => '01/06/2024'];
+        $record = new RuntimeFormattedDate(new \DateTimeImmutable('2024-06-01 00:00:00'));
+        static::assertEquals($record, $normalizer->fromScalar($representation, RuntimeFormattedDate::class, $context));
+        static::assertSame($representation, $normalizer->toScalar($record, $context));
 
         $loaded = array_diff(get_included_files(), $includedBefore);
         foreach (array_keys($compiled) as $file) {
