@@ -7,13 +7,16 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Ultra\MappedTable\MappedKey;
+use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
+use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -207,6 +210,73 @@ final class PersistenceLockingTest extends RowSetTestCase
         $fixture->seed(['id' => 'concurrent']);
         $this->expectException(ConcurrencyException::class);
         $fixture->flush();
+    }
+
+    #[Group('slow')]
+    public function test_owner_membership_reads_inserts_committed_while_waiting_for_its_lock(): void
+    {
+        [$fixture, $rows] = $this->ownedRows('postgres');
+        $holder = $fixture->connection();
+        $holderPid = (int) $holder->fetchOne('SELECT pg_backend_pid()');
+        $dsn = (string) getenv('ULTRA_TEST_POSTGRES_DSN');
+        $table = $fixture->tableName;
+        $lockedOwner = ['tenant' => 'locked', 'owner' => 'order'];
+        $rows->expectSameRowKeysForOwner($lockedOwner, []);
+        $worker = null;
+
+        $holder->beginTransaction();
+        try {
+            $fixture->unit($rows)->flush();
+            $fixture->seed([...$lockedOwner, 'id' => 'new']);
+            $cluster = new Cluster(timeout: 5.0);
+            $worker = $cluster->spawn(static function () use ($dsn, $table, $lockedOwner): void {
+                $connection = PostgresConnectionSupport::connection($dsn);
+                try {
+                    $adapter = new PostgresMappedTableAdapter($connection);
+                    $rows = $adapter->compileRowSet(
+                        new MappedRowSetDefinition(
+                            $table,
+                            ['tenant', 'owner', 'id'],
+                            ['tenant', 'owner', 'id'],
+                            ownerColumns: ['tenant', 'owner'],
+                        ),
+                    )();
+                    $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
+                    $rows->expectSameRowKeysForOwner(['tenant' => 'other', 'owner' => 'order'], []);
+                    $rows->expectSameRowKeysForOwner($lockedOwner, []);
+                    $connection->transactional(static function () use ($connection, $unit): void {
+                        $connection->executeStatement('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+                        checkpoint('ready', (int) $connection->fetchOne('SELECT pg_backend_pid()'));
+                        $unit->flush();
+                    });
+                } finally {
+                    $connection->close();
+                }
+            });
+            $waitingPid = $worker->awaitCheckpoint('ready')->payload;
+            $worker->release('ready');
+
+            $deadline = microtime(true) + 5.0;
+            do {
+                $blocked =
+                    (int) $holder->fetchOne('SELECT count(*) FROM unnest(pg_blocking_pids(CAST(? AS INTEGER))) AS blocker(pid) WHERE pid = ?', [
+                        $waitingPid,
+                        $holderPid,
+                    ]);
+                if (1 === $blocked || null !== $worker->outcome()) {
+                    break;
+                }
+                usleep(1_000);
+            } while (microtime(true) < $deadline);
+            static::assertSame(1, $blocked, 'The competing membership check must wait on the owner lock.');
+
+            $holder->commit();
+            $outcome = $worker->join();
+            static::assertSame(ConcurrencyException::class, $outcome->exceptionClass(), $outcome->exceptionMessage());
+        } finally {
+            $worker?->stop();
+            PostgresConnectionSupport::resetSharedConnection($holder);
+        }
     }
 
     /** @return iterable<string, array{string}> */

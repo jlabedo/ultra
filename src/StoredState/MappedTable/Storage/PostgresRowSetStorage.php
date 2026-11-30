@@ -19,7 +19,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 {
     private const int MAX_PARAMETERS = 65_535;
     private const int MAX_CONDITIONAL_BATCH_ROWS = 256;
+    private const int MAX_MIXED_INSERT_BATCH_ROWS = 256;
     private const int MAX_RECONCILIATION_OWNERS = 256;
+    private const int MAX_MEMBERSHIP_OWNERS = 256;
 
     /** @param list<string> $keyColumns Validated and ordered by the mapping. */
     public function __construct(
@@ -126,9 +128,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
 
         $this->lockAbsentKeys($plan->rowUpdates);
-        foreach ($plan->memberships as $membership) {
-            $this->assertExpectedRowKeys($membership);
-        }
+        $this->assertExpectedMemberships($plan->memberships);
         $this->checkRows($checks);
     }
 
@@ -233,15 +233,25 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $currentKey = null;
         $current = [];
         $limit = PHP_INT_MAX;
-        $deleteParams = 0;
+        $boundParams = 0;
+        $firstInsertColumns = null;
+        $mixedInsert = false;
         foreach ($updates as $update) {
             $increments = [] !== $update->increments;
             $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
             $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
             $conditionalDelete = $delete && [] !== $update->expectedColumns;
-            $paramsForDelete = $delete ? count($this->keyColumns) + count($update->expectedColumns) : 0;
-            $key = $increments || $updateBatch
-                ? serialize([
+            $insertColumns = RowUpdatePlan::MODE_INSERT === $update->mode
+                ? [...array_keys($update->setColumns), ...array_keys($update->increments)]
+                : null;
+            $paramsForRow = match (true) {
+                null !== $insertColumns => count($this->keyColumns) + count($insertColumns),
+                $delete => count($this->keyColumns) + count($update->expectedColumns),
+                default => 0,
+            };
+            $key = match (true) {
+                null !== $insertColumns => 'insert',
+                $increments || $updateBatch => serialize([
                     $update->mode,
                     array_keys($update->setColumns),
                     array_keys($update->increments),
@@ -250,21 +260,24 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     RowUpdatePlan::MODE_REPLACE === $update->mode && [] !== $update->expectedColumns
                         ? $update->key->fingerprint()
                         : null,
-                ]) : match ($update->mode) {
-                    RowUpdatePlan::MODE_INSERT, RowUpdatePlan::MODE_UPSERT => $update->mode
-                        . ':'
-                        . implode(',', array_keys($update->setColumns)),
+                ]),
+                default => match ($update->mode) {
+                    RowUpdatePlan::MODE_UPSERT => 'upsert:' . implode(',', array_keys($update->setColumns)),
                     RowUpdatePlan::MODE_DELETE => 'delete',
                     RowUpdatePlan::MODE_REPLACE => [] === $update->expectedColumns
                         ? 'replace:' . implode(',', array_keys($update->setColumns))
                         : 'replace:' . $update->key->fingerprint(),
                     default => $update->mode . ':' . $update->key->fingerprint(),
-                };
+                },
+            };
             if (
                 $key !== $currentKey
                 || count($current) >= $limit
                 || $conditionalDelete && count($current) >= self::MAX_CONDITIONAL_BATCH_ROWS
-                || ($deleteParams + $paramsForDelete) > self::MAX_PARAMETERS
+                || ($boundParams + $paramsForRow) > self::MAX_PARAMETERS
+                || ($mixedInsert || $firstInsertColumns !== $insertColumns)
+                && null !== $insertColumns
+                && count($current) >= self::MAX_MIXED_INSERT_BATCH_ROWS
             ) {
                 if ([] !== $current) {
                     $groups[] = $current;
@@ -272,8 +285,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $currentKey = $key;
                 $current = [];
                 $limit = PHP_INT_MAX;
-                $deleteParams = 0;
-                if ($increments || $updateBatch) {
+                $boundParams = 0;
+                $firstInsertColumns = $insertColumns;
+                $mixedInsert = false;
+                if (null === $insertColumns && ($increments || $updateBatch)) {
                     $limit = intdiv(
                         self::MAX_PARAMETERS,
                         count($this->keyColumns)
@@ -287,7 +302,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 }
             }
             $current[] = $update;
-            $deleteParams += $paramsForDelete;
+            $boundParams += $paramsForRow;
+            $mixedInsert = $mixedInsert || $firstInsertColumns !== $insertColumns;
             if ($conditionalDelete) {
                 $limit = self::MAX_CONDITIONAL_BATCH_ROWS;
             }
@@ -326,19 +342,51 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     /** @param list<RowUpdatePlan> $updates */
     private function flushBatchInsert(array $updates): void
     {
-        [$columns] = $this->insertValues($updates[0]);
-        $rowPlaceholder = '(' . implode(', ', array_fill(0, count($columns), '?')) . ')';
+        $first = $updates[0];
+        $columnSet = array_fill_keys([
+            ...$this->keyColumns,
+            ...array_keys($first->setColumns),
+            ...array_keys($first->increments),
+        ], true);
+        if (RowUpdatePlan::MODE_INSERT === $first->mode) {
+            foreach ($updates as $update) {
+                $columnSet += array_fill_keys([
+                    ...array_keys($update->setColumns),
+                    ...array_keys($update->increments),
+                ], true);
+            }
+        }
+        $columns = array_keys($columnSet);
+        $fullRow = '(' . implode(', ', array_fill(0, count($columns), '?')) . ')';
+        $tuples = [];
         $params = [];
         foreach ($updates as $update) {
-            [, $rowParams] = $this->insertValues($update);
-            array_push($params, ...$rowParams);
+            [$rowColumns, $rowParams] = $this->insertValues($update);
+            if ($rowColumns === $columns) {
+                $tuples[] = $fullRow;
+                array_push($params, ...$rowParams);
+
+                continue;
+            }
+
+            $values = array_combine($rowColumns, $rowParams);
+            $placeholders = [];
+            foreach ($columns as $column) {
+                if (array_key_exists($column, $values)) {
+                    $placeholders[] = '?';
+                    $params[] = $values[$column];
+                } else {
+                    $placeholders[] = 'DEFAULT';
+                }
+            }
+            $tuples[] = '(' . implode(', ', $placeholders) . ')';
         }
         $affected = $this->connection->executeStatement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) DO NOTHING',
                 $this->sql->table,
                 implode(', ', array_map($this->quoteColumn(...), $columns)),
-                implode(', ', array_fill(0, count($updates), $rowPlaceholder)),
+                implode(', ', $tuples),
                 $this->sql->keyList,
             ),
             $params,
@@ -593,17 +641,115 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
     }
 
-    private function assertExpectedRowKeys(RowMembershipPlan $membership): void
+    /** @param list<RowMembershipPlan> $memberships */
+    private function assertExpectedMemberships(array $memberships): void
     {
-        if (null === $membership->expectedRowKeys) {
+        $expected = array_values(array_filter(
+            $memberships,
+            static fn(RowMembershipPlan $membership): bool => null !== $membership->expectedRowKeys,
+        ));
+        if (count($expected) <= 1 || [] === $this->sql->ownerColumns) {
+            foreach ($expected as $membership) {
+                $this->assertExpectedRowKeys($membership);
+            }
+
             return;
         }
+
+        $batchSize = max(1, min(self::MAX_MEMBERSHIP_OWNERS, intdiv(
+            self::MAX_PARAMETERS,
+            count($this->sql->ownerColumns),
+        )));
+        foreach (array_chunk($expected, $batchSize) as $batch) {
+            if (1 === count($batch)) {
+                $this->assertExpectedRowKeys($batch[0]);
+                continue;
+            }
+
+            $this->assertExpectedOwnerRows($batch);
+        }
+    }
+
+    private function assertExpectedRowKeys(RowMembershipPlan $membership): void
+    {
         $this->connection->executeStatement('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
             $this->tableName,
-            json_encode([$this->keyColumns(), $membership->owner?->values], JSON_THROW_ON_ERROR),
+            $this->membershipLockKey($membership),
         ]);
 
-        $rows = $this->rows($this->keyColumns(), $membership->owner);
+        $this->assertMatchingMembership($membership, $this->rows($this->keyColumns(), $membership->owner));
+    }
+
+    /** @param list<RowMembershipPlan> $batch */
+    private function assertExpectedOwnerRows(array $batch): void
+    {
+        // Lock in plan order. A separate read takes its snapshot after any lock wait under READ COMMITTED.
+        $this->connection->executeQuery(
+            <<<'SQL'
+                SELECT count(pg_advisory_xact_lock(hashtext(?), hashtext(lock_key)))
+                FROM (
+                    SELECT lock_key
+                    FROM jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS requests(lock_key, position)
+                    ORDER BY position
+                ) AS ordered_requests
+                SQL,
+            [$this->tableName, json_encode(array_map($this->membershipLockKey(...), $batch), JSON_THROW_ON_ERROR)],
+        );
+
+        $aliases = ['position'];
+        $types = ['-1'];
+        $predicates = [];
+        foreach ($this->sql->ownerColumns as $index => $column) {
+            $name = $this->quoteColumn($column);
+            $alias = 'owner_' . $index;
+            $aliases[] = $alias;
+            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            $predicates[] = 'mapped_target.' . $name . ' = requested.' . $alias;
+        }
+
+        // The first tuple supplies physical types and collations. Its NULL owner cannot match any row.
+        $tuples = ['(' . implode(', ', $types) . ')'];
+        $placeholders = implode(', ', array_fill(0, count($predicates), '?'));
+        $params = [];
+        foreach ($batch as $position => $membership) {
+            $tuples[] = sprintf('(%d, %s)', $position, $placeholders);
+            array_push($params, ...$this->ownerParams($membership->owner));
+        }
+        $projection = implode(', ', array_map(
+            fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column),
+            $this->keyColumns,
+        ));
+        $stored = $this->connection->fetchAllNumeric(
+            sprintf(
+                'SELECT requested.position, %s FROM (VALUES %s) AS requested (%s) JOIN %s AS mapped_target ON %s',
+                $projection,
+                implode(', ', $tuples),
+                implode(', ', $aliases),
+                $this->sql->table,
+                implode(' AND ', $predicates),
+            ),
+            $params,
+        );
+
+        $rowsByPosition = [];
+        foreach ($stored as $row) {
+            $position = (int) array_shift($row);
+            $key = $this->keyFromRow($this->decodeRow(array_combine($this->keyColumns, $row)));
+            $rowsByPosition[$position][] = new MappedRow($key, []);
+        }
+        foreach ($batch as $position => $membership) {
+            $this->assertMatchingMembership($membership, $rowsByPosition[$position] ?? []);
+        }
+    }
+
+    private function membershipLockKey(RowMembershipPlan $membership): string
+    {
+        return json_encode([$this->keyColumns, $membership->owner?->values], JSON_THROW_ON_ERROR);
+    }
+
+    /** @param list<MappedRow> $rows */
+    private function assertMatchingMembership(RowMembershipPlan $membership, array $rows): void
+    {
         if (!$membership->matchesExpectedRows($rows)) {
             throw new ConcurrencyException(sprintf(
                 'Row-set expectation failed for table "%s": row keys changed.',

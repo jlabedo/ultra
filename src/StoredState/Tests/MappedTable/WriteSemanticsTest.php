@@ -185,6 +185,38 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertSame(['status' => 'new', 'note' => 'added'], $fixture->stored('upserted', ['status', 'note']));
     }
 
+    public function test_postgres_inserts_with_different_columns_preserve_defaults_and_explicit_nulls(): void
+    {
+        $fixture = $this->stock('postgres');
+        $connection = $fixture->connection();
+        $table = $connection->quoteSingleIdentifier($fixture->tableName);
+        $connection->executeStatement(
+            'ALTER TABLE '
+            . $table
+            . " ALTER COLUMN status SET DEFAULT 'draft', ALTER COLUMN units SET DEFAULT 12,"
+            . ' ALTER COLUMN event_count SET DEFAULT 2',
+        );
+        $fixture->rows->withKey('a')->insert()->setColumn('status', null)->incrementColumn('units', 3);
+        $fixture->rows->withKey('b')->insert()->setColumn('note', 'explicit')->incrementColumn('event_count', 9);
+        $fixture->rows->withKey('c')->insert();
+
+        $fixture->flush();
+
+        $columns = ['status', 'note', 'units', 'event_count'];
+        static::assertSame(
+            ['status' => null, 'note' => null, 'units' => 3, 'event_count' => 2],
+            $fixture->stored('a', $columns),
+        );
+        static::assertSame(
+            ['status' => 'draft', 'note' => 'explicit', 'units' => 12, 'event_count' => 9],
+            $fixture->stored('b', $columns),
+        );
+        static::assertSame(
+            ['status' => 'draft', 'note' => null, 'units' => 12, 'event_count' => 2],
+            $fixture->stored('c', $columns),
+        );
+    }
+
     #[DataProvider('creationBackends')]
     public function test_insert_rejects_an_existing_row_without_overwriting_it(
         string $backend,
@@ -192,12 +224,14 @@ final class WriteSemanticsTest extends RowSetTestCase
     ): void {
         $fixture = $this->fixture($backend, allowAbsentObservations: $allowAbsentObservations);
         $fixture->seed(['id' => 'existing', 'status' => 'original']);
+        $fixture->rows->withKey('another')->insert()->setColumn('note', 'rolled back');
         $fixture->rows->withKey('existing')->insert()->setColumn('status', 'replacement');
         $this->expectException(ConcurrencyException::class);
         try {
             $fixture->flush();
         } finally {
             static::assertSame(['status' => 'original'], $fixture->stored('existing', ['status']));
+            static::assertFalse($fixture->stored('another'));
         }
     }
 

@@ -25,6 +25,8 @@ use Ultra\Testing\SqlTraceMiddleware;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
+const OWNER_WORKLOADS = ['reconcile-owners', 'owner-memberships'];
+
 /** @return array{MappedRowSet, MappedTableUnitOfWork} */
 function create_fixture(Connection $connection, bool $owned): array
 {
@@ -51,7 +53,7 @@ function create_fixture(Connection $connection, bool $owned): array
 
 function prepare_fixture(Connection $connection, string $workload, int $size): void
 {
-    $owned = 'reconcile-owners' === $workload;
+    $owned = in_array($workload, OWNER_WORKLOADS, true);
     $table = $owned ? 'mapped_flush_owned_bench' : 'mapped_flush_bench';
     $connection->executeStatement('TRUNCATE ' . $table);
     if ($owned) {
@@ -63,7 +65,7 @@ function prepare_fixture(Connection $connection, string $workload, int $size): v
                 SQL,
             [strlen((string) $size), $size],
         );
-    } elseif ('insert' !== $workload && 'guard-locks' !== $workload) {
+    } elseif (!in_array($workload, ['insert', 'insert-alternating', 'guard-locks'], true)) {
         $connection->executeStatement(
             "INSERT INTO mapped_flush_bench (id, status) SELECT lpad(id::text, ?::int, '0'), 'pending' FROM generate_series(1, ?::int) AS id",
             [strlen((string) $size), $size],
@@ -92,6 +94,13 @@ function sample_flush(
             );
             continue;
         }
+        if ('owner-memberships' === $workload) {
+            $rows->expectSameRowKeysForOwner(['owner' => $key], [
+                ['owner' => $key, 'id' => '1'],
+                ['owner' => $key, 'id' => '2'],
+            ]);
+            continue;
+        }
         if ('guard-locks' === $workload) {
             $unitOfWork->lockRow('mapped_flush_bench', new MappedKey(['id' => $key]));
             continue;
@@ -116,6 +125,7 @@ function sample_flush(
             },
             'checks' => $update->expectColumnValue('status', 'pending'),
             'insert' => $update->insert()->setColumn('status', 'pending'),
+            'insert-alternating' => $update->insert()->setColumn(0 === ($row % 2) ? 'status' : 'note', 'pending'),
         };
     }
 
@@ -138,7 +148,9 @@ $workloads = [
     'delete-mixed',
     'checks',
     'insert',
+    'insert-alternating',
     'reconcile-owners',
+    'owner-memberships',
     'guard-locks',
 ];
 new SingleCommandApplication()
@@ -190,7 +202,7 @@ new SingleCommandApplication()
             ));
             $output->writeln('workload            size    SQL    median ms         ops/s');
             foreach ($selection as $workload) {
-                $owned = 'reconcile-owners' === $workload;
+                $owned = in_array($workload, OWNER_WORKLOADS, true);
                 $fixture = $owned ? 'owned' : 'rows';
                 $timedFixtures[$fixture] ??= create_fixture($timed, $owned);
                 $countedFixtures[$fixture] ??= create_fixture($counted, $owned);

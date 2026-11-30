@@ -22,7 +22,7 @@ the native driver; `pdo-pgsql://` selects PDO. The collector works with both.
 
 | Scenario | What to look for |
 | --- | --- |
-| [batch-writes](scenarios/batch-writes.php) | Repeated changes to `a` merge in the plan. Its absence expectation is enforced by the INSERT it shares with `b`. Different columns put `c` in a second batch. |
+| [batch-writes](scenarios/batch-writes.php) | Repeated changes to `a` merge in the plan. Its absence expectation is enforced by the INSERT it shares with `b` and `c`. The statement uses `DEFAULT` for columns each row omits. |
 | [check-only](scenarios/check-only.php) | A read precedes BEGIN. The scenario enables standalone absence checks, which take shared advisory locks. |
 | [optimistic-conflict](scenarios/optimistic-conflict.php) | The first two updates share one statement. A stale expectation leaves the batch one row short, so the caller rolls it back and the third update never executes. This demonstration exits with status 1. |
 
