@@ -49,12 +49,11 @@ how its elements are converted. Compilation rejects branches with overlapping re
 
 By default, properties declared as `DateTime`, `DateTimeImmutable` or `DateTimeInterface` normalize to RFC 3339 strings
 with six fractional digits and a numeric UTC offset, such as `2026-05-25T12:34:56.123456+02:00`.
-Denormalization parses the same format and preserves the instant and microseconds. `DateTimeInterface` properties
-hydrate as `DateTimeImmutable`. Nullable date properties preserve null. The representation preserves the offset,
-but does not store a named timezone's identity or daylight-saving rules.
+The default representation preserves the instant and microseconds.
+`DateTimeInterface` properties hydrate as `DateTimeImmutable`. Nullable date properties preserve null in both directions.
 
-Use `Ultra\Mapper\Attribute\DateFormat` to configure a specific property's representation.
-Set `format` for a fixed format and `contextKey` to read a format from the context of each call.
+Use `Ultra\Mapper\Attribute\DateFormat` to configure a property's output format.
+Set `format` for a fixed format and `contextKey` to read an override from the context of `toScalar()`.
 
 ```php
 use Ultra\Mapper\Attribute\DateFormat;
@@ -71,17 +70,16 @@ final readonly class Schedule
 
 $context = ['deadline_format' => 'd/m/Y'];
 $data = $mapper->toScalar($schedule, $context);
-$schedule = $mapper->fromScalar($data, Schedule::class, $context);
 ```
 
 When the key is absent, Mapper uses the attribute's `format` if specified. `#[DateFormat(contextKey: 'deadline_format')]`
-requires the context value when converting a non-null date. The caller is responsible for supplying a valid format string.
-Use `DenormalizationContext(values: $context, path: $path)` when you also need a path prefix.
+requires the context value when normalizing a non-null date. The caller is responsible for supplying a valid format string.
 
-Choose formats supported by both PHP's `DateTimeInterface::format()` and `createFromFormat()`.
-The parser initializes omitted components, so `Y-m-d` hydrates at midnight in PHP's default timezone.
-Include any time, fractional seconds and offset the representation must preserve. When input fails to parse in the
-selected format, including calendar overflows, `DenormalizationException` reports the affected path.
+Denormalization uses PHP's native date parser for every date property. It accepts RFC 3339 strings and PostgreSQL's
+ISO date and timestamp representations, such as `2026-05-25` and `2026-05-25 12:34:56.123456+02`. Values without an
+offset or a timezone use PHP's default timezone. Unparseable values and calendar overflows raise
+`DenormalizationException` with the affected path. For round trips through Mapper, choose an output format that
+PHP's date parser accepts.
 
 ## Symfony UUIDs
 
@@ -126,7 +124,7 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Guarantee | Suite | Cases |
 | --- | --- | --- |
 | Representations preserve values in both directions | [RepresentationTest](../../src/Mapper/Tests/RepresentationTest.php) | Scalars, nested objects and value wrappers, keyed collections, unions, nulls, dates, Symfony UUIDs, enums, constructor and stored properties, virtual properties. |
-| Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid dates with default or custom formats, invalid UUIDs and version mismatches, custom normalizers and caller context; path construction with runtime variables. |
+| Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid dates, invalid UUIDs and version mismatches, custom normalizers and caller context; path construction with runtime variables. |
 | Traversal rejects cycles and accepts shared objects | [NormalizationSafetyTest](../../src/Mapper/Tests/NormalizationSafetyTest.php) | A circular graph, shared runtime-normalized properties, recovery after failure and repeated calls. |
 | Normalizer resolution respects configuration and the generated cache | [NormalizerResolutionTest](../../src/Mapper/Tests/NormalizerResolutionTest.php) | Exact registered types at root and in nested generated code, built-in UUID overrides, optional UID component absence, subclasses and late registration. |
 | Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files and shared source files, missing artifacts with runtime generation disabled and generated class names. |

@@ -65,22 +65,17 @@ class UltraNormalizer
      *
      * @template T of object
      * @param class-string<T> $className
-     * @param array<array-key, mixed>|DenormalizationContext|null $context
      * @return T
      */
     public function fromScalar(
         array|bool|float|int|string|null $data,
         string $className,
-        array|DenormalizationContext|null $context = null,
+        ?DenormalizationContext $context = null,
     ): object {
         $normalizer =
             $this->generatedNormalizers[$className]
             ?? $this->runtimeNormalizers[$className]
             ?? $this->createNormalizer($className);
-
-        if (is_array($context)) {
-            $context = new DenormalizationContext(values: $context);
-        }
 
         return $normalizer->fromScalar($data, $className, $this, $context ?? $this->defaultDenormalizationContext);
     }

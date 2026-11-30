@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Mapper\Attribute;
 
+/** Configures the format of a date property during normalization. */
 #[\Attribute(\Attribute::TARGET_PROPERTY)]
 final readonly class DateFormat
 {

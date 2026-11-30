@@ -55,7 +55,7 @@ class DateTimeCodeGeneratorBuilder implements CodeGeneratorBuilder
 
             public function generateNormalization(string $objectVar): string
             {
-                $format = $this->generateFormat('$context');
+                $format = $this->generateFormat();
 
                 return "{$objectVar}->format({$format})";
             }
@@ -63,21 +63,18 @@ class DateTimeCodeGeneratorBuilder implements CodeGeneratorBuilder
             public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string
             {
                 $date = $bodyBuilder->newVariable();
-                $format = $this->generateFormat('$context->values');
-                // Reset omitted date and time components before interpreting the input.
-                $parserFormat = $this->generateFormat('$context->values', '!');
                 $exception = DenormalizationException::class;
 
                 $bodyBuilder->addStatement(<<<PHP
                     try {
-                        {$date} = \\is_string({$dataVar}) ? \\{$this->class}::createFromFormat({$parserFormat}, {$dataVar}) : false;
-                    } catch (\\ValueError) {
-                        {$date} = false;
+                        {$date} = \\is_string({$dataVar}) && '' !== \\trim({$dataVar}) && !\\str_contains({$dataVar}, "\\0")
+                            ? new \\{$this->class}({$dataVar})
+                            : null;
+                    } catch (\\DateMalformedStringException) {
+                        {$date} = null;
                     }
-                    if (false === {$date} || false !== \\{$this->class}::getLastErrors()) {
-                        throw new \\{$exception}(
-                            "Invalid date for {$this->class} at path {{$path->generateRuntimeContextCall()}}: expected format '" . {$format} . "'"
-                        );
+                    if (null === {$date} || false !== \\{$this->class}::getLastErrors()) {
+                        throw new \\{$exception}("Invalid date for {$this->class} at path {{$path->generateRuntimeContextCall()}}");
                     }
                     PHP);
 
@@ -89,20 +86,17 @@ class DateTimeCodeGeneratorBuilder implements CodeGeneratorBuilder
                 return Type::string();
             }
 
-            private function generateFormat(string $context, string $prefix = ''): string
+            private function generateFormat(): string
             {
                 $key = $this->configuration?->contextKey;
                 $format = $this->configuration->format ?? null;
                 if (null === $key) {
-                    return self::exportLiteral($prefix . ($format ?? self::DEFAULT_FORMAT));
+                    return self::exportLiteral($format ?? self::DEFAULT_FORMAT);
                 }
 
-                $access = $context . '[' . self::exportLiteral($key) . ']';
-                if (null !== $format) {
-                    $access = "({$access} ?? " . self::exportLiteral($format) . ')';
-                }
+                $access = '$context[' . self::exportLiteral($key) . ']';
 
-                return '' === $prefix ? $access : self::exportLiteral($prefix) . " . {$access}";
+                return null === $format ? $access : "({$access} ?? " . self::exportLiteral($format) . ')';
             }
 
             private static function exportLiteral(string $value): string

@@ -99,10 +99,9 @@ final class CompilationLifecycleTest extends MapperTestCase
         );
 
         $context = ['date_format' => 'd/m/Y'];
-        $representation = ['date' => '01/06/2024'];
         $record = new RuntimeFormattedDate(new \DateTimeImmutable('2024-06-01 00:00:00'));
-        static::assertEquals($record, $normalizer->fromScalar($representation, RuntimeFormattedDate::class, $context));
-        static::assertSame($representation, $normalizer->toScalar($record, $context));
+        static::assertEquals($record, $normalizer->fromScalar(['date' => '2024-06-01'], RuntimeFormattedDate::class));
+        static::assertSame(['date' => '01/06/2024'], $normalizer->toScalar($record, $context));
 
         $loaded = array_diff(get_included_files(), $includedBefore);
         foreach (array_keys($compiled) as $file) {

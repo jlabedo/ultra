@@ -72,7 +72,7 @@ final class RepresentationTest extends MapperTestCase
         static::assertEquals($object, $normalizer->fromScalar($representation, $object::class));
     }
 
-    public function test_context_overrides_a_property_format_for_each_mapping_call(): void
+    public function test_date_format_configures_only_normalization(): void
     {
         $normalizer = $this->normalizer();
         $instant = '2024-06-01T12:34:56.654321+02:00';
@@ -90,12 +90,16 @@ final class RepresentationTest extends MapperTestCase
         $context = ['configurable_format' => 'm.d.Y H:i:s.uP'];
 
         static::assertSame($override, $normalizer->toScalar($dates, $context));
-        static::assertEquals($dates, $normalizer->fromScalar($override, FormattedDates::class, $context));
         static::assertSame($fallback, $normalizer->toScalar($dates));
-        static::assertEquals($dates, $normalizer->fromScalar($fallback, FormattedDates::class));
+        $postgres = '2024-06-01 12:34:56.654321+02';
+        static::assertEquals($dates, $normalizer->fromScalar([
+            'fixed' => $postgres,
+            'configurable' => $postgres,
+            'plain' => $postgres,
+        ], FormattedDates::class));
     }
 
-    public function test_context_supplies_the_format_to_dates_in_nested_objects(): void
+    public function test_normalization_context_supplies_the_format_to_dates_in_nested_objects(): void
     {
         $normalizer = $this->normalizer();
         $dates = new RuntimeFormattedDates(
@@ -112,7 +116,31 @@ final class RepresentationTest extends MapperTestCase
         $context = ['date_format' => 'd/m/Y'];
 
         static::assertSame($data, $normalizer->toScalar($dates, $context));
-        static::assertEquals($dates, $normalizer->fromScalar($data, RuntimeFormattedDates::class, $context));
+    }
+
+    #[DataProvider('postgresDates')]
+    public function test_denormalization_accepts_postgres_dates_without_an_attribute(
+        string $input,
+        \DateTimeImmutable $expected,
+    ): void {
+        $record = $this->normalizer()->fromScalar(['date' => $input], TemporalValue::class);
+
+        static::assertInstanceOf(\DateTimeImmutable::class, $record->date);
+        static::assertSame($expected->format('Y-m-d\TH:i:s.uP'), $record->date->format('Y-m-d\TH:i:s.uP'));
+    }
+
+    /** @return iterable<string, array{string, \DateTimeImmutable}> */
+    public static function postgresDates(): iterable
+    {
+        yield 'date' => ['2024-06-01', new \DateTimeImmutable('2024-06-01T00:00:00')];
+        yield 'timestamp without time zone' => [
+            '2024-06-01 12:34:56.12',
+            new \DateTimeImmutable('2024-06-01T12:34:56.120000'),
+        ];
+        yield 'timestamp with time zone and no fractional seconds' => [
+            '2024-06-01 12:34:56+02',
+            new \DateTimeImmutable('2024-06-01T12:34:56+02:00'),
+        ];
     }
 
     public function test_nullable_array_shapes_are_rejected_during_normalization(): void
