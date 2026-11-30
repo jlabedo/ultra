@@ -384,11 +384,15 @@ The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, 
 Row-set key expectations use a transaction-scoped advisory lock and therefore require an active transaction.
 
 Consecutive updates with the same ordered lists of written and expected columns can share a statement.
-Consecutive conditional deletes with the same ordered list of expected columns can also share a statement.
-These batches are capped at 256 rows and at the PostgreSQL bind parameter limit. The limit for batches of
+Explicit deletes share a statement even when their expectations compare different columns. Each row
+keeps its own predicates. Batches with absolute updates or conditional deletes are capped at 256 rows and
+at the PostgreSQL bind parameter limit. The limit for batches of
 [relative increments](#incrementing-integer-columns) is the bind parameter limit. PostgreSQL supplies the column types
 for batched updates. If two absolute updates in a batch address the same PostgreSQL key under different
 spellings, the adapter applies the row writes individually in plan order.
+
+Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
+complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
 
 A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back the transaction on
 conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
