@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Storage;
 
 use Doctrine\DBAL\Connection;
+use Ultra\MappedTable\Codec\ArrayCodec;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
@@ -129,6 +130,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $this->lockAbsentKeys($plan->rowUpdates);
         $this->assertExpectedMemberships($plan->memberships);
+        $this->lockWriteTargets($plan);
         $this->checkRows($checks);
     }
 
@@ -580,6 +582,174 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         );
     }
 
+    private function lockWriteTargets(RowSetUpdatePlan $plan): void
+    {
+        $required = [];
+        $optional = [];
+        $presentChecks = [];
+        foreach ($plan->rowUpdates as $row) {
+            if (RowUpdatePlan::MODE_UPSERT === $row->mode) {
+                $optional[] = $row->key;
+            } elseif ($row->writes() && RowUpdatePlan::MODE_INSERT !== $row->mode) {
+                $required[] = $row->key;
+            } elseif (!$row->writes() && RowUpdatePlan::EXPECTED_ABSENT !== $row->expectedPresence) {
+                $presentChecks[] = $row->key;
+            }
+        }
+
+        $owners = [];
+        $wholeTable = false;
+        foreach ($plan->memberships as $membership) {
+            if (null === $membership->retainedRowKeys) {
+                continue;
+            }
+            if (null === $membership->owner) {
+                $wholeTable = true;
+            } else {
+                $owners[] = $membership->owner;
+            }
+        }
+        if ([] === $required && [] === $optional && [] === $owners && !$wholeTable) {
+            return;
+        }
+
+        // Use the strongest row lock in a mixed read/write plan so check-only rows do not introduce an upgrade.
+        array_push($required, ...$presentChecks);
+        $this->lockRowsInKeyOrder($required, $optional, $owners, $wholeTable);
+    }
+
+    /**
+     * @param list<MappedKey> $required
+     * @param list<MappedKey> $optional
+     * @param list<MappedKey> $owners
+     */
+    private function lockRowsInKeyOrder(array $required, array $optional, array $owners, bool $wholeTable): void
+    {
+        $keys = [...$required, ...$optional];
+        $parameterCount =
+            (count($keys) * count($this->keyColumns)) + (count($owners) * count($this->sql->ownerColumns));
+        $columnTypes = $parameterCount > self::MAX_PARAMETERS ? $this->lockColumnTypes() : [];
+        [$requested, $join, $params] = $this->lockKeySource('requested', $this->keyColumns, $keys, $columnTypes);
+
+        $where = 'requested.position IS NOT NULL';
+        if ($wholeTable) {
+            $where = 'TRUE';
+        } elseif ([] !== $owners) {
+            [$scopes, $match, $ownerParams] = $this->lockKeySource(
+                'scopes',
+                $this->sql->ownerColumns,
+                $owners,
+                $columnTypes,
+            );
+            $where .= sprintf(' OR EXISTS (SELECT 1 FROM %s WHERE %s)', $scopes, $match);
+            array_push($params, ...$ownerParams);
+        }
+
+        $order = array_map(
+            fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column),
+            $this->keyColumns,
+        );
+        // LEFT JOIN keeps scoped rows without an explicit plan. Each required request occupies its own position.
+        $matched = (int) $this->connection->fetchOne(
+            sprintf(
+                'SELECT count(*) FILTER (WHERE position <= %d) FROM ('
+                . 'SELECT requested.position FROM %s AS mapped_target LEFT JOIN %s ON %s '
+                . 'WHERE %s ORDER BY %s FOR UPDATE OF mapped_target) AS locked_rows',
+                count($required),
+                $this->sql->table,
+                $requested,
+                $join,
+                $where,
+                implode(', ', $order),
+            ),
+            $params,
+        );
+        if ($matched !== count($required)) {
+            throw new ConcurrencyException(sprintf(
+                'Row lock expectation failed for table "%s": expected %d required rows, locked %d.',
+                $this->tableName,
+                count($required),
+                $matched,
+            ));
+        }
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param list<MappedKey> $keys
+     * @param array<string, string> $columnTypes Physical PostgreSQL types for the packed array path.
+     * @return array{string, string, list<mixed>} Source relation, key equality predicate and parameters.
+     */
+    private function lockKeySource(string $alias, array $columns, array $keys, array $columnTypes): array
+    {
+        $types = [];
+        $fields = [];
+        $matches = [];
+        foreach ($columns as $index => $column) {
+            $name = $this->quoteColumn($column);
+            $field = 'key_' . $index;
+            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            $fields[] = $field;
+            $matches[] = sprintf('mapped_target.%s = %s.%s', $name, $alias, $field);
+        }
+        $rows = array_map(fn(MappedKey $key): array => array_map(fn(string $column): mixed => $this->encodeColumnValue(
+            $column,
+            $key->value($column),
+        ), $columns), $keys);
+        $params = [];
+        if ([] === $columnTypes) {
+            $tuples = ['(NULL::bigint, ' . implode(', ', $types) . ')'];
+            $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+            foreach ($rows as $index => $row) {
+                $tuples[] = sprintf('(%d, %s)', $index + 1, $placeholders);
+                array_push($params, ...$row);
+            }
+            $source = sprintf(
+                '(VALUES %s) AS %s (position, %s)',
+                implode(', ', $tuples),
+                $alias,
+                implode(', ', $fields),
+            );
+
+            return [$source, implode(' AND ', $matches), $params];
+        }
+
+        // Text arrays keep whole key values together, including values whose physical type is itself an array.
+        $codec = new ArrayCodec();
+        $select = [];
+        foreach ($columns as $index => $column) {
+            $field = $fields[$index];
+            $select[] = sprintf('packed.%1$s::%2$s AS %1$s', $field, $columnTypes[$column]);
+            $params[] = $codec->encode(array_map(
+                static fn(mixed $value): ?string => null === $value ? null : (string) $value,
+                array_column($rows, $index),
+            ));
+        }
+
+        $source = sprintf(
+            '(SELECT packed.position, %s FROM unnest(%s) WITH ORDINALITY AS packed (%s, position)) AS %s',
+            implode(', ', $select),
+            implode(', ', array_fill(0, count($columns), '?::text[]')),
+            implode(', ', $fields),
+            $alias,
+        );
+
+        return [$source, implode(' AND ', $matches), $params];
+    }
+
+    /** @return array<string, string> */
+    private function lockColumnTypes(): array
+    {
+        $columns = $this->connection->fetchAllNumeric('SELECT attname, pg_catalog.format_type(atttypid, -1) FROM pg_catalog.pg_attribute '
+        . 'WHERE attrelid = ?::pg_catalog.regclass AND attnum > 0 AND NOT attisdropped', [$this->sql->table]);
+        $types = [];
+        foreach ($columns as [$column, $type]) {
+            $types[(string) $column] = (string) $type;
+        }
+
+        return $types;
+    }
+
     /**
      * Checks the rows that are only expected: present rows with their expected columns, locked FOR SHARE until the
      * transaction ends, and absent rows, whose keys lockAbsentKeys() holds.
@@ -601,7 +771,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$whereParams);
             }
             $matched = $this->connection->fetchAllAssociative(
-                sprintf('SELECT 1 FROM %s WHERE %s FOR SHARE', $this->sql->table, implode(' OR ', $branches)),
+                sprintf(
+                    'SELECT 1 FROM %s WHERE %s ORDER BY %s FOR SHARE',
+                    $this->sql->table,
+                    implode(' OR ', $branches),
+                    $this->sql->keyList,
+                ),
                 $params,
             );
             if (count($matched) !== count($present)) {

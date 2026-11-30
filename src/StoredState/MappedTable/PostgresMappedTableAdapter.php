@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Doctrine\DBAL\Connection;
+use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Storage\PostgresRowSetStorage;
 
@@ -72,6 +73,17 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
     public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet
     {
         return $this->createCompiled($mapping, PostgresRowSetSql::compile($mapping));
+    }
+
+    /**
+     * @param array<string, RowSetUpdatePlan> $plans
+     * @return array<string, RowSetUpdatePlan>
+     */
+    protected function checkOrder(array $plans): array
+    {
+        ksort($plans, SORT_STRING);
+
+        return $plans;
     }
 
     /** @internal */

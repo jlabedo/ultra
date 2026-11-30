@@ -91,7 +91,7 @@ abstract class MappedTableAdapter
      */
     public function flush(array $plans): void
     {
-        foreach ($plans as $table => $plan) {
+        foreach ($this->checkOrder($plans) as $table => $plan) {
             $this->tables[$table]->check($plan);
         }
 
@@ -110,6 +110,15 @@ abstract class MappedTableAdapter
                 static fn(RowUpdatePlan $row): bool => $row->writes() && RowUpdatePlan::MODE_DELETE !== $row->mode,
             )));
         }
+    }
+
+    /**
+     * @param array<string, RowSetUpdatePlan> $plans
+     * @return array<string, RowSetUpdatePlan>
+     */
+    protected function checkOrder(array $plans): array
+    {
+        return $plans;
     }
 
     final protected function bind(MappedRowSetMetadata $mapping, RowSetStorage $storage): MappedRowSet

@@ -125,3 +125,30 @@ Mixed inserts use four insert statements and one advisory lock statement.
 
 In two repeat runs per revision with 51 samples each, the same-shape control stayed at two SQL executions.
 Its 1,000-row medians were 11.167–11.205 ms before and 11.014–11.847 ms after.
+
+## Ordered row locks
+
+Use the same comparison procedure with baseline `cd8ebb5`. At these sizes the ordered lock selection adds
+one SQL statement per table with existing write targets or reconciliation. Read-only checks lock rows in key
+order in the existing statement. The `insert-alternating` and `guard-locks` workloads exercise their original SQL paths.
+
+```bash
+php "$benchmark" update update-alternating delete-mixed reconcile-owners checks insert-alternating guard-locks --rows=10,100,1000 --samples=21
+```
+
+PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with `pdo_pgsql`, using one client over loopback. Medians
+at workload size 1,000.
+
+| Workload | SQL executions before → after | Median ms before → after |
+| --- | ---: | ---: |
+| Conditional update | 4 → 5 | 21.134 → 24.065 |
+| Alternating update columns | 1,000 → 1,001 | 207.747 → 208.556 |
+| Mixed deletes | 4 → 5 | 23.282 → 27.875 |
+| Owner reconciliation | 5 → 6 | 43.722 → 51.837 |
+| Mixed check-only rows | 3 → 3 | 13.324 → 11.865 |
+| Alternating insert columns | 5 → 5 | 19.074 → 15.610 |
+| Manual guard locks | 1 → 1 | 5.360 → 11.352 |
+
+A reverse-order repeat with 31 samples gave 43.610 → 47.579 ms for owner reconciliation and
+5.746 → 5.125 ms for the manual-lock control. Both runs measured one extra SQL execution for
+reconciliation and one total SQL execution for manual locks.

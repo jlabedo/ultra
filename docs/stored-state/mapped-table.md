@@ -402,11 +402,27 @@ complete retained set to the statement. A batch groups up to 256 owners subject 
 
 A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back the transaction on
 conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
-triggers once per statement and chooses the order in which a statement visits its rows. See the
-[flush benchmark](mapped-table-postgres-benchmark.md).
+triggers once per statement. See the [flush benchmark](mapped-table-postgres-benchmark.md).
 
-Present rows with check-only expectations are checked in one `SELECT ... FOR SHARE` per table and stay locked
-against concurrent writers until the transaction ends.
+### Row lock order
+
+Before writing, PostgreSQL processes pending tables by physical table name and locks existing target rows in
+the database order of their complete mapped key. A table with planned updates, deletes, replacements, upserts
+or reconciliation gets one `SELECT ... ORDER BY ... FOR UPDATE`. That selection includes existing rows in the
+reconciled scopes and rows with check-only presence expectations in the same table. The exclusive lock on
+both sets avoids a lock upgrade between the check and write phases. A required key missing from the ordered
+selection causes a concurrency conflict. For a table with only present-row checks or pure inserts and checks,
+the checks use `SELECT ... ORDER BY ... FOR SHARE`. Locks last until the transaction ends.
+
+If the lock selection would exceed PostgreSQL's bind limit, the adapter reads the physical key types
+once and binds a PostgreSQL `text[]` per key or owner column. The selection expands those arrays and
+converts each member to its physical type before taking the locks in one ordered statement.
+
+The ordered selection covers existing, visible rows with stable keys in a single flush. The write phases still
+follow table dependencies. Rows that become visible after selection, uniqueness and foreign-key enforcement,
+triggers, and locks already held by the transaction can introduce additional waits. The PostgreSQL role must
+be able to select and lock the targeted rows. A locking `SELECT` requires `UPDATE` privilege on at least one
+column, and row-level security policies must allow those rows to be locked.
 
 With [absence observations](#table-policy) enabled, check-only absence expectations take a shared
 transaction-scoped advisory lock on the key. Inserts and upserts take an exclusive advisory lock on the same
