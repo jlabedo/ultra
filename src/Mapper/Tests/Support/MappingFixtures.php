@@ -7,6 +7,7 @@ namespace Ultra\Mapper\Tests\Fixtures;
 use Symfony\Component\Uid\Uuid;
 use Symfony\Component\Uid\UuidV4;
 use Ultra\Mapper\Attribute\AsValue;
+use Ultra\Mapper\Attribute\DateFormat;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\RuntimeNormalizerInterface;
@@ -74,6 +75,34 @@ readonly class TemporalValue
 {
     public function __construct(
         public ?\DateTimeInterface $date,
+    ) {}
+}
+
+readonly class FormattedDates
+{
+    public function __construct(
+        #[DateFormat('d/m/Y H:i:s.uP')]
+        public \DateTime $fixed,
+        #[DateFormat('Y/m/d H:i:s.uP', contextKey: 'configurable_format')]
+        public ?\DateTimeInterface $configurable,
+        public \DateTimeImmutable $plain,
+    ) {}
+}
+
+readonly class RuntimeFormattedDate
+{
+    public function __construct(
+        #[DateFormat(contextKey: 'date_format')]
+        public ?\DateTimeImmutable $date,
+    ) {}
+}
+
+readonly class RuntimeFormattedDates
+{
+    /** @param array<string, RuntimeFormattedDate> $dates */
+    public function __construct(
+        public array $dates,
+        public ?self $nested = null,
     ) {}
 }
 
@@ -308,8 +337,11 @@ class RuntimeEmailNormalizer implements RuntimeNormalizerInterface
         return [RuntimeEmail::class];
     }
 
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array|bool|float|int|string|null
-    {
+    public function toScalar(
+        mixed $value,
+        UltraNormalizer $normalizer,
+        array $context = [],
+    ): array|bool|float|int|string|null {
         return 'runtime-email:' . $value->value;
     }
 
@@ -334,7 +366,7 @@ class RuntimeUuidNormalizer implements RuntimeNormalizerInterface
         return [UuidV4::class];
     }
 
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): string
+    public function toScalar(mixed $value, UltraNormalizer $normalizer, array $context = []): string
     {
         return 'uuid:' . $value->toRfc4122();
     }
@@ -478,7 +510,7 @@ final class ExternalIdNormalizer implements RuntimeNormalizerInterface
         return [ExternalId::class];
     }
 
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): int|string
+    public function toScalar(mixed $value, UltraNormalizer $normalizer, array $context = []): int|string
     {
         return 'external';
     }
@@ -506,7 +538,7 @@ final class CompoundIdNormalizer implements RuntimeNormalizerInterface
      *     right: string|int,
      * }
      */
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array
+    public function toScalar(mixed $value, UltraNormalizer $normalizer, array $context = []): array
     {
         return ['left' => 'left', 'right' => 1];
     }
@@ -528,8 +560,11 @@ final class ImpreciseIdNormalizer implements RuntimeNormalizerInterface
         return [ExternalId::class];
     }
 
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array|bool|float|int|string|null
-    {
+    public function toScalar(
+        mixed $value,
+        UltraNormalizer $normalizer,
+        array $context = [],
+    ): array|bool|float|int|string|null {
         return 'external';
     }
 
@@ -618,7 +653,7 @@ abstract class ArrayShapeNormalizer implements RuntimeNormalizerInterface
 
 class UndocumentedArrayNormalizer extends ArrayShapeNormalizer
 {
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array
+    public function toScalar(mixed $value, UltraNormalizer $normalizer, array $context = []): array
     {
         return ['id' => 1];
     }
@@ -627,7 +662,7 @@ class UndocumentedArrayNormalizer extends ArrayShapeNormalizer
 class MalformedArrayNormalizer extends ArrayShapeNormalizer
 {
     /** @return array{bad-key: int} */
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array
+    public function toScalar(mixed $value, UltraNormalizer $normalizer, array $context = []): array
     {
         return ['bad-key' => 1];
     }

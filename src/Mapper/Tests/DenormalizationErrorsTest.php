@@ -16,14 +16,17 @@ use Ultra\Mapper\Tests\Fixtures\CustomerWithRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\DeepNest;
 use Ultra\Mapper\Tests\Fixtures\EmailList;
 use Ultra\Mapper\Tests\Fixtures\Foo;
+use Ultra\Mapper\Tests\Fixtures\FormattedDates;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
 use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmailNormalizer;
+use Ultra\Mapper\Tests\Fixtures\RuntimeFormattedDates;
 use Ultra\Mapper\Tests\Fixtures\StoredNullableAddress;
 use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
 use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
+use Ultra\Mapper\Tests\Fixtures\TemporalValue;
 use Ultra\Mapper\Tests\Fixtures\User;
 use Ultra\Mapper\Tests\Fixtures\UuidList;
 use Ultra\Mapper\Tests\Fixtures\UuidListRecords;
@@ -35,7 +38,10 @@ use Ultra\Mapper\Tests\Support\MapperTestCase;
 #[CoversNamespace('Ultra\Mapper_Compiler')]
 final class DenormalizationErrorsTest extends MapperTestCase
 {
-    /** @param class-string $type */
+    /**
+     * @param class-string $type
+     * @param array<string, mixed> $contextValues
+     */
     #[DataProvider('invalidRepresentations')]
     public function test_invalid_representations_report_the_type_and_path(
         string $type,
@@ -43,10 +49,11 @@ final class DenormalizationErrorsTest extends MapperTestCase
         string $reason,
         string $path,
         bool $withPrefix = false,
+        array $contextValues = [],
     ): void {
         $normalizer = $this->normalizer();
         $normalizer->registerRuntimeNormalizer(new RuntimeEmailNormalizer());
-        $context = $withPrefix ? new DenormalizationContext(Path::new()->add('payload')) : null;
+        $context = new DenormalizationContext($withPrefix ? Path::new()->add('payload') : null, $contextValues);
 
         try {
             $normalizer->fromScalar($data, $type, $context);
@@ -57,10 +64,52 @@ final class DenormalizationErrorsTest extends MapperTestCase
         }
     }
 
-    /** @return iterable<string, array{class-string, mixed, string, string, bool?: bool}> */
+    /** @return iterable<string, array{class-string, mixed, string, string, 4?: bool, 5?: array<string, mixed>}> */
     public static function invalidRepresentations(): iterable
     {
         yield 'scalar type' => [Foo::class, ['id' => '42', 'name' => 'bar'], 'expected int', '[id]'];
+        yield 'date at root does not match the default format' => [
+            \DateTimeImmutable::class,
+            '2024-06-01',
+            'Invalid date',
+            '[payload]',
+            true,
+        ];
+        yield 'date at root must be a string' => [\DateTime::class, 42, 'Invalid date', '[payload]', true];
+        yield 'date at root contains a null byte' => [
+            \DateTimeImmutable::class,
+            "2024-06-01T12:34:56.654321+02:00\0",
+            'Invalid date',
+            '[payload]',
+            true,
+        ];
+        yield 'date in a nullable property overflows the calendar in the default format' => [
+            TemporalValue::class,
+            ['date' => '2024-02-31T12:34:56.654321+02:00'],
+            'Invalid date',
+            '[date]',
+        ];
+        $dates = ['configurable' => null, 'plain' => '2024-06-01T12:34:56.654321+02:00'];
+        yield 'date does not match the attribute format' => [
+            FormattedDates::class,
+            ['fixed' => $dates['plain']] + $dates,
+            'Invalid date',
+            '[fixed]',
+        ];
+        yield 'date overflows the calendar' => [
+            FormattedDates::class,
+            ['fixed' => '31/02/2024 12:34:56.654321+02:00'] + $dates,
+            'Invalid date',
+            '[fixed]',
+        ];
+        yield 'nested date does not match the format from the context' => [
+            RuntimeFormattedDates::class,
+            ['dates' => ['start' => ['date' => '2024-06-01']]],
+            'Invalid date',
+            '[payload][dates][start][date]',
+            true,
+            ['date_format' => 'd/m/Y'],
+        ];
         yield 'malformed UUID at root' => [UuidV4::class, 'invalid', 'Invalid UUID', '[payload]', true];
         yield 'non-string UUID at root' => [UuidV4::class, 42, 'Invalid UUID', '[payload]', true];
         yield 'nil UUID rejects another value' => [

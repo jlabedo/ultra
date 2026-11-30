@@ -9,7 +9,12 @@ namespace Ultra\Mapper;
  */
 interface NormalizerInterface
 {
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array|bool|float|int|string|null;
+    /** @param array<array-key, mixed> $context */
+    public function toScalar(
+        mixed $value,
+        UltraNormalizer $normalizer,
+        array $context = [],
+    ): array|bool|float|int|string|null;
 
     /**
      * @template T of object

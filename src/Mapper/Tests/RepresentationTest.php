@@ -27,6 +27,7 @@ use Ultra\Mapper\Tests\Fixtures\Email;
 use Ultra\Mapper\Tests\Fixtures\EmailList;
 use Ultra\Mapper\Tests\Fixtures\EnumHolder;
 use Ultra\Mapper\Tests\Fixtures\Foo;
+use Ultra\Mapper\Tests\Fixtures\FormattedDates;
 use Ultra\Mapper\Tests\Fixtures\HookedEmail;
 use Ultra\Mapper\Tests\Fixtures\HookedSlot;
 use Ultra\Mapper\Tests\Fixtures\InnerValue;
@@ -43,6 +44,8 @@ use Ultra\Mapper\Tests\Fixtures\RecordUnionWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RecordWithMessage;
 use Ultra\Mapper\Tests\Fixtures\RecordWithNullableArgument;
+use Ultra\Mapper\Tests\Fixtures\RuntimeFormattedDate;
+use Ultra\Mapper\Tests\Fixtures\RuntimeFormattedDates;
 use Ultra\Mapper\Tests\Fixtures\Status;
 use Ultra\Mapper\Tests\Fixtures\StringAddressCollectionUnion;
 use Ultra\Mapper\Tests\Fixtures\StringArrayUnion;
@@ -67,6 +70,49 @@ final class RepresentationTest extends MapperTestCase
 
         static::assertSame($representation, $normalizer->toScalar($object));
         static::assertEquals($object, $normalizer->fromScalar($representation, $object::class));
+    }
+
+    public function test_context_overrides_a_property_format_for_each_mapping_call(): void
+    {
+        $normalizer = $this->normalizer();
+        $instant = '2024-06-01T12:34:56.654321+02:00';
+        $dates = new FormattedDates(
+            new \DateTime($instant),
+            new \DateTimeImmutable($instant),
+            new \DateTimeImmutable($instant),
+        );
+        $fallback = [
+            'fixed' => '01/06/2024 12:34:56.654321+02:00',
+            'configurable' => '2024/06/01 12:34:56.654321+02:00',
+            'plain' => $instant,
+        ];
+        $override = array_replace($fallback, ['configurable' => '06.01.2024 12:34:56.654321+02:00']);
+        $context = ['configurable_format' => 'm.d.Y H:i:s.uP'];
+
+        static::assertSame($override, $normalizer->toScalar($dates, $context));
+        static::assertEquals($dates, $normalizer->fromScalar($override, FormattedDates::class, $context));
+        static::assertSame($fallback, $normalizer->toScalar($dates));
+        static::assertEquals($dates, $normalizer->fromScalar($fallback, FormattedDates::class));
+    }
+
+    public function test_context_supplies_the_format_to_dates_in_nested_objects(): void
+    {
+        $normalizer = $this->normalizer();
+        $dates = new RuntimeFormattedDates(
+            [
+                'start' => new RuntimeFormattedDate(new \DateTimeImmutable('2024-06-01 00:00:00')),
+                'end' => new RuntimeFormattedDate(null),
+            ],
+            new RuntimeFormattedDates(['other' => new RuntimeFormattedDate(new \DateTimeImmutable('2024-07-02'))]),
+        );
+        $data = [
+            'dates' => ['start' => ['date' => '01/06/2024'], 'end' => ['date' => null]],
+            'nested' => ['dates' => ['other' => ['date' => '02/07/2024']], 'nested' => null],
+        ];
+        $context = ['date_format' => 'd/m/Y'];
+
+        static::assertSame($data, $normalizer->toScalar($dates, $context));
+        static::assertEquals($dates, $normalizer->fromScalar($data, RuntimeFormattedDates::class, $context));
     }
 
     public function test_nullable_array_shapes_are_rejected_during_normalization(): void
@@ -259,6 +305,7 @@ final class RepresentationTest extends MapperTestCase
             ['date' => '2024-06-01T12:34:56.654321-03:00'],
         ];
         yield 'nullable date absent' => [new TemporalValue(null), ['date' => null]];
+        yield 'null date with a context format' => [new RuntimeFormattedDate(null), ['date' => null]];
         foreach ([
             Uuid::class => 0,
             UuidV1::class => 1,

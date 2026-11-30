@@ -38,8 +38,9 @@ class UltraNormalizer
 
     /**
      * Converts an object to an array using generated code for high performance.
+     * @param array<array-key, mixed> $context
      */
-    public function toScalar(object $object): mixed
+    public function toScalar(object $object, array $context = []): mixed
     {
         $oid = spl_object_id($object);
         if (isset($this->activeOids[$oid])) {
@@ -53,7 +54,7 @@ class UltraNormalizer
                 ?? $this->runtimeNormalizers[$object::class]
                 ?? $this->createNormalizer($object::class);
 
-            return $normalizer->toScalar($object, $this);
+            return $normalizer->toScalar($object, $this, $context);
         } finally {
             unset($this->activeOids[$oid]);
         }
@@ -64,17 +65,22 @@ class UltraNormalizer
      *
      * @template T of object
      * @param class-string<T> $className
+     * @param array<array-key, mixed>|DenormalizationContext|null $context
      * @return T
      */
     public function fromScalar(
         array|bool|float|int|string|null $data,
         string $className,
-        ?DenormalizationContext $context = null,
+        array|DenormalizationContext|null $context = null,
     ): object {
         $normalizer =
             $this->generatedNormalizers[$className]
             ?? $this->runtimeNormalizers[$className]
             ?? $this->createNormalizer($className);
+
+        if (is_array($context)) {
+            $context = new DenormalizationContext(values: $context);
+        }
 
         return $normalizer->fromScalar($data, $className, $this, $context ?? $this->defaultDenormalizationContext);
     }

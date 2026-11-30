@@ -15,8 +15,11 @@ final class RuntimeEmailNormalizer implements RuntimeNormalizerInterface
         return [RuntimeEmail::class];
     }
 
-    public function toScalar(mixed $value, UltraNormalizer $normalizer): array|bool|float|int|string|null
-    {
+    public function toScalar(
+        mixed $value,
+        UltraNormalizer $normalizer,
+        array $context = [],
+    ): array|bool|float|int|string|null {
         if (!$value instanceof RuntimeEmail) {
             throw new \InvalidArgumentException('Expected RuntimeEmail');
         }

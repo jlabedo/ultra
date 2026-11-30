@@ -7,6 +7,7 @@ namespace Ultra\Mapper_Compiler;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
+use Ultra\Mapper\Attribute\DateFormat;
 
 /**
  * Generates high-performance normalizer classes for objects and value objects.
@@ -47,6 +48,12 @@ class CodeGeneratorBuilderRegistry
 
     public function getCodeGenerator(mixed $type, CodeGeneratorContext $context): CodeGenerator
     {
+        if ($type instanceof \ReflectionProperty) {
+            $attribute = $type->getAttributes(DateFormat::class)[0] ?? null;
+            if (null !== $attribute || null !== $context->getAttribute(DateFormat::class, 'property')) {
+                $context = $context->withAttribute(DateFormat::class, 'property', $attribute?->newInstance());
+            }
+        }
         if (!$type instanceof Type) {
             $type = $this->typeResolver->resolve($type);
         }

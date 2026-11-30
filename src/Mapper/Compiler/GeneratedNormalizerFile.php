@@ -35,7 +35,7 @@ readonly class GeneratedNormalizerFile
             %s
             %sclass %s implements \%s
             {
-                public function toScalar(mixed $value, \%s $normalizer): array|bool|float|int|string|null
+                public function toScalar(mixed $value, \%s $normalizer, array $context = []): array|bool|float|int|string|null
                 {
             %s
                 }
