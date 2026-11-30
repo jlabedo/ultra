@@ -7,6 +7,7 @@ namespace Ultra\Mapper_Bundle;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Mapper\GeneratedNormalizerName;
+use Ultra\Mapper\MappingDirections;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizerGenerator;
@@ -14,6 +15,7 @@ use Ultra\Mapper_Compiler\NormalizerGenerator;
 final readonly class MapperCompilerPass implements CompilerPassInterface
 {
     public const string ALLOW_RUNTIME_GENERATION_PARAMETER = 'ultra.mapper.allow_runtime_generation';
+    public const string DIRECTIONS_PARAMETER = 'ultra.mapper.types';
 
     public function __construct(
         private string $outputDir,
@@ -32,11 +34,26 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
             );
         }
 
-        $classes = $this->collectTaggedClasses($container);
+        /** @var array<class-string, string> $directions */
+        $directions = $container->hasParameter(self::DIRECTIONS_PARAMETER)
+            ? $container->getParameter(self::DIRECTIONS_PARAMETER)
+            : [];
+        if ([] !== $directions && $container->hasDefinition(UltraNormalizer::class)) {
+            $container->getDefinition(UltraNormalizer::class)->setArgument('$directions', $directions);
+        }
 
+        $configuredClasses = array_map(static function (string $class) use ($container): string {
+            $canonicalClass = $container->getReflectionClass($class, false)?->name;
+
+            return null !== $canonicalClass && 0 === strcasecmp(ltrim($class, '\\'), $canonicalClass)
+                ? $canonicalClass
+                : $class;
+        }, array_keys($directions));
+        $classes = array_values(array_unique([...$this->collectTaggedClasses($container), ...$configuredClasses]));
+        sort($classes);
         $runtimeTypes = $this->collectRuntimeNormalizedTypes($container);
 
-        $this->generateNormalizers($classes, $runtimeTypes);
+        $this->generateNormalizers($classes, $runtimeTypes, new MappingDirections($directions));
     }
 
     /**
@@ -61,9 +78,6 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
                 $classes[] = $class;
             }
         }
-
-        $classes = array_values(array_unique($classes));
-        sort($classes);
 
         return $classes;
     }
@@ -109,8 +123,11 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
      * @param list<string>        $classes
      * @param array<class-string, true> $runtimeNormalizedTypes
      */
-    private function generateNormalizers(array $classes, array $runtimeNormalizedTypes): void
-    {
+    private function generateNormalizers(
+        array $classes,
+        array $runtimeNormalizedTypes,
+        MappingDirections $directions,
+    ): void {
         if ([] === $classes) {
             return;
         }
@@ -135,7 +152,7 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
 
             $normalizerClass = GeneratedNormalizerName::forType($className, $this->generationNamespace);
             $cacheFile = rtrim($this->outputDir, '/') . '/' . GeneratedNormalizerName::cacheFileName($normalizerClass);
-            $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeNormalizedTypes);
+            $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeNormalizedTypes, $directions);
 
             file_put_contents($cacheFile, $fileGen->generate());
         }

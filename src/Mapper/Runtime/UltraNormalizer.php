@@ -11,7 +11,7 @@ class UltraNormalizer
 {
     private string $cacheDir;
 
-    /** @var array<class-string, RuntimeNormalizerInterface> */
+    /** @var array<class-string, NormalizerInterface> */
     private array $runtimeNormalizers = [];
 
     /** @var array<class-string, NormalizerInterface> */
@@ -19,17 +19,22 @@ class UltraNormalizer
 
     private DenormalizationContext $defaultDenormalizationContext;
 
+    private readonly MappingDirections $directions;
+
     /**
      * @var array<int, true>
      */
     private array $activeOids = [];
 
+    /** @param array<class-string, MappingDirection|string> $directions */
     public function __construct(
         string $cacheDir = __DIR__ . '/../../../var/normalizer_cache',
         private string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
         private readonly bool $allowRuntimeGeneration = true,
+        array $directions = [],
     ) {
         $this->cacheDir = $cacheDir;
+        $this->directions = new MappingDirections($directions);
         if ($this->allowRuntimeGeneration && !is_dir($this->cacheDir)) {
             mkdir($this->cacheDir, 0o777, true);
         }
@@ -82,7 +87,10 @@ class UltraNormalizer
     public function registerRuntimeNormalizer(RuntimeNormalizerInterface $normalizer): void
     {
         foreach ($normalizer::handledTypes() as $type) {
-            $this->runtimeNormalizers[$type] = $normalizer;
+            $direction = $this->directions->forType($type);
+            $this->runtimeNormalizers[$type] = MappingDirection::Both === $direction
+                ? $normalizer
+                : new DirectionalRuntimeNormalizer($normalizer, $type, $direction);
         }
     }
 
@@ -106,7 +114,7 @@ class UltraNormalizer
                     );
                 }
                 $runtimeTypes = array_fill_keys(array_keys($this->runtimeNormalizers), true);
-                $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeTypes);
+                $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeTypes, $this->directions);
                 file_put_contents($cacheFile, $fileGen->generate());
             }
 

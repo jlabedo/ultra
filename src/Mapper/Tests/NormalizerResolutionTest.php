@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Symfony\Component\Uid\Uuid;
 use Symfony\Component\Uid\UuidV4;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
+use Ultra\Mapper\MappingDirection;
 use Ultra\Mapper\Tests\Fixtures\CustomerWithRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\DerivedRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\Foo;
@@ -17,6 +19,7 @@ use Ultra\Mapper\Tests\Fixtures\RuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\RuntimeUuidNormalizer;
 use Ultra\Mapper\Tests\Fixtures\UuidOverrideRecord;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
+use Ultra\Mapper\UltraNormalizer;
 
 /** @internal */
 #[CoversNamespace('Ultra\Mapper')]
@@ -116,5 +119,24 @@ final class NormalizerResolutionTest extends MapperTestCase
 
         static::assertSame(['value' => 'ada@example.test'], $normalizer->toScalar($email));
         static::assertEquals($email, $normalizer->fromScalar(['value' => 'ada@example.test'], RuntimeEmail::class));
+    }
+
+    public function test_registered_runtime_normalizer_respects_the_configured_direction(): void
+    {
+        $normalizer = new UltraNormalizer(
+            $this->directory . '/normalizers',
+            generationNamespace: $this->generationNamespace,
+            allowRuntimeGeneration: false,
+            directions: [RuntimeEmail::class => MappingDirection::NormalizeOnly],
+        );
+        $normalizer->registerRuntimeNormalizer(new RuntimeEmailNormalizer());
+        $email = new RuntimeEmail('ada@example.test');
+
+        static::assertSame('runtime-email:ada@example.test', $normalizer->toScalar($email));
+
+        $this->expectException(UnsupportedMappingDirectionException::class);
+        $this->expectExceptionMessage(RuntimeEmail::class);
+
+        $normalizer->fromScalar('runtime-email:ada@example.test', RuntimeEmail::class);
     }
 }

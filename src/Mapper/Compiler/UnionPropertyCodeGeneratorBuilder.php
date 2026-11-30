@@ -53,6 +53,7 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
             {
                 $cases = [];
                 $hasBuiltinType = false;
+                $hasArrayBranch = false;
                 foreach ($this->typeCodeGens as $entry) {
                     $subType = $entry['type'];
                     $codegen = $entry['codegen'];
@@ -63,16 +64,13 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
  )}";
                         continue;
                     }
-                    if (
-                        $subType instanceof CollectionType
-                        && !$subType instanceof ArrayShapeType
-                        && $subType->isIdentifiedBy(TypeIdentifier::ARRAY)
-                    ) {
-                        if (!$this->canDiscriminateArrayBranch($subType)) {
+                    if ($this->isArrayCollection($subType)) {
+                        if ($hasArrayBranch) {
                             throw new \RuntimeException(
-                                'Cannot distinguish the branches of this array collection union during denormalization.',
+                                'Cannot distinguish the branches of this array collection union during normalization.',
                             );
                         }
+                        $hasArrayBranch = true;
                         $cases[] = "    is_array({$objectVar}) => {$codegen->generateNormalization($objectVar)}";
                         continue;
                     }
@@ -89,7 +87,14 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                 return "match (true) {\n" . implode(",\n", $cases) . "\n}";
             }
 
-            private function canDiscriminateArrayBranch(CollectionType $arrayBranch): bool
+            private function isArrayCollection(Type $type): bool
+            {
+                return $type instanceof CollectionType
+                && !$type instanceof ArrayShapeType
+                && $type->isIdentifiedBy(TypeIdentifier::ARRAY);
+            }
+
+            private function canDiscriminateArrayBranch(Type $arrayBranch): bool
             {
                 $scalarTypes = [];
                 foreach ($this->typeCodeGens as $entry) {
@@ -121,6 +126,15 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
 
             public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string
             {
+                foreach ($this->typeCodeGens as $entry) {
+                    if (
+                        $this->isArrayCollection($entry['type']) && !$this->canDiscriminateArrayBranch($entry['type'])
+                    ) {
+                        throw new \RuntimeException(
+                            'Cannot distinguish the branches of this array collection union during denormalization.',
+                        );
+                    }
+                }
                 $result = $bodyBuilder->newVariable();
                 $expectedTypes = array_map(
                     static fn(array $entry): Type => $entry['codegen']->getExpectedDenormalizedType(),

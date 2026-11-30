@@ -12,6 +12,10 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\Process\Process;
 use Ultra\Mapper\DenormalizationContext;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
+use Ultra\Mapper\GeneratedNormalizerName;
+use Ultra\Mapper\NormalizerInterface;
+use Ultra\Mapper\Tests\Fixtures\ExportRecord;
 use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\OrderWithLines;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
@@ -56,7 +60,9 @@ final class CompilationLifecycleTest extends MapperTestCase
         static::assertSame([], $this->generatedFiles($cache));
     }
 
-    public function test_disabling_runtime_generation_reports_the_class_with_no_normalizer(): void
+    /** @param class-string $type */
+    #[DataProvider('missingNormalizerTypes')]
+    public function test_disabling_runtime_generation_reports_the_class_with_no_normalizer(string $type): void
     {
         $cache = $this->directory . '/normalizers';
         $normalizer = new UltraNormalizer(
@@ -66,13 +72,59 @@ final class CompilationLifecycleTest extends MapperTestCase
         );
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('No normalizer available for class ' . Foo::class);
+        $this->expectExceptionMessage('No normalizer available for class ' . $type);
 
         try {
-            $normalizer->fromScalar(['id' => 42, 'name' => 'bar'], Foo::class);
+            $normalizer->fromScalar(['id' => 42], $type);
         } finally {
             static::assertDirectoryDoesNotExist($cache);
         }
+    }
+
+    /** @return iterable<string, array{class-string}> */
+    public static function missingNormalizerTypes(): iterable
+    {
+        yield 'both directions' => [Foo::class];
+        yield 'normalization only' => [ExportRecord::class];
+    }
+
+    public function test_first_call_in_a_disabled_direction_loads_the_generated_normalizer(): void
+    {
+        $normalizer = $this->normalizer();
+        $cache = $this->directory . '/normalizers';
+        static::assertSame([], $this->generatedFiles($cache));
+
+        $this->expectException(UnsupportedMappingDirectionException::class);
+        $this->expectExceptionMessage(ExportRecord::class);
+
+        try {
+            $normalizer->fromScalar(['id' => 42], ExportRecord::class);
+        } finally {
+            static::assertCount(1, $this->generatedFiles($cache));
+        }
+    }
+
+    public function test_precompiled_one_way_normalizer_supports_the_common_interface(): void
+    {
+        $cache = $this->directory . '/normalizers';
+        mkdir($cache, 0o700, true);
+        $class = GeneratedNormalizerName::forType(ExportRecord::class, $this->generationNamespace);
+        $file = $cache . '/' . GeneratedNormalizerName::cacheFileName($class);
+        file_put_contents($file, NormalizerGenerator::for(ExportRecord::class, $class, [])->generate());
+        $normalizer = new UltraNormalizer(
+            $cache,
+            generationNamespace: $this->generationNamespace,
+            allowRuntimeGeneration: false,
+        );
+
+        static::assertSame(['id' => 42], $normalizer->toScalar(new ExportRecord(42, 'database')));
+
+        $generated = new $class();
+        static::assertInstanceOf(NormalizerInterface::class, $generated);
+        $this->expectException(UnsupportedMappingDirectionException::class);
+        $this->expectExceptionMessage(ExportRecord::class);
+
+        $generated->fromScalar(['id' => 42], ExportRecord::class, $normalizer, new DenormalizationContext());
     }
 
     public function test_precompiled_file_is_loaded_without_being_regenerated(): void

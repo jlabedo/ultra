@@ -15,6 +15,7 @@ use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Ultra\Container\ContainerExtension;
 use Ultra\Coordination_Postgres\PostgresCoordinationSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
+use Ultra\Mapper\MappingDirection;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
@@ -51,12 +52,20 @@ final class UltraBundle extends AbstractBundle
         $schema->scalarNode('metadata_table')->defaultValue('public.ultra_schema_migrations')->cannotBeEmpty();
 
         if (class_exists(MapperExtension::class)) {
-            $definition
-                ->rootNode()
-                ->children()
-                ->arrayNode('mapper')
-                ->children()
-                ->booleanNode('allow_runtime_generation');
+            $mapper = $definition->rootNode()->children()->arrayNode('mapper')->children();
+            $mapper->booleanNode('allow_runtime_generation');
+            $mapper
+                ->arrayNode('types')
+                ->useAttributeAsKey('class')
+                ->validate()
+                ->ifTrue(static fn(array $types): bool => !array_all($types, static fn(
+                    mixed $direction,
+                    int|string $type,
+                ): bool => is_string($type)))
+                ->thenInvalid('Mapper type directions must be keyed by class name.')
+                ->end()
+                ->enumPrototype()
+                ->values(array_column(MappingDirection::cases(), 'value'));
         }
         if (class_exists(PostgresEventStoreHStore::class)) {
             PostgresEventStoreConfiguration::configure($definition);
@@ -95,9 +104,19 @@ final class UltraBundle extends AbstractBundle
         }
 
         $mapper = $config['mapper'] ?? null;
-        $allowRuntimeGeneration = is_array($mapper) ? $mapper['allow_runtime_generation'] ?? null : null;
-        if (is_bool($allowRuntimeGeneration) || is_string($allowRuntimeGeneration)) {
-            $container->setParameter(MapperCompilerPass::ALLOW_RUNTIME_GENERATION_PARAMETER, $allowRuntimeGeneration);
+        if (is_array($mapper)) {
+            $allowRuntimeGeneration = $mapper['allow_runtime_generation'] ?? null;
+            if (is_bool($allowRuntimeGeneration) || is_string($allowRuntimeGeneration)) {
+                $container->setParameter(
+                    MapperCompilerPass::ALLOW_RUNTIME_GENERATION_PARAMETER,
+                    $allowRuntimeGeneration,
+                );
+            }
+
+            $directions = $mapper['types'] ?? [];
+            if (is_array($directions) && [] !== $directions) {
+                $container->setParameter(MapperCompilerPass::DIRECTIONS_PARAMETER, $directions);
+            }
         }
 
         $eventStore = $config['event_store'] ?? null;

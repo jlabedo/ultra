@@ -8,12 +8,16 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
 use Symfony\Component\Uid\UuidV4;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
+use Ultra\Mapper\MappingDirection;
+use Ultra\Mapper\MappingDirections;
 use Ultra\Mapper\Tests\Fixtures\BrokenValue;
 use Ultra\Mapper\Tests\Fixtures\CompoundId;
 use Ultra\Mapper\Tests\Fixtures\CompoundIdNormalizer;
 use Ultra\Mapper\Tests\Fixtures\ExternalId;
 use Ultra\Mapper\Tests\Fixtures\ExternalIdNormalizer;
 use Ultra\Mapper\Tests\Fixtures\HookedId;
+use Ultra\Mapper\Tests\Fixtures\ImportToken;
 use Ultra\Mapper\Tests\Fixtures\ImpreciseIdNormalizer;
 use Ultra\Mapper\Tests\Fixtures\MalformedArrayNormalizer;
 use Ultra\Mapper\Tests\Fixtures\NullableId;
@@ -86,6 +90,25 @@ final class NormalizationShapeTest extends MapperTestCase
             ['kind' => 'scalar', 'types' => ['string']],
             new NormalizationShapeAnalyzer()->forProperty(new \ReflectionProperty(CompoundId::class, 'left')),
         );
+    }
+
+    public function test_denormalization_only_type_does_not_expose_a_normalization_shape(): void
+    {
+        $analyzer = new NormalizationShapeAnalyzer();
+
+        $this->expectException(UnsupportedMappingDirectionException::class);
+        $this->expectExceptionMessage(ImportToken::class);
+
+        $analyzer->forClass(ImportToken::class);
+    }
+
+    public function test_normalization_shape_analysis_uses_configured_directions(): void
+    {
+        $analyzer = new NormalizationShapeAnalyzer(directions: new MappingDirections([
+            ImportToken::class => MappingDirection::NormalizeOnly,
+        ]));
+
+        static::assertSame(['kind' => 'scalar', 'types' => ['string']], $analyzer->forClass(ImportToken::class));
     }
 
     /** @param class-string $type */

@@ -6,6 +6,8 @@ namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\Uid\Uuid;
 use Ultra\Mapper\Attribute\AsValue;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
+use Ultra\Mapper\MappingDirections;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 
 /**
@@ -18,6 +20,7 @@ final readonly class NormalizationShapeAnalyzer
      */
     public function __construct(
         private array $runtimeNormalizersByType = [],
+        private MappingDirections $directions = new MappingDirections(),
     ) {}
 
     /**
@@ -93,6 +96,10 @@ final readonly class NormalizationShapeAnalyzer
      */
     private function forNamedType(string $class): array
     {
+        if (!$this->directions->forType($class)->allowsNormalization()) {
+            throw UnsupportedMappingDirectionException::forType($class, 'normalization');
+        }
+
         $runtimeNormalizer = $this->runtimeNormalizersByType[$class] ?? null;
         if (null !== $runtimeNormalizer) {
             return $this->forRuntimeNormalizer($runtimeNormalizer);

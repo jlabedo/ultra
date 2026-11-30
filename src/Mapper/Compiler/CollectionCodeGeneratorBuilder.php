@@ -29,7 +29,7 @@ class CollectionCodeGeneratorBuilder implements CodeGeneratorBuilder
             throw new \InvalidArgumentException('Type must be CollectionType');
         }
         $valueType = $type->getCollectionValueType();
-        $next = $registry->getCodeGenerator($valueType, $context);
+        $next = $registry->getCodeGenerator($valueType, $context->withPathSegment('*'));
 
         return new CollectionCodeGenerator($next);
     }

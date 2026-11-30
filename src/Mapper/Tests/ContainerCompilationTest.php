@@ -6,12 +6,16 @@ namespace Ultra\Mapper\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\Uid\UuidV4;
+use Ultra\Mapper\Exception\UnsupportedMappingDirectionException;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\Tests\Fixtures\AssemblyRecord;
+use Ultra\Mapper\Tests\Fixtures\ExportRecord;
 use Ultra\Mapper\Tests\Fixtures\Foo;
+use Ultra\Mapper\Tests\Fixtures\ImportToken;
 use Ultra\Mapper\Tests\Fixtures\InnerValue;
 use Ultra\Mapper\Tests\Fixtures\MultiTypeRuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmail;
@@ -86,6 +90,60 @@ final class ContainerCompilationTest extends MapperTestCase
         static::assertSame($uuidRepresentation, $normalizer->toScalar($uuidRecord));
         static::assertEquals($uuidRecord, $normalizer->fromScalar($uuidRepresentation, UuidRecord::class));
         static::assertSame($compiled, $this->generatedFiles($cache));
+    }
+
+    public function test_mappable_attribute_registers_the_type_for_compilation(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory . '/build');
+        new MapperExtension(generationNamespace: $this->generationNamespace, allowRuntimeGeneration: false)->build(
+            $container,
+        );
+        $container->getDefinition(UltraNormalizer::class)->setPublic(true);
+        $container->register(ExportRecord::class)->setAutoconfigured(true);
+        $container->compile();
+
+        $normalizer = $container->get(UltraNormalizer::class);
+        static::assertInstanceOf(UltraNormalizer::class, $normalizer);
+        static::assertSame(['id' => 42], $normalizer->toScalar(new ExportRecord(42, 'database')));
+    }
+
+    public function test_bundle_configuration_precompiles_a_type_and_overrides_its_attribute(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory . '/build');
+        $bundle = new UltraBundle([new MapperExtension(generationNamespace: $this->generationNamespace)]);
+        $bundle->build($container);
+        $container->registerExtension($bundle->getContainerExtension());
+        $container->loadFromExtension('ultra', [
+            'mapper' => [
+                'allow_runtime_generation' => false,
+                'types' => ['\\' . strtolower(ImportToken::class) => 'normalize_only'],
+            ],
+        ]);
+        $container->getDefinition(UltraNormalizer::class)->setPublic(true);
+        $container->compile();
+
+        $normalizer = $container->get(UltraNormalizer::class);
+        static::assertInstanceOf(UltraNormalizer::class, $normalizer);
+        static::assertSame('value', $normalizer->toScalar(new ImportToken('value')));
+
+        $this->expectException(UnsupportedMappingDirectionException::class);
+        $normalizer->fromScalar('value', ImportToken::class);
+    }
+
+    public function test_bundle_rejects_an_unknown_mapping_direction(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory . '/build');
+        $bundle = new UltraBundle([new MapperExtension(generationNamespace: $this->generationNamespace)]);
+        $bundle->build($container);
+        $container->registerExtension($bundle->getContainerExtension());
+        $container->loadFromExtension('ultra', ['mapper' => ['types' => [Foo::class => 'unknown']]]);
+
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('ultra.mapper.types');
+        $container->compile();
     }
 
     /** @param array{mapper?: array{allow_runtime_generation: bool}} $bundleConfig */
