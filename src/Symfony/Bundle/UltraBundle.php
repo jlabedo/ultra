@@ -51,12 +51,9 @@ final class UltraBundle extends AbstractBundle
         $schema->scalarNode('metadata_table')->defaultValue('public.ultra_schema_migrations')->cannotBeEmpty();
 
         if (class_exists(MapperExtension::class)) {
-            $definition
-                ->rootNode()
-                ->children()
-                ->arrayNode('mapper')
-                ->children()
-                ->booleanNode('allow_runtime_generation');
+            $mapper = $definition->rootNode()->children()->arrayNode('mapper')->children();
+            $mapper->booleanNode('allow_runtime_generation');
+            $mapper->arrayNode('default_context')->defaultValue(null)->normalizeKeys(false)->variablePrototype();
         }
         if (class_exists(PostgresEventStoreHStore::class)) {
             PostgresEventStoreConfiguration::configure($definition);
@@ -98,6 +95,10 @@ final class UltraBundle extends AbstractBundle
         $allowRuntimeGeneration = is_array($mapper) ? $mapper['allow_runtime_generation'] ?? null : null;
         if (is_bool($allowRuntimeGeneration) || is_string($allowRuntimeGeneration)) {
             $container->setParameter(MapperCompilerPass::ALLOW_RUNTIME_GENERATION_PARAMETER, $allowRuntimeGeneration);
+        }
+        $defaultContext = is_array($mapper) ? $mapper['default_context'] ?? null : null;
+        if (is_array($defaultContext)) {
+            $container->setParameter(MapperCompilerPass::DEFAULT_CONTEXT_PARAMETER, $defaultContext);
         }
 
         $eventStore = $config['event_store'] ?? null;

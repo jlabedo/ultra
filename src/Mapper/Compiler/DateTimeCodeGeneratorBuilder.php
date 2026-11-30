@@ -47,6 +47,7 @@ class DateTimeCodeGeneratorBuilder implements CodeGeneratorBuilder
 
         return new class($class, $configuration) implements CodeGenerator {
             private const string DEFAULT_FORMAT = 'Y-m-d\TH:i:s.uP';
+            private const string DEFAULT_CONTEXT_KEY = 'datetime_format';
 
             public function __construct(
                 private string $class,
@@ -89,14 +90,22 @@ class DateTimeCodeGeneratorBuilder implements CodeGeneratorBuilder
             private function generateFormat(): string
             {
                 $key = $this->configuration?->contextKey;
-                $format = $this->configuration->format ?? null;
-                if (null === $key) {
-                    return self::exportLiteral($format ?? self::DEFAULT_FORMAT);
+                $format = $this->configuration?->format;
+                if (null === $this->configuration) {
+                    $key = self::DEFAULT_CONTEXT_KEY;
+                    $format = self::DEFAULT_FORMAT;
                 }
 
-                $access = '$context[' . self::exportLiteral($key) . ']';
+                if (null === $key) {
+                    assert(null !== $format, 'DateFormat requires a format or a context key.');
 
-                return null === $format ? $access : "({$access} ?? " . self::exportLiteral($format) . ')';
+                    return self::exportLiteral($format);
+                }
+
+                $key = self::exportLiteral($key);
+                $access = "\$context[{$key}] ?? \$normalizer->defaultContext[{$key}]";
+
+                return null === $format ? $access : $access . ' ?? ' . self::exportLiteral($format);
             }
 
             private static function exportLiteral(string $value): string

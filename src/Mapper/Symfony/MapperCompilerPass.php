@@ -14,6 +14,7 @@ use Ultra\Mapper_Compiler\NormalizerGenerator;
 final readonly class MapperCompilerPass implements CompilerPassInterface
 {
     public const string ALLOW_RUNTIME_GENERATION_PARAMETER = 'ultra.mapper.allow_runtime_generation';
+    public const string DEFAULT_CONTEXT_PARAMETER = 'ultra.mapper.default_context';
 
     public function __construct(
         private string $outputDir,
@@ -22,14 +23,17 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
-        if (
-            $container->hasParameter(self::ALLOW_RUNTIME_GENERATION_PARAMETER)
-            && $container->hasDefinition(UltraNormalizer::class)
-        ) {
-            $container->getDefinition(UltraNormalizer::class)->setArgument(
-                '$allowRuntimeGeneration',
-                $container->getParameter(self::ALLOW_RUNTIME_GENERATION_PARAMETER),
-            );
+        if ($container->hasDefinition(UltraNormalizer::class)) {
+            $normalizer = $container->getDefinition(UltraNormalizer::class);
+            foreach ([
+                self::ALLOW_RUNTIME_GENERATION_PARAMETER => '$allowRuntimeGeneration',
+                self::DEFAULT_CONTEXT_PARAMETER => '$defaultContext',
+            ] as $parameter => $argument) {
+                if (!$container->hasParameter($parameter)) {
+                    continue;
+                }
+                $normalizer->setArgument($argument, $container->getParameter($parameter));
+            }
         }
 
         $classes = $this->collectTaggedClasses($container);

@@ -86,11 +86,23 @@ final class RepresentationTest extends MapperTestCase
             'configurable' => '2024/06/01 12:34:56.654321+02:00',
             'plain' => $instant,
         ];
-        $override = array_replace($fallback, ['configurable' => '06.01.2024 12:34:56.654321+02:00']);
-        $context = ['configurable_format' => 'm.d.Y H:i:s.uP'];
+        $override = array_replace($fallback, [
+            'configurable' => '06.01.2024 12:34:56.654321+02:00',
+            'plain' => '01-06-2024',
+        ]);
+        $context = ['configurable_format' => 'm.d.Y H:i:s.uP', 'datetime_format' => 'd-m-Y'];
 
         static::assertSame($override, $normalizer->toScalar($dates, $context));
         static::assertSame($fallback, $normalizer->toScalar($dates));
+        $configured = $this->normalizer(['configurable_format' => 'm-d-Y', 'datetime_format' => 'Y/m/d']);
+        static::assertSame(
+            array_replace($fallback, [
+                'configurable' => '06-01-2024',
+                'plain' => '2024/06/01',
+            ]),
+            $configured->toScalar($dates),
+        );
+        static::assertSame($override, $configured->toScalar($dates, $context));
         $postgres = '2024-06-01 12:34:56.654321+02';
         static::assertEquals($dates, $normalizer->fromScalar([
             'fixed' => $postgres,
@@ -99,9 +111,21 @@ final class RepresentationTest extends MapperTestCase
         ], FormattedDates::class));
     }
 
+    public function test_unannotated_root_dates_use_the_defaults_of_each_mapper(): void
+    {
+        $standard = $this->normalizer();
+        $configured = $this->normalizer(['datetime_format' => 'Y-m-d']);
+        $date = new \DateTimeImmutable('2024-06-01T12:34:56.654321+02:00');
+
+        static::assertSame('2024-06-01T12:34:56.654321+02:00', $standard->toScalar($date));
+        static::assertSame('01/06/2024', $standard->toScalar($date, ['datetime_format' => 'd/m/Y']));
+        static::assertSame('06.01.2024', $configured->toScalar($date, ['datetime_format' => 'm.d.Y']));
+        static::assertSame('2024-06-01', $configured->toScalar($date));
+    }
+
     public function test_normalization_context_supplies_the_format_to_dates_in_nested_objects(): void
     {
-        $normalizer = $this->normalizer();
+        $normalizer = $this->normalizer(['date_format' => 'Y-m-d']);
         $dates = new RuntimeFormattedDates(
             [
                 'start' => new RuntimeFormattedDate(new \DateTimeImmutable('2024-06-01 00:00:00')),
@@ -116,6 +140,7 @@ final class RepresentationTest extends MapperTestCase
         $context = ['date_format' => 'd/m/Y'];
 
         static::assertSame($data, $normalizer->toScalar($dates, $context));
+        static::assertSame(['date' => '2024-06-01'], $normalizer->toScalar($dates->dates['start']));
     }
 
     #[DataProvider('postgresDates')]

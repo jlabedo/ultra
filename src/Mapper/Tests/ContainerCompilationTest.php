@@ -16,6 +16,7 @@ use Ultra\Mapper\Tests\Fixtures\InnerValue;
 use Ultra\Mapper\Tests\Fixtures\MultiTypeRuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\SecondaryRuntimeEmail;
+use Ultra\Mapper\Tests\Fixtures\TemporalValue;
 use Ultra\Mapper\Tests\Fixtures\UuidRecord;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
 use Ultra\Mapper\UltraNormalizer;
@@ -123,6 +124,51 @@ final class ContainerCompilationTest extends MapperTestCase
             ['mapper' => [
                 'allow_runtime_generation' => false,
             ]],
+        ];
+    }
+
+    /** @param array{mapper: array{allow_runtime_generation?: bool, default_context?: array<string, string>}} $bundleConfig */
+    #[DataProvider('dateDefaults')]
+    public function test_application_date_defaults_apply_to_precompiled_normalizers(
+        array $bundleConfig,
+        string $expectedDate,
+    ): void {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory . '/build');
+        $bundle = new UltraBundle([new MapperExtension(
+            generationNamespace: $this->generationNamespace,
+            allowRuntimeGeneration: false,
+            defaultContext: ['datetime_format' => 'Y-m-d'],
+        )]);
+        $bundle->build($container);
+        $container->registerExtension($bundle->getContainerExtension());
+        $container->loadFromExtension('ultra', $bundleConfig);
+        $container->getDefinition(UltraNormalizer::class)->setPublic(true);
+        $container->setDefinition('date_record', new Definition(
+            \stdClass::class,
+        )->addResourceTag(TagNames::NORMALIZABLE, [
+            'class' => TemporalValue::class,
+        ]));
+        $container->compile();
+
+        $normalizer = $container->get(UltraNormalizer::class);
+        static::assertInstanceOf(UltraNormalizer::class, $normalizer);
+        $record = new TemporalValue(new \DateTimeImmutable('2024-06-01T12:34:56.654321+02:00'));
+
+        static::assertSame(['date' => $expectedDate], $normalizer->toScalar($record));
+        static::assertSame(['date' => '06.01.2024'], $normalizer->toScalar($record, ['datetime_format' => 'm.d.Y']));
+        static::assertEquals($record, $normalizer->fromScalar([
+            'date' => '2024-06-01 12:34:56.654321+02',
+        ], TemporalValue::class));
+    }
+
+    /** @return iterable<string, array{array{mapper: array{allow_runtime_generation?: bool, default_context?: array<string, string>}}, string}> */
+    public static function dateDefaults(): iterable
+    {
+        yield 'mapper extension' => [['mapper' => ['allow_runtime_generation' => false]], '2024-06-01'];
+        yield 'bundle configuration overrides the extension context' => [
+            ['mapper' => ['default_context' => ['datetime_format' => 'd/m/Y']]],
+            '01/06/2024',
         ];
     }
 

@@ -24,10 +24,12 @@ class UltraNormalizer
      */
     private array $activeOids = [];
 
+    /** @param array<array-key, mixed> $defaultContext */
     public function __construct(
         string $cacheDir = __DIR__ . '/../../../var/normalizer_cache',
         private string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
         private readonly bool $allowRuntimeGeneration = true,
+        public readonly array $defaultContext = [],
     ) {
         $this->cacheDir = $cacheDir;
         if ($this->allowRuntimeGeneration && !is_dir($this->cacheDir)) {

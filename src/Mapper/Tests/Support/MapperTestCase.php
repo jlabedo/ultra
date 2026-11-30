@@ -24,9 +24,14 @@ abstract class MapperTestCase extends TestCase
         $this->generationNamespace = 'Ultra\\Mapper\\Tests\\Generated\\Case' . bin2hex(random_bytes(8));
     }
 
-    protected function normalizer(): UltraNormalizer
+    /** @param array<array-key, mixed> $defaultContext */
+    protected function normalizer(array $defaultContext = []): UltraNormalizer
     {
-        return new UltraNormalizer($this->directory . '/normalizers', generationNamespace: $this->generationNamespace);
+        return new UltraNormalizer(
+            $this->directory . '/normalizers',
+            generationNamespace: $this->generationNamespace,
+            defaultContext: $defaultContext,
+        );
     }
 
     /** @return array<string, string> Files addressed by their real paths, with their contents. */

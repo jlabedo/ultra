@@ -27,8 +27,8 @@ source file are available before hydrating nested objects, including items in co
 autoloader must be able to load the root type.
 
 `UltraNormalizer`, `MapperCompilerPass` and `MapperExtension` accept a `generationNamespace` argument,
-defaulting to `Ultra\Normalizer\Generated`. Use a distinct namespace for each compilation or runtime
-configuration that can coexist in a PHP process. The namespace and handled type identify both the generated
+defaulting to `Ultra\Normalizer\Generated`. Use a distinct namespace for each configuration that affects generated
+code and can coexist in a PHP process. The namespace and handled type identify both the generated
 class and its file, so separate compilations can share an artifact directory. Keep the namespace when
 moving precompiled artifacts to another directory; their identity does not depend on the directory path.
 A class already loaded for that namespace remains reusable, and an instance keeps its generated normalizers
@@ -52,8 +52,30 @@ with six fractional digits and a numeric UTC offset, such as `2026-05-25T12:34:5
 The default representation preserves the instant and microseconds.
 `DateTimeInterface` properties hydrate as `DateTimeImmutable`. Nullable date properties preserve null in both directions.
 
+For dates without a `DateFormat` attribute, including root dates, `toScalar()` looks up `datetime_format` first in
+the per-call context and then in the application's `defaultContext`. The built-in RFC 3339 format applies when
+neither context supplies a value. Set `defaultContext` on `UltraNormalizer` or `MapperExtension`.
+
+```php
+$mapper = new UltraNormalizer(defaultContext: ['datetime_format' => 'Y-m-d']);
+$data = $mapper->toScalar($schedule, ['datetime_format' => 'd/m/Y']);
+```
+
+With `UltraBundle`, `default_context` in `config/packages/ultra.yaml` takes precedence over the extension's default context.
+
+```yaml
+ultra:
+    mapper:
+        default_context:
+            datetime_format: 'Y-m-d'
+```
+
+Generated normalizers read these defaults from the current mapper, so the same artifacts can serve instances with
+different date defaults. Rebuild existing generated normalizers to enable this behavior after an upgrade.
+
 Use `Ultra\Mapper\Attribute\DateFormat` to configure a property's output format.
-Set `format` for a fixed format and `contextKey` to read an override from the context of `toScalar()`.
+Set `format` for a fixed format or `contextKey` to choose the key that Mapper looks up, first in the per-call
+context and then in `defaultContext`.
 
 ```php
 use Ultra\Mapper\Attribute\DateFormat;
@@ -72,8 +94,9 @@ $context = ['deadline_format' => 'd/m/Y'];
 $data = $mapper->toScalar($schedule, $context);
 ```
 
-When the key is absent, Mapper uses the attribute's `format` if specified. `#[DateFormat(contextKey: 'deadline_format')]`
-requires the context value when normalizing a non-null date. The caller is responsible for supplying a valid format string.
+When neither context supplies a value for the selected key, Mapper uses the attribute's `format` if specified.
+`#[DateFormat(contextKey: 'deadline_format')]` requires a value in one of the contexts when normalizing a non-null date.
+The caller is responsible for supplying a valid format string.
 
 Denormalization uses PHP's native date parser for every date property. It accepts RFC 3339 strings and PostgreSQL's
 ISO date and timestamp representations, such as `2026-05-25` and `2026-05-25 12:34:56.123456+02`. Values without an
@@ -103,6 +126,7 @@ Register RuntimeNormalizerInterface implementations during configuration, before
 
 `NormalizerInterface::toScalar()` accepts `array $context = []` as its third parameter. When upgrading, update
 custom normalizers to match this signature, clear the generated normalizer cache and rebuild precompiled normalizers.
+Custom normalizers receive the per-call context and can read the application's defaults through `$normalizer->defaultContext`.
 
 Denormalization checks representation structure, including required properties and scalar types; it is not a business-rule validation engine.
 For an omitted non-variadic constructor argument, Mapper uses the PHP default when available. A nullable typed

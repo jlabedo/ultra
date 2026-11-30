@@ -14,9 +14,11 @@ use Ultra\Mapper\UltraNormalizer;
 
 final class MapperExtension implements ContainerExtension
 {
+    /** @param array<array-key, mixed> $defaultContext */
     public function __construct(
         private readonly string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
         private readonly bool $allowRuntimeGeneration = true,
+        private readonly array $defaultContext = [],
     ) {}
 
     public function build(ContainerBuilder $container): void
@@ -27,6 +29,7 @@ final class MapperExtension implements ContainerExtension
                 '%kernel.build_dir%/mapper',
                 $this->generationNamespace,
                 '$allowRuntimeGeneration' => $this->allowRuntimeGeneration,
+                '$defaultContext' => $this->defaultContext,
             ]);
 
         $container
