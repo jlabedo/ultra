@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Storage;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\SQL\Parser\Visitor;
+use Ultra\MappedTable\Codec\ArrayCodec;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
@@ -625,54 +625,45 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      */
     private function lockRowsInKeyOrder(array $required, array $optional, array $owners, bool $wholeTable): void
     {
-        $order = [];
-        $types = ['NULL::boolean'];
-        $aliases = ['required'];
-        $join = [];
-        foreach ($this->keyColumns as $index => $column) {
-            $name = $this->quoteColumn($column);
-            $alias = 'key_' . $index;
-            $order[] = 'mapped_target.' . $name;
-            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
-            $aliases[] = $alias;
-            $join[] = 'mapped_target.' . $name . ' = requested.' . $alias;
-        }
-
         $keys = [...$required, ...$optional];
-        $tuples = ['(' . implode(', ', $types) . ')'];
-        $placeholders = implode(', ', array_fill(0, count($this->keyColumns), '?'));
-        $params = [];
-        foreach ($keys as $index => $key) {
-            $tuples[] = sprintf('(%s, %s)', $index < count($required) ? 'TRUE' : 'FALSE', $placeholders);
-            array_push($params, ...$this->encodedKeyValues($key));
-        }
-        $where = 'requested.required IS NOT NULL';
+        $parameterCount =
+            (count($keys) * count($this->keyColumns)) + (count($owners) * count($this->sql->ownerColumns));
+        $columnTypes = $parameterCount > self::MAX_PARAMETERS ? $this->lockColumnTypes() : [];
+        [$requested, $join, $params] = $this->lockKeySource('requested', $this->keyColumns, $keys, $columnTypes);
+
+        $where = 'requested.position IS NOT NULL';
         if ($wholeTable) {
             $where = 'TRUE';
         } elseif ([] !== $owners) {
-            [$scope, $ownerParams] = $this->reconciliationScope($owners);
-            $where .= ' OR ' . $scope;
+            [$scopes, $match, $ownerParams] = $this->lockKeySource(
+                'scopes',
+                $this->sql->ownerColumns,
+                $owners,
+                $columnTypes,
+            );
+            $where .= sprintf(' OR EXISTS (SELECT 1 FROM %s WHERE %s)', $scopes, $match);
             array_push($params, ...$ownerParams);
         }
 
-        // LEFT JOIN keeps scoped rows without an explicit plan. Count each required request, including aliases.
-        $sql = sprintf(
-            'SELECT count(*) FILTER (WHERE required) FROM ('
-            . 'SELECT requested.required FROM %s AS mapped_target LEFT JOIN (VALUES %s) AS requested (%s) ON %s '
-            . 'WHERE %s ORDER BY %s FOR UPDATE OF mapped_target) AS locked_rows',
-            $this->sql->table,
-            implode(', ', $tuples),
-            implode(', ', $aliases),
-            implode(' AND ', $join),
-            $where,
-            implode(', ', $order),
+        $order = array_map(
+            fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column),
+            $this->keyColumns,
         );
-        if (count($params) > self::MAX_PARAMETERS) {
-            // A large plan still needs a single global row order. Splitting the lock selection can invert it.
-            $sql = $this->inlineLockParameters($sql, $params);
-            $params = [];
-        }
-        $matched = (int) $this->connection->fetchOne($sql, $params);
+        // LEFT JOIN keeps scoped rows without an explicit plan. Each required request occupies its own position.
+        $matched = (int) $this->connection->fetchOne(
+            sprintf(
+                'SELECT count(*) FILTER (WHERE position <= %d) FROM ('
+                . 'SELECT requested.position FROM %s AS mapped_target LEFT JOIN %s ON %s '
+                . 'WHERE %s ORDER BY %s FOR UPDATE OF mapped_target) AS locked_rows',
+                count($required),
+                $this->sql->table,
+                $requested,
+                $join,
+                $where,
+                implode(', ', $order),
+            ),
+            $params,
+        );
         if ($matched !== count($required)) {
             throw new ConcurrencyException(sprintf(
                 'Row lock expectation failed for table "%s": expected %d required rows, locked %d.',
@@ -684,71 +675,79 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /**
-     * @param non-empty-list<MappedKey> $owners
-     * @return array{string, list<mixed>}
+     * @param list<string> $columns
+     * @param list<MappedKey> $keys
+     * @param array<string, string> $columnTypes Physical PostgreSQL types for the packed array path.
+     * @return array{string, string, list<mixed>} Source relation, key equality predicate and parameters.
      */
-    private function reconciliationScope(array $owners): array
+    private function lockKeySource(string $alias, array $columns, array $keys, array $columnTypes): array
     {
         $types = [];
-        $aliases = [];
+        $fields = [];
         $matches = [];
-        foreach ($this->sql->ownerColumns as $index => $column) {
+        foreach ($columns as $index => $column) {
             $name = $this->quoteColumn($column);
-            $alias = 'owner_' . $index;
+            $field = 'key_' . $index;
             $types[] = '(NULL::' . $this->sql->table . ').' . $name;
-            $aliases[] = $alias;
-            $matches[] = 'mapped_target.' . $name . ' = scopes.' . $alias;
+            $fields[] = $field;
+            $matches[] = sprintf('mapped_target.%s = %s.%s', $name, $alias, $field);
         }
-        $tuple = '(' . implode(', ', array_fill(0, count($aliases), '?')) . ')';
+        $rows = array_map(fn(MappedKey $key): array => array_map(fn(string $column): mixed => $this->encodeColumnValue(
+            $column,
+            $key->value($column),
+        ), $columns), $keys);
         $params = [];
-        foreach ($owners as $owner) {
-            array_push($params, ...$this->ownerParams($owner));
+        if ([] === $columnTypes) {
+            $tuples = ['(NULL::bigint, ' . implode(', ', $types) . ')'];
+            $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+            foreach ($rows as $index => $row) {
+                $tuples[] = sprintf('(%d, %s)', $index + 1, $placeholders);
+                array_push($params, ...$row);
+            }
+            $source = sprintf(
+                '(VALUES %s) AS %s (position, %s)',
+                implode(', ', $tuples),
+                $alias,
+                implode(', ', $fields),
+            );
+
+            return [$source, implode(' AND ', $matches), $params];
         }
 
-        return [
-            sprintf(
-                'EXISTS (SELECT 1 FROM (VALUES (%s), %s) AS scopes (%s) WHERE %s)',
-                implode(', ', $types),
-                implode(', ', array_fill(0, count($owners), $tuple)),
-                implode(', ', $aliases),
-                implode(' AND ', $matches),
-            ),
-            $params,
-        ];
+        // Text arrays keep whole key values together, including values whose physical type is itself an array.
+        $codec = new ArrayCodec();
+        $select = [];
+        foreach ($columns as $index => $column) {
+            $field = $fields[$index];
+            $select[] = sprintf('packed.%1$s::%2$s AS %1$s', $field, $columnTypes[$column]);
+            $params[] = $codec->encode(array_map(
+                static fn(mixed $value): ?string => null === $value ? null : (string) $value,
+                array_column($rows, $index),
+            ));
+        }
+
+        $source = sprintf(
+            '(SELECT packed.position, %s FROM unnest(%s) WITH ORDINALITY AS packed (%s, position)) AS %s',
+            implode(', ', $select),
+            implode(', ', array_fill(0, count($columns), '?::text[]')),
+            implode(', ', $fields),
+            $alias,
+        );
+
+        return [$source, implode(' AND ', $matches), $params];
     }
 
-    /** @param list<mixed> $params */
-    private function inlineLockParameters(string $sql, array $params): string
+    /** @return array<string, string> */
+    private function lockColumnTypes(): array
     {
-        $visitor = new class($this->connection, $params) implements Visitor {
-            public string $sql = '';
-            private int $position = 0;
+        $columns = $this->connection->fetchAllNumeric('SELECT attname, pg_catalog.format_type(atttypid, -1) FROM pg_catalog.pg_attribute '
+        . 'WHERE attrelid = ?::pg_catalog.regclass AND attnum > 0 AND NOT attisdropped', [$this->sql->table]);
+        $types = [];
+        foreach ($columns as [$column, $type]) {
+            $types[(string) $column] = (string) $type;
+        }
 
-            /** @param list<mixed> $params */
-            public function __construct(
-                private readonly Connection $connection,
-                private readonly array $params,
-            ) {}
-
-            public function acceptPositionalParameter(string $sql): void
-            {
-                $value = $this->params[$this->position++];
-                $this->sql .= null === $value ? 'NULL' : $this->connection->quote((string) $value);
-            }
-
-            public function acceptNamedParameter(string $sql): void
-            {
-                $this->acceptOther($sql);
-            }
-
-            public function acceptOther(string $sql): void
-            {
-                $this->sql .= $sql;
-            }
-        };
-        $this->connection->getDatabasePlatform()->createSQLParser()->parse($sql, $visitor);
-
-        return $visitor->sql;
+        return $types;
     }
 
     /**

@@ -128,9 +128,9 @@ Its 1,000-row medians were 11.167–11.205 ms before and 11.014–11.847 ms afte
 
 ## Ordered row locks
 
-Use the same comparison procedure with baseline `cd8ebb5`. The ordered lock selection adds one SQL statement
-per table with existing write targets or reconciliation. Read-only checks lock rows in key order in the
-existing statement. The `insert-alternating` and `guard-locks` workloads exercise their original SQL paths.
+Use the same comparison procedure with baseline `cd8ebb5`. At these sizes the ordered lock selection adds
+one SQL statement per table with existing write targets or reconciliation. Read-only checks lock rows in key
+order in the existing statement. The `insert-alternating` and `guard-locks` workloads exercise their original SQL paths.
 
 ```bash
 php "$benchmark" update update-alternating delete-mixed reconcile-owners checks insert-alternating guard-locks --rows=10,100,1000 --samples=21

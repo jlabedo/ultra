@@ -247,6 +247,102 @@ final class SqlInspectionTest extends TestCase
         }
     }
 
+    #[Group('slow')]
+    public function test_oversized_ordered_locks_bind_keys_and_owner_scopes_as_arrays(): void
+    {
+        $table = 'large_lock_requests';
+        $fixedKeys = array_fill_keys(array_map(static fn(int $index): string => 'fixed_' . $index, range(1, 27)), 'x');
+        $fixedKeys['fixed_1'] = 'key';
+        $keyTypes =
+            [
+                'id' => 'INTEGER',
+                'escaped' => 'TEXT',
+                'raw_array' => 'INTEGER[]',
+                'raw_document' => 'JSONB',
+                'raw_bytes' => 'BYTEA',
+                'fixed_1' => 'CHAR(3)',
+            ] + array_fill_keys(array_keys($fixedKeys), 'TEXT');
+        $keyColumns = array_keys($keyTypes);
+        $keyList = implode(', ', $keyColumns);
+        $definitions = [];
+        foreach ($keyTypes as $column => $type) {
+            $definitions[] = $column . ' ' . $type;
+        }
+        $this->connection->executeStatement(
+            "CREATE TEMP TABLE {$table} (" . implode(', ', $definitions) . ", status TEXT, PRIMARY KEY ({$keyList}))",
+        );
+        $rowCount = 2_049; // Thirty-two key columns require more than 65,535 individual bindings.
+        $escaped = ['NULL', '', " comma, braces {}, quote \" and apostrophe ', slash \\ and tab\t "];
+        $rawArray = '[0:2]={1,NULL,3}';
+        $rawDocuments = ['null', '{"key":"a,b","nested":[null]}'];
+        $rawBytes = '\\x00017fff';
+        $fixedValues = implode(', ', array_fill(0, count($fixedKeys), '?'));
+        $this->connection->executeStatement(
+            "INSERT INTO {$table} ({$keyList}, status)
+                SELECT n, CASE n % 3 WHEN 0 THEN ?::text WHEN 1 THEN ?::text ELSE ?::text END,
+                    ?::integer[], CASE WHEN n % 2 = 0 THEN ?::jsonb ELSE ?::jsonb END,
+                    ?::bytea, {$fixedValues}, 'pending'
+                FROM generate_series(1, ?::integer) AS sequence(n)",
+            [...$escaped, $rawArray, ...$rawDocuments, $rawBytes, ...array_values($fixedKeys), $rowCount],
+        );
+        $owner = ['escaped' => "retired, \"owner\" \\", 'raw_array' => '[1:2]={7,8}'];
+        $scopeRow = [...$owner, 'raw_document' => 'null', 'raw_bytes' => $rawBytes, ...$fixedKeys];
+        $this->connection->insert($table, ['id' => $rowCount + 1, ...$scopeRow, 'status' => 'delete']);
+        $this->connection->insert($table, [
+            'id' => $rowCount + 2,
+            ...$scopeRow,
+            'raw_array' => '[0:1]={7,8}',
+            'status' => 'untouched',
+        ]);
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                $table,
+                [...$keyColumns, 'status'],
+                $keyColumns,
+                codecs: ['id' => new IntegerCodec()],
+                ownerColumns: ['escaped', 'raw_array'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
+        for ($id = 1; $id <= $rowCount; ++$id) {
+            $rows->withKey([
+                'id' => $id,
+                'escaped' => $escaped[$id % count($escaped)],
+                'raw_array' => $rawArray,
+                'raw_document' => $rawDocuments[$id % count($rawDocuments)],
+                'raw_bytes' => $rawBytes,
+                ...$fixedKeys,
+            ])->expectColumnValue('status', 'pending')->setColumn('status', 'done');
+        }
+        $rows->reconcileForOwner($owner, []);
+        $this->trace->clear();
+
+        $this->connection->transactional($unit->flush(...));
+
+        $locks = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => str_contains($entry->sql ?? '', 'FOR UPDATE OF mapped_target'),
+        ));
+        static::assertCount(1, $locks);
+        static::assertStringContainsString('unnest(', strtolower($locks[0]->sql ?? ''));
+        static::assertCount(count($keyColumns) + count($owner), $locks[0]->parameters);
+        $catalogReads = array_filter($this->trace->entries(), static fn(SqlTraceEntry $entry): bool => str_contains(
+            $entry->sql ?? '',
+            'FROM pg_catalog.pg_attribute',
+        ));
+        static::assertCount(1, $catalogReads);
+        static::assertSame(
+            ['done' => $rowCount, 'untouched' => 1],
+            array_map(
+                intval(...),
+                $this->connection->fetchAllKeyValue(
+                    "SELECT status, count(*) FROM {$table} GROUP BY status ORDER BY status",
+                ),
+            ),
+        );
+    }
+
     public function test_batch_reads_and_observation_checks_each_use_one_query_with_canonicalized_keys(): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE observed_uuids (id UUID PRIMARY KEY, status TEXT)');

@@ -414,6 +414,10 @@ both sets avoids a lock upgrade between the check and write phases. A required k
 selection causes a concurrency conflict. For a table with only present-row checks or pure inserts and checks,
 the checks use `SELECT ... ORDER BY ... FOR SHARE`. Locks last until the transaction ends.
 
+If the lock selection would exceed PostgreSQL's bind limit, the adapter reads the physical key types
+once and binds a PostgreSQL `text[]` per key or owner column. The selection expands those arrays and
+converts each member to its physical type before taking the locks in one ordered statement.
+
 The ordered selection covers existing, visible rows with stable keys in a single flush. The write phases still
 follow table dependencies. Rows that become visible after selection, uniqueness and foreign-key enforcement,
 triggers, and locks already held by the transaction can introduce additional waits. The PostgreSQL role must
