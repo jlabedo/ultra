@@ -205,11 +205,11 @@ final class WriteSemanticsTest extends RowSetTestCase
     public function test_multiple_deletions_preserve_other_rows_and_roll_back_when_a_row_is_missing(string $backend): void
     {
         $fixture = $this->fixture($backend);
-        foreach (['first', 'second', 'untouched'] as $id) {
-            $fixture->seed(['id' => $id, 'status' => 'pending']);
+        foreach (['first' => 'draft', 'second' => null, 'untouched' => null] as $id => $note) {
+            $fixture->seed(['id' => $id, 'status' => 'pending', 'note' => $note]);
         }
-        $fixture->rows->withKey('first')->delete();
-        $fixture->rows->withKey('second')->delete();
+        $fixture->rows->withKey('first')->expectColumnValue('note', 'draft')->delete();
+        $fixture->rows->withKey('second')->expectColumnValue('note', null)->delete();
         $fixture->flush();
         static::assertFalse($fixture->stored('first'));
         static::assertFalse($fixture->stored('second'));

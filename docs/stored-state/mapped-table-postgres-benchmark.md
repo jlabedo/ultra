@@ -1,0 +1,61 @@
+# Mapped Table PostgreSQL flush benchmark
+
+## Run
+
+From the repository root, install the Composer dependencies and start the
+[development database](../development.md#setup). The benchmark creates a temporary table on each connection.
+
+```bash
+export ULTRA_TEST_POSTGRES_DSN='pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test'
+benchmark=examples/mapped-table-sql/bin/benchmark-flush.php
+php "$benchmark" --rows=1,10,100,1000 --samples=21
+```
+
+Select individual workloads by passing their names, for example `php "$benchmark" update delete --rows=100,1000`.
+To repeat the before-and-after comparison, copy the same [driver script](../../examples/mapped-table-sql/bin/benchmark-flush.php)
+to the baseline revision and run it against the same database with the same settings.
+
+```bash
+git worktree add --detach /tmp/ultra-flush-before 7ec9fb7
+cp "$benchmark" "/tmp/ultra-flush-before/$benchmark"
+cp composer.lock /tmp/ultra-flush-before/
+(cd /tmp/ultra-flush-before && composer install && php "$benchmark" --rows=10,100,1000 --samples=21)
+php "$benchmark" --rows=10,100,1000 --samples=21
+```
+
+## What is measured
+
+The timer covers `MappedTableUnitOfWork::flush()` inside an open transaction, including plan construction,
+SQL execution and fetching results. Fixture setup, mapping compilation, buffering and transaction boundaries
+are outside the timed interval. Each sample rolls back to the same committed data. Throughput divides the
+number of row operations by the median duration of 21 samples after five warm-ups. A separate traced sample
+counts SQL executions through the DBAL driver. This count excludes transaction calls and may differ from the
+number of network round trips for a particular driver.
+
+The workloads use a text primary key and two text columns with absence observations enabled. `update`
+changes one column with an expectation on its old value. `delete` checks the same expectation before
+deletion. `update-alternating` changes a different column on every other key in flush order. `checks`
+alternates present and absent observations in equal proportions for even sizes. `insert` uses a single column
+shape that PostgreSQL already groups.
+
+## Results
+
+Baseline `7ec9fb7` compared with the batched flush on PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with
+`pdo_pgsql`, on an AMD EPYC 7763 VM. One client connects over loopback and writes to temporary tables.
+
+| Workload | Rows | SQL executions before → after | Median ms before → after |
+| --- | ---: | ---: | ---: |
+| Conditional update | 10 | 10 → 1 | 2.037 → 0.563 |
+| Conditional update | 100 | 100 → 1 | 20.524 → 2.019 |
+| Conditional update | 1,000 | 1,000 → 4 | 206.660 → 17.970 |
+| Conditional delete | 10 | 10 → 1 | 1.847 → 0.359 |
+| Conditional delete | 100 | 100 → 1 | 18.189 → 1.328 |
+| Conditional delete | 1,000 | 1,000 → 4 | 175.397 → 13.783 |
+| Alternating update columns | 1,000 | 1,000 → 1,000 | 206.429 → 198.067 |
+| Mixed check-only rows | 1,000 | 3 → 3 | 13.707 → 13.759 |
+| Already grouped inserts | 1,000 | 2 → 2 | 14.562 → 15.409 |
+
+At 1,000 rows, update throughput rose from 4,839 to 55,648 rows/s (11.5×) and delete throughput rose from
+5,701 to 72,552 rows/s (12.7×). Batches follow the sorted row plan, so a change of column shape starts a
+new statement. The alternating workload illustrates this limit. At this size the three controls kept the
+same SQL counts and their medians varied by up to 6% between runs.

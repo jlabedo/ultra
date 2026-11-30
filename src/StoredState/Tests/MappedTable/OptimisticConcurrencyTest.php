@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
@@ -395,6 +396,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         string $operation,
     ): void {
         $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'first', 'status' => 'draft', 'note' => null]);
         $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => null]);
         $rows = $fixture->rows;
         $rows->withKey('row')->expectColumnValue('status', 'pending')->setColumn('status', 'paid');
@@ -405,13 +407,20 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             $rows->updatePlan()->rowUpdates[0]->expectedColumns,
         );
         $row->setColumn('status', 'shipped')->upsert();
+        $rows
+            ->withKey('first')
+            ->expectColumnValues(['status' => 'draft', 'note' => null])
+            ->setColumn('status', 'ready');
         $fixture->flush();
+        static::assertSame(['status' => 'ready', 'note' => null], $fixture->stored('first', ['status', 'note']));
         static::assertSame(['status' => 'shipped', 'note' => null], $fixture->stored('row', ['status', 'note']));
         $rows->clear();
 
+        $first = $rows->withKey('first')->expectColumnValue('note', null)->setColumn('status', 'delivered');
         $rows->withKey('row')->upsert()->setColumn('status', 'delivered');
         $rows->withKey('row')->expectColumnValue('note', null);
         if ('delete' === $operation) {
+            $first->delete();
             $rows->withKey('row')->delete();
         }
         $fixture->seed(['id' => 'row', 'status' => 'shipped', 'note' => 'concurrent']);
@@ -419,11 +428,26 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         try {
             $fixture->flush();
         } finally {
+            static::assertSame(['status' => 'ready', 'note' => null], $fixture->stored('first', ['status', 'note']));
             static::assertSame(
                 ['status' => 'shipped', 'note' => 'concurrent'],
                 $fixture->stored('row', ['status', 'note']),
             );
         }
+    }
+
+    public function test_postgres_updates_apply_in_order_when_distinct_mapped_keys_address_the_same_row(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4']);
+        $fixture->seed(['id' => 1, 'status' => 'pending']);
+        $definition = new MappedRowSetDefinition($fixture->tableName, ['id', 'status'], ['id']);
+        $rows = $fixture->adapter->compileRowSet($definition)();
+        $rows->withKey('01')->expectColumnValue('status', 'pending')->setColumn('status', 'active');
+        $rows->withKey(1)->expectColumnValue('status', 'active')->setColumn('status', 'archived');
+
+        $fixture->flush($rows);
+
+        static::assertSame(['status' => 'archived'], $fixture->stored(1, ['status']));
     }
 
     public function test_expectations_on_created_or_deleted_rows_use_the_local_view(): void

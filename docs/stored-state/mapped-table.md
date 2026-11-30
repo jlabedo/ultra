@@ -383,6 +383,18 @@ $table = $adapter->compileRowSet($definition)();
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
 Row-set key expectations use a transaction-scoped advisory lock and therefore require an active transaction.
 
+Consecutive updates with the same ordered lists of written and expected columns can share a statement.
+Consecutive conditional deletes with the same ordered list of expected columns can also share a statement.
+These batches are capped at 256 rows and at the PostgreSQL bind parameter limit. The limit for batches of
+[relative increments](#incrementing-integer-columns) is the bind parameter limit. PostgreSQL supplies the column types
+for batched updates. If two absolute updates in a batch address the same PostgreSQL key under different
+spellings, the adapter applies the row writes individually in plan order.
+
+A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back the transaction on
+conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
+triggers once per statement and chooses the order in which a statement visits its rows. See the
+[flush benchmark](mapped-table-postgres-benchmark.md).
+
 Present rows with check-only expectations are checked in one `SELECT ... FOR SHARE` per table and stay locked
 against concurrent writers until the transaction ends.
 

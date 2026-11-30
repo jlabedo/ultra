@@ -97,6 +97,12 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         static::assertSame([$column => $expected], $rows->withKey('second')->get([$column]));
         static::assertSame([$column => null], $rows->withKey('third')->get([$column]));
         static::assertSame([$column => $expected], $fixture->stored('second', [$column]));
+        $rows->withKey('second')->expectColumnValue($column, $expected)->setColumn($column, $replacement);
+        $rows->withKey('third')->expectColumnValue($column, null)->setColumn($column, $input);
+        $fixture->flush();
+        static::assertSame([$column => $replacement], $fixture->stored('second', [$column]));
+        static::assertSame([$column => $expected], $fixture->stored('third', [$column]));
+
         if ('postgres' === $backend && 'date' === $type) {
             static::assertSame(
                 'date',
@@ -366,5 +372,10 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         static::assertSame(['active' => true], $rows->withKey('first')->get(['active']));
         static::assertSame(['active' => false], $rows->withKey('second')->get(['active']));
         static::assertSame(['active' => false], $rows->withKey('third')->get(['active']));
+        $rows->withKey('first')->expectColumnValue('active', true)->setColumn('active', false);
+        $rows->withKey('second')->expectColumnValue('active', false)->setColumn('active', true);
+        $fixture->flush();
+        static::assertSame(['active' => false], $fixture->stored('first', ['active']));
+        static::assertSame(['active' => true], $fixture->stored('second', ['active']));
     }
 }
