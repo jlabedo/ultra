@@ -4,12 +4,19 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore\Tests;
 
+use Doctrine\DBAL\Configuration;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\EventStore\AppendCondition;
+use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
+use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Testing\SqlTrace;
+use Ultra\Testing\SqlTraceMiddleware;
 
 /** @internal */
 #[CoversNamespace('Ultra\EventStore')]
@@ -84,6 +91,93 @@ final class OptimisticAppendTest extends StorageTestCase
         $store->append([self::event('other.type', ['faculty' => 'f1', 'course' => 'c1', 'student' => 's1'])], $stale);
     }
 
+    /** @return iterable<string, array{string, int, int}> */
+    public static function batchedConditionCounts(): iterable
+    {
+        foreach (self::postgresBackends() as $name => [$backend]) {
+            foreach ([0 => 0, 10 => 1, 100 => 1, 257 => 2] as $conditions => $batches) {
+                yield "{$name}, {$conditions} non-empty conditions" => [$backend, $conditions, $batches];
+            }
+        }
+    }
+
+    #[DataProvider('batchedConditionCounts')]
+    public function test_postgres_checks_append_conditions_in_bounded_batches(
+        string $backend,
+        int $conditionCount,
+        int $batches,
+    ): void {
+        $trace = new SqlTrace();
+        $store = $this->tracedStore($backend, $trace);
+        $store->append([
+            self::event('subscribed', ['course' => 'target'], ['name' => 'at floor']),
+            self::event('cancelled', ['course' => 'target'], ['name' => 'different type']),
+            self::event('subscribed', ['course' => 'target'], ['name' => 'seen gap']),
+        ]);
+        $target = StreamQuery::forStream(new DomainIdentifier('course', 'target'))->ofTypes('subscribed');
+        $conditions = [new AppendCondition(Checkpoint::beginning(), StreamQuery::none())];
+        if ($conditionCount > 0) {
+            $conditions[] = new AppendCondition(new Checkpoint(new Sequence(1), [new Sequence(3)]), $target);
+        }
+        for ($index = 1; $index < $conditionCount; ++$index) {
+            $query = StreamQuery::forStream(new DomainIdentifier('course', 'other-' . $index));
+            $conditions[] = new AppendCondition(Checkpoint::beginning(), $query);
+        }
+        $trace->clear();
+
+        $store->append([self::event('subscribed', ['course' => 'target'], ['name' => 'appended'])], ...$conditions);
+
+        $statements = self::statements($trace);
+        static::assertCount($batches + 2, $statements);
+        static::assertStringContainsString('acquire_advisory_locks(', $statements[0]);
+        foreach (array_slice($statements, 1, $batches) as $statement) {
+            static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statement);
+        }
+        static::assertStringContainsString('INSERT INTO', $statements[$batches + 1]);
+        static::assertSame(
+            ['at floor', 'seen gap', 'appended'],
+            array_column(array_column($store->load($target)->events, 'payload'), 'name'),
+        );
+    }
+
+    #[DataProvider('postgresBackends')]
+    public function test_postgres_reports_the_first_stale_condition_across_batches(string $backend): void
+    {
+        $trace = new SqlTrace();
+        $store = $this->tracedStore($backend, $trace);
+        $later = StreamQuery::forStream(new DomainIdentifier('course', 'stored first'));
+        $first = StreamQuery::forStream(new DomainIdentifier('course', 'guarded first'));
+        $fresh = StreamQuery::forStream(new DomainIdentifier('course', 'no events'));
+        $store->append([
+            self::event('subscribed', ['course' => 'stored first']),
+            self::event('subscribed', ['course' => 'guarded first']),
+        ]);
+        $checkpoint = Checkpoint::beginning();
+        $conditions = [];
+        for ($index = 0; $index < 256; ++$index) {
+            $query = StreamQuery::forStream(new DomainIdentifier('course', 'missing-' . $index));
+            $conditions['fresh' . $index] = new AppendCondition($checkpoint, $query);
+        }
+        $conditions['empty'] = new AppendCondition($checkpoint, StreamQuery::none());
+        $conditions['first'] = new AppendCondition($checkpoint, $first);
+        $conditions['later'] = new AppendCondition($checkpoint, $later);
+        $trace->clear();
+
+        try {
+            $store->append([self::event('subscribed', ['course' => 'no events'])], ...$conditions);
+            static::fail('The stale condition in the second batch must reject the complete append.');
+        } catch (ConcurrencyException $exception) {
+            static::assertSame(new ConcurrencyException($first->describe())->getMessage(), $exception->getMessage());
+        }
+
+        $statements = self::statements($trace);
+        static::assertCount(3, $statements);
+        static::assertStringContainsString('acquire_advisory_locks(', $statements[0]);
+        static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statements[1]);
+        static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statements[2]);
+        static::assertSame([], $store->load($fresh)->events);
+    }
+
     #[DataProvider('globalQueries')]
     public function test_global_reads_cannot_become_append_conditions(StreamQuery $query): void
     {
@@ -102,5 +196,22 @@ final class OptimisticAppendTest extends StorageTestCase
             StreamQuery::forStream(new DomainIdentifier('course', 'c1')),
             StreamQuery::all(),
         )];
+    }
+
+    private function tracedStore(string $backend, SqlTrace $trace): EventStore
+    {
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([new SqlTraceMiddleware($trace)]);
+
+        return $this->fixture($backend, $configuration)->store;
+    }
+
+    /** @return list<string> */
+    private static function statements(SqlTrace $trace): array
+    {
+        return array_values(array_filter(
+            array_column($trace->entries(), 'sql'),
+            static fn(?string $sql): bool => null !== $sql,
+        ));
     }
 }

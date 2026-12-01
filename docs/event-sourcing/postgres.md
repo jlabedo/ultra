@@ -57,10 +57,16 @@ storage variants. The integration is exercised by
 1. Passing the append conditions and appended events to the configured lock strategy.
 2. Letting the lock strategy resolve the read-side and write-side advisory-lock namespaces it needs.
 3. Acquiring advisory locks in deterministic order.
-4. Validating every append condition checkpoint under those locks.
+4. Validating every append condition checkpoint under those locks, in batches of up to 256 conditions
+   subject to the PostgreSQL bind parameter limit.
 5. Inserting the events once.
 
 That means one append can guard multiple stream snapshots at once.
+
+Each batch checks whether the streams contain an event beyond their checkpoints, including events that
+have become visible in an open checkpoint gap. The check returns the first stale condition in caller order.
+It runs in a separate statement after lock acquisition so `READ COMMITTED` takes a fresh snapshot after
+any wait for the locks. The check reads no event payloads.
 
 The configured `LockStrategy` determines which lock function the Event Store calls:
 
@@ -111,6 +117,7 @@ Use [benchmark tooling](../development.md#benchmarks) to run and compare results
 | `benchReplay` | Load the complete hot subscription history, following `hasMore` and checkpoints across pages |
 | `benchAppend` | Construct and append a batch of one or 100 subscription events, with its own committed transaction |
 | `benchGuardedSubscription` | Load the complete course history, derive enrollment state and append one subscription guarded by the final checkpoint |
+| `benchAppendConditions` | Append one event guarded by 1, 10 or 100 precomputed conditions on other course streams |
 
 Each iteration creates and removes its own tables. [CourseDataset](../../src/EventSourcing/Tests/Benchmark/CourseDataset.php)
 provides deterministic, skewed course histories. Reads are checked against an in-memory reference; writes are
@@ -128,3 +135,29 @@ Read subjects warm the cache. Write subjects advance through streams round-robin
 until the next iteration; a stream is revisited only after a full round. Use more revolutions than streams to
 exercise growing guarded histories. Write warmup also adds events to that history. These sequential measurements
 cover lock overhead; measuring contention requires concurrent producers.
+
+### Append condition batches
+
+For a before-and-after comparison, copy the same benchmark class to a worktree at `34c30d3` and run each
+revision with the same dependencies and environment. The workload prepares checkpoints for 100 separate
+course histories outside the timer. Each timed append writes to another stream.
+
+```bash
+ULTRA_BENCH_SEED_EVENTS=2000 bin/phpbench run --filter=benchAppendConditions --iterations=5 --revs=10 --report=aggregate
+```
+
+The SQL counts below cover the advisory lock, condition checks and insert. Transaction boundary calls
+are outside these counts. Supplying 1, 10 or 100 nonempty conditions uses 3, 12 or 102 executions before
+batching and three executions after batching.
+
+PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with `pdo_pgsql`, using one client over loopback. The table
+reports PHPBench's modal time per append in milliseconds, across five iterations of ten appends each.
+
+| Implementation and lock strategy | 1 condition | 10 conditions | 100 conditions |
+| --- | ---: | ---: | ---: |
+| HStore, shared-exclusive | 2.276 → 2.074 | 6.291 → 3.917 | 44.770 → 19.521 |
+| HStore, bucket | 2.357 → 1.932 | 6.087 → 3.971 | 43.248 → 20.447 |
+| QueryStreams, shared-exclusive | 2.695 → 2.358 | 6.835 → 4.853 | 59.527 → 36.687 |
+| QueryStreams, bucket | 3.112 → 2.653 | 9.212 → 4.699 | 68.786 → 38.906 |
+
+At 100 conditions, throughput based on the modal times increased by 1.62× to 2.29× across these configurations.

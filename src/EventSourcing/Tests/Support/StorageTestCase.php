@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore\Tests\Support;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -11,7 +12,7 @@ use Ultra\Testing\PostgresTestSupport;
 
 abstract class StorageTestCase extends EventStoreTestCase
 {
-    /** @var list<array{Connection, list<string>}> */
+    /** @var list<array{Connection, list<string>, bool}> */
     private array $databases = [];
 
     /** @return iterable<string, array{string}> */
@@ -28,7 +29,7 @@ abstract class StorageTestCase extends EventStoreTestCase
         yield 'query-streams' => ['query-streams'];
     }
 
-    protected function fixture(string $backend): EventStoreFixture
+    protected function fixture(string $backend, ?Configuration $configuration = null): EventStoreFixture
     {
         if ('memory' === $backend) {
             return new EventStoreFixture(new InMemoryEventStore());
@@ -39,10 +40,13 @@ abstract class StorageTestCase extends EventStoreTestCase
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run Postgres event-store integration tests.');
         }
 
-        $connection = PostgresConnectionSupport::sharedConnection($dsn);
+        $dedicated = null !== $configuration;
+        $connection = $dedicated
+            ? PostgresConnectionSupport::connection($dsn, $configuration)
+            : PostgresConnectionSupport::sharedConnection($dsn);
         $prefix = PostgresTestSupport::uniquePrefix();
         $schema = PostgresTestSupport::schemaForImplementation($prefix, $backend);
-        $this->databases[] = [$connection, $schema->dropStatements()];
+        $this->databases[] = [$connection, $schema->dropStatements(), $dedicated];
         foreach ($schema->createStatements() as $statement) {
             $connection->executeStatement($statement);
         }
@@ -55,10 +59,16 @@ abstract class StorageTestCase extends EventStoreTestCase
 
     protected function tearDown(): void
     {
-        foreach (array_reverse($this->databases) as [$connection, $dropStatements]) {
-            PostgresConnectionSupport::resetSharedConnection($connection);
-            foreach ($dropStatements as $statement) {
-                $connection->executeStatement($statement);
+        foreach (array_reverse($this->databases) as [$connection, $dropStatements, $dedicated]) {
+            try {
+                PostgresConnectionSupport::resetSharedConnection($connection);
+                foreach ($dropStatements as $statement) {
+                    $connection->executeStatement($statement);
+                }
+            } finally {
+                if ($dedicated) {
+                    $connection->close();
+                }
             }
         }
         $this->databases = [];

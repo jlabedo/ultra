@@ -12,7 +12,6 @@ use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
-use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
@@ -72,14 +71,13 @@ final class PostgresEventStoreQueryStreams implements EventStore
         try {
             $this->lockStrategy->acquire($this->connection, $this->tablePrefix, $readQueries, $events);
 
-            foreach ($appendConditions as $appendCondition) {
-                if (
-                    []
-                    !== $this->load($appendCondition->query, from: $appendCondition->checkpoint, batchSize: 1)->events
-                ) {
-                    throw new ConcurrencyException($appendCondition->query->describe());
-                }
-            }
+            AppendConditionCheck::assertSatisfied(
+                $this->connection,
+                $this->eventsTable(),
+                $appendConditions,
+                $this->fromPredicate(...),
+                $this->queryPredicate(...),
+            );
 
             $this->insertEvents($events);
 
