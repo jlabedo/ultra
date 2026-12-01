@@ -288,16 +288,19 @@ $rows->withKey($key)->updateIfPresent()->setColumn('status', 'archived');
 $rows->withKey($key)->deleteIfPresent();
 ```
 
-`updateIfPresent()` allows subsequent `setColumn()`, `setColumns()` and `incrementColumn()` calls
-to update an existing row only. `deleteIfPresent()` requests deletion by key. Both operations buffer
+`updateIfPresent()` returns a handle whose `setColumn()`, `setColumns()` and `incrementColumn()` calls
+update an existing row only. `deleteIfPresent()` requests deletion by key. Both operations buffer
 their work without reading storage. The write at flush determines whether the row exists. A row deleted
 before the write is skipped, and a row created before the write can be affected.
+
+Column writes to the same key merge into one update. A column write directly through the handle
+returned by `withKey()` requires the row to exist for the entire update, regardless of call order.
 
 Explicit presence, absence and column expectations still apply. In the unit-of-work view, an optional
 update changes the values of a present row and leaves an absent row absent. A pending insertion accepts
 the new values, and an optional deletion can cancel that insertion. An insertion after an optional
-deletion replaces any stored row at that key. A pending strict update or deletion keeps its presence
-requirement.
+deletion replaces any stored row at that key. An optional deletion also preserves the presence requirement
+of a pending strict update or deletion.
 
 ### Expectations and the unit-of-work view
 

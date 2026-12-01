@@ -528,6 +528,34 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
+    /** @return iterable<string, array{string, bool}> */
+    public static function mixedUpdateOrders(): iterable
+    {
+        foreach (self::backends() as $name => [$backend]) {
+            yield $name . ' optional first' => [$backend, true];
+            yield $name . ' strict first' => [$backend, false];
+        }
+    }
+
+    #[DataProvider('mixedUpdateOrders')]
+    public function test_a_strict_update_requires_presence_for_all_changes_to_the_same_key(
+        string $backend,
+        bool $optionalFirst,
+    ): void {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->rows;
+        if ($optionalFirst) {
+            $rows->withKey('row')->updateIfPresent()->setColumn('units', 3);
+            $rows->withKey('row')->incrementColumn('units', 2);
+        } else {
+            $rows->withKey('row')->setColumns(['units' => 3]);
+            $rows->withKey('row')->updateIfPresent()->incrementColumn('units', 2);
+        }
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
     #[DataProvider('conditionalWrites')]
     public function test_optional_writes_do_not_relax_other_rows_in_the_same_flush(
         string $backend,

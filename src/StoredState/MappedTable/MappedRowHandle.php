@@ -16,6 +16,7 @@ final readonly class MappedRowHandle
         private MappedRowSet $rowSet,
         private MappedKey $key,
         private int $generation,
+        private bool $allowMissingOnUpdate = false,
     ) {}
 
     /**
@@ -100,12 +101,10 @@ final readonly class MappedRowHandle
         return $this;
     }
 
-    /** Buffers column writes that can be skipped if the row is absent at flush. */
+    /** Returns a handle whose column writes can be skipped if the row is absent at flush. */
     public function updateIfPresent(): self
     {
-        $this->update()->updateIfPresent();
-
-        return $this;
+        return new self($this->rowSet, $this->key, $this->generation, allowMissingOnUpdate: true);
     }
 
     public function delete(): self
@@ -148,7 +147,7 @@ final readonly class MappedRowHandle
 
     public function setColumn(string $column, mixed $value): self
     {
-        $this->update()->setColumn($column, $value);
+        $this->update()->setColumn($column, $value, allowMissing: $this->allowMissingOnUpdate);
 
         return $this;
     }
@@ -156,7 +155,7 @@ final readonly class MappedRowHandle
     /** Adds a signed delta to a non-null mapped integer column outside the key. */
     public function incrementColumn(string $column, int $delta): self
     {
-        $this->update()->incrementColumn($column, $delta);
+        $this->update()->incrementColumn($column, $delta, allowMissing: $this->allowMissingOnUpdate);
 
         return $this;
     }
@@ -167,7 +166,7 @@ final readonly class MappedRowHandle
     public function setColumns(array $values): self
     {
         if ([] !== $values) {
-            $this->update()->setColumns($values);
+            $this->update()->setColumns($values, allowMissing: $this->allowMissingOnUpdate);
         }
 
         return $this;

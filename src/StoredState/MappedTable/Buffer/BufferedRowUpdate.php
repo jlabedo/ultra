@@ -23,7 +23,7 @@ final class BufferedRowUpdate
 
     private ?string $mode = null;
 
-    private bool $updateIfPresent = false;
+    private bool $allowMissingOnUpdate = false;
 
     /** @var array<string, mixed> */
     private array $expectedColumns = [];
@@ -69,7 +69,7 @@ final class BufferedRowUpdate
     /** A buffered update whose column values are visible only when there is a stored row. */
     public function updatesIfPresent(): bool
     {
-        return RowUpdatePlan::MODE_UPDATE === $this->mode && $this->updateIfPresent;
+        return RowUpdatePlan::MODE_UPDATE === $this->mode && $this->allowMissingOnUpdate;
     }
 
     /** Keep the insert's precondition when a separate expectation relies on its row plan. */
@@ -93,7 +93,6 @@ final class BufferedRowUpdate
     public function excludeFromReconciliation(): void
     {
         $this->mode = null;
-        $this->updateIfPresent = false;
         $this->setColumns = [];
         $this->increments = [];
         $this->locallyAbsent = true;
@@ -153,7 +152,6 @@ final class BufferedRowUpdate
             )
         ) {
             $this->mode = RowUpdatePlan::MODE_REPLACE;
-            $this->updateIfPresent = false;
             $this->locallyAbsent = false;
 
             return;
@@ -169,7 +167,6 @@ final class BufferedRowUpdate
 
         $this->expectedPresence = RowUpdatePlan::EXPECTED_ABSENT;
         $this->mode = RowUpdatePlan::MODE_INSERT;
-        $this->updateIfPresent = false;
         $this->locallyAbsent = false;
     }
 
@@ -238,7 +235,7 @@ final class BufferedRowUpdate
     public function upsert(): void
     {
         $this->locallyAbsent = false;
-        $this->updateIfPresent = false;
+        $this->allowMissingOnUpdate = false;
         if (RowUpdatePlan::MODE_DELETE === $this->mode) {
             $this->mode = RowUpdatePlan::MODE_REPLACE;
 
@@ -263,17 +260,10 @@ final class BufferedRowUpdate
         $this->mode = RowUpdatePlan::MODE_UPSERT;
     }
 
-    public function updateIfPresent(): void
-    {
-        if (null === $this->mode || $this->isDeleted()) {
-            $this->updateIfPresent = true;
-        }
-    }
-
     public function delete(bool $requirePresence = true): void
     {
-        $requirePresence = $requirePresence || RowUpdatePlan::MODE_UPDATE === $this->mode && !$this->updateIfPresent;
-        $this->updateIfPresent = false;
+        $requirePresence =
+            $requirePresence || RowUpdatePlan::MODE_UPDATE === $this->mode && !$this->allowMissingOnUpdate;
         if ($this->locallyAbsent) {
             return;
         }
@@ -382,16 +372,16 @@ final class BufferedRowUpdate
         $this->expectedColumns[$column] ??= $value;
     }
 
-    public function setColumn(string $column, mixed $value): void
+    public function setColumn(string $column, mixed $value, bool $allowMissing = false): void
     {
         $value = $this->mapping->normalizeWritableValue($column, $value);
-        if ($this->prepareColumnWrite()) {
+        if ($this->prepareColumnWrite($allowMissing)) {
             $this->setColumns[$column] = $value;
             unset($this->increments[$column]);
         }
     }
 
-    public function incrementColumn(string $column, int $delta): void
+    public function incrementColumn(string $column, int $delta, bool $allowMissing = false): void
     {
         $type = $this->mapping->incrementableColumns[$column] ?? null;
         if (null === $type) {
@@ -403,21 +393,21 @@ final class BufferedRowUpdate
             ));
         }
         if (isset($this->setColumns[$column])) {
-            $this->setColumn($column, $type->increment($this->setColumns[$column], $delta));
+            $this->setColumn($column, $type->increment($this->setColumns[$column], $delta), $allowMissing);
 
             return;
         }
 
         $sum = IntegerCodec::add($this->increments[$column] ?? 0, $delta);
-        if ($this->prepareColumnWrite()) {
+        if ($this->prepareColumnWrite($allowMissing)) {
             $this->increments[$column] = $sum;
         }
     }
 
-    private function prepareColumnWrite(): bool
+    private function prepareColumnWrite(bool $allowMissing): bool
     {
         if (
-            $this->updateIfPresent
+            $allowMissing
             && (
                 $this->isDeleted()
                 || null === $this->mode
@@ -435,6 +425,7 @@ final class BufferedRowUpdate
             ));
         }
 
+        $this->allowMissingOnUpdate = $allowMissing && (null === $this->mode || $this->allowMissingOnUpdate);
         if (null === $this->mode) {
             $this->mode = RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
                 ? RowUpdatePlan::MODE_INSERT
@@ -445,10 +436,10 @@ final class BufferedRowUpdate
     }
 
     /** @param array<string, mixed> $values */
-    public function setColumns(array $values): void
+    public function setColumns(array $values, bool $allowMissing = false): void
     {
         foreach ($values as $column => $value) {
-            $this->setColumn($column, $value);
+            $this->setColumn($column, $value, $allowMissing);
         }
     }
 
@@ -484,7 +475,7 @@ final class BufferedRowUpdate
             increments: $increments,
             allowMissing: null === $expectedPresence
             && match ($mode) {
-                RowUpdatePlan::MODE_UPDATE => $this->updateIfPresent,
+                RowUpdatePlan::MODE_UPDATE => $this->allowMissingOnUpdate,
                 RowUpdatePlan::MODE_DELETE, RowUpdatePlan::MODE_REPLACE => true,
                 default => false,
             },
