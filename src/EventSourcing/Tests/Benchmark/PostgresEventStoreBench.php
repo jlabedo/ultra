@@ -6,6 +6,7 @@ namespace Ultra\EventStore\Tests\Benchmark;
 
 use Doctrine\DBAL\Connection;
 use PhpBench\Attributes as Bench;
+use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
@@ -21,13 +22,15 @@ use Ultra\Testing\PostgresTestSupport;
  * @phpstan-type Parameters array{
  *     datasetVersion: int, implementation: string, lockStrategy: string, indexState: string, driver: string,
  *     seedEvents: int, seedBatchSize: int, pageSize: int, streamCount: int, writeBatchSize: int,
- *     scenario?: string, readMode?: string
+ *     scenario?: string, readMode?: string, conditionCount?: int
  * }
  */
 #[Bench\Groups(['event-store-postgres'])]
 #[Bench\AfterMethods('finish')]
 final class PostgresEventStoreBench
 {
+    private const array APPEND_CONDITION_COUNTS = [1, 10, 100];
+
     private ?Connection $connection = null;
     private PostgresEventStoreSchemaDefinition $schema;
     private string $prefix;
@@ -38,6 +41,8 @@ final class PostgresEventStoreBench
     private bool $expectedHasMore = false;
     private int $operations = 0;
     private bool $guarded = false;
+    /** @var list<AppendCondition> */
+    private array $appendConditions = [];
 
     /** @param Parameters $params */
     #[Bench\ParamProviders('readPageVariants')]
@@ -62,6 +67,23 @@ final class PostgresEventStoreBench
     #[Bench\BeforeMethods('prepareAppend')]
     public function benchAppend(array $params): void
     {
+        $this->appendSubscriptions($params, []);
+    }
+
+    /** @param Parameters $params */
+    #[Bench\ParamProviders('appendConditionVariants')]
+    #[Bench\BeforeMethods('prepareAppendConditions')]
+    public function benchAppendConditions(array $params): void
+    {
+        $this->appendSubscriptions($params, $this->appendConditions);
+    }
+
+    /**
+     * @param Parameters $params
+     * @param list<AppendCondition> $conditions
+     */
+    private function appendSubscriptions(array $params, array $conditions): void
+    {
         $stream = $this->operations % $params['streamCount'];
         $events = [];
         for ($index = 0; $index < $params['writeBatchSize']; ++$index) {
@@ -72,7 +94,7 @@ final class PostgresEventStoreBench
                 ($this->operations * $params['writeBatchSize']) + $index,
             );
         }
-        $this->store->append($events);
+        $this->store->append($events, ...$conditions);
         ++$this->operations;
     }
 
@@ -125,6 +147,26 @@ final class PostgresEventStoreBench
         try {
             CourseDataset::seed($this->store, $params['seedEvents'], $params['seedBatchSize']);
             $this->prepareIndexes($params['indexState']);
+        } catch (\Throwable $exception) {
+            $this->close();
+            throw $exception;
+        }
+    }
+
+    /** @param Parameters $params */
+    public function prepareAppendConditions(array $params): void
+    {
+        $this->open($params);
+        try {
+            CourseDataset::seed($this->store, $params['seedEvents'], $params['seedBatchSize']);
+            CourseDataset::seedReadAppendDataset($this->store, max(self::APPEND_CONDITION_COUNTS));
+            $this->prepareIndexes($params['indexState']);
+
+            // Appends target the separate course-write streams, so these conditions remain current across revolutions.
+            for ($stream = 0; $stream < $params['conditionCount']; ++$stream) {
+                $query = CourseDataset::readAppendCourseQuery(CourseDataset::readAppendCourseId($stream));
+                $this->appendConditions[] = self::replay($this->store, $query, $params['pageSize'])->appendCondition();
+            }
         } catch (\Throwable $exception) {
             $this->close();
             throw $exception;
@@ -237,6 +279,16 @@ final class PostgresEventStoreBench
         }
     }
 
+    /** @return iterable<string, Parameters> */
+    public function appendConditionVariants(): iterable
+    {
+        foreach ($this->variants() as $name => $params) {
+            foreach (self::APPEND_CONDITION_COUNTS as $count) {
+                yield $name . '/conditions-' . $count => [...$params, 'conditionCount' => $count];
+            }
+        }
+    }
+
     /** @param Parameters $params */
     private function open(array $params): void
     {
@@ -244,6 +296,7 @@ final class PostgresEventStoreBench
         $this->lastRead = null;
         $this->operations = 0;
         $this->guarded = false;
+        $this->appendConditions = [];
         $this->prefix = 'ultra_bench_' . bin2hex(random_bytes(4)) . '_';
         $this->schema = PostgresTestSupport::schemaForImplementation(
             $this->prefix,
