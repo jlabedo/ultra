@@ -143,13 +143,14 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             return;
         }
 
-        $this->requireMatchingRow($update, 'Row expectation failed');
+        $this->matchingRow($update, 'Row expectation failed');
     }
 
     private function applyDelete(RowUpdatePlan $update): void
     {
-        $this->requireMatchingRow($update, 'Conditional delete failed');
-        $this->database->deleteRowByKey($this->mapping->table, $update->key);
+        if (false !== $this->matchingRow($update, 'Conditional delete failed')) {
+            $this->database->deleteRowByKey($this->mapping->table, $update->key);
+        }
     }
 
     private function applyInsert(RowUpdatePlan $update): void
@@ -163,7 +164,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyReplace(RowUpdatePlan $update): void
     {
-        $this->requireMatchingRow($update, 'Conditional replace failed');
+        $this->matchingRow($update, 'Conditional replace failed');
         $this->writeValues($update, []);
     }
 
@@ -185,8 +186,10 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyUpdate(RowUpdatePlan $update): void
     {
-        $row = $this->requireMatchingRow($update, 'Conditional update failed');
-        $this->writeValues($update, $row, startsAtZero: false);
+        $row = $this->matchingRow($update, 'Conditional update failed');
+        if (false !== $row) {
+            $this->writeValues($update, $row, startsAtZero: false);
+        }
     }
 
     /** @param array<string, mixed> $row */
@@ -201,11 +204,15 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
         $this->database->writeRowByKey($this->mapping->table, $update->key, [...$row, ...$update->setColumns]);
     }
 
-    /** @return array<string, mixed> */
-    private function requireMatchingRow(RowUpdatePlan $update, string $message): array
+    /** @return array<string, mixed>|false */
+    private function matchingRow(RowUpdatePlan $update, string $message): array|false
     {
         $row = $this->database->rowByKey($this->mapping->table, $update->key);
         if (false === $row) {
+            if ($update->allowMissing) {
+                return false;
+            }
+
             throw $this->concurrency($message, $update);
         }
 

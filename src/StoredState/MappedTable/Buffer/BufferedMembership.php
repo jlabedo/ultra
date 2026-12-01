@@ -52,7 +52,7 @@ final class BufferedMembership
 
         $written = [];
         foreach ($updates as $update) {
-            if (!$update->writes()) {
+            if (!$update->writes() || $update->updatesIfPresent()) {
                 continue;
             }
 

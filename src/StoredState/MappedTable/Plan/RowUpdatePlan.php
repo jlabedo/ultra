@@ -27,6 +27,7 @@ final readonly class RowUpdatePlan
      * @param array<string, mixed> $expectedColumns
      * @param array<string, mixed> $setColumns
      * @param array<string, int> $increments
+     * @param bool $allowMissing Whether the update or deletion of the stored row may match zero rows.
      */
     public function __construct(
         public MappedKey $key,
@@ -35,6 +36,7 @@ final readonly class RowUpdatePlan
         public array $expectedColumns,
         public array $setColumns,
         public array $increments = [],
+        public bool $allowMissing = false,
     ) {}
 
     public function writes(): bool

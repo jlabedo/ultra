@@ -97,6 +97,7 @@ final class PersistenceLockingTest extends RowSetTestCase
         yield 'checked row without absence protection versus update' => ['present', 'update', false];
         yield 'absent row versus insert' => ['absent', 'insert', true];
         yield 'absent row versus upsert' => ['absent', 'upsert', true];
+        yield 'absent row versus delete if present then insert' => ['absent', 'replace-if-present', true];
     }
 
     #[DataProvider('competingWrites')]
@@ -121,6 +122,8 @@ final class PersistenceLockingTest extends RowSetTestCase
         $writer = new MappedTableUnitOfWork([$fixture->tableName => $competing], $adapter);
         if ('update' === $operation) {
             $competing->withKey('row')->setColumn('status', 'paid');
+        } elseif ('replace-if-present' === $operation) {
+            $competing->withKey('row')->deleteIfPresent()->insert()->setColumn('status', 'paid');
         } else {
             $competing->withKey('row')->{$operation}()->setColumn('status', 'paid');
         }

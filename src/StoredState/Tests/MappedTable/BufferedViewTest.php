@@ -122,6 +122,29 @@ final class BufferedViewTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_optional_updates_overlay_existing_rows_and_do_not_establish_membership(string $backend): void
+    {
+        [$fixture, $rows] = $this->ownedRows($backend);
+        $owner = ['tenant' => 'one', 'owner' => 'order'];
+        $present = new MappedKey([...$owner, 'id' => 'present']);
+        $missing = new MappedKey([...$owner, 'id' => 'missing']);
+        $fixture->seed([...$present->values, 'status' => 'old']);
+
+        $rows->withKey($present)->updateIfPresent()->setColumn('status', 'updated');
+        $rows->withKey($missing)->updateIfPresent()->setColumn('status', 'updated');
+
+        static::assertNull($rows->withKey($missing)->get());
+        static::assertSame([['status' => 'updated'], null], $rows->getMany([$present, $missing], ['status']));
+        static::assertEquals(
+            [new MappedRow($present, ['status' => 'updated'])],
+            $rows->rowsForOwner($owner, ['status']),
+        );
+        static::assertEquals([$present], $rows->observeKeysForOwner($owner));
+        $fixture->flush($rows);
+        static::assertFalse($fixture->stored($missing));
+    }
+
+    #[DataProvider('backends')]
     public function test_owner_reads_and_direct_reads_share_the_pending_changes(string $backend): void
     {
         [$fixture, $rows] = $this->ownedRows($backend);

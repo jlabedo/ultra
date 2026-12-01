@@ -6,6 +6,7 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetDefinition;
@@ -448,6 +449,108 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture->flush($rows);
 
         static::assertSame(['status' => 'archived'], $fixture->stored(1, ['status']));
+    }
+
+    public function test_postgres_optional_increments_apply_when_distinct_mapped_keys_address_the_same_row(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4', 'units' => 'int4']);
+        $fixture->seed(['id' => 1, 'units' => 10]);
+        $definition = new MappedRowSetDefinition(
+            $fixture->tableName,
+            ['id', 'units'],
+            ['id'],
+            codecs: ['units' => new IntegerCodec()],
+            nullable: [],
+        );
+        $rows = $fixture->adapter->compileRowSet($definition)();
+        $rows->withKey('01')->updateIfPresent()->incrementColumn('units', 2);
+        $rows->withKey(1)->updateIfPresent()->incrementColumn('units', 3);
+
+        $fixture->flush($rows);
+
+        static::assertSame(['units' => 15], $fixture->stored(1, ['units']));
+    }
+
+    #[DataProvider('conditionalWrites')]
+    public function test_optional_writes_still_require_expected_presence(string $backend, string $operation): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'row', 'status' => 'pending']);
+        $row = $fixture->rows->withKey('row');
+        if ('delete' === $operation) {
+            $row->expectPresent()->deleteIfPresent();
+        } else {
+            $row->updateIfPresent()->setColumn('status', 'archived');
+            static::assertSame(['status' => 'archived'], $row->observe(['status']));
+        }
+        $fixture->delete('row');
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('conditionalWrites')]
+    public function test_optional_writes_still_require_observed_absence(string $backend, string $operation): void
+    {
+        $fixture = $this->fixture($backend, allowAbsentObservations: true);
+        $row = $fixture->rows->withKey('row');
+        if ('delete' === $operation) {
+            static::assertNull($row->observe([]));
+            $row->deleteIfPresent();
+        } else {
+            $row->updateIfPresent()->setColumn('status', 'archived');
+            static::assertNull($row->observe([]));
+        }
+        $fixture->seed(['id' => 'row', 'status' => 'concurrent']);
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('conditionalWrites')]
+    public function test_optional_writes_still_require_expected_column_values(string $backend, string $operation): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'row', 'status' => 'pending']);
+        $row = $fixture->rows->withKey('row')->expectColumnValue('status', 'pending');
+        if ('delete' === $operation) {
+            $row->deleteIfPresent();
+        } else {
+            $row->updateIfPresent()->setColumn('status', 'archived');
+        }
+        $fixture->seed(['id' => 'row', 'status' => 'concurrent']);
+
+        $this->expectException(ConcurrencyException::class);
+        try {
+            $fixture->flush();
+        } finally {
+            static::assertSame(['status' => 'concurrent'], $fixture->stored('row', ['status']));
+        }
+    }
+
+    #[DataProvider('conditionalWrites')]
+    public function test_optional_writes_do_not_relax_other_rows_in_the_same_flush(
+        string $backend,
+        string $operation,
+    ): void {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a-optional', 'units' => 3, 'event_count' => 1]);
+        $optional = $fixture->rows->withKey('a-optional');
+        $required = $fixture->rows->withKey('b-required');
+        if ('delete' === $operation) {
+            $optional->deleteIfPresent();
+            $required->delete();
+        } else {
+            $optional->updateIfPresent()->incrementColumn('units', 1);
+            $required->incrementColumn('units', 1);
+        }
+
+        $this->expectException(ConcurrencyException::class);
+        try {
+            $fixture->flush();
+        } finally {
+            static::assertSame(['units' => 3], $fixture->stored('a-optional', ['units']));
+        }
     }
 
     public function test_expectations_on_created_or_deleted_rows_use_the_local_view(): void

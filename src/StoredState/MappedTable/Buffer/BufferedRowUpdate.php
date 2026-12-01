@@ -23,6 +23,8 @@ final class BufferedRowUpdate
 
     private ?string $mode = null;
 
+    private bool $updateIfPresent = false;
+
     /** @var array<string, mixed> */
     private array $expectedColumns = [];
 
@@ -64,6 +66,12 @@ final class BufferedRowUpdate
         return $this->replacesStoredRow() || RowUpdatePlan::MODE_UPSERT === $this->mode;
     }
 
+    /** A buffered update whose column values are visible only when there is a stored row. */
+    public function updatesIfPresent(): bool
+    {
+        return RowUpdatePlan::MODE_UPDATE === $this->mode && $this->updateIfPresent;
+    }
+
     /** Keep the insert's precondition when a separate expectation relies on its row plan. */
     public function preserveAbsenceExpectation(): void
     {
@@ -85,6 +93,7 @@ final class BufferedRowUpdate
     public function excludeFromReconciliation(): void
     {
         $this->mode = null;
+        $this->updateIfPresent = false;
         $this->setColumns = [];
         $this->increments = [];
         $this->locallyAbsent = true;
@@ -136,14 +145,21 @@ final class BufferedRowUpdate
 
     public function insert(): void
     {
+        if (
+            $this->isDeleted()
+            && (
+                RowUpdatePlan::MODE_DELETE === $this->mode
+                || RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence
+            )
+        ) {
+            $this->mode = RowUpdatePlan::MODE_REPLACE;
+            $this->updateIfPresent = false;
+            $this->locallyAbsent = false;
+
+            return;
+        }
+
         if (RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
-            if ($this->isDeleted()) {
-                $this->mode = RowUpdatePlan::MODE_REPLACE;
-                $this->locallyAbsent = false;
-
-                return;
-            }
-
             throw new ConcurrencyException(sprintf(
                 'Cannot mark table "%s", row "%s" for insert because the row is already expected to exist.',
                 $this->mapping->table,
@@ -153,6 +169,7 @@ final class BufferedRowUpdate
 
         $this->expectedPresence = RowUpdatePlan::EXPECTED_ABSENT;
         $this->mode = RowUpdatePlan::MODE_INSERT;
+        $this->updateIfPresent = false;
         $this->locallyAbsent = false;
     }
 
@@ -166,7 +183,7 @@ final class BufferedRowUpdate
             return;
         }
 
-        if ($this->writes()) {
+        if ($this->writes() && !$this->updatesIfPresent()) {
             throw new ConcurrencyException(sprintf(
                 'Cannot mark table "%s", row "%s" as expected absent because it is written in this unit of work.',
                 $this->mapping->table,
@@ -182,6 +199,11 @@ final class BufferedRowUpdate
             ));
         }
 
+        if ($this->updatesIfPresent()) {
+            $this->mode = null;
+            $this->setColumns = [];
+            $this->increments = [];
+        }
         $this->expectedPresence = RowUpdatePlan::EXPECTED_ABSENT;
         $this->preserveAbsenceExpectation();
     }
@@ -195,7 +217,7 @@ final class BufferedRowUpdate
                 (string) $this->key,
             ));
         }
-        if ($this->writes()) {
+        if ($this->writes() && !$this->updatesIfPresent()) {
             if (RowUpdatePlan::MODE_INSERT === $this->mode) {
                 $this->preserveAbsenceExpectation();
             }
@@ -216,13 +238,14 @@ final class BufferedRowUpdate
     public function upsert(): void
     {
         $this->locallyAbsent = false;
+        $this->updateIfPresent = false;
+        if (RowUpdatePlan::MODE_DELETE === $this->mode) {
+            $this->mode = RowUpdatePlan::MODE_REPLACE;
+
+            return;
+        }
+
         if (RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
-            if (RowUpdatePlan::MODE_DELETE === $this->mode) {
-                $this->mode = RowUpdatePlan::MODE_REPLACE;
-
-                return;
-            }
-
             $this->mode ??= RowUpdatePlan::MODE_UPDATE;
 
             return;
@@ -240,8 +263,17 @@ final class BufferedRowUpdate
         $this->mode = RowUpdatePlan::MODE_UPSERT;
     }
 
-    public function delete(): void
+    public function updateIfPresent(): void
     {
+        if (null === $this->mode || $this->isDeleted()) {
+            $this->updateIfPresent = true;
+        }
+    }
+
+    public function delete(bool $requirePresence = true): void
+    {
+        $requirePresence = $requirePresence || RowUpdatePlan::MODE_UPDATE === $this->mode && !$this->updateIfPresent;
+        $this->updateIfPresent = false;
         if ($this->locallyAbsent) {
             return;
         }
@@ -256,7 +288,9 @@ final class BufferedRowUpdate
             return;
         }
 
-        $this->expectedPresence ??= RowUpdatePlan::EXPECTED_PRESENT;
+        if ($requirePresence) {
+            $this->expectedPresence ??= RowUpdatePlan::EXPECTED_PRESENT;
+        }
         $this->mode = RowUpdatePlan::MODE_DELETE;
         $this->setColumns = [];
         $this->increments = [];
@@ -296,6 +330,8 @@ final class BufferedRowUpdate
             }
             if (RowUpdatePlan::MODE_INSERT === $this->mode) {
                 $this->preserveAbsenceExpectation();
+            } elseif ($this->updatesIfPresent()) {
+                $this->expectPresent();
             }
 
             return;
@@ -349,9 +385,10 @@ final class BufferedRowUpdate
     public function setColumn(string $column, mixed $value): void
     {
         $value = $this->mapping->normalizeWritableValue($column, $value);
-        $this->prepareColumnWrite();
-        $this->setColumns[$column] = $value;
-        unset($this->increments[$column]);
+        if ($this->prepareColumnWrite()) {
+            $this->setColumns[$column] = $value;
+            unset($this->increments[$column]);
+        }
     }
 
     public function incrementColumn(string $column, int $delta): void
@@ -372,12 +409,24 @@ final class BufferedRowUpdate
         }
 
         $sum = IntegerCodec::add($this->increments[$column] ?? 0, $delta);
-        $this->prepareColumnWrite();
-        $this->increments[$column] = $sum;
+        if ($this->prepareColumnWrite()) {
+            $this->increments[$column] = $sum;
+        }
     }
 
-    private function prepareColumnWrite(): void
+    private function prepareColumnWrite(): bool
     {
+        if (
+            $this->updateIfPresent
+            && (
+                $this->isDeleted()
+                || null === $this->mode
+                && RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
+            )
+        ) {
+            return false;
+        }
+
         if ($this->isDeleted()) {
             throw new ConcurrencyException(sprintf(
                 'Cannot register column updates for table "%s", row "%s" because it is already marked for delete.',
@@ -391,6 +440,8 @@ final class BufferedRowUpdate
                 ? RowUpdatePlan::MODE_INSERT
                 : RowUpdatePlan::MODE_UPDATE;
         }
+
+        return true;
     }
 
     /** @param array<string, mixed> $values */
@@ -431,6 +482,12 @@ final class BufferedRowUpdate
             expectedColumns: $expected,
             setColumns: $values,
             increments: $increments,
+            allowMissing: null === $expectedPresence
+            && match ($mode) {
+                RowUpdatePlan::MODE_UPDATE => $this->updateIfPresent,
+                RowUpdatePlan::MODE_DELETE, RowUpdatePlan::MODE_REPLACE => true,
+                default => false,
+            },
         );
     }
 

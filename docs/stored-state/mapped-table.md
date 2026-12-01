@@ -281,6 +281,24 @@ imposes the saved membership, removing rows added to storage before the flush de
 reconciliation checks the local membership without replacing any earlier committed expectation. Later explicit
 row writes can add or remove keys from the reconciled set. `clear()` discards the reconciliation.
 
+### Updates and deletes when present
+
+```php
+$rows->withKey($key)->updateIfPresent()->setColumn('status', 'archived');
+$rows->withKey($key)->deleteIfPresent();
+```
+
+`updateIfPresent()` allows subsequent `setColumn()`, `setColumns()` and `incrementColumn()` calls
+to update an existing row only. `deleteIfPresent()` requests deletion by key. Both operations buffer
+their work without reading storage. The write at flush determines whether the row exists. A row deleted
+before the write is skipped, and a row created before the write can be affected.
+
+Explicit presence, absence and column expectations still apply. In the unit-of-work view, an optional
+update changes the values of a present row and leaves an absent row absent. A pending insertion accepts
+the new values, and an optional deletion can cancel that insertion. An insertion after an optional
+deletion replaces any stored row at that key. A pending strict update or deletion keeps its presence
+requirement.
+
 ### Expectations and the unit-of-work view
 
 Row reads expose the unit of work's view with buffered changes applied. Expectations address that same view.
@@ -316,6 +334,7 @@ The immutable types under `Ultra\MappedTable\Plan` describe the sorted row opera
 its owner key (or `null` for the whole table), the expected and ignored keys, and the final retained keys
 when reconciliation was requested. An empty retained set removes all rows covered by the entry.
 Row plans carry relative deltas in `increments` and absolute assignments in `setColumns`.
+`allowMissing` permits zero matches when updating or deleting the stored row.
 
 `flush()` consumes applied row plans, checked expectations and membership reconciliation after success, following
 the [unit-of-work contract](../transactions/README.md#core-contract). Later reads use storage without the consumed
@@ -409,13 +428,14 @@ Present rows with check-only expectations are checked in one `SELECT ... FOR SHA
 against concurrent writers until the transaction ends.
 
 With [absence observations](#table-policy) enabled, check-only absence expectations take a shared
-transaction-scoped advisory lock on the key. Inserts and upserts take an exclusive advisory lock on the same
-key. Multiple transactions can check the same absence concurrently, and a creation waits for the checks to
-finish. The adapter acquires these locks in one statement per table, ordered by hash, before checking absence.
+transaction-scoped advisory lock on the key. Writes that can create a previously absent row take an
+exclusive advisory lock on the same key. Multiple transactions can check the same absence concurrently,
+and a creation waits for the checks to finish. The adapter acquires these locks in one statement per table,
+ordered by hash, before checking absence.
 Use `READ COMMITTED` so the check sees inserts committed while it waited for the lock. A later flush that creates
 a previously checked key in the same transaction upgrades its lock, which can deadlock with another upgrade.
 
-With the default policy, inserts and upserts skip these advisory locks.
+With the default policy, writes skip these advisory locks.
 
 `MappedRowSet` buffers row mutations and optimistic expectations. `updatePlan()` exposes a detached snapshot
 for inspection. Defined row sets in a coordinated unit of work can participate in

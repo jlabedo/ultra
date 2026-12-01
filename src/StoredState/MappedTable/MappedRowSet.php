@@ -379,7 +379,7 @@ final class MappedRowSet
         bool $trackStorage = false,
     ): ?array {
         $writes = true === $update?->writes();
-        if (false === $stored && !$writes) {
+        if (false === $stored && (!$writes || true === $update?->updatesIfPresent())) {
             return null;
         }
 

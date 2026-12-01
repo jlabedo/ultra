@@ -310,6 +310,67 @@ final class WriteSemanticsTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_optional_writes_apply_to_rows_present_at_flush(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->rows;
+        $fixture->seed(['id' => 'update-removed', 'units' => 10, 'event_count' => 1]);
+        $fixture->seed(['id' => 'delete-removed', 'units' => 10, 'event_count' => 1]);
+
+        foreach (['new', 'absent', 'removed'] as $suffix) {
+            $rows
+                ->withKey('update-' . $suffix)
+                ->updateIfPresent()
+                ->setColumn('status', 'archived')
+                ->incrementColumn('units', -2);
+            $rows->withKey('delete-' . $suffix)->deleteIfPresent();
+        }
+
+        $fixture->seed(['id' => 'update-new', 'units' => 12, 'event_count' => 3, 'note' => 'keep']);
+        $fixture->seed(['id' => 'delete-new', 'units' => 8, 'event_count' => 2]);
+        $fixture->delete('update-removed');
+        $fixture->delete('delete-removed');
+        $fixture->flush();
+
+        static::assertSame(
+            ['status' => 'archived', 'units' => 10, 'event_count' => 3, 'note' => 'keep'],
+            $fixture->stored('update-new', ['status', 'units', 'event_count', 'note']),
+        );
+        foreach (['update-absent', 'update-removed', 'delete-new', 'delete-absent', 'delete-removed'] as $key) {
+            static::assertFalse($fixture->stored($key));
+        }
+        static::assertFalse($rows->hasPendingChanges());
+
+        $rows->withKey('update-absent')->updateIfPresent()->setColumn('status', 'archived');
+        $rows->withKey('delete-new')->deleteIfPresent();
+        $fixture->flush();
+        static::assertFalse($fixture->stored('update-absent'));
+        static::assertFalse($fixture->stored('delete-new'));
+    }
+
+    #[DataProvider('backends')]
+    public function test_optional_writes_compose_with_local_insertions_and_deletions(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $rows = $fixture->rows;
+        $fixture->seed(['id' => 'existing', 'status' => 'old', 'note' => 'discard']);
+        $fixture->seed(['id' => 'removed', 'status' => 'old']);
+        $rows->withKey('new')->insert()->updateIfPresent()->setColumn('status', 'new');
+        $rows->withKey('cancelled')->insert()->setColumn('status', 'new')->deleteIfPresent();
+        $rows->withKey('removed')->delete()->updateIfPresent()->setColumn('status', 'ignored');
+        $rows->withKey('existing')->deleteIfPresent()->insert()->setColumn('status', 'replacement');
+        $rows->withKey('missing')->deleteIfPresent()->upsert()->setColumn('status', 'replacement');
+        $fixture->flush();
+
+        static::assertSame(['status' => 'new'], $fixture->stored('new', ['status']));
+        static::assertFalse($fixture->stored('cancelled'));
+        static::assertFalse($fixture->stored('removed'));
+        static::assertSame(['status' => 'replacement'], $fixture->stored('existing', ['status']));
+        static::assertNull($rows->withKey('existing')->get(['note'])['note'] ?? null);
+        static::assertSame(['status' => 'replacement'], $fixture->stored('missing', ['status']));
+    }
+
+    #[DataProvider('backends')]
     public function test_deleting_expected_absent_rows_only_checks_absence(string $backend): void
     {
         $fixture = $this->fixture($backend, allowAbsentObservations: true);

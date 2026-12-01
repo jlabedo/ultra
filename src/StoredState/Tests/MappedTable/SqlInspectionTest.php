@@ -115,6 +115,20 @@ final class SqlInspectionTest extends TestCase
             ],
             $this->connection->fetchAllAssociative('SELECT id, units, event_count, tags FROM stock ORDER BY id'),
         );
+
+        $this->trace->clear();
+        $rows->withKey('c')->updateIfPresent()->incrementColumn('units', 1);
+        $rows->withKey('missing-update')->updateIfPresent()->incrementColumn('units', 1);
+        $rows->withKey('b')->deleteIfPresent();
+        $rows->withKey('missing-delete')->deleteIfPresent();
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(2, $sql);
+        static::assertStringStartsWith('DELETE', $sql[0]);
+        static::assertStringStartsWith('WITH incoming', $sql[1]);
+        static::assertStringContainsString('UPDATE', $sql[1]);
+        static::assertStringContainsString('(TRUE, ?, ?), (TRUE, ?, ?)', $sql[1]);
     }
 
     public function test_plan_explains_merged_changes_and_trace_exposes_actual_batches_and_cleanup(): void

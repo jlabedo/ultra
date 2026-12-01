@@ -270,6 +270,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     default => $update->mode . ':' . $update->key->fingerprint(),
                 },
             };
+            if ($update->allowMissing) {
+                $key = 'allow-missing:' . $key;
+            }
             if (
                 $key !== $currentKey
                 || count($current) >= $limit
@@ -329,7 +332,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
             $params,
         );
-        if ($affected !== count($updates)) {
+        if (!$updates[0]->allowMissing && $affected !== count($updates)) {
             throw new ConcurrencyException(sprintf(
                 'Batch delete failed for table "%s": expected %d deletions, got %d.',
                 $this->tableName,
@@ -489,14 +492,15 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
         $valuesSql = 'VALUES ' . implode(', ', $tuples);
         $aliasesSql = implode(', ', $aliases);
+        $checkDuplicateKeys = [] === $increments || $first->allowMissing;
         $updateSql = sprintf(
             'UPDATE %s AS mapped_target SET %s FROM %s WHERE %s',
             $this->sql->table,
             implode(', ', $set),
-            [] === $increments ? 'incoming' : sprintf('(%s) AS incoming (%s)', $valuesSql, $aliasesSql),
+            $checkDuplicateKeys ? 'incoming' : sprintf('(%s) AS incoming (%s)', $valuesSql, $aliasesSql),
             implode(' AND ', $where),
         );
-        if ([] !== $increments) {
+        if (!$checkDuplicateKeys) {
             $affected = $this->connection->executeStatement($updateSql, $params);
         } else {
             $sql = <<<'SQL'
@@ -524,7 +528,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 return;
             }
         }
-        if ((int) $affected !== count($updates)) {
+        if (!$first->allowMissing && (int) $affected !== count($updates)) {
             throw new ConcurrencyException(sprintf(
                 'Batch conditional update failed for table "%s": expected %d updates, got %d.',
                 $this->tableName,
@@ -535,7 +539,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /**
-     * Share the key lock between absence checks. Inserts and upserts take an exclusive lock on the same key.
+     * Share the key lock between absence checks. Writes that can create an absent row take it exclusively.
      * Acquire locks in hash order and use the strongest mode when several keys share a hash.
      *
      * @param list<RowUpdatePlan> $updates
@@ -548,7 +552,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $locks = [];
         foreach ($updates as $update) {
-            $forWrite = RowUpdatePlan::MODE_INSERT === $update->mode || RowUpdatePlan::MODE_UPSERT === $update->mode;
+            $forWrite =
+                RowUpdatePlan::MODE_INSERT === $update->mode
+                || RowUpdatePlan::MODE_UPSERT === $update->mode
+                || RowUpdatePlan::MODE_REPLACE === $update->mode && $update->allowMissing;
             if (!$forWrite && ($update->writes() || RowUpdatePlan::EXPECTED_ABSENT !== $update->expectedPresence)) {
                 continue;
             }
@@ -766,7 +773,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $params,
         );
 
-        if (1 !== $affected) {
+        if (!$update->allowMissing && 1 !== $affected) {
             throw $this->concurrency('Conditional delete failed', $update);
         }
     }
@@ -817,7 +824,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $params,
         );
 
-        if (1 !== $affected) {
+        if (!$update->allowMissing && 1 !== $affected) {
             throw $this->concurrency('Conditional update failed', $update);
         }
     }

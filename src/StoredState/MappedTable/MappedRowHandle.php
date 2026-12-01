@@ -100,9 +100,25 @@ final readonly class MappedRowHandle
         return $this;
     }
 
+    /** Buffers column writes that can be skipped if the row is absent at flush. */
+    public function updateIfPresent(): self
+    {
+        $this->update()->updateIfPresent();
+
+        return $this;
+    }
+
     public function delete(): self
     {
         $this->update()->delete();
+
+        return $this;
+    }
+
+    /** Buffers a deletion that can be skipped if the row is absent at flush. */
+    public function deleteIfPresent(): self
+    {
+        $this->update()->delete(requirePresence: false);
 
         return $this;
     }
