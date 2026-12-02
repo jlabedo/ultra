@@ -507,6 +507,33 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         static::assertSame(['units' => 15], $fixture->stored(1, ['units']));
     }
 
+    public function test_postgres_conditional_updates_apply_in_order_for_distinct_spellings_of_one_key(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4', 'units' => 'int4']);
+        $fixture->seed(['id' => 1, 'units' => 10, 'status' => 'pending']);
+        $rows = $fixture->adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                $fixture->tableName,
+                ['id', 'status', 'units'],
+                ['id'],
+                codecs: ['units' => new IntegerCodec()],
+                nullable: ['status'],
+            ),
+        )();
+        $rows
+            ->withKey('01')
+            ->incrementColumn('units', 2)
+            ->setColumn('status', 'active', when: RowCondition::equals('status', 'pending'));
+        $rows
+            ->withKey(1)
+            ->incrementColumn('units', 3)
+            ->setColumn('status', 'archived', when: RowCondition::equals('status', 'active'));
+
+        $fixture->flush($rows);
+
+        static::assertSame(['units' => 15, 'status' => 'archived'], $fixture->stored(1, ['units', 'status']));
+    }
+
     #[DataProvider('conditionalWrites')]
     public function test_optional_writes_still_require_expected_presence(string $backend, string $operation): void
     {

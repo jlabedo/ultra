@@ -24,6 +24,7 @@ use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -180,6 +181,80 @@ final class SqlInspectionTest extends TestCase
                 ['h', 'upserted-h', null,     0],
             ],
             $this->connection->fetchAllNumeric('SELECT id, status, note, units FROM batched_rows ORDER BY id'),
+        );
+    }
+
+    #[TestWith([false, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'default')]
+    #[TestWith([true, [['a', 'b', 'e', 'f'], ['c', 'd'], ['g']]], 'single writer')]
+    public function test_conditional_updates_batch_by_expression_shape_and_keep_the_mode_order(
+        bool $singleWriter,
+        array $expectedBatches,
+    ): void {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE conditional_rows (id TEXT PRIMARY KEY, status TEXT, units INT NOT NULL)',
+        );
+        $this->connection->executeStatement(
+            "INSERT INTO conditional_rows VALUES
+            ('a', 'draft', 2), ('b', 'hold', 3), ('c', 'plain', 10),
+            ('d', 'plain', 20), ('e', 'draft', 1), ('f', 'queue', 5), ('g', 'draft', 3)",
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                'conditional_rows',
+                ['id', 'status', 'units'],
+                ['id'],
+                codecs: ['units' => new IntegerCodec(int32: true)],
+                nullable: ['status'],
+                singleWriter: $singleWriter,
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['conditional_rows' => $rows], $adapter);
+        $conditional = static function (
+            string $id,
+            string $status,
+            int $delta,
+            RowCondition $threshold,
+            int $result,
+        ) use ($rows): void {
+            $rows
+                ->withKey($id)
+                ->incrementColumn('units', $delta, when: RowCondition::equals('status', $status))
+                ->incrementColumn('units', 1, when: $threshold)
+                ->expectColumnValue('units', $result)
+                ->setColumn('status', 'done');
+        };
+        $conditional('a', 'draft', 2, RowCondition::atLeast('units', 4), 5);
+        $conditional('b', 'draft', 7, RowCondition::atLeast('units', 3), 4);
+        $rows->withKey('c')->incrementColumn('units', 2);
+        $rows->withKey('d')->incrementColumn('units', -2);
+        $conditional('e', 'draft', 3, RowCondition::atLeast('units', 9), 4);
+        $conditional('f', 'queue', 1, RowCondition::atLeast('units', 6), 7);
+        $conditional('g', 'draft', 1, RowCondition::equals('units', 5), 4);
+        $this->trace->clear();
+
+        $this->connection->transactional($unit->flush(...));
+
+        $keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+        $statements = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertSame($expectedBatches, array_map(
+            static fn(SqlTraceEntry $entry): array => array_values(array_intersect($entry->parameters, $keys)),
+            $statements,
+        ));
+        static::assertSame(
+            [
+                ['a', 'done', 5],
+                ['b', 'done', 4],
+                ['c', 'plain', 12],
+                ['d', 'plain', 18],
+                ['e', 'done', 4],
+                ['f', 'done', 7],
+                ['g', 'done', 4],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, status, units FROM conditional_rows ORDER BY id'),
         );
     }
 

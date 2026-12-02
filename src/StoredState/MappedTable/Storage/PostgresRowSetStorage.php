@@ -135,7 +135,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function writeRows(array $writes): void
     {
-        foreach ($this->writeBatches($writes) as $batch) {
+        foreach ($this->writeBatches($writes) as [$batch, $expressions]) {
             if (1 === count($batch)) {
                 $this->flushOne($batch[0]);
                 continue;
@@ -146,7 +146,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 RowUpdatePlan::MODE_INSERT => $this->flushBatchInsert($batch),
                 RowUpdatePlan::MODE_REPLACE => $this->flushBatchReplace($batch),
                 RowUpdatePlan::MODE_UPSERT => $this->flushUpsert($batch),
-                RowUpdatePlan::MODE_UPDATE => $this->flushBatchUpdate($batch),
+                RowUpdatePlan::MODE_UPDATE => $this->flushBatchUpdate($batch, $expressions),
                 default => array_map($this->flushOne(...), $batch),
             };
         }
@@ -226,7 +226,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     /**
      * @param list<RowUpdatePlan> $updates
-     * @return iterable<list<RowUpdatePlan>>
+     * @return iterable<array{list<RowUpdatePlan>, list<PostgresUpdateExpressions>}>
      */
     private function writeBatches(array $updates): iterable
     {
@@ -237,40 +237,65 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
 
         $groups = [];
+        $compiled = [];
         foreach ($updates as $update) {
-            $groups[$this->batchKey($update)][] = $update;
+            $expressions = null;
+            if ($this->hasUpdateExpressions($update)) {
+                $expressions = $this->compileUpdateExpressions($update);
+                $compiled[$update->key->fingerprint()] = $expressions;
+            }
+            $groups[$this->batchKey($update, $expressions)][] = $update;
         }
         foreach ($groups as $group) {
-            yield from $this->groupConsecutive($group, alreadyGrouped: true);
+            yield from $this->groupConsecutive($group, $compiled);
         }
     }
 
     /**
      * @param list<RowUpdatePlan> $updates
-     * @return iterable<list<RowUpdatePlan>>
+     * @param array<string, PostgresUpdateExpressions>|null $compiled Expressions for pre-grouped single-writer plans.
+     * @return iterable<array{list<RowUpdatePlan>, list<PostgresUpdateExpressions>}>
      */
-    private function groupConsecutive(array $updates, bool $alreadyGrouped = false): iterable
+    private function groupConsecutive(array $updates, ?array $compiled = null): iterable
     {
+        $alreadyGrouped = null !== $compiled;
         $keyCount = count($this->keyColumns);
         $currentKey = null;
         $current = [];
+        $currentExpressions = [];
         $limit = PHP_INT_MAX;
         $boundParams = 0;
         $firstInsertColumns = null;
         $mixedInsert = false;
-        foreach ($updates as $update) {
-            if ([] !== $update->expressions || [] !== $update->expectedExpressions) {
+        foreach ($updates as $index => $update) {
+            $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
+            $hasExpressions = [] !== $update->expressions || [] !== $update->expectedExpressions;
+            // An isolated update takes the single-row path and needs no batch expression SQL.
+            if (
+                $hasExpressions
+                && (
+                    !$updateBatch
+                    || !$alreadyGrouped
+                    && [] === $currentExpressions
+                    && !$this->hasUpdateExpressions($updates[$index + 1] ?? null)
+                )
+            ) {
                 if ([] !== $current) {
-                    yield $current;
+                    yield [$current, $currentExpressions];
                 }
-                yield [$update];
+                yield [[$update], []];
                 $current = [];
+                $currentExpressions = [];
                 $currentKey = null;
                 continue;
             }
 
+            $expressions = match (true) {
+                !$hasExpressions => null,
+                null !== $compiled => $compiled[$update->key->fingerprint()],
+                default => $this->compileUpdateExpressions($update),
+            };
             $increments = [] !== $update->increments;
-            $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
             $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
             $replace = RowUpdatePlan::MODE_REPLACE === $update->mode;
             $conditionalDelete = ($delete || $replace) && [] !== $update->expectedColumns;
@@ -287,7 +312,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $replace => $keyCount + max($columnsWritten, count($update->expectedColumns)),
                 default => 0,
             };
-            $key = $alreadyGrouped ? '' : $this->batchKey($update);
+            $key = $alreadyGrouped ? '' : $this->batchKey($update, $expressions);
             if (
                 $key !== $currentKey
                 || count($current) >= $limit
@@ -298,10 +323,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 && count($current) >= self::MAX_MIXED_INSERT_BATCH_ROWS
             ) {
                 if ([] !== $current) {
-                    yield $current;
+                    yield [$current, $currentExpressions];
                 }
                 $currentKey = $key;
                 $current = [];
+                $currentExpressions = [];
                 $limit = PHP_INT_MAX;
                 $boundParams = 0;
                 $firstInsertColumns = $insertColumns;
@@ -309,14 +335,20 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 if (null === $insertColumns && ($increments || $updateBatch)) {
                     $limit = intdiv(
                         self::MAX_PARAMETERS,
-                        $keyCount + $columnsWritten + count($update->expectedColumns),
+                        $keyCount
+                        + $columnsWritten
+                        + count($update->expectedColumns)
+                        + count($expressions->values ?? []),
                     );
-                    if (!$increments) {
+                    if (!$increments || null !== $expressions) {
                         $limit = min($limit, self::MAX_CONDITIONAL_BATCH_ROWS);
                     }
                 }
             }
             $current[] = $update;
+            if (null !== $expressions) {
+                $currentExpressions[] = $expressions;
+            }
             $boundParams += $paramsForRow;
             $mixedInsert = $mixedInsert || $firstInsertColumns !== $insertColumns;
             if ($conditionalDelete) {
@@ -324,11 +356,20 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
         }
         if ([] !== $current) {
-            yield $current;
+            yield [$current, $currentExpressions];
         }
     }
 
-    private function batchKey(RowUpdatePlan $update): string
+    private function hasUpdateExpressions(?RowUpdatePlan $update): bool
+    {
+        return (
+            null !== $update
+            && RowUpdatePlan::MODE_UPDATE === $update->mode
+            && ([] !== $update->expressions || [] !== $update->expectedExpressions)
+        );
+    }
+
+    private function batchKey(RowUpdatePlan $update, ?PostgresUpdateExpressions $expressions): string
     {
         if (RowUpdatePlan::MODE_INSERT === $update->mode || RowUpdatePlan::MODE_DELETE === $update->mode) {
             return serialize([$update->mode, $update->allowMissing]);
@@ -351,7 +392,41 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             sort($expected, SORT_STRING);
         }
 
-        return serialize([$update->mode, $update->allowMissing, $assigned, $incremented, $expected]);
+        $key = [$update->mode, $update->allowMissing, $assigned, $incremented, $expected];
+        if (null !== $expressions) {
+            $key[] = [$expressions->assignments, $expressions->predicates, $expressions->types];
+        }
+
+        return serialize($key);
+    }
+
+    private function compileUpdateExpressions(RowUpdatePlan $update): PostgresUpdateExpressions
+    {
+        $types = [];
+        $values = [];
+        $bind = static function (string $type, mixed $value) use (&$types, &$values): string {
+            $alias = 'expression_' . count($values);
+            $types[$alias] = $type;
+            $values[] = $value;
+
+            return 'incoming.' . $alias;
+        };
+        $quote = fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column);
+        $bindColumn = fn(string $column, mixed $value): string => $bind(
+            '(NULL::' . $this->sql->table . ').' . $this->quoteColumn($column),
+            $this->encodeColumnValue($column, $value),
+        );
+        $bindDelta = static fn(int $delta): string => $bind('NULL::bigint', $delta);
+        $render = static fn(ColumnExpression $expression): string => $expression->sql($quote, $bindColumn, $bindDelta);
+        $assignments = $update->expressions;
+        if ($this->mapping->singleWriter) {
+            ksort($assignments, SORT_STRING);
+        }
+
+        $assignmentSql = array_map($render, $assignments);
+        $predicateSql = array_map($render, $update->expectedExpressions);
+
+        return new PostgresUpdateExpressions($assignmentSql, $predicateSql, $types, $values);
     }
 
     /** @param list<RowUpdatePlan> $updates */
@@ -479,8 +554,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         );
     }
 
-    /** @param list<RowUpdatePlan> $updates */
-    private function flushBatchUpdate(array $updates): void
+    /**
+     * @param list<RowUpdatePlan> $updates
+     * @param list<PostgresUpdateExpressions> $expressions
+     */
+    private function flushBatchUpdate(array $updates, array $expressions): void
     {
         $first = $updates[0];
         $keyColumns = $this->keyColumns();
@@ -515,12 +593,22 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $types[] = '(NULL::' . $this->sql->table . ').' . $name;
             $where[] = 'mapped_target.' . $name . ' IS NOT DISTINCT FROM incoming.expected_' . $index;
         }
+        if ([] !== $expressions) {
+            foreach ($expressions[0]->assignments as $column => $expression) {
+                $set[] = $this->quoteColumn($column) . ' = ' . $expression;
+            }
+            array_push($where, ...$expressions[0]->predicates);
+            foreach ($expressions[0]->types as $alias => $type) {
+                $aliases[] = $alias;
+                $types[] = $type;
+            }
+        }
 
         // The inactive tuple supplies the SQL types for the parameters without reading the table.
         $placeholder = '(TRUE, ' . implode(', ', array_fill(0, count($aliases) - 1, '?')) . ')';
         $tuples = ['(' . implode(', ', $types) . ')', ...array_fill(0, count($updates), $placeholder)];
         $params = [];
-        foreach ($updates as $update) {
+        foreach ($updates as $index => $update) {
             array_push($params, ...$this->encodedKeyValues($update->key));
             foreach ($setColumns as $column) {
                 $params[] = $this->encodeColumnValue($column, $update->setColumns[$column]);
@@ -531,10 +619,13 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             foreach ($expectedColumns as $column) {
                 $params[] = $this->encodeColumnValue($column, $update->expectedColumns[$column]);
             }
+            if ([] !== $expressions) {
+                array_push($params, ...$expressions[$index]->values);
+            }
         }
         $valuesSql = 'VALUES ' . implode(', ', $tuples);
         $aliasesSql = implode(', ', $aliases);
-        $checkDuplicateKeys = [] === $increments || $first->allowMissing;
+        $checkDuplicateKeys = [] === $increments || $first->allowMissing || [] !== $expressions;
         $updateSql = sprintf(
             'UPDATE %s AS mapped_target SET %s FROM %s WHERE %s',
             $this->sql->table,

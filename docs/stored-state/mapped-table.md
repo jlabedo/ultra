@@ -261,8 +261,8 @@ observed result, including values outside the projection. An `expectColumnValue(
 write checks the result as of that call, even if a later operation overwrites it.
 
 At flush PostgreSQL applies the complete row update in one statement using the current stored values.
-A conditional assignment can still cause an SQL update when its predicate is false. Row plans with
-conditional expressions execute individually, including in single-writer mode.
+A conditional assignment can still cause an SQL update when its predicate is false. Updates with
+the same expression shape can share a statement and use their own parameter values.
 
 ## Manual assembly and whole-table membership
 
@@ -444,16 +444,18 @@ For owner-scoped expectations, PostgreSQL handles up to 256 owners per batch, su
 limit. It first acquires the owner locks in plan order, then reads the complete row keys for those owners
 in a separate statement. Under `READ COMMITTED` the read takes its snapshot after any wait for those locks.
 
-Consecutive updates with the same ordered lists of written and expected columns can share a statement.
+Consecutive updates with the same ordered lists of written and expected columns and the same SQL
+expression shapes can share a statement. A change of shape starts a separate batch. Deletions and
+replacements with expectations on computed values execute individually.
 Consecutive inserts can share a statement across different column lists. PostgreSQL uses `DEFAULT` for
 columns omitted by a row, and binds an explicit `null` as SQL `NULL`. Batches with different column lists
 contain up to 256 inserts, subject to the bind parameter limit.
 Explicit deletes share a statement even when their expectations compare different columns. Each row
-keeps its own predicates. Batches with absolute updates or conditional deletes are capped at 256 rows and
-at the PostgreSQL bind parameter limit. The limit for batches of
+keeps its own predicates. Batches with absolute updates, conditional expressions or conditional deletes
+are capped at 256 rows and at the PostgreSQL bind parameter limit. The limit for batches of unconditional
 [relative increments](#incrementing-integer-columns) is the bind parameter limit. PostgreSQL supplies the column types
-for batched updates. If two absolute updates in a batch address the same PostgreSQL key under different
-spellings, the adapter applies the row writes individually in plan order.
+for batched updates. If two absolute or expression-based updates in a batch address the same PostgreSQL
+key under different spellings, the adapter applies the row writes individually in plan order.
 
 Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
 complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
