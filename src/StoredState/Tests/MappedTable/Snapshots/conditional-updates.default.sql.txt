@@ -10,18 +10,9 @@ UPDATE "conditional_rows" AS mapped_target
     WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_2)
     THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_3)::integer
     ELSE (SELECT result FROM mapped_expression_0) END) FROM
-    (VALUES (FALSE,
-    (NULL::"conditional_rows")."id",
-    (NULL::"conditional_rows")."status",
-    (NULL::"conditional_rows")."status", NULL::bigint,
-    (NULL::"conditional_rows")."units", NULL::bigint,
-    (NULL::"conditional_rows")."status", NULL::bigint,
-    (NULL::"conditional_rows")."units", NULL::bigint,
-    (NULL::"conditional_rows")."units"),
-    (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?),
-    (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) AS incoming (active, key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
-    WHERE incoming.active
-    AND mapped_target."id" = incoming.key_0
+    (VALUES (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
+    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer)) AS incoming (key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
+    WHERE mapped_target."id" = incoming.key_0
     AND (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
     WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_4)
     THEN (mapped_target."units" + incoming.expression_5)::integer
@@ -56,12 +47,9 @@ UPDATE "conditional_rows" AS mapped_target
 -- 03 EXECUTE
 UPDATE "conditional_rows" AS mapped_target
     SET "units" = mapped_target."units" + incoming.delta_0 FROM
-    (VALUES (FALSE,
-    (NULL::"conditional_rows")."id", NULL::bigint),
-    (TRUE, ?, ?),
-    (TRUE, ?, ?)) AS incoming (active, key_0, delta_0)
-    WHERE incoming.active
-    AND mapped_target."id" = incoming.key_0
+    (VALUES (?::text, ?::bigint),
+    (?::text, ?::bigint)) AS incoming (key_0, delta_0)
+    WHERE mapped_target."id" = incoming.key_0
 -- Bind 1 [STRING] "c"
 -- Bind 2 [STRING] 2
 -- Bind 3 [STRING] "d"
@@ -77,18 +65,9 @@ UPDATE "conditional_rows" AS mapped_target
     WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_2)
     THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_3)::integer
     ELSE (SELECT result FROM mapped_expression_0) END) FROM
-    (VALUES (FALSE,
-    (NULL::"conditional_rows")."id",
-    (NULL::"conditional_rows")."status",
-    (NULL::"conditional_rows")."status", NULL::bigint,
-    (NULL::"conditional_rows")."units", NULL::bigint,
-    (NULL::"conditional_rows")."status", NULL::bigint,
-    (NULL::"conditional_rows")."units", NULL::bigint,
-    (NULL::"conditional_rows")."units"),
-    (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?),
-    (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) AS incoming (active, key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
-    WHERE incoming.active
-    AND mapped_target."id" = incoming.key_0
+    (VALUES (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
+    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer)) AS incoming (key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
+    WHERE mapped_target."id" = incoming.key_0
     AND (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
     WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_4)
     THEN (mapped_target."units" + incoming.expression_5)::integer
@@ -123,22 +102,22 @@ UPDATE "conditional_rows" AS mapped_target
 -- 05 EXECUTE
 UPDATE "conditional_rows"
     SET "status" = ?, "units" = (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
-    WHEN ("status" IS NOT DISTINCT FROM COALESCE((NULL::"conditional_rows")."status", ?))
+    WHEN ("status" IS NOT DISTINCT FROM ?::text)
     THEN ("units" + ?::bigint)::integer
     ELSE "units" END AS result)
     SELECT CASE
-    WHEN ((SELECT result FROM mapped_expression_0) IS NOT DISTINCT FROM COALESCE((NULL::"conditional_rows")."units", ?))
+    WHEN ((SELECT result FROM mapped_expression_0) IS NOT DISTINCT FROM ?::integer)
     THEN ((SELECT result FROM mapped_expression_0) + ?::bigint)::integer
     ELSE (SELECT result FROM mapped_expression_0) END)
     WHERE "id" = ?
     AND (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
-    WHEN ("status" IS NOT DISTINCT FROM COALESCE((NULL::"conditional_rows")."status", ?))
+    WHEN ("status" IS NOT DISTINCT FROM ?::text)
     THEN ("units" + ?::bigint)::integer
     ELSE "units" END AS result)
     SELECT (CASE
-    WHEN ((SELECT result FROM mapped_expression_0) IS NOT DISTINCT FROM COALESCE((NULL::"conditional_rows")."units", ?))
+    WHEN ((SELECT result FROM mapped_expression_0) IS NOT DISTINCT FROM ?::integer)
     THEN ((SELECT result FROM mapped_expression_0) + ?::bigint)::integer
-    ELSE (SELECT result FROM mapped_expression_0) END IS NOT DISTINCT FROM COALESCE((NULL::"conditional_rows")."units", ?)))
+    ELSE (SELECT result FROM mapped_expression_0) END IS NOT DISTINCT FROM ?::integer))
 -- Bind 1 [STRING] "done"
 -- Bind 2 [STRING] "draft"
 -- Bind 3 [STRING] 1

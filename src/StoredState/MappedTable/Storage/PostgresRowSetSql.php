@@ -7,13 +7,13 @@ namespace Ultra\MappedTable\Storage;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\PostgresKey;
-use Ultra\Schema\ColumnType;
+use Ultra\Schema\SqlType;
 
 /** @internal PostgreSQL SQL fragments compiled from a row set definition. */
 final readonly class PostgresRowSetSql
 {
     /**
-     * @param array<string, array{identifier: string, assign: string, compare: string, excluded: string, cast: ?string}> $columns
+     * @param array<string, array{identifier: string, assign: string, compare: string, excluded: string, parameter: string}> $columns
      * @param list<string> $keyPredicates
      * @param list<string> $ownerColumns
      * @param list<string> $ownerPredicates
@@ -40,17 +40,21 @@ final readonly class PostgresRowSetSql
     {
         PostgresKey::assertSupported($mapping);
         $quote = new PostgreSQLPlatform()->quoteSingleIdentifier(...);
+        $table = $quote($mapping->table);
         $columns = [];
         foreach ($mapping->columnNames as $column) {
             $identifier = $quote($column);
             $mapped = $mapping->columns[$column];
-            $type = ColumnType::tryFrom($mapped->sqlType);
+            // Use the base type so parameters are not rounded or truncated before comparison or assignment.
+            $type = SqlType::fromSql($mapped->sqlType)->family;
             $columns[$column] = [
                 'identifier' => $identifier,
                 'assign' => $identifier . ' = ?',
                 'compare' => $identifier . ' IS NOT DISTINCT FROM ?',
                 'excluded' => $identifier . ' = EXCLUDED.' . $identifier,
-                'cast' => null === $type ? null : '?::' . $type->value,
+                'parameter' => null === $type || $mapped->hasExplicitCollation
+                    ? sprintf('COALESCE((NULL::%s).%s, ?)', $table, $identifier)
+                    : '?::' . $type->value,
             ];
         }
 
@@ -64,7 +68,7 @@ final readonly class PostgresRowSetSql
             : $keyList . ', ' . implode(', ', array_map($identifier, $mapping->nonKeyColumns));
 
         return new self(
-            $quote($mapping->table),
+            $table,
             $columns,
             $keyPredicates,
             implode(' AND ', $keyPredicates),

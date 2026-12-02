@@ -441,9 +441,10 @@ Explicit deletes share a statement even when their expectations compare differen
 keeps its own predicates. Batches with absolute updates, conditional expressions or conditional deletes
 are capped at 256 rows and at the PostgreSQL bind parameter limit. The limit for batches of unconditional
 [relative increments](#incrementing-integer-columns) is the bind parameter limit. Each batched
-`UPDATE … FROM (VALUES …)` receives one source row per PostgreSQL key from the buffer. For simple
-assignments with supported types, the adapter casts the parameters directly. Other update shapes can
-derive parameter types from the physical table.
+`UPDATE … FROM (VALUES …)` receives one source row per PostgreSQL key from the buffer. The adapter
+casts parameters using the declared built-in types and binds increment deltas as `bigint`. For
+custom SQL types and explicit collations, a column expression supplies the type and collation.
+Column precision and length still apply when PostgreSQL assigns the result to the target column.
 
 Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
 complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.

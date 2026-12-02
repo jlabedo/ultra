@@ -20,12 +20,9 @@ UPDATE "plain_stock" AS mapped_target
 -- 04 EXECUTE
 UPDATE "plain_stock" AS mapped_target
     SET "units" = mapped_target."units" + incoming.delta_0 FROM
-    (VALUES (FALSE,
-    (NULL::"plain_stock")."id", NULL::bigint),
-    (TRUE, ?, ?),
-    (TRUE, ?, ?)) AS incoming (active, key_0, delta_0)
-    WHERE incoming.active
-    AND mapped_target."id" = incoming.key_0
+    (VALUES (?::text, ?::bigint),
+    (?::text, ?::bigint)) AS incoming (key_0, delta_0)
+    WHERE mapped_target."id" = incoming.key_0
 -- Bind 1 [STRING] "c"
 -- Bind 2 [STRING] 2
 -- Bind 3 [STRING] "d"

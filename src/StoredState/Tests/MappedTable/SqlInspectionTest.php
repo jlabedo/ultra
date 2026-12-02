@@ -590,7 +590,7 @@ final class SqlInspectionTest extends TestCase
         static::assertStringStartsWith('INSERT', $sql[0]);
         static::assertStringContainsString('VALUES (?, ?, ?), (?, ?, ?)', $sql[0]);
         static::assertStringStartsWith('UPDATE', $sql[1]);
-        static::assertStringContainsString('(TRUE, ?, ?, ?, ?), (TRUE, ?, ?, ?, ?)', $sql[1]);
+        static::assertStringContainsString('VALUES (?::text, ?::text[], ?::bigint, ?::jsonb)', $sql[1]);
         static::assertSame(
             [
                 ['id' => 'a', 'units' => 17, 'event_count' => 2, 'tags' => null],
@@ -612,7 +612,53 @@ final class SqlInspectionTest extends TestCase
         static::assertCount(2, $sql);
         static::assertStringStartsWith('DELETE', $sql[0]);
         static::assertStringStartsWith('UPDATE', $sql[1]);
-        static::assertStringContainsString('(TRUE, ?, ?), (TRUE, ?, ?)', $sql[1]);
+        static::assertStringContainsString('VALUES (?::text, ?::bigint), (?::text, ?::bigint)', $sql[1]);
+    }
+
+    public function test_batched_conditions_preserve_domain_and_timestamp_comparisons(): void
+    {
+        $this->connection->executeStatement('CREATE DOMAIN pg_temp."Positive level" AS smallint CHECK (VALUE > 0)');
+        $this->connection->executeStatement('CREATE TEMP TABLE conditional_types (
+                id TEXT PRIMARY KEY, status TEXT, level pg_temp."Positive level", recorded TIMESTAMP(3)
+            )');
+        $this->connection->executeStatement("INSERT INTO conditional_types VALUES
+                ('a', 'draft', 1, '2026-01-01 12:00:00.123'),
+                ('b', 'draft', 2, '2026-01-01 12:00:00.123')");
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'conditional_types',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('level', type: 'pg_temp."Positive level"', nullable: true),
+                    new ColumnDefinition('recorded', type: SqlType::timestamp(3), nullable: true),
+                ],
+                primaryKey: ['id'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['conditional_types' => $rows], $adapter);
+        $rows
+            ->withKey('a')
+            ->setColumn('status', 'approved', when: RowCondition::equals('level', 1))
+            ->setColumn('status', 'exact', when: RowCondition::equals('recorded', '2026-01-01 12:00:00.1234'));
+        $rows
+            ->withKey('b')
+            ->setColumn('status', 'approved', when: RowCondition::equals('level', -1))
+            ->setColumn('status', 'exact', when: RowCondition::equals('recorded', '2026-01-01 12:00:00.1234'));
+        $this->trace->clear();
+
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringContainsString('COALESCE((NULL::"conditional_types")."level", ?)', $sql[0]);
+        static::assertStringContainsString('?::timestamp', $sql[0]);
+        static::assertStringNotContainsString('incoming.active', $sql[0]);
+        static::assertSame(
+            ['a' => 'approved', 'b' => 'draft'],
+            $this->connection->fetchAllKeyValue('SELECT id, status FROM conditional_types ORDER BY id'),
+        );
     }
 
     public function test_plan_explains_merged_changes_and_trace_exposes_actual_batches_and_cleanup(): void

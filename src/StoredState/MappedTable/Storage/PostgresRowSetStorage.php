@@ -393,7 +393,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $key = [$update->mode, $update->allowMissing, $assigned, $incremented, $expected];
         if (null !== $expressions) {
-            $key[] = [$expressions->assignments, $expressions->predicates, $expressions->types];
+            $key[] = [$expressions->assignments, $expressions->predicates, $expressions->placeholders];
         }
 
         return serialize($key);
@@ -401,21 +401,21 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     private function compileUpdateExpressions(RowUpdatePlan $update): PostgresUpdateExpressions
     {
-        $types = [];
+        $placeholders = [];
         $values = [];
-        $bind = static function (string $type, mixed $value) use (&$types, &$values): string {
+        $bind = static function (string $placeholder, mixed $value) use (&$placeholders, &$values): string {
             $alias = 'expression_' . count($values);
-            $types[$alias] = $type;
+            $placeholders[$alias] = $placeholder;
             $values[] = $value;
 
             return 'incoming.' . $alias;
         };
         $quote = fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column);
         $bindColumn = fn(string $column, mixed $value): string => $bind(
-            '(NULL::' . $this->sql->table . ').' . $this->quoteColumn($column),
+            $this->sql->columns[$column]['parameter'],
             $this->encodeColumnValue($column, $value),
         );
-        $bindDelta = static fn(int $delta): string => $bind('NULL::bigint', $delta);
+        $bindDelta = static fn(int $delta): string => $bind('?::bigint', $delta);
         $render = static fn(ColumnExpression $expression): string => $expression->sql($quote, $bindColumn, $bindDelta);
         $assignments = $update->expressions;
         if ($this->mapping->singleWriter) {
@@ -425,7 +425,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $assignmentSql = array_map($render, $assignments);
         $predicateSql = array_map($render, $update->expectedExpressions);
 
-        return new PostgresUpdateExpressions($assignmentSql, $predicateSql, $types, $values);
+        return new PostgresUpdateExpressions($assignmentSql, $predicateSql, $placeholders, $values);
     }
 
     /** @param list<RowUpdatePlan> $updates */
@@ -564,40 +564,32 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $setColumns = array_keys($first->setColumns);
         $increments = array_keys($first->increments);
         $expectedColumns = array_keys($first->expectedColumns);
-        $typedPlaceholder =
-            [] === $increments && [] === $expectedColumns && [] === $expressions
-                ? $this->plainUpdatePlaceholder($setColumns)
-                : null;
         $aliases = [];
-        $types = [];
+        $placeholders = [];
         $where = [];
         $set = [];
         foreach ($keyColumns as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'key_' . $index;
-            if (null === $typedPlaceholder) {
-                $types[] = '(NULL::' . $this->sql->table . ').' . $name;
-            }
+            $placeholders[] = $this->sql->columns[$column]['parameter'];
             $where[] = 'mapped_target.' . $name . ' = incoming.key_' . $index;
         }
         foreach ($setColumns as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'value_' . $index;
-            if (null === $typedPlaceholder) {
-                $types[] = '(NULL::' . $this->sql->table . ').' . $name;
-            }
+            $placeholders[] = $this->sql->columns[$column]['parameter'];
             $set[] = $name . ' = incoming.value_' . $index;
         }
         foreach ($increments as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'delta_' . $index;
-            $types[] = 'NULL::bigint';
+            $placeholders[] = '?::bigint';
             $set[] = $name . ' = mapped_target.' . $name . ' + incoming.delta_' . $index;
         }
         foreach ($expectedColumns as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'expected_' . $index;
-            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            $placeholders[] = $this->sql->columns[$column]['parameter'];
             $where[] = 'mapped_target.' . $name . ' IS NOT DISTINCT FROM incoming.expected_' . $index;
         }
         if ([] !== $expressions) {
@@ -605,21 +597,14 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $set[] = $this->quoteColumn($column) . ' = ' . $expression;
             }
             array_push($where, ...$expressions[0]->predicates);
-            foreach ($expressions[0]->types as $alias => $type) {
+            foreach ($expressions[0]->placeholders as $alias => $placeholder) {
                 $aliases[] = $alias;
-                $types[] = $type;
+                $placeholders[] = $placeholder;
             }
         }
 
-        if (null === $typedPlaceholder) {
-            // The inactive tuple uses the physical types and collations without reading the table.
-            $placeholder = '(TRUE, ' . implode(', ', array_fill(0, count($types), '?')) . ')';
-            $tuples = ['(FALSE, ' . implode(', ', $types) . ')', ...array_fill(0, count($updates), $placeholder)];
-            array_unshift($aliases, 'active');
-            array_unshift($where, 'incoming.active');
-        } else {
-            $tuples = array_fill(0, count($updates), $typedPlaceholder);
-        }
+        $tuple = '(' . implode(', ', $placeholders) . ')';
+        $tuples = array_fill(0, count($updates), $tuple);
         $params = [];
         foreach ($updates as $index => $update) {
             array_push($params, ...$this->encodedKeyValues($update->key));
@@ -655,21 +640,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 (int) $affected,
             ));
         }
-    }
-
-    /** @param list<string> $setColumns */
-    private function plainUpdatePlaceholder(array $setColumns): ?string
-    {
-        $casts = [];
-        foreach ([...$this->keyColumns, ...$setColumns] as $column) {
-            $cast = $this->sql->columns[$column]['cast'];
-            if (null === $cast) {
-                return null;
-            }
-            $casts[] = $cast;
-        }
-
-        return '(' . implode(', ', $casts) . ')';
     }
 
     /**
@@ -1005,8 +975,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             function (string $column, mixed $value) use (&$params): string {
                 $params[] = $this->encodeColumnValue($column, $value);
 
-                // A typed NULL supplies the physical column type even when both CASE branches are parameters.
-                return sprintf('COALESCE((NULL::%s).%s, ?)', $this->sql->table, $this->quoteColumn($column));
+                return $this->sql->columns[$column]['parameter'];
             },
             static function (int $delta) use (&$params): string {
                 $params[] = $delta;
