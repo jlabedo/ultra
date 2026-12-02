@@ -63,6 +63,11 @@ A relative increment participates when its column is watched. When it changes th
 the previous-value expectation also determines the new guard value. An observation of the
 [incremented column](mapped-table.md#incrementing-integer-columns) can supply the previous value.
 
+A [conditional assignment](mapped-table.md#conditional-column-writes) participates when its target
+column is watched. When it assigns the guard value, the plan needs expectations on the stored inputs
+that determine the resulting value, in addition to the previous guard value. An observation can supply
+the expected inputs of its evaluated branch.
+
 Reconciliation, including a request to retain zero items, participates even when it has zero row mutations.
 The owner key must provide the guard value for every dependency affected by that reconciliation. A column
 outside the owner key is usable for direct row writes. A guarded row set rejects whole-table reconciliation

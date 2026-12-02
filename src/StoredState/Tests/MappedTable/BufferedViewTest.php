@@ -8,12 +8,29 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
 final class BufferedViewTest extends RowSetTestCase
 {
+    #[DataProvider('backends')]
+    public function test_conditional_values_are_visible_in_owner_and_grouped_projections(string $backend): void
+    {
+        [$fixture, $rows] = $this->ownedRows($backend);
+        $owner = ['tenant' => 'shop', 'owner' => 'order'];
+        $key = new MappedKey($owner + ['id' => 'row']);
+        $fixture->seed($key->values + ['status' => null, 'note' => 'old']);
+        $rows->withKey($key)->setColumn('note', 'new', when: RowCondition::equals('status', null));
+
+        static::assertSame([['note' => 'new']], $rows->getMany([$key], ['note']));
+        static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        $fixture->flush($rows);
+
+        static::assertSame(['note' => 'new'], $fixture->stored($key, ['note']));
+    }
+
     #[DataProvider('backends')]
     public function test_increment_view_respects_assignment_order_and_creation(string $backend): void
     {

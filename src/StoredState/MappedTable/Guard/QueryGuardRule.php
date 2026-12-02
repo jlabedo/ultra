@@ -65,7 +65,10 @@ final readonly class QueryGuardRule
             }
         }
 
-        return [] !== array_intersect_key($row->increments, $watched);
+        return (
+            [] !== array_intersect_key($row->increments, $watched)
+            || [] !== array_intersect_key($row->expressions, $watched)
+        );
     }
 
     /** @return iterable<string> */
@@ -94,13 +97,31 @@ final readonly class QueryGuardRule
 
         if (RowUpdatePlan::MODE_DELETE !== $row->mode) {
             $createsRow = RowUpdatePlan::MODE_INSERT === $row->mode || RowUpdatePlan::MODE_REPLACE === $row->mode;
-            $after = isset($row->increments[$column])
-                ? IntegerCodec::add($createsRow ? 0 : $before, $row->increments[$column])
-                : $row->setColumns[$column] ?? ($createsRow ? null : $before);
+            $after = $this->valueAfterWrite($row, $column, $createsRow ? null : $before);
             if (null === $before || $before !== $after) {
                 yield $this->lockValue($after);
             }
         }
+    }
+
+    private function valueAfterWrite(RowUpdatePlan $row, string $column, mixed $before): mixed
+    {
+        if (isset($row->expressions[$column])) {
+            $value = $row->expressions[$column]->value($row->key->values + $row->expectedColumns);
+            if ([] === $value) {
+                throw new \LogicException(sprintf(
+                    'Query guard "%s" requires expectations on the columns used to compute "%s".',
+                    $this->name,
+                    $column,
+                ));
+            }
+
+            return $value[0];
+        }
+
+        return isset($row->increments[$column])
+            ? IntegerCodec::add($before ?? 0, $row->increments[$column])
+            : $row->setColumns[$column] ?? $before;
     }
 
     private function lockValue(mixed $value): string

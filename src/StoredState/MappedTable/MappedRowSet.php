@@ -128,20 +128,35 @@ final class MappedRowSet
             : $this->selectedColumns($columns, includeKeys: true);
         $toRead = [];
         $visible = [];
+        $dependencies = [];
         foreach ($requested as $fingerprint => $key) {
             $pending = $this->updates[$fingerprint] ?? null;
             $visible[$fingerprint] = $this->isVisible($key, $pending);
             if ($visible[$fingerprint] && true !== $pending?->replacesStoredRow()) {
                 $toRead[$fingerprint] = $key;
+                $dependencies += $pending?->dependenciesFor($projection) ?? [];
             }
         }
-        $stored = [] === $toRead ? [] : $this->adapter->rowsByKeys($this->mapping->table, $toRead, $projection);
+        $stored = [] === $toRead
+            ? []
+            : $this->adapter->rowsByKeys(
+                $this->mapping->table,
+                $toRead,
+                $this->withDependencies($projection, $dependencies),
+            );
         $updates = [];
         $results = [];
         foreach ($requested as $fingerprint => $key) {
             $pending = $this->updates[$fingerprint] ?? null;
             $row = $visible[$fingerprint]
-                ? $this->overlayRow($key, $stored[$fingerprint] ?? false, $pending, $projection, trackStorage: $observe)
+                ? $this->overlayRow(
+                    $key,
+                    $stored[$fingerprint] ?? false,
+                    $pending,
+                    $projection,
+                    trackStorage: $observe,
+                    observedColumns: $observedColumns,
+                )
                 : null;
             $results[$fingerprint] = $row['values'] ?? null;
             if ($observe) {
@@ -149,7 +164,6 @@ final class MappedRowSet
                     $key,
                     $pending,
                     $row['storedValues'] ?? null,
-                    $observedColumns,
                     $row['initializedColumns'] ?? [],
                 );
             }
@@ -163,18 +177,16 @@ final class MappedRowSet
 
     /**
      * @param array<string, mixed>|null $storedValues
-     * @param array<string, true>|null $observedColumns
      * @param array<string, true> $initializedColumns
      */
     private function observedUpdate(
         MappedKey $key,
         ?BufferedRowUpdate $pending,
         ?array $storedValues,
-        ?array $observedColumns,
         array $initializedColumns,
     ): BufferedRowUpdate {
         $candidate = null === $pending ? $this->newUpdate($key) : clone $pending;
-        $candidate->applyObservation($storedValues, $observedColumns, $initializedColumns);
+        $candidate->applyObservation($storedValues, $initializedColumns);
 
         return $candidate;
     }
@@ -215,9 +227,12 @@ final class MappedRowSet
             $desiredColumns[$fingerprint] = [...($desiredColumns[$fingerprint] ?? []), ...$values];
         }
 
+        foreach ($desiredColumns as $fingerprint => $values) {
+            ($this->updates[$fingerprint] ?? null)?->assertCanUpsert($values);
+        }
         foreach ($desiredKeys as $fingerprint => $key) {
             $update = $this->updates[$fingerprint] ?? $this->newUpdate($key);
-            $update->upsert();
+            $update->upsert($desiredColumns[$fingerprint]);
             $update->setColumns($desiredColumns[$fingerprint]);
             $this->updates[$fingerprint] = $update;
         }
@@ -283,15 +298,25 @@ final class MappedRowSet
         if ($this->isVisible($key, $update)) {
             $stored = true === $update?->replacesStoredRow()
                 ? false
-                : $this->adapter->row($this->mapping->table, $key, $projection);
-            $row = $this->overlayRow($key, $stored, $update, $projection, trackStorage: $observe);
+                : $this->adapter->row(
+                    $this->mapping->table,
+                    $key,
+                    $this->withDependencies($projection, $update?->dependenciesFor($projection) ?? []),
+                );
+            $row = $this->overlayRow(
+                $key,
+                $stored,
+                $update,
+                $projection,
+                trackStorage: $observe,
+                observedColumns: $observedColumns,
+            );
         }
         if ($observe) {
             $this->updates[$fingerprint] = $this->observedUpdate(
                 $key,
                 $update,
                 $row['storedValues'] ?? null,
-                $observedColumns,
                 $row['initializedColumns'] ?? [],
             );
         }
@@ -334,7 +359,18 @@ final class MappedRowSet
     private function readOwnerRows(MappedKey $owner, ?array $columns): array
     {
         $projection = $this->selectedColumns($columns);
-        $selected = [] === $projection ? $this->mapping->keyColumns : $projection;
+        $dependencies = [];
+        if ([] !== $projection) {
+            foreach ($this->updates as $update) {
+                $sources = $update->dependenciesFor($projection);
+                if ([] !== $sources && $this->belongsTo($update->key, $owner)) {
+                    $dependencies += $sources;
+                }
+            }
+        }
+        $selected = [] === $projection
+            ? $this->mapping->keyColumns
+            : $this->withDependencies($projection, $dependencies);
         $rows = [];
         foreach ($this->adapter->rows($this->mapping->table, $selected, $owner) as $row) {
             $storedKey = $this->mapping->key($row->key);
@@ -370,8 +406,21 @@ final class MappedRowSet
     }
 
     /**
+     * @param list<string> $projection
+     * @param array<string, true> $dependencies
+     * @return list<string>
+     */
+    private function withDependencies(array $projection, array $dependencies): array
+    {
+        return (
+            [] === $dependencies ? $projection : [...$projection, ...array_diff(array_keys($dependencies), $projection)]
+        );
+    }
+
+    /**
      * @param array<string, mixed>|false $stored False indicates no stored row.
      * @param list<string> $projection
+     * @param array<string, true>|null $observedColumns
      * @return array{values: array<string, mixed>, storedValues: array<string, mixed>, initializedColumns: array<string, true>}|null
      */
     private function overlayRow(
@@ -380,6 +429,7 @@ final class MappedRowSet
         ?BufferedRowUpdate $update,
         array $projection,
         bool $trackStorage = false,
+        ?array $observedColumns = null,
     ): ?array {
         $writes = true === $update?->writes();
         if (false === $stored && (!$writes || true === $update?->updatesIfPresent())) {
@@ -391,26 +441,38 @@ final class MappedRowSet
         $stored = false === $stored || $replacesStored ? [] : $stored;
         $written = $writes ? $update->writtenColumns() : [];
         $increments = $update?->increments() ?? [];
+        $expressions = $update?->expressions() ?? [];
+        $expressionInput = [] === $expressions ? [] : $key->values + $stored;
         $values = [];
         $storedValues = [];
         $initializedColumns = [];
         foreach ($projection as $column) {
+            $observe = $trackStorage && (null === $observedColumns || isset($observedColumns[$column]));
             if ($key->contains($column)) {
                 $values[$column] = $key->value($column);
                 continue;
             }
             if (array_key_exists($column, $written)) {
                 $values[$column] = $written[$column];
+            } elseif (isset($expressions[$column])) {
+                $used = [];
+                $result = $expressions[$column]->value($expressionInput, $used);
+                if ([] !== $result) {
+                    $values[$column] = $result[0];
+                    if ($observe) {
+                        $storedValues += array_diff_key($used, $key->values);
+                    }
+                }
             } elseif (array_key_exists($column, $stored)) {
                 $values[$column] = isset($increments[$column])
                     ? $this->mapping->column($column)->increment($stored[$column], $increments[$column])
                     : $stored[$column];
-                if ($trackStorage) {
+                if ($observe) {
                     $storedValues[$column] = $stored[$column];
                 }
             } elseif ($initializesIncrements && isset($increments[$column])) {
                 $values[$column] = $this->mapping->column($column)->increment(0, $increments[$column]);
-                if ($trackStorage && !$replacesStored) {
+                if ($observe && !$replacesStored) {
                     $initializedColumns[$column] = true;
                 }
             }

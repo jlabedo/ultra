@@ -229,6 +229,41 @@ exists and the updated row would pass those constraints. For example, a negative
 column with `CHECK (units >= 0)` can be applied with a plain increment when the resulting value
 satisfies the check.
 
+## Conditional column writes
+
+`setColumn()` and `incrementColumn()` accept a `when:` predicate on any exposed column of the same row.
+Each predicate sees the preceding buffered writes to that row. A false predicate preserves the target
+column's value at that point. A later assignment can replace a conditional result while leaving
+earlier predicates that used that result intact.
+
+```php
+use Ultra\MappedTable\RowCondition;
+
+$orders->withKey($orderId)
+    ->incrementColumn('attempts', 1, when: RowCondition::equals('status', 'Draft'))
+    ->setColumn('review_required', true, when: RowCondition::atLeast('attempts', 3));
+```
+
+`RowCondition::equals()` accepts values supported by the tested column, including `null` on nullable
+columns. `RowCondition::atLeast()` accepts integer thresholds on columns mapped with `IntegerCodec`.
+An ordered comparison to a stored null is false. An increment still requires a non-null integer
+target outside the key.
+
+Conditional writes are buffered without reading storage and apply to updates of existing rows,
+including `updateIfPresent()`. A pending conditional assignment cannot be part of a plan that
+can create the row. For reconciliation, a supplied value supersedes a conditional assignment
+to that column. Deletion or exclusion from reconciliation discards pending conditional assignments,
+and preserves earlier optimistic expectations.
+
+Reads reflect conditional results when their inputs are known. They read any required source columns
+and return the requested projection. Observations protect the stored values used to compute the
+observed result, including values outside the projection. An `expectColumnValue()` after a conditional
+write checks the result as of that call, even if a later operation overwrites it.
+
+At flush PostgreSQL applies the complete row update in one statement using the current stored values.
+A conditional assignment can still cause an SQL update when its predicate is false. Row plans with
+conditional expressions execute individually, including in single-writer mode.
+
 ## Manual assembly and whole-table membership
 
 Pass a complete mapping to the shared adapter when assembling row sets manually. Use one adapter and

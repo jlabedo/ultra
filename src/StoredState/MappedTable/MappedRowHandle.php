@@ -145,17 +145,17 @@ final readonly class MappedRowHandle
         return $this;
     }
 
-    public function setColumn(string $column, mixed $value): self
+    public function setColumn(string $column, mixed $value, ?RowCondition $when = null): self
     {
-        $this->update()->setColumn($column, $value, allowMissing: $this->allowMissingOnUpdate);
+        $this->update()->setColumn($column, $value, allowMissing: $this->allowMissingOnUpdate, when: $when);
 
         return $this;
     }
 
     /** Adds a signed delta to a non-null mapped integer column outside the key. */
-    public function incrementColumn(string $column, int $delta): self
+    public function incrementColumn(string $column, int $delta, ?RowCondition $when = null): self
     {
-        $this->update()->incrementColumn($column, $delta, allowMissing: $this->allowMissingOnUpdate);
+        $this->update()->incrementColumn($column, $delta, allowMissing: $this->allowMissingOnUpdate, when: $when);
 
         return $this;
     }

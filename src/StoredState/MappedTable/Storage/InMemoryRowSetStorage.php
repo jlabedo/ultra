@@ -195,13 +195,24 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
     /** @param array<string, mixed> $row */
     private function writeValues(RowUpdatePlan $update, array $row, bool $startsAtZero = true): void
     {
+        $evaluated = [];
+        foreach ($update->expressions as $column => $expression) {
+            $value = $expression->value($row);
+            if ([] !== $value) {
+                $evaluated[$column] = $value[0];
+            }
+        }
         foreach ($update->increments as $column => $delta) {
             $row[$column] = $this->mapping->column($column)->increment(
                 $startsAtZero ? 0 : $row[$column] ?? null,
                 $delta,
             );
         }
-        $this->database->writeRowByKey($this->mapping->table, $update->key, [...$row, ...$update->setColumns]);
+        $this->database->writeRowByKey($this->mapping->table, $update->key, [
+            ...$row,
+            ...$update->setColumns,
+            ...$evaluated,
+        ]);
     }
 
     /** @return array<string, mixed>|false */
@@ -218,6 +229,11 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
         foreach ($update->expectedColumns as $column => $value) {
             if (!$this->mapping->column($column)->equivalent($row[$column] ?? null, $value)) {
+                throw $this->concurrency($message, $update);
+            }
+        }
+        foreach ($update->expectedExpressions as $expected) {
+            if ([true] !== $expected->value($row)) {
                 throw $this->concurrency($message, $update);
             }
         }

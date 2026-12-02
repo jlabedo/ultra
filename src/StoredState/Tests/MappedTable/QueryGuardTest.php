@@ -19,6 +19,7 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
@@ -36,7 +37,15 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class QueryGuardTest extends RowSetTestCase
 {
-    public function test_increments_request_guards_for_watched_columns_and_both_values_of_a_move(): void
+    /** @return iterable<string, array{?RowCondition}> */
+    public static function incrementConditions(): iterable
+    {
+        yield 'unconditional' => [null];
+        yield 'conditional on status' => [RowCondition::equals('status', 'open')];
+    }
+
+    #[DataProvider('incrementConditions')]
+    public function test_increments_request_guards_for_watched_columns_and_both_values_of_a_move(?RowCondition $condition): void
     {
         $storage = new InMemoryRowDatabase();
         $trace = new \ArrayObject();
@@ -55,8 +64,8 @@ final class QueryGuardTest extends RowSetTestCase
             new QueryGuardDefinition('by_item', [new QueryGuardDependency('stock', 'id', ['units'])]),
             new QueryGuardDefinition('by_units', [new QueryGuardDependency('stock', 'units', [])]),
         ]);
-        $fixture->seed(['id' => 'item', 'units' => 10]);
-        $row = $rows->withKey('item')->incrementColumn('units', -3);
+        $fixture->seed(['id' => 'item', 'units' => 10, 'status' => 'open']);
+        $row = $rows->withKey('item')->incrementColumn('units', -3, when: $condition);
         static::assertSame(['units' => 7], $row->observe(['units']));
 
         try {

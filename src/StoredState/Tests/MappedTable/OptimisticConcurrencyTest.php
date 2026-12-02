@@ -11,6 +11,7 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -18,6 +19,37 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
+    #[DataProvider('backends')]
+    public function test_observing_a_conditional_value_protects_the_columns_used_for_its_result(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'row', 'status' => 'draft', 'note' => 'old']);
+        $row = $fixture->rows->withKey('row')->setColumn('note', 'new', when: RowCondition::equals('status', 'draft'));
+        static::assertSame([['note' => 'new']], $fixture->rows->observeMany(['row'], ['note']));
+        $row->setColumn('note', 'overwritten');
+        $fixture->seed(['id' => 'row', 'status' => 'ready', 'note' => 'old']);
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_expecting_a_conditional_value_checks_it_before_later_writes(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'row', 'status' => 'draft', 'note' => 'old']);
+        $fixture
+            ->rows
+            ->withKey('row')
+            ->setColumn('note', 'new', when: RowCondition::equals('status', 'draft'))
+            ->expectColumnValue('note', 'new')
+            ->setColumn('note', 'overwritten');
+        $fixture->seed(['id' => 'row', 'status' => 'ready', 'note' => 'old']);
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
     #[DataProvider('backends')]
     public function test_observing_an_increment_guards_the_stored_base_after_an_assignment(string $backend): void
     {

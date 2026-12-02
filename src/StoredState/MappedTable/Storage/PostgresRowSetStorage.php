@@ -9,6 +9,7 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\MappedTablePolicy;
+use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -258,6 +259,16 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $firstInsertColumns = null;
         $mixedInsert = false;
         foreach ($updates as $update) {
+            if ([] !== $update->expressions || [] !== $update->expectedExpressions) {
+                if ([] !== $current) {
+                    yield $current;
+                }
+                yield [$update];
+                $current = [];
+                $currentKey = null;
+                continue;
+            }
+
             $increments = [] !== $update->increments;
             $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
             $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
@@ -862,6 +873,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $set[] = $name . ' = ' . $name . ' + ?::bigint';
             $params[] = $delta;
         }
+        foreach ($update->expressions as $column => $expression) {
+            $set[] = $this->quoteColumn($column) . ' = ' . $this->expressionSql($expression, $params);
+        }
         [$where, $whereParams] = $this->conditionalWhere($update);
         array_push($params, ...$whereParams);
 
@@ -884,8 +898,30 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $where[] = $this->sql->columns[$column]['compare'];
             $params[] = $this->encodeColumnValue($column, $value);
         }
+        foreach ($update->expectedExpressions as $expression) {
+            $where[] = $this->expressionSql($expression, $params);
+        }
 
         return [$where, $params];
+    }
+
+    /** @param list<mixed> $params */
+    private function expressionSql(ColumnExpression $expression, array &$params): string
+    {
+        return $expression->sql(
+            $this->quoteColumn(...),
+            function (string $column, mixed $value) use (&$params): string {
+                $params[] = $this->encodeColumnValue($column, $value);
+
+                // A typed NULL supplies the physical column type even when both CASE branches are parameters.
+                return sprintf('COALESCE((NULL::%s).%s, ?)', $this->sql->table, $this->quoteColumn($column));
+            },
+            static function (int $delta) use (&$params): string {
+                $params[] = $delta;
+
+                return '?::bigint';
+            },
+        );
     }
 
     /** @return array{list<string>, list<mixed>} */

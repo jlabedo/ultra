@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\Codec\TextCodec;
 use Ultra\MappedTable\MappedRowSetDefinition;
+use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -17,6 +18,56 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class WriteSemanticsTest extends RowSetTestCase
 {
+    #[DataProvider('backends')]
+    public function test_conditions_use_earlier_writes_to_other_columns(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'changed', 'status' => 'queued', 'units' => 2, 'event_count' => 0, 'active' => null]);
+        $fixture->seed(['id' => 'untouched', 'status' => 'queued', 'units' => 2, 'event_count' => 0, 'active' => null]);
+        $rows = $fixture->rows;
+        $changed = $rows
+            ->withKey('changed')
+            ->setColumn('status', 'draft')
+            ->incrementColumn('units', 1, when: RowCondition::equals('status', 'draft'))
+            ->setColumn('active', true, when: RowCondition::atLeast('units', 3))
+            ->setColumn('status', 'ready');
+        $rows
+            ->withKey('untouched')
+            ->incrementColumn('units', 1, when: RowCondition::equals('status', 'draft'))
+            ->setColumn('active', true, when: RowCondition::atLeast('units', 3));
+
+        static::assertSame(['active' => true], $changed->get(['active']));
+        static::assertSame(['active' => null], $fixture->stored('changed', ['active']));
+        $fixture->flush();
+
+        static::assertSame(
+            ['status' => 'ready', 'units' => 3, 'active' => true],
+            $fixture->stored('changed', ['status', 'units', 'active']),
+        );
+        static::assertSame(
+            ['status' => 'queued', 'units' => 2, 'active' => null],
+            $fixture->stored('untouched', ['status', 'units', 'active']),
+        );
+    }
+
+    #[DataProvider('backends')]
+    public function test_unobserved_conditions_use_the_stored_row_at_flush(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'row', 'status' => 'queued', 'units' => 2, 'event_count' => 0]);
+        $row = $fixture
+            ->rows
+            ->withKey('row')
+            ->incrementColumn('units', 1, when: RowCondition::equals('status', 'draft'))
+            ->incrementColumn('units', 2);
+        static::assertSame(['units' => 4], $row->get(['units']));
+
+        $fixture->seed(['id' => 'row', 'status' => 'draft', 'units' => 10, 'event_count' => 0]);
+        $fixture->flush();
+
+        static::assertSame(['units' => 13], $fixture->stored('row', ['units']));
+    }
+
     #[DataProvider('backends')]
     public function test_increments_accumulate_on_the_current_row_or_initialize_an_upsert(string $backend): void
     {
