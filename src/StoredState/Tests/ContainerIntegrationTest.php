@@ -467,13 +467,16 @@ final class ContainerIntegrationTest extends StateStoreTestCase
     ): ContainerBuilder {
         $container = $this->stateStoreContainer($postgres);
         new SchemaExtension()->build($container);
-        $container->register(StateStoreSchema::class)->setAutoconfigured(true);
-        new MappedTableExtension(rowSets: [
-            StateStoreSchema::ORDERS,
-            StateStoreSchema::ORDER_LINES => $withoutOwnerDependency
-                ? ['ownerColumns' => ['order_id']]
-                : ['owner' => 'owner'],
-        ], unitOfWork: $unitOfWork)->build($container);
+        $container
+            ->register($withoutOwnerDependency ? ScopeOnlyStateStoreSchema::class : StateStoreSchema::class)
+            ->setAutoconfigured(true);
+        new MappedTableExtension(
+            rowSets: [
+                StateStoreSchema::ORDERS,
+                StateStoreSchema::ORDER_LINES,
+            ],
+            unitOfWork: $unitOfWork,
+        )->build($container);
         $container->setAlias('test.orders', StateStoreSchema::ORDERS)->setPublic(true);
         $container->setAlias('test.lines', StateStoreSchema::ORDER_LINES)->setPublic(true);
 
@@ -712,4 +715,13 @@ final readonly class BundleOrderEnumView
         #[StateColumn(optimistic: false)]
         public ?string $note,
     ) {}
+}
+
+final class ScopeOnlyStateStoreSchema
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return StateStoreSchema::schema(withOrderLinesOwner: false);
+    }
 }

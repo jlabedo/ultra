@@ -8,6 +8,8 @@ use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Storage\RowSetStorage;
+use Ultra\Schema\SchemaDefinition;
+use Ultra\Schema\TableDefinition;
 
 /** Binds tables to one storage resource and applies an entire mapped-table flush. */
 abstract class MappedTableAdapter
@@ -20,9 +22,12 @@ abstract class MappedTableAdapter
      *
      * @return \Closure(): MappedRowSet
      */
-    final public function compileRowSet(MappedRowSetDefinition $definition): \Closure
-    {
-        $mapping = $definition->compile();
+    final public function compileRowSet(
+        TableDefinition $table,
+        ?SchemaDefinition $schema = null,
+        bool $singleWriter = false,
+    ): \Closure {
+        $mapping = MappedRowSetCompiler::compile($table, $schema, $singleWriter);
 
         $adapter = $this;
         if ($adapter instanceof PostgresMappedTableAdapter) {

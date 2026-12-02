@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Guard;
 
-use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\Schema\Codec\IntegerCodec;
 
 /** @internal A dependency on one compiled row set. */
 final readonly class QueryGuardRule

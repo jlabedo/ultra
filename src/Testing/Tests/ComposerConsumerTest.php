@@ -40,7 +40,7 @@ final class ComposerConsumerTest extends TestCase
         $this->runConsumer($manifest, 'smoke.php');
     }
 
-    public function test_mapped_table_installs_and_writes_without_schema_or_projection(): void
+    public function test_mapped_table_installs_with_schema_and_writes_without_projection(): void
     {
         $this->runConsumer([
             'name' => 'ultra-verification/mapped-table-consumer',

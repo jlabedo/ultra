@@ -9,6 +9,9 @@ namespace Ultra\Schema;
  */
 final readonly class SchemaDefinition
 {
+    /** @var TableMap */
+    private array $tablesById;
+
     /**
      * @param list<TableDefinition> $tables
      * @param list<string> $requiredExtensions
@@ -19,11 +22,11 @@ final readonly class SchemaDefinition
         public array $requiredExtensions = [],
         public array $functions = [],
     ) {
-        $tableIds = [];
+        $tablesById = [];
         $tableNames = [];
 
         foreach ($this->tables as $table) {
-            if (isset($tableIds[$table->id])) {
+            if (isset($tablesById[$table->id])) {
                 throw new \InvalidArgumentException(sprintf('Duplicate table id "%s".', $table->id));
             }
 
@@ -31,9 +34,10 @@ final readonly class SchemaDefinition
                 throw new \InvalidArgumentException(sprintf('Duplicate table name "%s".', $table->name));
             }
 
-            $tableIds[$table->id] = true;
+            $tablesById[$table->id] = $table;
             $tableNames[$table->name] = true;
         }
+        $this->tablesById = $tablesById;
 
         $functionIds = [];
         $signatures = [];
@@ -85,13 +89,14 @@ final readonly class SchemaDefinition
      */
     public function tablesById(): array
     {
-        $tables = [];
+        return $this->tablesById;
+    }
 
-        foreach ($this->tables as $table) {
-            $tables[$table->id] = $table;
-        }
-
-        return $tables;
+    public function table(string $id): TableDefinition
+    {
+        return (
+            $this->tablesById[$id] ?? throw new \InvalidArgumentException(sprintf('Unknown schema table "%s".', $id))
+        );
     }
 
     /** Validate references once all schema fragments have been assembled. */
@@ -171,6 +176,12 @@ final readonly class SchemaDefinition
             $policies[$key] = $policy;
         }
 
+        $leftOwner = $left->owner ?? $left->ownerColumns;
+        $rightOwner = $right->owner ?? $right->ownerColumns;
+        if ([] !== $leftOwner && [] !== $rightOwner && $leftOwner !== $rightOwner) {
+            throw new \InvalidArgumentException(sprintf('Conflicting owner for table "%s".', $left->id));
+        }
+
         return new TableDefinition(
             id: $left->id,
             name: $name,
@@ -182,6 +193,8 @@ final readonly class SchemaDefinition
             checks: $checks,
             rowLevelSecurity: $left->rowLevelSecurity ?? $right->rowLevelSecurity,
             policies: $policies,
+            owner: $left->owner ?? $right->owner,
+            ownerColumns: [] === $left->ownerColumns ? $right->ownerColumns : $left->ownerColumns,
         );
     }
 
@@ -209,6 +222,18 @@ final readonly class SchemaDefinition
                 ));
             }
 
+            if (
+                null !== $existing->codec
+                && null !== $column->codec
+                && !self::sameCodec($existing->codec, $column->codec)
+            ) {
+                throw new \InvalidArgumentException(sprintf(
+                    'Conflicting codec for column "%s" in table "%s".',
+                    $column->id,
+                    $left->id,
+                ));
+            }
+
             $columns[$column->id] = new ColumnDefinition(
                 id: $column->id,
                 name: self::mergeName(
@@ -224,10 +249,22 @@ final readonly class SchemaDefinition
                 defaultExpression: $column->defaultExpression,
                 constraints: $column->constraints,
                 hasExplicitName: $existing->hasExplicitName || $column->hasExplicitName,
+                codec: $existing->codec ?? $column->codec,
             );
         }
 
         return array_values($columns);
+    }
+
+    private static function sameCodec(ColumnCodec|string $left, ColumnCodec|string $right): bool
+    {
+        if ($left instanceof ColumnCodec && $right instanceof ColumnCodec) {
+            // Different fragments can instantiate the same codec configuration.
+            // @mago-expect linter:identity-comparison
+            return $left == $right;
+        }
+
+        return $left === $right;
     }
 
     /**

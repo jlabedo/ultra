@@ -6,13 +6,14 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\Codec\ScalarCodec;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -477,7 +478,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     {
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4']);
         $fixture->seed(['id' => 1, 'status' => 'pending']);
-        $definition = new MappedRowSetDefinition($fixture->tableName, ['id', 'status'], ['id']);
+        $definition = new TableDefinition(
+            $fixture->tableName,
+            columns: [
+                new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec()),
+                new ColumnDefinition('status', type: 'text', nullable: true),
+            ],
+            primaryKey: ['id'],
+        );
         $rows = $fixture->adapter->compileRowSet($definition)();
         $rows->withKey('01')->expectColumnValue('status', 'pending')->setColumn('status', 'active');
         $rows->withKey(1)->expectColumnValue('status', 'active')->setColumn('status', 'archived');
@@ -491,12 +499,13 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     {
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4', 'units' => 'int4']);
         $fixture->seed(['id' => 1, 'units' => 10]);
-        $definition = new MappedRowSetDefinition(
+        $definition = new TableDefinition(
             $fixture->tableName,
-            ['id', 'units'],
-            ['id'],
-            codecs: ['units' => new IntegerCodec()],
-            nullable: [],
+            columns: [
+                new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec()),
+                new ColumnDefinition('units', type: 'integer'),
+            ],
+            primaryKey: ['id'],
         );
         $rows = $fixture->adapter->compileRowSet($definition)();
         $rows->withKey('01')->updateIfPresent()->incrementColumn('units', 2);
@@ -512,12 +521,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4', 'units' => 'int4']);
         $fixture->seed(['id' => 1, 'units' => 10, 'status' => 'pending']);
         $rows = $fixture->adapter->compileRowSet(
-            new MappedRowSetDefinition(
+            new TableDefinition(
                 $fixture->tableName,
-                ['id', 'status', 'units'],
-                ['id'],
-                codecs: ['units' => new IntegerCodec()],
-                nullable: ['status'],
+                columns: [
+                    new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec()),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
             ),
         )();
         $rows

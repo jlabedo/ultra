@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Ultra\MappedTable\Codec;
+namespace Ultra\Schema\Codec;
 
-use Ultra\MappedTable\ColumnCodec;
-use Ultra\MappedTable\JsonNull;
-use Ultra\MappedTable\Storage\JsonbValue;
+use Ultra\Schema\ColumnCodec;
+use Ultra\Schema\JsonNull;
 
 final class JsonbCodec extends ColumnCodec
 {

@@ -6,11 +6,10 @@ namespace Ultra\Testing;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
-use Ultra\MappedTable\Codec\ArrayCodec;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\Schema\SchemaRowSet;
+use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -61,7 +60,7 @@ abstract class PostgresRowSetTestCase extends TestCase
                     primaryKey: ['id'],
                 ),
             ]);
-            $rows = $adapter->compileRowSet(SchemaRowSet::fromTable($schema, $tableName))();
+            $rows = $adapter->compileRowSet($schema->table($tableName))();
             $callback($connection, $rows, $tableName, new MappedTableUnitOfWork([$tableName => $rows], $adapter));
         } finally {
             PostgresConnectionSupport::resetSharedConnection($connection);

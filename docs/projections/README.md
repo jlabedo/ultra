@@ -124,7 +124,7 @@ Projection handlers must not append new domain events or perform irreversible ex
 
 ### Mapped row sets in Symfony
 
-Compile the projection's buffers into a [named MappedTable coordinator](../stored-state/mapped-table.md#declare-a-row-set).
+Compile the projection's buffers into a [named MappedTable coordinator](../stored-state/mapped-table.md#compile-row-sets-from-schema).
 Inject a buffer into a repository by its service ID. The projection receives the repository by constructor
 injection. Register the coordinator as a persistence participant on the projection service.
 

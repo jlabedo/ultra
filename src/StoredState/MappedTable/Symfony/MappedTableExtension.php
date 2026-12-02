@@ -4,12 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Symfony;
 
-use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
-use Ultra\MappedTable\Attribute\DefineMappedRowSet;
-use Ultra\MappedTable\ColumnCodec;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\QueryGuardDefinition;
 
@@ -17,7 +13,7 @@ final readonly class MappedTableExtension implements ContainerExtension
 {
     /**
      * @param list<QueryGuardDefinition> $queryGuards
-     * @param array<array-key, MappedRowSetDefinition|string|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}> $rowSets
+     * @param array<array-key, string|array{table?: string, singleWriter?: bool}> $rowSets Table IDs, optionally keyed by service ID.
      */
     public function __construct(
         private array $queryGuards = [],
@@ -32,17 +28,6 @@ final readonly class MappedTableExtension implements ContainerExtension
             /** @var list<QueryGuardDefinition> $configured */
             $configured = $container->getParameter(MappedQueryGuardCompilerPass::CONFIGURED_GUARDS);
         } else {
-            $container->registerAttributeForAutoconfiguration(DefineMappedRowSet::class, static function (
-                ChildDefinition $definition,
-                DefineMappedRowSet $attribute,
-                \ReflectionMethod $method,
-            ): void {
-                $definition->addTag(MappedRowSetCompilerPass::FACTORY_TAG, [
-                    'method' => $method->getName(),
-                    'id' => $attribute->id,
-                    'unitOfWork' => $attribute->unitOfWork,
-                ]);
-            });
             $container->addCompilerPass(new MappedRowSetCompilerPass(), priority: -5);
             $container->addCompilerPass(new MappedQueryGuardCompilerPass(), priority: -30);
         }
@@ -51,18 +36,26 @@ final readonly class MappedTableExtension implements ContainerExtension
             ...$this->queryGuards,
         ]);
 
-        /** @var list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}, string}> $selections */
+        /** @var list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $selections */
         $selections = $container->hasParameter(MappedRowSetCompilerPass::ROW_SETS)
             ? $container->getParameter(MappedRowSetCompilerPass::ROW_SETS)
             : [];
         foreach ($this->rowSets as $id => $source) {
-            if (is_int($id) && is_string($source)) {
-                $selections[] = [$source, [], $this->unitOfWork];
-            } elseif (is_string($id) && (is_array($source) || $source instanceof MappedRowSetDefinition)) {
-                $selections[] = [$id, $source, $this->unitOfWork];
-            } else {
-                throw new \InvalidArgumentException('Mapped row sets require a table ID or a definition keyed by ID.');
+            if (
+                is_array($source)
+                && (is_int($id) || [] !== array_diff_key($source, ['table' => true, 'singleWriter' => true]))
+            ) {
+                throw new \InvalidArgumentException(
+                    'Mapped row set options need a service ID and accept table and singleWriter.',
+                );
             }
+            $table = is_string($source) ? $source : $source['table'] ?? (string) $id;
+            $selections[] = [
+                'id' => is_int($id) ? $table : $id,
+                'table' => $table,
+                'coordinator' => $this->unitOfWork,
+                'singleWriter' => is_array($source) && ($source['singleWriter'] ?? false),
+            ];
         }
         $container->setParameter(MappedRowSetCompilerPass::ROW_SETS, $selections);
     }

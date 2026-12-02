@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-use Ultra\MappedTable\Codec\IntegerCodec;
+use Ultra\Schema\Codec\IntegerCodec;
 
 /** @internal Immutable metadata validated by the row set definition. */
 readonly class MappedRowSetMetadata

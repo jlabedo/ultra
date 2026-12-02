@@ -16,16 +16,13 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
-use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\MappedTable\Tests\Support\FlushSqlSnapshot;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -77,7 +74,15 @@ final class SqlInspectionTest extends TestCase
             'single_writer_rows' => new MappedTablePolicy(allowAbsentObservations: true),
         ]);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition('single_writer_rows', ['id', 'status'], ['id'], singleWriter: $singleWriter),
+            new TableDefinition(
+                'single_writer_rows',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+            ),
+            singleWriter: $singleWriter,
         )();
         $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);
 
@@ -133,14 +138,17 @@ final class SqlInspectionTest extends TestCase
         );
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition(
+            new TableDefinition(
                 'batched_rows',
-                ['id', 'status', 'note', 'units'],
-                ['id'],
-                codecs: ['units' => new IntegerCodec()],
-                nullable: ['status', 'note'],
-                singleWriter: $singleWriter,
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('note', type: 'text', nullable: true),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
             ),
+            singleWriter: $singleWriter,
         )();
         $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
 
@@ -193,7 +201,15 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement("INSERT INTO plain_records VALUES ('c', 'previous', 'keep')");
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition('plain_records', ['id', 'status', 'note'], ['id']),
+            new TableDefinition(
+                'plain_records',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true, defaultExpression: "'draft'"),
+                    new ColumnDefinition('note', type: 'text', nullable: true, defaultExpression: "'generated'"),
+                ],
+                primaryKey: ['id'],
+            ),
         )();
         $unit = new MappedTableUnitOfWork(['plain_records' => $rows], $adapter);
         $rows->withKey('a')->insert()->setColumn('status', 'ready');
@@ -225,12 +241,14 @@ final class SqlInspectionTest extends TestCase
             ('d', 'draft', 40), ('e', 'draft', 50), ('f', 'draft', 60)");
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition(
+            new TableDefinition(
                 'plain_stock',
-                ['id', 'status', 'units'],
-                ['id'],
-                codecs: ['units' => new IntegerCodec(int32: true)],
-                nullable: ['status'],
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['plain_stock' => $rows], $adapter);
@@ -266,14 +284,16 @@ final class SqlInspectionTest extends TestCase
         );
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition(
+            new TableDefinition(
                 'conditional_rows',
-                ['id', 'status', 'units'],
-                ['id'],
-                codecs: ['units' => new IntegerCodec(int32: true)],
-                nullable: ['status'],
-                singleWriter: $singleWriter,
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
             ),
+            singleWriter: $singleWriter,
         )();
         $unit = new MappedTableUnitOfWork(['conditional_rows' => $rows], $adapter);
         $conditional = static function (
@@ -334,7 +354,15 @@ final class SqlInspectionTest extends TestCase
         );
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition('conflicting_rows', ['id', 'status', 'note'], ['id']),
+            new TableDefinition(
+                'conflicting_rows',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('note', type: 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+            ),
         )();
         $unit = new MappedTableUnitOfWork(['conflicting_rows' => $rows], $adapter);
         $rows->withKey('a')->setColumn('status', 'done');
@@ -369,7 +397,16 @@ final class SqlInspectionTest extends TestCase
         );
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition('replaced_rows', ['id', 'status', 'note'], ['id'], singleWriter: true),
+            new TableDefinition(
+                'replaced_rows',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                    new ColumnDefinition('note', type: 'text', nullable: true, defaultExpression: "'default'"),
+                ],
+                primaryKey: ['id'],
+            ),
+            singleWriter: true,
         )();
         $unit = new MappedTableUnitOfWork(['replaced_rows' => $rows], $adapter);
         $buffer = static function (string $expectedNote) use ($rows): void {
@@ -424,13 +461,16 @@ final class SqlInspectionTest extends TestCase
         );
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition(
+            new TableDefinition(
                 'reconciled_rows',
-                ['owner', 'id'],
-                ['owner', 'id'],
+                columns: [
+                    new ColumnDefinition('owner', type: 'text'),
+                    new ColumnDefinition('id', type: 'text'),
+                ],
+                primaryKey: ['owner', 'id'],
                 ownerColumns: ['owner'],
-                singleWriter: true,
             ),
+            singleWriter: true,
         )();
         $unit = new MappedTableUnitOfWork(['reconciled_rows' => $rows], $adapter);
         $rows->expectSameRowKeysForOwner(['owner' => 'a'], [
@@ -473,7 +513,7 @@ final class SqlInspectionTest extends TestCase
                 primaryKey: ['id'],
             ),
         ]);
-        $rows = $adapter->compileRowSet(SchemaRowSet::fromTable($schema, 'stock'))();
+        $rows = $adapter->compileRowSet($schema->table('stock'))();
         $unit = new MappedTableUnitOfWork(['stock' => $rows], $adapter);
         $this->trace->clear();
 
@@ -586,13 +626,10 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['owner_id', 'id'],
+                ownerColumns: ['owner_id'],
             ),
         ]);
-        $rows = $adapter->compileRowSet(SchemaRowSet::fromTable(
-            $schema,
-            'owner_read_rows',
-            ownerColumns: ['owner_id'],
-        ))();
+        $rows = $adapter->compileRowSet($schema->table('owner_read_rows'))();
         $this->trace->clear();
 
         $rows->rowsForOwner(['owner_id' => 'order'], []);
@@ -626,11 +663,14 @@ final class SqlInspectionTest extends TestCase
         $this->connection->insert($table, ['tenant' => 'outside', 'owner_id' => 1, 'id' => 'outside']);
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
-            new MappedRowSetDefinition(
+            new TableDefinition(
                 $table,
-                ['tenant', 'owner_id', 'id'],
-                ['tenant', 'owner_id', 'id'],
-                codecs: ['owner_id' => new IntegerCodec()],
+                columns: [
+                    new ColumnDefinition('tenant', type: 'text'),
+                    new ColumnDefinition('owner_id', type: 'integer'),
+                    new ColumnDefinition('id', type: 'text'),
+                ],
+                primaryKey: ['tenant', 'owner_id', 'id'],
                 ownerColumns: ['tenant', 'owner_id'],
             ),
         )();
@@ -670,7 +710,7 @@ final class SqlInspectionTest extends TestCase
                 primaryKey: ['id'],
             ),
         ]);
-        $rows = $adapter->compileRowSet(SchemaRowSet::fromTable($schema, 'observed_uuids'))();
+        $rows = $adapter->compileRowSet($schema->table('observed_uuids'))();
         $unit = new MappedTableUnitOfWork(['observed_uuids' => $rows], $adapter);
         $this->trace->clear();
 

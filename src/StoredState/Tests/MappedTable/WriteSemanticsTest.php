@@ -7,11 +7,10 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\MappedTable\Codec\IntegerCodec;
-use Ultra\MappedTable\Codec\TextCodec;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -165,13 +164,16 @@ final class WriteSemanticsTest extends RowSetTestCase
     public function test_increment_rejects_keys_nullable_untyped_and_non_integer_columns(): void
     {
         $fixture = $this->fixture();
-        $integer = new IntegerCodec();
-        $definition = new MappedRowSetDefinition(
+        $definition = new TableDefinition(
             $fixture->tableName,
-            ['id', 'nullable', 'untyped', 'integer', 'text'],
-            ['id'],
-            codecs: ['id' => $integer, 'nullable' => $integer, 'integer' => $integer, 'text' => new TextCodec()],
-            nullable: ['nullable'],
+            columns: [
+                new ColumnDefinition('id', type: 'bigint'),
+                new ColumnDefinition('nullable', type: 'bigint', nullable: true),
+                new ColumnDefinition('untyped', type: 'hstore'),
+                new ColumnDefinition('integer', type: 'bigint'),
+                new ColumnDefinition('text', type: 'text'),
+            ],
+            primaryKey: ['id'],
         );
         $rows = $fixture->adapter->compileRowSet($definition)();
         foreach (['id', 'nullable', 'untyped', 'text', 'missing'] as $column) {
@@ -182,16 +184,6 @@ final class WriteSemanticsTest extends RowSetTestCase
                 static::assertFalse($rows->hasPendingChanges());
             }
         }
-
-        $unknownNullability = new MappedRowSetDefinition(
-            'unknown_nullability',
-            ['id', 'integer'],
-            ['id'],
-            codecs: ['integer' => $integer],
-        );
-        $rows = $fixture->adapter->compileRowSet($unknownNullability)();
-        $this->expectException(\InvalidArgumentException::class);
-        $rows->withKey(1)->incrementColumn('integer', 1);
     }
 
     public function test_overflowing_a_buffered_delta_leaves_its_previous_value_intact(): void

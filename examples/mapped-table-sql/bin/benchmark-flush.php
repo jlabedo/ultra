@@ -14,10 +14,11 @@ use Symfony\Component\Console\SingleCommandApplication;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceEntry;
@@ -40,13 +41,19 @@ function create_fixture(Connection $connection, bool $owned): array
     $adapter = new PostgresMappedTableAdapter($connection, tablePolicies: [
         'mapped_flush_bench' => new MappedTablePolicy(allowAbsentObservations: true),
     ]);
-    $rows = $adapter->compileRowSet(new MappedRowSetDefinition(
-        table: $table,
-        columns: $owned ? ['owner', 'id', 'status', 'note'] : ['id', 'status', 'note'],
-        primaryKey: $owned ? ['owner', 'id'] : ['id'],
-        ownerColumns: $owned ? ['owner'] : [],
-        nullable: ['status', 'note'],
-    ))();
+    $rows = $adapter->compileRowSet(
+        new TableDefinition(
+            $table,
+            columns: [
+                ...($owned ? [new ColumnDefinition('owner', type: 'text')] : []),
+                new ColumnDefinition('id', type: 'text'),
+                new ColumnDefinition('status', type: 'text', nullable: true),
+                new ColumnDefinition('note', type: 'text', nullable: true),
+            ],
+            primaryKey: $owned ? ['owner', 'id'] : ['id'],
+            ownerColumns: $owned ? ['owner'] : [],
+        ),
+    )();
 
     return [$rows, new MappedTableUnitOfWork([$table => $rows], $adapter)];
 }

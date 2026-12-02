@@ -11,7 +11,7 @@ use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\Schema\SchemaRowSet;
+use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
@@ -29,11 +29,7 @@ final class SchemaRowSetCompilationTest extends TestCase
     public function test_manually_compiled_row_set_can_create_independent_buffers(): void
     {
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
-        $factory = $adapter->compileRowSet(SchemaRowSet::fromTable(
-            MappedRowSetsSchema::entries(),
-            'test.entries',
-            columns: ['name'],
-        ));
+        $factory = $adapter->compileRowSet(MappedRowSetsSchema::entries()->table('test.entries'));
 
         $first = $factory()->withKey(7);
         $first->insert()->setColumn('entry_name', 'Workshop');
@@ -41,16 +37,16 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertNull($factory()->withKey(7)->get());
     }
 
-    public function test_dumped_container_uses_physical_names_the_inferred_key_and_the_requested_columns(): void
+    public function test_dumped_container_uses_physical_names_the_inferred_key_and_all_declared_columns(): void
     {
-        $container = self::container(['test.entries' => ['columns' => ['name', 'note']]]);
+        $container = self::container(['test.entries']);
         $container->setAlias('test.public_entries', 'test.entries')->setPublic(true);
         $container->compile();
 
         $class = 'CompiledSchemaRowSetsContainer' . bin2hex(random_bytes(6));
         $php = new PhpDumper($container)->dump(['class' => $class]);
         self::assertStringNotContainsString(SchemaDefinition::class, $php);
-        self::assertStringNotContainsString(SchemaRowSet::class, $php);
+        self::assertStringNotContainsString(TableDefinition::class, $php);
         $file = tempnam(sys_get_temp_dir(), 'schema-mapped-table-');
         assert(is_string($file));
         try {
@@ -62,11 +58,14 @@ final class SchemaRowSetCompilationTest extends TestCase
         $compiled = new $class();
         $compiled->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter(new InMemoryRowDatabase()));
 
-        $entry = $compiled->get('test.public_entries')->withKey(['entry_id' => 7]);
-        $entry->insert()->setColumns(['entry_name' => 'Workshop', 'entry_note' => '2026-05-25']);
+        $rows = $compiled->get('test.public_entries');
+        self::assertSame('date', $rows->mappingForCoordination()->columns['entry_note']->sqlType);
+        self::assertSame('hstore', $rows->mappingForCoordination()->columns['internal']->sqlType);
+        $entry = $rows->withKey(['entry_id' => 7]);
+        $entry->insert()->setColumns(['entry_name' => 'Workshop', 'entry_note' => '2026-05-25', 'internal' => 'raw']);
         self::assertSame(['entry_id' => 7], $entry->get([]));
         self::assertSame(
-            ['entry_id' => 7, 'entry_name' => 'Workshop', 'entry_note' => '2026-05-25'],
+            ['entry_id' => 7, 'entry_name' => 'Workshop', 'entry_note' => '2026-05-25', 'internal' => 'raw'],
             $entry->observe(),
         );
     }
@@ -74,7 +73,7 @@ final class SchemaRowSetCompilationTest extends TestCase
     public function test_a_column_of_an_unknown_sql_type_accepts_raw_values(): void
     {
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
-        $definition = SchemaRowSet::fromTable(MappedRowSetsSchema::entries(), 'test.entries');
+        $definition = MappedRowSetsSchema::entries()->table('test.entries');
         $row = $adapter->compileRowSet($definition)()->withKey(7)->insert();
         $row->setColumn('internal', 'raw value');
         self::assertSame(['internal' => 'raw value'], $row->get(['internal']));
@@ -93,17 +92,35 @@ final class SchemaRowSetCompilationTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Key column "entered_at" must be mapped to a non-null int or string key.');
-        $adapter->compileRowSet(SchemaRowSet::fromTable($schema, 'entries'));
+        $adapter->compileRowSet($schema->table('entries'));
     }
 
-    public function test_the_owner_foreign_key_requires_its_parent_row_set_to_be_selected(): void
+    public function test_selecting_a_child_also_activates_its_owners_in_the_same_coordinator(): void
     {
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Owner definition "test.parents" of table "test.children" is missing.');
-        self::container(['test.children' => ['owner' => 'parent_reference']])->compile();
+        $container = self::container(['test.active_children' => 'test.children']);
+        foreach (['test.active_children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
+            $container->setAlias('public.' . $id, $id)->setPublic(true);
+        }
+        $container->compile();
+        $database = new InMemoryRowDatabase();
+        $container->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter($database));
+
+        $children = $container->get('public.test.active_children');
+        $parents = $container->get('public.test.parents');
+        $roots = $container->get('public.test.roots');
+        $unit = $container->get('public.' . MappedTableUnitOfWork::class);
+        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insert();
+        $parents->withKey(['root' => 1, 'id' => 2])->insert();
+        $roots->withKey(1)->insert();
+        $database->transactional($unit->flush(...));
+
+        self::assertSame(1, $roots->withKey(1)->get()['id']);
+        self::assertSame(1, $parents->rowsForOwner(['root' => 1])[0]->key->value('root'));
+        self::assertSame(3, $children->rowsForOwner(['root' => 1, 'parent' => 2])[0]->key->value('id'));
+        self::assertFalse($container->has('test.entries'));
     }
 
-    /** @param array<array-key, string|array{columns?: list<string>, owner?: string}> $selections */
+    /** @param list<string>|array<string, string> $selections */
     private static function container(array $selections): ContainerBuilder
     {
         $container = new ContainerBuilder();
@@ -144,22 +161,35 @@ final class MappedRowSetsSchema
     {
         return new SchemaDefinition([
             new TableDefinition(
+                'test.roots',
+                columns: [new ColumnDefinition('id', type: ColumnType::Int32)],
+                primaryKey: ['id'],
+            ),
+            new TableDefinition(
                 'test.parents',
                 columns: [
                     new ColumnDefinition('id', type: ColumnType::Int32),
+                    new ColumnDefinition('root', type: ColumnType::Int32),
                 ],
-                primaryKey: ['id'],
+                primaryKey: ['root', 'id'],
+                foreignKeys: ['root_reference' => new ForeignKeyDefinition('test.roots', ['root' => 'id'])],
+                owner: 'root_reference',
             ),
             new TableDefinition(
                 'test.children',
                 columns: [
+                    new ColumnDefinition('root', type: ColumnType::Int32),
                     new ColumnDefinition('parent', type: ColumnType::Int32),
                     new ColumnDefinition('id', type: ColumnType::Int32),
                 ],
-                primaryKey: ['parent', 'id'],
+                primaryKey: ['root', 'parent', 'id'],
                 foreignKeys: [
-                    'parent_reference' => new ForeignKeyDefinition('test.parents', ['parent' => 'id']),
+                    'parent_reference' => new ForeignKeyDefinition('test.parents', [
+                        'root' => 'root',
+                        'parent' => 'id',
+                    ]),
                 ],
+                owner: 'parent_reference',
             ),
         ]);
     }

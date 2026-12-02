@@ -8,7 +8,6 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\MappedTable\Codec\TextCodec;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedKey;
@@ -17,9 +16,9 @@ use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetMapping;
 use Ultra\MappedTable\MappedRowSetOwner;
 use Ultra\MappedTable\MappedTableUnitOfWork;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
@@ -251,7 +250,7 @@ final class FlushCoordinationTest extends RowSetTestCase
     {
         $parent = $this->fixture('memory', ['owner', 'id']);
         $child = $this->fixture('memory', ['owner', 'id'], storage: $parent->storage, adapter: $parent->adapter);
-        $text = new MappedColumn(false, new TextCodec());
+        $text = new MappedColumn(false, new TextCodec(), 'text');
         $columns = ['owner' => $text, 'id' => $text];
         $orders = $parent->adapter->createDefined(new MappedRowSetMapping(
             $parent->tableName,
@@ -300,8 +299,8 @@ final class FlushCoordinationTest extends RowSetTestCase
     private function coordinate(RowSetFixture $parent, RowSetFixture $child): array
     {
         $schema = FlushSchema::definition($parent->tableName, $child->tableName);
-        $orders = $parent->adapter->compileRowSet(SchemaRowSet::fromTable($schema, FlushSchema::ORDERS))();
-        $lines = $child->adapter->compileRowSet(SchemaRowSet::fromTable($schema, FlushSchema::LINES, owner: 'owner'))();
+        $orders = $parent->adapter->compileRowSet($schema->table(FlushSchema::ORDERS))();
+        $lines = $child->adapter->compileRowSet($schema->table(FlushSchema::LINES), schema: $schema)();
 
         $flush = new MappedTableUnitOfWork([
             FlushSchema::LINES => $lines,
@@ -345,6 +344,7 @@ final class FlushSchema
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['order_tenant', 'order_id', 'id'],
+                owner: 'owner',
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, [
                     'order_tenant' => 'tenant',
                     'order_id' => 'id',

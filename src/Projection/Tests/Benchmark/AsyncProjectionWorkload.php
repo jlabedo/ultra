@@ -7,10 +7,7 @@ namespace Ultra\Projection\Tests\Benchmark;
 use Doctrine\DBAL\Connection;
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\Event;
-use Ultra\MappedTable\Codec\IntegerCodec;
-use Ultra\MappedTable\Codec\TextCodec;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
@@ -18,6 +15,8 @@ use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectionRuntime;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 
 /** Inventory events and read models for an isolated benchmark schema. */
 final class AsyncProjectionWorkload
@@ -57,17 +56,17 @@ final class AsyncProjectionWorkload
     {
         $table = ItemStockProjection::TABLE;
         $adapter = new PostgresMappedTableAdapter($this->connection);
-        $rows = $adapter->compileRowSet(new MappedRowSetDefinition(
-            table: $table,
-            columns: ['partition_id', 'units', 'event_count'],
-            primaryKey: ['partition_id'],
-            codecs: [
-                'partition_id' => new TextCodec(),
-                'units' => new IntegerCodec(),
-                'event_count' => new IntegerCodec(),
-            ],
-            nullable: [],
-        ))();
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                $table,
+                columns: [
+                    new ColumnDefinition('partition_id', type: 'text'),
+                    new ColumnDefinition('units', type: 'bigint'),
+                    new ColumnDefinition('event_count', type: 'bigint'),
+                ],
+                primaryKey: ['partition_id'],
+            ),
+        )();
 
         return new ProjectionRuntime(
             new MappedItemStockProjection($rows),

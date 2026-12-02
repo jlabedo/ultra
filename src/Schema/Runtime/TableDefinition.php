@@ -21,6 +21,8 @@ final readonly class TableDefinition
      * @param array<string, ForeignKeyDefinition> $foreignKeys By constraint name.
      * @param array<string, string> $checks SQL expressions by constraint name.
      * @param array<array-key, PostgresPolicyDefinition> $policies By policy name.
+     * @param ?string $owner Declared foreign key that defines a mapped collection and its persistence dependency.
+     * @param list<string> $ownerColumns Scope of a mapped collection without a persistence dependency.
      */
     public function __construct(
         public string $id,
@@ -33,9 +35,15 @@ final readonly class TableDefinition
         public array $checks = [],
         public ?RowLevelSecurity $rowLevelSecurity = null,
         public array $policies = [],
+        public ?string $owner = null,
+        public array $ownerColumns = [],
     ) {
         $this->name = $name ?? $this->id;
         $this->hasExplicitName = $hasExplicitName ?? null !== $name;
+
+        if (null !== $owner && [] !== $ownerColumns) {
+            throw new \InvalidArgumentException('Choose a foreign-key owner or owner columns for a table.');
+        }
 
         $columnIds = [];
         $columnNames = [];

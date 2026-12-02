@@ -90,6 +90,7 @@ final class IamSchema
                     new ColumnDefinition('active', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['tenant_id', 'group_id'],
+                owner: self::GROUP_OWNER,
                 foreignKeys: [
                     self::GROUP_OWNER => new ForeignKeyDefinition(self::TENANTS, ['tenant_id' => 'tenant_id']),
                 ],
@@ -130,6 +131,7 @@ final class IamSchema
                     new ColumnDefinition('permission', type: ColumnType::Text),
                 ],
                 primaryKey: ['tenant_id', 'role_id', 'permission'],
+                owner: self::PERMISSION_OWNER,
                 foreignKeys: [
                     self::PERMISSION_OWNER => new ForeignKeyDefinition(
                         self::ROLES,
@@ -147,6 +149,7 @@ final class IamSchema
                     new ColumnDefinition('active', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['tenant_id', 'role_id'],
+                owner: self::ROLE_OWNER,
                 foreignKeys: [
                     self::ROLE_OWNER => new ForeignKeyDefinition(self::TENANTS, ['tenant_id' => 'tenant_id']),
                 ],
@@ -159,6 +162,7 @@ final class IamSchema
                     new ColumnDefinition('active', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['tenant_id', 'subject_id'],
+                owner: self::SUBJECT_OWNER,
                 foreignKeys: [
                     self::SUBJECT_OWNER => new ForeignKeyDefinition(self::TENANTS, ['tenant_id' => 'tenant_id']),
                 ],
@@ -173,18 +177,18 @@ final class IamSchema
         ]);
     }
 
-    /** @return array<string, array{owner?: string}> */
+    /** @return list<string> */
     public static function rowSets(): array
     {
         return [
-            self::AUDIT => [],
-            self::BINDINGS => [],
-            self::GROUPS => ['owner' => self::GROUP_OWNER],
-            self::MEMBERSHIPS => [],
-            self::ROLE_PERMISSIONS => ['owner' => self::PERMISSION_OWNER],
-            self::ROLES => ['owner' => self::ROLE_OWNER],
-            self::SUBJECTS => ['owner' => self::SUBJECT_OWNER],
-            self::TENANTS => [],
+            self::AUDIT,
+            self::BINDINGS,
+            self::GROUPS,
+            self::MEMBERSHIPS,
+            self::ROLE_PERMISSIONS,
+            self::ROLES,
+            self::SUBJECTS,
+            self::TENANTS,
         ];
     }
 }

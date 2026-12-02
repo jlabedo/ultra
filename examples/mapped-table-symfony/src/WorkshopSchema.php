@@ -40,6 +40,7 @@ final class WorkshopSchema
                     new ColumnDefinition('seats', type: ColumnType::Int32, constraints: ['CHECK (seats > 0)']),
                 ],
                 primaryKey: ['workshop', 'reference'],
+                owner: self::WORKSHOP_REFERENCE,
                 foreignKeys: [
                     self::WORKSHOP_REFERENCE => new ForeignKeyDefinition(self::WORKSHOPS, ['workshop' => 'id']),
                 ],

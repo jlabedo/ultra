@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\Plan\ColumnExpression;
+use Ultra\Schema\Codec\IntegerCodec;
 
 /** A predicate on a mapped column at the point where a write is buffered. */
 final readonly class RowCondition

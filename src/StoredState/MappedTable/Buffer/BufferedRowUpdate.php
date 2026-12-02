@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Buffer;
 
-use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowCondition;
+use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**

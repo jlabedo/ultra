@@ -12,7 +12,6 @@ use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
 use Ultra\StateStore\Attribute\StateCollection;
@@ -125,11 +124,7 @@ final class StateStoreFixture
             if (!isset($required[$table->name])) {
                 continue;
             }
-            $rowSet = $factory->compileRowSet(SchemaRowSet::fromTable(
-                $schema,
-                $table->id,
-                owner: StateStoreSchema::ownerOf($table->id),
-            ))();
+            $rowSet = $factory->compileRowSet($table, schema: $schema)();
             $rowSets[$table->id] = $rowSet;
             $tables[$table->name] = $rowSet;
         }
@@ -168,11 +163,8 @@ final class StateStoreFixture
         $factory = $this->storage instanceof Connection
             ? new PostgresMappedTableAdapter($this->storage)
             : new InMemoryMappedTableAdapter($this->storage);
-        $rows = $factory->compileRowSet(SchemaRowSet::fromTable(
-            StateStoreSchema::definition(),
-            $collection->tableName,
-            owner: StateStoreSchema::ownerOf($collection->tableName),
-        ))();
+        $schema = StateStoreSchema::definition();
+        $rows = $factory->compileRowSet($schema->table($collection->tableName), schema: $schema)();
 
         return $rows->rowsForOwner($collection->ownerKey($normalizedId));
     }

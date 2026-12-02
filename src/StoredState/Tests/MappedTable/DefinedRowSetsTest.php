@@ -24,7 +24,6 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -74,7 +73,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
         try {
             $container = self::container([
                 CompileTimeRowsSchema::ORDERS,
-                CompileTimeRowsSchema::LINES => ['owner' => 'owner', 'singleWriter' => $singleWriter],
+                CompileTimeRowsSchema::LINES => ['singleWriter' => $singleWriter],
             ], [
                 new QueryGuardDefinition('lines', [
                     new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['tags']),
@@ -198,15 +197,6 @@ final class DefinedRowSetsTest extends RowSetTestCase
         }
     }
 
-    public function test_compilation_rejects_a_missing_owner_definition(): void
-    {
-        $container = self::container([CompileTimeRowsSchema::LINES => ['owner' => 'owner']]);
-        $container->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setSynthetic(true);
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Owner definition "' . CompileTimeRowsSchema::ORDERS . '"');
-        $container->compile();
-    }
-
     public function test_compilation_requires_a_shared_adapter(): void
     {
         $container = self::container([CompileTimeRowsSchema::ORDERS]);
@@ -292,7 +282,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
     ): void {
         $selections = [CompileTimeRowsSchema::ORDERS];
         if ($registerLines) {
-            $selections[CompileTimeRowsSchema::LINES] = ['owner' => 'owner'];
+            $selections[] = CompileTimeRowsSchema::LINES;
         }
         $container = self::container($selections, $guards);
 
@@ -339,12 +329,12 @@ final class DefinedRowSetsTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_defined_projection_exposes_only_mapped_columns_and_checks_nullable_values(string $backend): void
+    public function test_read_projections_can_select_keys_only_or_nullable_values(string $backend): void
     {
         $fixture = $this->fixture($backend, ['id', 'owner']);
         $owner = ['owner' => 'order'];
         $key = new MappedKey([...$owner, 'id' => 'line']);
-        $fixture->seed([...$key->values, 'status' => 'outside the definition']);
+        $fixture->seed([...$key->values, 'status' => 'outside the projection']);
         $table = $fixture->tableName;
         $schema = new SchemaDefinition([
             new TableDefinition(
@@ -356,27 +346,13 @@ final class DefinedRowSetsTest extends RowSetTestCase
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['id', 'owner'],
+                ownerColumns: ['owner'],
             ),
         ]);
-        $keyOnlyAdapter = $fixture->storage instanceof Connection
-            ? new PostgresMappedTableAdapter($fixture->storage)
-            : new InMemoryMappedTableAdapter($fixture->storage);
-        $keys = $keyOnlyAdapter->compileRowSet(SchemaRowSet::fromTable(
-            $schema,
-            $table,
-            columns: [],
-            ownerColumns: ['owner'],
-        ))();
-        static::assertSame([], $keys->rowsForOwner($owner)[0]->columns);
-        static::assertSame($key->values, $keys->withKey($key)->get());
-
-        $rows = $fixture->adapter->compileRowSet(SchemaRowSet::fromTable(
-            $schema,
-            $table,
-            columns: ['note'],
-            ownerColumns: ['owner'],
-        ))();
-        static::assertSame(['note' => null], $rows->rowsForOwner($owner)[0]->columns);
+        $rows = $fixture->adapter->compileRowSet($schema->table($table))();
+        static::assertSame([], $rows->rowsForOwner($owner, [])[0]->columns);
+        static::assertSame($key->values, $rows->withKey($key)->get([]));
+        static::assertSame(['note' => null], $rows->rowsForOwner($owner, ['note'])[0]->columns);
         $rows->withKey($key)->expectColumnValue('note', null);
         $fixture->flush($rows);
         static::assertFalse($rows->hasPendingChanges());
@@ -399,7 +375,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
         );
     }
 
-    /** @param array<array-key, string|array{owner: string, singleWriter?: bool}> $selections @param list<QueryGuardDefinition> $guards */
+    /** @param array<array-key, string|array{singleWriter?: bool}> $selections @param list<QueryGuardDefinition> $guards */
     private static function container(array $selections, array $guards = []): ContainerBuilder
     {
         $container = new ContainerBuilder();
@@ -439,6 +415,7 @@ final class CompileTimeRowsSchema
                 ],
                 primaryKey: ['owner', 'id'],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, ['owner' => 'id'])],
+                owner: 'owner',
             ),
         ]);
     }

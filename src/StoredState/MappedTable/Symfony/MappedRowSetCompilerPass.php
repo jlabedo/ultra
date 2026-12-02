@@ -8,14 +8,9 @@ use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\MappedTable\Codec\ArrayCodec;
-use Ultra\MappedTable\Codec\IntegerCodec;
-use Ultra\MappedTable\Codec\TemporalCodec;
-use Ultra\MappedTable\Codec\TextCodec;
-use Ultra\MappedTable\ColumnCodec;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedRowSetDefinition;
+use Ultra\MappedTable\MappedRowSetCompiler;
 use Ultra\MappedTable\MappedRowSetMapping;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\MappedRowSetOwner;
@@ -23,8 +18,13 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowSetDependencies;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
+use Ultra\Schema\Codec\ArrayCodec;
+use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\TemporalCodec;
+use Ultra\Schema\Codec\TextCodec;
+use Ultra\Schema\ColumnCodec;
+use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\UnitOfWork\TagNames;
 
@@ -33,19 +33,22 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
 {
     public const string MAPPINGS = 'ultra.mapped_table.compiling.mappings';
     public const string COORDINATORS = 'ultra.mapped_table.compiling.coordinators';
-    public const string FACTORY_TAG = 'ultra.mapped_table.row_set_factory';
     public const string ROW_SETS = 'ultra.mapped_table.compiling.row_sets';
 
     public function process(ContainerBuilder $container): void
     {
-        $selections = $this->selections($container);
-        if ([] === $selections) {
+        /** @var list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $configured */
+        $configured = $container->hasParameter(self::ROW_SETS) ? $container->getParameter(self::ROW_SETS) : [];
+        $container->getParameterBag()->remove(self::ROW_SETS);
+        if ([] === $configured) {
             $container->setParameter(self::MAPPINGS, []);
             $container->setParameter(self::COORDINATORS, []);
 
             return;
         }
 
+        $schema = SchemaExtension::compiledSchema($container);
+        $selections = $this->selectWithOwners($configured, $schema);
         $adapter = $container->findDefinition(MappedTableAdapter::class);
         if (!$adapter->isShared()) {
             throw new \LogicException('Compiled mapped row sets require a shared MappedTableAdapter.');
@@ -62,26 +65,16 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         $coordinators = [];
         $mappings = [];
         $rowSets = [];
-        foreach ($selections as [$id, $source, $coordinator]) {
-            if ('' === $id || is_numeric($id) || '' === $coordinator || is_numeric($coordinator)) {
-                throw new \InvalidArgumentException(
-                    'Row sets and their coordinators need non-empty, non-numeric service IDs.',
-                );
-            }
+        foreach ($selections as $id => $selection) {
             if ($container->has($id)) {
-                throw new \LogicException(sprintf(
-                    'Mapped row set "%s" conflicts with another service or row set.',
-                    $id,
-                ));
+                throw new \LogicException(sprintf('Mapped row set "%s" conflicts with another service.', $id));
             }
-            if (is_array($source)) {
-                if (!class_exists(SchemaExtension::class)) {
-                    throw new \LogicException(sprintf('Schema-backed row set "%s" requires ultra/schema.', $id));
-                }
-                $source = SchemaRowSet::fromTable(SchemaExtension::compiledSchema($container), $id, ...$source);
-            }
+            $table = $schema->table($selection['table']);
+            $coordinator = $selection['coordinator'];
             $services = [];
-            foreach ($source->codecs as $codec) {
+            $references = [];
+            foreach ($table->columns as $column) {
+                $codec = $column->codec;
                 if (!is_string($codec)) {
                     continue;
                 }
@@ -90,19 +83,28 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                     throw new \LogicException(sprintf('Codec service "%s" must declare a ColumnCodec class.', $codec));
                 }
                 $services[$codec] = $class;
+                $references[$column->name] = new Reference($codec);
             }
-            $mapping = $source->compile($services);
+            $mapping = MappedRowSetCompiler::compile(
+                $table,
+                $schema,
+                $selection['singleWriter'],
+                $services,
+                $selection['owner'],
+            );
             $coordinators[$id] = $coordinator;
             $mappings[$id] = $mapping;
             $rowSets[$id] = new Reference($id);
             $columns = [];
             foreach ($mapping->columns as $name => $column) {
-                $codec = $source->codecs[$name] ?? null;
-                $arguments = [$column->nullable];
-                if (null !== $codec) {
-                    $arguments[] = is_string($codec) ? new Reference($codec) : $this->inlineCodec($codec);
-                }
-                $columns[$name] = new Definition(MappedColumn::class, $arguments);
+                $codec = $column->codec instanceof ColumnCodec
+                    ? $this->inlineCodec($column->codec)
+                    : $references[$name];
+                $columns[$name] = new Definition(MappedColumn::class, [
+                    $column->nullable,
+                    $codec,
+                    $container->getParameterBag()->escapeValue($column->sqlType),
+                ]);
             }
             $metadata = new Definition(MappedRowSetMetadata::class, [
                 $mapping->table,
@@ -130,14 +132,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         $groups = [MappedTableUnitOfWork::class => []];
         foreach ($mappings as $rowSet => $mapping) {
             $coordinator = $coordinators[$rowSet];
-            $parent = $mapping->owner?->definition;
-            if (null !== $parent && isset($coordinators[$parent]) && $coordinator !== $coordinators[$parent]) {
-                throw new \LogicException(sprintf(
-                    'Mapped row set "%s" and its owner "%s" must use the same coordinator.',
-                    $rowSet,
-                    $parent,
-                ));
-            }
             $groups[$coordinator][$rowSet] = $mapping;
         }
         $container->setParameter(self::MAPPINGS, $mappings);
@@ -165,48 +159,80 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         }
     }
 
-    /** @return list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}, string}> */
-    private function selections(ContainerBuilder $container): array
+    /**
+     * @param list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $configured
+     * @return array<string, array{table: string, coordinator: string, singleWriter: bool, owner: ?string}>
+     */
+    private function selectWithOwners(array $configured, SchemaDefinition $schema): array
     {
-        /** @var list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}, string}> $selections */
-        $selections = $container->getParameter(self::ROW_SETS);
-        $container->getParameterBag()->remove(self::ROW_SETS);
-        foreach ($container->findTaggedServiceIds(self::FACTORY_TAG, throwOnAbstract: true) as $service => $tags) {
-            $class = $container->getDefinition($service)->getClass();
-            $reflection = $container->getReflectionClass($class);
-            foreach ($tags as $tag) {
-                if (
-                    !is_array($tag)
-                    || !is_string($tag['method'] ?? null)
-                    || !is_string($tag['id'] ?? null)
-                    || !is_string($tag['unitOfWork'] ?? null)
-                ) {
-                    throw new \LogicException(sprintf('Invalid mapped row set factory tag on "%s".', $service));
-                }
-                $method = $reflection?->getMethod($tag['method']);
-                if (
-                    null === $method
-                    || !$method->isPublic()
-                    || !$method->isStatic()
-                    || $method->isAbstract()
-                    || 0 !== $method->getNumberOfParameters()
-                ) {
-                    throw new \LogicException(sprintf(
-                        'Row set factory "%s::%s" must be public, concrete, static and parameterless.',
-                        $class,
-                        $tag['method'],
-                    ));
-                }
-                $definition = $method->invoke(null);
-                if (!$definition instanceof MappedRowSetDefinition) {
-                    throw new \LogicException(sprintf(
-                        'Row set factory "%s::%s" must return a MappedRowSetDefinition.',
-                        $class,
-                        $method->getName(),
-                    ));
-                }
-                $selections[] = [$tag['id'], $definition, $tag['unitOfWork']];
+        $selections = [];
+        $byCoordinator = [];
+        $activated = [];
+        $queue = [];
+        foreach ($configured as $selection) {
+            [
+                'id' => $id,
+                'table' => $table,
+                'coordinator' => $coordinator,
+                'singleWriter' => $singleWriter,
+            ] = $selection;
+            if ('' === $id || is_numeric($id) || '' === $coordinator || is_numeric($coordinator)) {
+                throw new \InvalidArgumentException(
+                    'Row sets and their coordinators need non-empty, non-numeric service IDs.',
+                );
             }
+            if (isset($selections[$id]) || isset($byCoordinator[$coordinator][$table])) {
+                throw new \LogicException(sprintf('Duplicate activation of row set "%s" for table "%s".', $id, $table));
+            }
+            $selections[$id] = [
+                'table' => $table,
+                'coordinator' => $coordinator,
+                'singleWriter' => $singleWriter,
+                'owner' => null,
+            ];
+            $byCoordinator[$coordinator][$table] = $id;
+            $activated[$table] = true;
+            $queue[] = $id;
+        }
+
+        for ($position = 0; $position < count($queue); ++$position) {
+            $id = $queue[$position];
+            $selection = $selections[$id];
+            $table = $schema->table($selection['table']);
+            $reference = MappedRowSetCompiler::ownerReference($table);
+            if (null === $reference) {
+                continue;
+            }
+
+            $parent = $reference->table;
+            $coordinator = $selection['coordinator'];
+            $owner = $byCoordinator[$coordinator][$parent] ?? null;
+            if (null === $owner) {
+                if (isset($activated[$parent])) {
+                    throw new \LogicException(sprintf(
+                        'Mapped row set "%s" and its owner "%s" must use the same coordinator.',
+                        $id,
+                        $parent,
+                    ));
+                }
+                if (isset($selections[$parent])) {
+                    throw new \LogicException(sprintf(
+                        'Implicit owner row set "%s" conflicts with an activated service ID.',
+                        $parent,
+                    ));
+                }
+                $owner = $parent;
+                $selections[$owner] = [
+                    'table' => $parent,
+                    'coordinator' => $coordinator,
+                    'singleWriter' => false,
+                    'owner' => null,
+                ];
+                $activated[$parent] = true;
+                $byCoordinator[$coordinator][$parent] = $owner;
+                $queue[] = $owner;
+            }
+            $selections[$id]['owner'] = $owner;
         }
 
         return $selections;

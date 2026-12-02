@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Ultra\MappedTable\Codec;
+namespace Ultra\Schema\Codec;
 
-use Ultra\MappedTable\ColumnCodec;
+use Ultra\Schema\ColumnCodec;
 
 /** @internal Pass through scalar values for columns without a configured codec. */
 final class ScalarCodec extends ColumnCodec

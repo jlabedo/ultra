@@ -2,11 +2,40 @@
 
 declare(strict_types=1);
 
-namespace Ultra\MappedTable;
+namespace Ultra\Schema;
+
+use Ultra\Schema\Codec\ArrayCodec;
+use Ultra\Schema\Codec\BooleanCodec;
+use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\JsonbCodec;
+use Ultra\Schema\Codec\ScalarCodec;
+use Ultra\Schema\Codec\TemporalCodec;
+use Ultra\Schema\Codec\TextCodec;
+use Ultra\Schema\Codec\UuidCodec;
 
 /** Converts non-null values for one mapped column. */
 abstract class ColumnCodec
 {
+    public static function forType(SqlType $type): self
+    {
+        return match ($type->family) {
+            ColumnType::Text => new TextCodec(),
+            ColumnType::Varchar => new TextCodec($type->length, stringableKeys: false),
+            ColumnType::Int32 => new IntegerCodec(int32: true),
+            ColumnType::Int64 => new IntegerCodec(),
+            ColumnType::Boolean => new BooleanCodec(),
+            ColumnType::Uuid => new UuidCodec(),
+            ColumnType::Date => new TemporalCodec(TemporalCodec::DATE),
+            ColumnType::Timestamp => new TemporalCodec(TemporalCodec::LOCAL_TIMESTAMP),
+            ColumnType::TimestampWithTimeZone => new TemporalCodec(),
+            ColumnType::TextArray => new ArrayCodec(),
+            ColumnType::UuidArray => new ArrayCodec(new UuidCodec()),
+            ColumnType::IntArray => new ArrayCodec(new IntegerCodec(int32: true)),
+            ColumnType::Jsonb => new JsonbCodec(),
+            null => new ScalarCodec(),
+        };
+    }
+
     /** Optional normalized PHP representation for consumers that validate their own mappings.
      * @return 'int'|'string'|'float'|'bool'|'array'|'JSON'|null
      */

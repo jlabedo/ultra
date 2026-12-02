@@ -7,8 +7,10 @@ namespace Ultra\Schema\Tests;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\IndexDefinition;
+use Ultra\Schema\Migration\SchemaDefinitionData;
 use Ultra\Schema\PolicyCommand;
 use Ultra\Schema\PostgresPolicyDefinition;
 use Ultra\Schema\RowLevelSecurity;
@@ -25,6 +27,50 @@ use Ultra\Schema\TableDefinition;
 #[CoversClass(PostgresPolicyDefinition::class)]
 final class DefinitionCompositionTest extends TestCase
 {
+    public function test_fragments_preserve_mapping_declarations_without_changing_the_migration(): void
+    {
+        $columns = [
+            new ColumnDefinition('owner_id', type: 'text'),
+            new ColumnDefinition('id', type: 'text'),
+            new ColumnDefinition('value', type: 'text'),
+        ];
+        $physical = new SchemaDefinition([new TableDefinition(
+            'entries',
+            columns: $columns,
+            primaryKey: ['owner_id', 'id'],
+        )]);
+        $codec = new TextCodec(maxLength: 80);
+        $runtime = new SchemaDefinition([new TableDefinition(
+            'entries',
+            columns: [new ColumnDefinition('value', type: 'text', codec: $codec)],
+            ownerColumns: ['owner_id'],
+        )]);
+
+        $merged = SchemaDefinition::merge($physical, $runtime, $runtime);
+
+        self::assertSame($codec, $merged->table('entries')->columnsById()['value']->codec);
+        self::assertSame(['owner_id'], $merged->table('entries')->ownerColumns);
+        self::assertSame([], new SchemaReconciler()->reconcile($physical, $merged));
+        self::assertSame(
+            json_encode(SchemaDefinitionData::encode($physical), JSON_THROW_ON_ERROR),
+            json_encode(SchemaDefinitionData::encode($merged), JSON_THROW_ON_ERROR),
+        );
+    }
+
+    public function test_fragments_reject_conflicting_codec_service_ids(): void
+    {
+        $fragment =
+            static fn(string $codec): SchemaDefinition => new SchemaDefinition([new TableDefinition('entries', columns: [new ColumnDefinition(
+                'value',
+                type: 'text',
+                codec: $codec,
+            )])]);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Conflicting codec for column "value" in table "entries".');
+        SchemaDefinition::merge($fragment('01'), $fragment('1'));
+    }
+
     #[DataProvider('nameOrders')]
     public function test_fragments_combine_by_identity_and_keep_explicit_names(bool $explicitFirst): void
     {

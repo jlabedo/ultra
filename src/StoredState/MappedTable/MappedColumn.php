@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-use Ultra\MappedTable\Codec\IntegerCodec;
-use Ultra\MappedTable\Codec\ScalarCodec;
+use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\ColumnCodec;
+use Ultra\Schema\JsonNull;
 
 /** @internal Column metadata and value semantics for a compiled row set. */
 final readonly class MappedColumn
@@ -15,8 +16,9 @@ final readonly class MappedColumn
 
     /** @param ColumnCodec|class-string<ColumnCodec> $codec Symfony supplies a class during compilation. */
     public function __construct(
-        public ?bool $nullable = null,
-        public ColumnCodec|string $codec = new ScalarCodec(),
+        public bool $nullable,
+        public ColumnCodec|string $codec,
+        public string $sqlType,
     ) {
         $this->type = $codec::representation();
         $this->keyType = $codec::supportsKeys() ? $this->type : null;

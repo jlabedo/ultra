@@ -22,6 +22,7 @@ final readonly class ColumnDefinition
         public ?string $defaultExpression = null,
         public array $constraints = [],
         ?bool $hasExplicitName = null,
+        public ColumnCodec|string|null $codec = null,
     ) {
         if (null === $type) {
             throw new \InvalidArgumentException(sprintf('Column "%s" must define a type.', $this->id));
@@ -30,6 +31,11 @@ final readonly class ColumnDefinition
         $this->type = SqlType::resolve($type);
         $this->name = $name ?? $this->id;
         $this->hasExplicitName = $hasExplicitName ?? null !== $name;
+    }
+
+    public function mappingCodec(): ColumnCodec|string
+    {
+        return $this->codec ?? ColumnCodec::forType($this->type);
     }
 
     public function equivalentTo(self $other): bool

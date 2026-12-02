@@ -86,9 +86,9 @@ et la même connexion DBAL, fournie par DoctrineBundle et configurée dans
 [intégration Symfony](../../docs/transactions/symfony.md).
 
 [OrderSummary](src/Projection/OrderSummary.php) reçoit son [dépôt](src/Projection/OrderSummaryRepository.php)
-par constructeur. Le dépôt reçoit le buffer partagé défini par
-[OrderSummarySchema](src/Projection/OrderSummarySchema.php).
-Le [câblage Symfony](config/services.yaml) rattache le coordinateur `order_summary.persistence` à la projection.
+par constructeur. Le [kernel](src/Kernel.php) active le buffer partagé à partir de la table
+déclarée dans [OrderSummarySchema](src/Projection/OrderSummarySchema.php). Le
+[câblage Symfony](config/services.yaml) rattache le coordinateur `order_summary.persistence` à la projection.
 L'adaptateur PostgreSQL utilise la connexion DBAL de
 l'event store et du runner de projection.
 

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Plan;
 
-use Ultra\MappedTable\Codec\IntegerCodec;
 use Ultra\MappedTable\MappedColumn;
+use Ultra\Schema\Codec\IntegerCodec;
 
 /**
  * @internal An immutable expression over the stored row.

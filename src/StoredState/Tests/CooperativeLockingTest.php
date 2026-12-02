@@ -15,7 +15,6 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -555,13 +554,10 @@ final class CooperativeSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: $collection ? ['id', 'status', 'version_a'] : ['id'],
+                ownerColumns: $collection ? ['status', 'version_a'] : [],
             ),
         ]);
 
-        return $adapter->compileRowSet(SchemaRowSet::fromTable(
-            $schema,
-            $table,
-            ownerColumns: $collection ? ['status', 'version_a'] : [],
-        ))();
+        return $adapter->compileRowSet($schema->table($table))();
     }
 }

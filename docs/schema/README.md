@@ -269,6 +269,12 @@ new ColumnDefinition('metadata', type: 'hstore');
 Schema can reference types supplied by extensions or the application. Create and alter those types
 in explicit SQL migrations. Mapped Table documents the [types it can expose](../stored-state/mapped-table.md#column-types).
 
+A `ColumnDefinition` can declare a `codec` for application values. A `TableDefinition` can declare
+an `owner` foreign key or `ownerColumns` for a collection. Schema preserves these declarations
+when it assembles fragments. Migration comparison and snapshots use the physical schema.
+[Mapped Table](../stored-state/mapped-table.md#compile-row-sets-from-schema) uses the runtime
+declarations when it compiles a row set.
+
 ## Symfony discovery
 
 `UltraBundle` includes `Ultra\Schema\Symfony\SchemaExtension` when Schema is installed. When assembling a

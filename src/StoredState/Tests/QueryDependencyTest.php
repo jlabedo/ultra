@@ -12,7 +12,6 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
@@ -211,12 +210,8 @@ final class QueryDependencyTest extends TestCase
             $trace[] = [$namespace, $key, $mode];
         });
         $schema = GuardStateSchema::definition();
-        $roles = $factory->compileRowSet(SchemaRowSet::fromTable($schema, GuardStateSchema::ROLES))();
-        $permissions = $factory->compileRowSet(SchemaRowSet::fromTable(
-            $schema,
-            GuardStateSchema::PERMISSIONS,
-            owner: 'owner',
-        ))();
+        $roles = $factory->compileRowSet($schema->table(GuardStateSchema::ROLES))();
+        $permissions = $factory->compileRowSet($schema->table(GuardStateSchema::PERMISSIONS), schema: $schema)();
         $registry = new MappedTableUnitOfWork(
             [GuardStateSchema::ROLES => $roles, GuardStateSchema::PERMISSIONS => $permissions],
             $factory,
@@ -279,6 +274,7 @@ final class GuardStateSchema
                     new ColumnDefinition('description', type: ColumnType::Text),
                 ],
                 primaryKey: ['owner_tenant', 'owner_role', 'permission_name'],
+                owner: 'owner',
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ROLES, [
                     'owner_tenant' => 'tenant_id',
                     'owner_role' => 'role_id',

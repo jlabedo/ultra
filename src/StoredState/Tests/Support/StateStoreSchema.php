@@ -25,6 +25,11 @@ final class StateStoreSchema
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
+        return self::schema();
+    }
+
+    public static function schema(bool $withOrderLinesOwner = true): SchemaDefinition
+    {
         return new SchemaDefinition([
             new TableDefinition(
                 self::ORDERS,
@@ -46,6 +51,8 @@ final class StateStoreSchema
                     new ColumnDefinition('quantity', type: ColumnType::Int32),
                 ],
                 primaryKey: ['order_id', 'line_id'],
+                owner: $withOrderLinesOwner ? 'owner' : null,
+                ownerColumns: $withOrderLinesOwner ? [] : ['order_id'],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, ['order_id' => 'order_id'])],
             ),
             new TableDefinition(
@@ -66,6 +73,7 @@ final class StateStoreSchema
                     new ColumnDefinition('quantity', type: ColumnType::Int32),
                 ],
                 primaryKey: ['tenant_id', 'order_number', 'line_sku', 'line_variant'],
+                owner: 'owner',
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::COMPOSITE_ORDERS, [
                     'tenant_id' => 'tenant_id',
                     'order_number' => 'order_number',
@@ -108,13 +116,5 @@ final class StateStoreSchema
                 primaryKey: ['record_id'],
             ),
         ]);
-    }
-
-    public static function ownerOf(string $table): ?string
-    {
-        return match ($table) {
-            self::ORDER_LINES, self::COMPOSITE_ORDER_LINES => 'owner',
-            default => null,
-        };
     }
 }

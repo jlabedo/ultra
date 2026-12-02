@@ -9,7 +9,6 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -237,10 +236,14 @@ final class PersistenceLockingTest extends RowSetTestCase
                 try {
                     $adapter = new PostgresMappedTableAdapter($connection);
                     $rows = $adapter->compileRowSet(
-                        new MappedRowSetDefinition(
+                        new TableDefinition(
                             $table,
-                            ['tenant', 'owner', 'id'],
-                            ['tenant', 'owner', 'id'],
+                            columns: [
+                                new ColumnDefinition('tenant', type: 'text'),
+                                new ColumnDefinition('owner', type: 'text'),
+                                new ColumnDefinition('id', type: 'text'),
+                            ],
+                            primaryKey: ['tenant', 'owner', 'id'],
                             ownerColumns: ['tenant', 'owner'],
                         ),
                     )();

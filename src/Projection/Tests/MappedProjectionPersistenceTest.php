@@ -317,6 +317,7 @@ final class ProjectionTablesSchema
                     new ColumnDefinition('id', type: ColumnType::Text),
                 ],
                 primaryKey: ['course_id', 'id'],
+                owner: 'owner',
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::COURSES, ['course_id' => 'id'])],
             ),
             new TableDefinition(
@@ -329,12 +330,12 @@ final class ProjectionTablesSchema
         ]);
     }
 
-    /** @return array<array-key, string|array{owner: string}> */
+    /** @return list<string> */
     public static function rowSets(): array
     {
         return [
             self::COURSES,
-            self::DETAILS => ['owner' => 'owner'],
+            self::DETAILS,
         ];
     }
 }

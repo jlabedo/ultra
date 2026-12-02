@@ -14,8 +14,8 @@ use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
-use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
@@ -27,8 +27,7 @@ $capacityGuard = new QueryGuardDefinition(WorkshopRegistration::CAPACITY_GUARD, 
     new QueryGuardDependency(WorkshopSchema::RESERVATIONS, 'workshop_id', ['seats']),
 ]);
 new MappedTableExtension(queryGuards: [$capacityGuard], rowSets: [
-    WorkshopSchema::WORKSHOPS,
-    WorkshopSchema::RESERVATIONS => ['owner' => WorkshopSchema::WORKSHOP_REFERENCE],
+    WorkshopSchema::RESERVATIONS,
 ])->build($container);
 
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);

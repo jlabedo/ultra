@@ -24,12 +24,11 @@ Adapters own:
 
 ## Defined row sets and owner collections
 
-A row-set definition lists the physical table, the exposed column names and the complete primary key.
-Each exposed column can have its own [codec](#column-codecs). With a native definition, ordinary columns
-accept scalar values and null. Reads preserve the driver's representation and the buffer compares values
-using strict PHP equality. Keys normalize to a non-null integer or string. Use a key codec when the same
-database identity has several application representations. Row writes assign only non-key columns.
-A value supplied by a database default becomes available after persistence.
+A row set uses the table's declared columns and complete primary key. SQL types select the default
+[codecs](#column-codecs). Unrecognized SQL types use scalar values in the driver's representation.
+Each nullable column accepts null. Keys normalize to a non-null integer or string. Use a key codec
+when the same database identity has several application representations. Row writes assign only
+non-key columns. A value supplied by a database default becomes available after persistence.
 
 The owner columns, when present, identify one collection for each complete owner key in the child table's
 column names. They leave at least one further key column for the item. Reads by owner and direct writes by
@@ -52,72 +51,45 @@ excluded items while keeping earlier expectations. Later writes by complete key 
 from the desired membership, including an unchanged item whose row update becomes a check only.
 A reconciliation validates all supplied rows before modifying the buffer. Different owner keys are disjoint.
 
-## Declare a row set
-
-An autoconfigured service can expose a public static method that takes no arguments and returns
-a `MappedRowSetDefinition`. The compiler calls this method during container compilation.
-The attribute names the shared buffer service. The optional `unitOfWork` names its coordinator.
-
-```php
-use Ultra\MappedTable\Attribute\DefineMappedRowSet;
-use Ultra\MappedTable\Codec\JsonbCodec;
-use Ultra\MappedTable\MappedRowSetDefinition;
-
-final class DocumentRows
-{
-    #[DefineMappedRowSet('library.documents', unitOfWork: 'library.persistence')]
-    public static function documents(): MappedRowSetDefinition
-    {
-        return new MappedRowSetDefinition(
-            table: 'document_library',
-            columns: ['id', 'title', 'metadata'],
-            primaryKey: ['id'],
-            codecs: ['metadata' => new JsonbCodec()],
-        );
-    }
-}
-```
-
-Inject `library.documents` into the repository as a `MappedRowSet`. Consumers of that ID share a buffer.
-The owner of `library.persistence` controls its flush and cleanup. Omitting `unitOfWork` enrolls the
-buffer in the application coordinator. PHP configuration can also pass definitions to
-`MappedTableExtension(rowSets: ...)` keyed by buffer service ID.
-
 ## Compile row sets from Schema
 
-With Symfony, activate each row set by its stable Schema table ID. The ID is also the Symfony service ID
-for injection and query guards. Symfony assembles the schema through
-[`#[DefineSchema]`](../schema/README.md#symfony-discovery).
+Declare the table's physical columns, SQL types and primary key in a `TableDefinition`. With
+Symfony, expose the schema through [`#[DefineSchema]`](../schema/README.md#symfony-discovery)
+on a static method of an autoconfigured service. Activate the tables your application uses as row
+sets by listing their stable table IDs in `MappedTableExtension`.
 
 ```php
 new MappedTableExtension(rowSets: [
-    WorkshopSchema::WORKSHOPS,
-    WorkshopSchema::RESERVATIONS => ['owner' => WorkshopSchema::WORKSHOP_REFERENCE],
+    WorkshopSchema::RESERVATIONS,
 ])->build($container);
 ```
 
-Bind `MappedTableAdapter` to a shared service for the chosen storage and declare its concrete class,
-including for synthetic services. A table used only for migrations needs no row-set activation.
+The stable table ID is also the default Symfony service ID. Inject that service as a `MappedRowSet`.
+To choose a different service ID, pass `'library.documents' => 'documents'` in `rowSets`. The
+optional `unitOfWork` names a separate coordinator. Bind `MappedTableAdapter` to a shared service
+for the chosen storage and declare its concrete class, including for synthetic services. Tables
+used only for migrations need no activation.
 
-A selected table needs a structured primary key. The Schema integration derives the physical names and nullability.
-It supplies a default codec for each recognized SQL type. Other columns pass through raw driver values.
-To limit exposure, set `columns` to a list of schema column IDs. The primary key is always exposed.
-Use `codecs` to override an individual column by its physical name.
+A mapped table requires a structured primary key. The adapter receives the declared types and
+nullability. The row set uses physical column names and exposes every declared column. Use a
+[read projection](#reading-and-observing-rows) to request a subset. Schema selects default codecs
+for recognized SQL types and uses raw scalar values for other types. Override the default with
+`codec:` in a `ColumnDefinition`.
 
-Set `owner` to the name of a declared foreign key to make it a Mapped Table owner relationship. Activate the
-parent row set too. The foreign key must use immutable child key columns and leave at least one item key column.
-For collections without a mapped persistence dependency, set `ownerColumns` to those immutable child key IDs.
+Set `owner:` on a `TableDefinition` to the name of a declared foreign key referencing the
+complete parent key. Symfony activates the parent and its ancestors in the same coordinator.
+The foreign key must use immutable child key columns and leave at least one item key column.
+For a collection with no mapped persistence dependency, use `ownerColumns:` with the stable
+IDs of its child key columns.
 
-A factory can also return `SchemaRowSet::fromTable($schema, $tableId)`. The selected table and
-referenced keys must be available at compilation. Instance-method migration fragments are resolved
-when the migration command runs. Use a direct definition for tables supplied only by such fragments.
+For manual assembly, call `$adapter->compileRowSet($table)` with a `TableDefinition`. For a
+foreign-key owner, also pass `schema: $schema` and include the compiled parent and child in the
+same coordinator, using their stable table IDs. The returned factory creates a fresh buffer on each
+invocation. Compilation prepares the mapping and, for PostgreSQL, the SQL fragments once. Reuse
+the bound row set inside its unit of work.
 
-For manual assembly, pass the resulting definition to `$adapter->compileRowSet($definition)`.
-The factory binds the mapping to the adapter and creates a fresh buffer on each invocation. Compilation prepares
-the mapping and, for PostgreSQL, the SQL fragments once. Reuse the bound row set inside its unit of work.
-
-The [Symfony workshop example](../../examples/mapped-table-symfony/README.md) generates the PostgreSQL DDL
-and compiles two row sets from one schema, then exercises owner collections and a query guard.
+The [Symfony workshop example](../../examples/mapped-table-symfony/README.md) generates the
+PostgreSQL DDL and compiles the reservation and workshop row sets from one schema.
 
 ## Coordinated flush
 
@@ -273,11 +245,15 @@ one unit of work, including when the unit of work contains a single row set.
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableUnitOfWork;
-use Ultra\MappedTable\MappedRowSetDefinition;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 
 $database = new InMemoryRowDatabase();
 $adapter = new InMemoryMappedTableAdapter($database);
-$users = new MappedRowSetDefinition('users', ['id', 'status'], ['id']);
+$users = new TableDefinition('users', columns: [
+    new ColumnDefinition('id', type: 'text'),
+    new ColumnDefinition('status', type: 'text'),
+], primaryKey: ['id']);
 $table = $adapter->compileRowSet($users)();
 $unitOfWork = new MappedTableUnitOfWork(['users' => $table], $adapter);
 $database->seedRow('users', 'id', ['id' => 'user-1', 'status' => 'pending']);
@@ -486,9 +462,8 @@ are managed by the adapter.
 
 ### Single-writer mode
 
-Set `singleWriter: true` on `MappedRowSetDefinition` or `SchemaRowSet::fromTable()` when the application
-serializes all writes to the PostgreSQL table. With Symfony schema selection, pass the same option in the
-table's configuration.
+Pass `singleWriter: true` to `compileRowSet()` when the application serializes all writes to the PostgreSQL table.
+With Symfony, pass the option in the row-set activation.
 
 ```php
 new MappedTableExtension(rowSets: [
@@ -550,7 +525,7 @@ expectation that depends on SQL rounding or the database session's timezone.
 A `jsonb` column accepts lists, associative arrays, `stdClass` objects, strings, booleans, and finite
 PHP integers or floats. Objects decode as associative arrays when those arrays encode back to objects.
 Use `stdClass` for objects such as `{}` or `{"0":"a"}`, whose PHP arrays would encode as lists.
-Use `Ultra\MappedTable\JsonNull::Value` for JSON `null` at the root. Inside a JSON document, use PHP
+Use `Ultra\Schema\JsonNull::Value` for JSON `null` at the root. Inside a JSON document, use PHP
 `null` for JSON `null`. JSON object property order is ignored in comparisons. List order matters.
 JSON numbers follow PHP's native JSON decoding and encoding, so large integers and precise decimals
 can be rounded. Numbers used in optimistic observations must round-trip at PHP's configured
@@ -564,26 +539,17 @@ $schema = new SchemaDefinition([
         new ColumnDefinition('evidence', type: ColumnType::Jsonb, nullable: true),
     ], primaryKey: ['id']),
 ]);
-$acceptances = $adapter->compileRowSet(SchemaRowSet::fromTable($schema, 'acceptances'))();
+$acceptances = $adapter->compileRowSet($schema->table('acceptances'))();
 ```
 
 ### Column codecs
 
-Declare codecs per physical column. Two columns of the same SQL type can have different codecs.
-The compiler checks that every codec and key names an exposed column. An unknown column in a read
-or write is rejected when preparing the operation. PostgreSQL precompiles quoted identifiers,
-assignments and comparisons, with parameter types determined by the SQL column context.
-
-In standalone PHP, supply a configured instance. In Symfony, a column can refer to a codec by
-service ID. This preserves its injected dependencies in the compiled container.
+Declare a codec on its `ColumnDefinition`. Two columns of the same SQL type can use different
+codecs. In standalone PHP, supply a configured instance. In Symfony, a column can refer to a codec
+by service ID to preserve its injected dependencies in the compiled container.
 
 ```php
-$definition = new MappedRowSetDefinition(
-    table: 'documents',
-    columns: ['id', 'title', 'attributes'],
-    primaryKey: ['id'],
-    codecs: ['attributes' => AttributesCodec::class], // Symfony service ID
-);
+new ColumnDefinition('attributes', type: 'jsonb', codec: AttributesCodec::class);
 ```
 
 A `ColumnCodec` normalizes non-null application input and can override `encode()`, `decode()`
@@ -593,7 +559,7 @@ A codec can return `true` from `decodesDetachedValues()` when every result of `d
 its mutable contents. The default comparison uses strict PHP equality. A key codec opts in
 with `supportsKeys()` and must produce a stable integer or string for each database identity.
 A codec may declare its normalized PHP representation with `representation()` for StateStore
-validation. Native declarations require only the column names and key.
+validation.
 
 ## SQL inspection
 

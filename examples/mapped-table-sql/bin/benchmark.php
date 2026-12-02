@@ -10,11 +10,10 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
-use Ultra\Schema\ColumnType;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
@@ -138,10 +137,11 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
                 new ColumnDefinition('status', type: ColumnType::Text),
             ],
             primaryKey: ['owner', 'id'],
+            ownerColumns: ['owner'],
         ),
     ]);
     $adapter = new PostgresMappedTableAdapter($connection);
-    $rows = $adapter->compileRowSet(SchemaRowSet::fromTable($schema, BENCHMARK_TABLE, ownerColumns: ['owner']))();
+    $rows = $adapter->compileRowSet($schema->table(BENCHMARK_TABLE))();
     $guarded = 'guarded-100' === $workload;
     $unit = new MappedTableUnitOfWork(
         [BENCHMARK_TABLE => $rows],

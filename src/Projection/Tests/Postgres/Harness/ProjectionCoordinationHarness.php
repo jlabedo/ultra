@@ -24,7 +24,6 @@ use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -43,6 +42,8 @@ use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentRepository;
 use Ultra\Projection_Postgres\PostgresProjectionSegmentSchema;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\UnitOfWork\DbalTransactionManager;
 
@@ -68,7 +69,14 @@ final readonly class HarnessCourseNamesProjection
         $adapter = new PostgresMappedTableAdapter($connection, tablePolicies: [
             $tableName => new MappedTablePolicy(allowAbsentObservations: false),
         ]);
-        $definition = new MappedRowSetDefinition($tableName, ['course_id', 'name'], ['course_id']);
+        $definition = new TableDefinition(
+            $tableName,
+            columns: [
+                new ColumnDefinition('course_id', type: 'text'),
+                new ColumnDefinition('name', type: 'text'),
+            ],
+            primaryKey: ['course_id'],
+        );
         $this->table = $adapter->compileRowSet($definition)();
         $this->persistence = new MappedTableUnitOfWork([$tableName => $this->table], $adapter);
     }

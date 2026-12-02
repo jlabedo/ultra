@@ -16,7 +16,6 @@ use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
-use Ultra\MappedTable\Schema\SchemaRowSet;
 
 final readonly class EligibilityRefresh
 {
@@ -29,10 +28,8 @@ final readonly class EligibilityRefresh
         private RefreshWorker $worker,
         private MappedTableAdapter $adapter,
     ) {
-        $this->resultRows = $adapter->compileRowSet(SchemaRowSet::fromTable(
-            ComplianceSchema::definition(),
+        $this->resultRows = $adapter->compileRowSet(ComplianceSchema::definition()->table(
             ComplianceSchema::ELIGIBILITY,
-            ownerColumns: ['account_id', 'subject_id'],
         ));
     }
 

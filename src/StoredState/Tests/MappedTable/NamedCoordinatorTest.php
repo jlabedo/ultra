@@ -7,16 +7,19 @@ namespace Ultra\MappedTable\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Ultra\MappedTable\Attribute\DefineMappedRowSet;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSetDefinition;
-use Ultra\MappedTable\MappedRowSetOwner;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
+use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\ForeignKeyDefinition;
+use Ultra\Schema\SchemaDefinition;
+use Ultra\Schema\Symfony\SchemaExtension;
+use Ultra\Schema\TableDefinition;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
@@ -26,7 +29,7 @@ final class NamedCoordinatorTest extends TestCase
     {
         $builder = $this->builder();
         new MappedTableExtension(rowSets: [
-            'second.rows' => NamedRowSets::records(),
+            'second.rows' => 'records',
         ], unitOfWork: 'second.persistence')->build($builder);
         foreach (['first.rows', 'first.persistence', 'second.rows', 'second.persistence'] as $id) {
             $builder->setAlias('test.' . $id, $id)->setPublic(true);
@@ -61,14 +64,7 @@ final class NamedCoordinatorTest extends TestCase
     public function test_owner_and_child_require_the_same_coordinator(): void
     {
         $builder = $this->builder();
-        new MappedTableExtension(rowSets: [
-            'children' => new MappedRowSetDefinition(
-                'children',
-                ['parent', 'item'],
-                ['parent', 'item'],
-                owner: new MappedRowSetOwner('first.rows', ['parent' => 'id']),
-            ),
-        ])->build($builder);
+        new MappedTableExtension(rowSets: ['children'])->build($builder);
 
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('must use the same coordinator');
@@ -81,7 +77,7 @@ final class NamedCoordinatorTest extends TestCase
         new MappedTableExtension(queryGuards: [new QueryGuardDefinition('records', [
             new QueryGuardDependency('first.rows', 'id'),
             new QueryGuardDependency('second.rows', 'id'),
-        ])], rowSets: ['second.rows' => NamedRowSets::records()])->build($builder);
+        ])], rowSets: ['second.rows' => 'records'])->build($builder);
 
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('must watch row sets in the same coordinator');
@@ -91,7 +87,10 @@ final class NamedCoordinatorTest extends TestCase
     private function builder(): ContainerBuilder
     {
         $builder = new ContainerBuilder();
-        new MappedTableExtension()->build($builder);
+        new SchemaExtension()->build($builder);
+        new MappedTableExtension(rowSets: ['first.rows' => 'records'], unitOfWork: 'first.persistence')->build(
+            $builder,
+        );
         $builder->register(NamedRowSets::class)->setAutoconfigured(true);
         $builder
             ->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)
@@ -104,9 +103,33 @@ final class NamedCoordinatorTest extends TestCase
 
 final class NamedRowSets
 {
-    #[DefineMappedRowSet('first.rows', unitOfWork: 'first.persistence')]
-    public static function records(): MappedRowSetDefinition
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
     {
-        return new MappedRowSetDefinition('records', ['id', 'name'], ['id']);
+        return new SchemaDefinition([
+            self::records(),
+            new TableDefinition(
+                'children',
+                columns: [
+                    new ColumnDefinition('parent', type: 'integer'),
+                    new ColumnDefinition('item', type: 'integer'),
+                ],
+                primaryKey: ['parent', 'item'],
+                foreignKeys: ['parent_reference' => new ForeignKeyDefinition('records', ['parent' => 'id'])],
+                owner: 'parent_reference',
+            ),
+        ]);
+    }
+
+    public static function records(): TableDefinition
+    {
+        return new TableDefinition(
+            'records',
+            columns: [
+                new ColumnDefinition('id', type: 'integer'),
+                new ColumnDefinition('name', type: 'text'),
+            ],
+            primaryKey: ['id'],
+        );
     }
 }

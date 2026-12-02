@@ -8,8 +8,10 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\Codec\ScalarCodec;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
@@ -53,7 +55,14 @@ final class KeyIsolationTest extends RowSetTestCase
     public function test_keys_without_a_codec_preserve_integer_and_string_identity(): void
     {
         $fixture = $this->fixture('memory');
-        $definition = new MappedRowSetDefinition($fixture->tableName, ['id', 'status'], ['id']);
+        $definition = new TableDefinition(
+            $fixture->tableName,
+            columns: [
+                new ColumnDefinition('id', type: 'text', codec: new ScalarCodec()),
+                new ColumnDefinition('status', type: 'text', nullable: true),
+            ],
+            primaryKey: ['id'],
+        );
         $rows = $fixture->adapter->compileRowSet($definition)();
         $rows->withKey(1)->insert()->setColumn('status', 'integer');
         $rows->withKey('1')->insert()->setColumn('status', 'string');

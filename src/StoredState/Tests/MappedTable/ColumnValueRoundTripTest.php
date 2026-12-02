@@ -7,8 +7,8 @@ namespace Ultra\MappedTable\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
-use Ultra\MappedTable\JsonNull;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\JsonNull;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */

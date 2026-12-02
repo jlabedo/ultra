@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Ultra\MappedTable\Storage;
+namespace Ultra\Schema\Codec;
 
-use Ultra\MappedTable\JsonNull;
+use Ultra\Schema\JsonNull;
 
 /** @internal The PHP representation of JSONB, shared by storage and the row buffer. */
 final class JsonbValue

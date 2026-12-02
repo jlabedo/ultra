@@ -62,6 +62,7 @@ final class ComplianceSchema
                     ]),
                 ],
                 primaryKey: ['account_id', 'subject_id', 'qualification_id'],
+                ownerColumns: ['account_id', 'subject_id'],
             ),
         ]);
     }

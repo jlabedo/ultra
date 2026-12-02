@@ -9,13 +9,17 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\MappedTable\ColumnCodec;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\ColumnCodec;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\SchemaDefinition;
+use Ultra\Schema\Symfony\SchemaExtension;
+use Ultra\Schema\TableDefinition;
 
 #[CoversNamespace('Ultra\MappedTable')]
 final class ColumnCodecRegistrationTest extends RowSetTestCase
@@ -23,16 +27,14 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_manual_registration_configures_one_column_with_its_own_representation(string $backend): void
     {
-        $fixture = $this->fixture($backend, columnTypes: ['level' => 'smallint']);
-        $definition = new MappedRowSetDefinition(
-            $fixture->tableName,
-            ['id', 'level', 'note'],
-            ['id'],
-            codecs: [
-                'level' => new LevelCodec(new LevelPrefix('level:')),
-            ],
-        );
-        $rows = $fixture->adapter->compileRowSet($definition)();
+        $fixture = $this->fixture($backend, columnTypes: [
+            'level' => new ColumnDefinition(
+                'level',
+                type: 'smallint',
+                codec: new LevelCodec(new LevelPrefix('level:')),
+            ),
+        ]);
+        $rows = $fixture->rows;
         $row = $rows->withKey('entry')->insert()->setColumns(['level' => 7, 'note' => '007']);
         self::assertSame(['level' => 'level:7'], $row->get(['level']));
         $fixture->flush($rows);
@@ -46,9 +48,6 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
 
     public function test_postgres_reads_detach_nested_values_reused_by_a_custom_codec(): void
     {
-        $fixture = $this->fixture('postgres');
-        $fixture->seed(['id' => 'a', 'note' => 'first']);
-        $fixture->seed(['id' => 'b', 'note' => 'second']);
         $codec = new class extends ColumnCodec {
             private readonly \stdClass $decoded;
 
@@ -74,7 +73,12 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
                 return $value->nested->value;
             }
         };
-        $rows = $fixture->newRows(codecs: ['note' => $codec]);
+        $fixture = $this->fixture('postgres', columnTypes: [
+            'note' => new ColumnDefinition('note', type: 'text', nullable: true, codec: $codec),
+        ]);
+        $fixture->seed(['id' => 'a', 'note' => 'first']);
+        $fixture->seed(['id' => 'b', 'note' => 'second']);
+        $rows = $fixture->rows;
 
         $first = $rows->withKey('a')->get(['note']);
         $second = $rows->withKey('b')->get(['note']);
@@ -91,16 +95,9 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
     public function test_the_dumped_container_uses_a_private_codec_service_for_one_mapped_column(): void
     {
         $builder = new ContainerBuilder();
-        new MappedTableExtension(rowSets: [
-            'test.levels' => new MappedRowSetDefinition(
-                'levels',
-                ['id', 'level'],
-                ['id'],
-                codecs: [
-                    'level' => 'test.level_codec',
-                ],
-            ),
-        ])->build($builder);
+        new SchemaExtension()->build($builder);
+        $builder->register(LevelsSchema::class)->setAutoconfigured(true);
+        new MappedTableExtension(rowSets: ['test.levels' => 'levels'])->build($builder);
         $builder->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setSynthetic(true);
         $builder->setAlias('public.levels', 'test.levels')->setPublic(true);
         $builder->register('test.level_prefix', LevelPrefix::class)->setArguments(['rank:']);
@@ -123,19 +120,28 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         self::assertSame(['level' => 'rank:12'], $entry->get(['level']));
     }
 
-    public function test_a_codec_requires_a_declared_column(): void
+    public function test_manual_compilation_requires_a_codec_instance(): void
     {
-        $definition = new MappedRowSetDefinition(
-            'levels',
-            ['id', 'level'],
-            ['id'],
-            codecs: [
-                'typo' => new LevelCodec(new LevelPrefix('level:')),
-            ],
-        );
+        $definition = LevelsSchema::definition()->table('levels');
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('Unknown column "typo"');
+        $this->expectExceptionMessage('test.level_codec');
         new InMemoryMappedTableAdapter(new InMemoryRowDatabase())->compileRowSet($definition);
+    }
+}
+
+final class LevelsSchema
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(
+            'levels',
+            columns: [
+                new ColumnDefinition('id', type: 'text'),
+                new ColumnDefinition('level', type: 'smallint', codec: 'test.level_codec'),
+            ],
+            primaryKey: ['id'],
+        )]);
     }
 }
 
