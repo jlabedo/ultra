@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
@@ -42,7 +43,7 @@ final class SchemaRowSetCompilationTest extends TestCase
 
     public function test_dumped_container_uses_physical_names_the_inferred_key_and_all_declared_columns(): void
     {
-        $container = self::container(['test.entries']);
+        $container = self::container(MappedRowSetsSchema::class);
         $container->setAlias('test.public_entries', 'test.entries')->setPublic(true);
         $container->compile();
 
@@ -98,13 +99,18 @@ final class SchemaRowSetCompilationTest extends TestCase
         $adapter->compileRowSet($schema->table('entries'));
     }
 
-    #[TestWith(['test.ambiguous_codec', 'Remove codec: to use the default Ultra\\Schema\\Codec\\IntegerCodec'])]
-    #[TestWith(['test.explicit_collation', 'Use the database default collation'])]
+    #[TestWith([
+        AmbiguousCodecSchema::class,
+        'test.ambiguous_codec',
+        'Remove codec: to use the default Ultra\\Schema\\Codec\\IntegerCodec',
+    ])]
+    #[TestWith([ExplicitCollationSchema::class, 'test.explicit_collation', 'Use the database default collation'])]
     public function test_postgres_rejects_unproven_key_identity_during_container_compilation(
+        string $schema,
         string $table,
         string $correction,
     ): void {
-        $container = self::container([$table]);
+        $container = self::container($schema);
         $container->register(MappedTableAdapter::class, PostgresMappedTableAdapter::class)->setSynthetic(true);
 
         $this->expectException(\InvalidArgumentException::class);
@@ -113,9 +119,9 @@ final class SchemaRowSetCompilationTest extends TestCase
         $container->compile();
     }
 
-    public function test_selecting_a_child_also_activates_its_owners_in_the_same_coordinator(): void
+    public function test_symfony_discovers_the_row_set_and_its_owners_in_the_same_coordinator(): void
     {
-        $container = self::container(['test.active_children' => 'test.children']);
+        $container = self::container(MappedCollectionsSchema::class);
         foreach (['test.active_children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
             $container->setAlias('public.' . $id, $id)->setPublic(true);
         }
@@ -138,13 +144,25 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertFalse($container->has('test.entries'));
     }
 
-    /** @param list<string>|array<string, string> $selections */
-    private static function container(array $selections): ContainerBuilder
+    public function test_discovery_rejects_two_activations_of_the_same_table_in_one_coordinator(): void
+    {
+        $container = self::container(MappedRowSetsSchema::class);
+        $container->register(DuplicateEntryRowSet::class)->setAutoconfigured(true);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage(
+            'Duplicate activation of row set "test.duplicate_entries" for table "test.entries".',
+        );
+        $container->compile();
+    }
+
+    /** @param class-string $schema */
+    private static function container(string $schema): ContainerBuilder
     {
         $container = new ContainerBuilder();
         new SchemaExtension()->build($container);
-        $container->register(MappedRowSetsSchema::class)->setAutoconfigured(true);
-        new MappedTableExtension(rowSets: $selections)->build($container);
+        $container->register($schema)->setAutoconfigured(true);
+        new MappedTableExtension()->build($container);
         $container
             ->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)
             ->setSynthetic(true)
@@ -157,23 +175,7 @@ final class SchemaRowSetCompilationTest extends TestCase
 final class MappedRowSetsSchema
 {
     #[DefineSchema]
-    public static function unsupportedPostgresKeys(): SchemaDefinition
-    {
-        return new SchemaDefinition([
-            new TableDefinition(
-                'test.ambiguous_codec',
-                columns: [new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec())],
-                primaryKey: ['id'],
-            ),
-            new TableDefinition(
-                'test.explicit_collation',
-                columns: [new ColumnDefinition('id', type: 'text', constraints: ['COLLATE case_insensitive'])],
-                primaryKey: ['id'],
-            ),
-        ]);
-    }
-
-    #[DefineSchema]
+    #[MapTable('test.entries')]
     public static function entries(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -190,11 +192,16 @@ final class MappedRowSetsSchema
             ),
         ]);
     }
+}
 
+final class MappedCollectionsSchema
+{
     #[DefineSchema]
+    #[MapTable('test.children', serviceId: 'test.active_children')]
     public static function ownership(): SchemaDefinition
     {
         return new SchemaDefinition([
+            ...MappedRowSetsSchema::entries()->tables,
             new TableDefinition(
                 'test.roots',
                 columns: [new ColumnDefinition('id', type: ColumnType::Int32)],
@@ -229,3 +236,34 @@ final class MappedRowSetsSchema
         ]);
     }
 }
+
+final class AmbiguousCodecSchema
+{
+    #[DefineSchema]
+    #[MapTable('test.ambiguous_codec')]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(
+            'test.ambiguous_codec',
+            columns: [new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec())],
+            primaryKey: ['id'],
+        )]);
+    }
+}
+
+final class ExplicitCollationSchema
+{
+    #[DefineSchema]
+    #[MapTable('test.explicit_collation')]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(
+            'test.explicit_collation',
+            columns: [new ColumnDefinition('id', type: 'text', constraints: ['COLLATE case_insensitive'])],
+            primaryKey: ['id'],
+        )]);
+    }
+}
+
+#[MapTable('test.entries', serviceId: 'test.duplicate_entries')]
+final class DuplicateEntryRowSet {}

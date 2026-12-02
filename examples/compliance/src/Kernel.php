@@ -26,7 +26,6 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\Coordination\ProjectionActivatorInterface;
@@ -62,10 +61,6 @@ final class Kernel extends BaseKernel
     public function registerContainerConfiguration(LoaderInterface $loader): void
     {
         $loader->load(static function (ContainerBuilder $container): void {
-            new MappedTableExtension(
-                rowSets: ComplianceSchema::rowSets(),
-                unitOfWork: 'compliance.sources.persistence',
-            )->build($container);
             $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
 
             foreach ([

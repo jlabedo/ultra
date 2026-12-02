@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore\Tests\Support;
 
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -23,6 +24,7 @@ final class StateStoreSchema
     public const string CONVENTIONAL_NAMES = 'conventional_names';
 
     #[DefineSchema]
+    #[MapTable(self::ORDER_LINES)]
     public static function definition(): SchemaDefinition
     {
         return self::schema();

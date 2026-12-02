@@ -26,9 +26,7 @@ new SchemaExtension()->build($container);
 $capacityGuard = new QueryGuardDefinition(WorkshopRegistration::CAPACITY_GUARD, [
     new QueryGuardDependency(WorkshopSchema::RESERVATIONS, 'workshop_id', ['seats']),
 ]);
-new MappedTableExtension(queryGuards: [$capacityGuard], rowSets: [
-    WorkshopSchema::RESERVATIONS,
-])->build($container);
+new MappedTableExtension(queryGuards: [$capacityGuard])->build($container);
 
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
 $container

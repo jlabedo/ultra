@@ -22,6 +22,7 @@ use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\StatefulMessageHandling\StatefulMessageHandlingExtension;
 use Ultra\StatefulMessageHandling\Tests\DecisionSchema;
+use Ultra\StatefulMessageHandling\Tests\DecisionTestTables;
 use Ultra\StateStore\StateStore;
 use Ultra\StateStore_Bundle\StateStoreExtension;
 use Ultra\Testing\UltraLight;
@@ -76,12 +77,8 @@ abstract class DecisionTestCase extends TestCase
                 DecisionSchema::ORDERS => new MappedTablePolicy(allowAbsentObservations: true),
             ]);
             $application = $application
-                ->withBundle(
-                    new SchemaExtension(),
-                    new MappedTableExtension(rowSets: DecisionSchema::rowSets()),
-                    new StateStoreExtension(),
-                )
-                ->withClass(DecisionSchema::class)
+                ->withBundle(new SchemaExtension(), new MappedTableExtension(), new StateStoreExtension())
+                ->withClass(DecisionSchema::class, DecisionTestTables::class)
                 ->withService($database, InMemoryRowDatabase::class)
                 ->withService($adapter, InMemoryMappedTableAdapter::class)
                 ->withAlias(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)

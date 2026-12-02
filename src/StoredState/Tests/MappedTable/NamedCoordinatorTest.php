@@ -7,6 +7,7 @@ namespace Ultra\MappedTable\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
@@ -28,9 +29,6 @@ final class NamedCoordinatorTest extends TestCase
     public function test_named_coordinators_isolate_buffers_for_the_same_mapping(): void
     {
         $builder = $this->builder();
-        new MappedTableExtension(rowSets: [
-            'second.rows' => 'records',
-        ], unitOfWork: 'second.persistence')->build($builder);
         foreach (['first.rows', 'first.persistence', 'second.rows', 'second.persistence'] as $id) {
             $builder->setAlias('test.' . $id, $id)->setPublic(true);
         }
@@ -64,7 +62,7 @@ final class NamedCoordinatorTest extends TestCase
     public function test_owner_and_child_require_the_same_coordinator(): void
     {
         $builder = $this->builder();
-        new MappedTableExtension(rowSets: ['children'])->build($builder);
+        $builder->register(NamedChildRowSet::class)->setAutoconfigured(true);
 
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('must use the same coordinator');
@@ -77,7 +75,7 @@ final class NamedCoordinatorTest extends TestCase
         new MappedTableExtension(queryGuards: [new QueryGuardDefinition('records', [
             new QueryGuardDependency('first.rows', 'id'),
             new QueryGuardDependency('second.rows', 'id'),
-        ])], rowSets: ['second.rows' => 'records'])->build($builder);
+        ])])->build($builder);
 
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('must watch row sets in the same coordinator');
@@ -88,9 +86,7 @@ final class NamedCoordinatorTest extends TestCase
     {
         $builder = new ContainerBuilder();
         new SchemaExtension()->build($builder);
-        new MappedTableExtension(rowSets: ['first.rows' => 'records'], unitOfWork: 'first.persistence')->build(
-            $builder,
-        );
+        new MappedTableExtension()->build($builder);
         $builder->register(NamedRowSets::class)->setAutoconfigured(true);
         $builder
             ->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)
@@ -104,6 +100,8 @@ final class NamedCoordinatorTest extends TestCase
 final class NamedRowSets
 {
     #[DefineSchema]
+    #[MapTable('records', serviceId: 'first.rows', unitOfWork: 'first.persistence')]
+    #[MapTable('records', serviceId: 'second.rows', unitOfWork: 'second.persistence')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -133,3 +131,6 @@ final class NamedRowSets
         );
     }
 }
+
+#[MapTable('children')]
+final class NamedChildRowSet {}

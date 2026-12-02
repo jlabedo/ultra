@@ -51,7 +51,7 @@ final class ContainerAssemblyTest extends DecisionTestCase
             $builder->setAlias(\Ultra\MappedTable\MappedTableAdapter::class, InMemoryMappedTableAdapter::class);
             $builder->setAlias('test.state_store', \Ultra\StateStore\StateStore::class)->setPublic(true);
             $extensions[] = new SchemaExtension();
-            $extensions[] = new MappedTableExtension(rowSets: [DecisionSchema::ORDERS]);
+            $extensions[] = new MappedTableExtension();
             $extensions[] = new \Ultra\StateStore_Bundle\StateStoreExtension();
         }
         $classes[] = match ($family) {

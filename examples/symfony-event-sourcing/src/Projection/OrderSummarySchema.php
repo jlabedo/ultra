@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Projection;
 
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -15,6 +16,7 @@ final class OrderSummarySchema
     public const string ORDER_SUMMARY = 'order_summary';
 
     #[DefineSchema]
+    #[MapTable(self::ORDER_SUMMARY, unitOfWork: 'order_summary.persistence')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

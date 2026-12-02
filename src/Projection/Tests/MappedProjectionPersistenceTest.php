@@ -16,6 +16,7 @@ use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedRowSet;
@@ -79,18 +80,18 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
                 new PostgresProjectionImplementation($connection, $fixture->prefix),
                 extensionsBefore: [
                     new SchemaExtension(),
-                    new MappedTableExtension(rowSets: [ProjectionTablesSchema::APPLICATION]),
-                    new MappedTableExtension(
-                        rowSets: ProjectionTablesSchema::rowSets(),
-                        unitOfWork: 'courses.persistence',
-                    ),
+                    new MappedTableExtension(),
                 ],
             )
             ->withExtension(new UnitOfWorkExtension())
             ->withService($connection, Connection::class)
             ->withService(new DbalTransactionManager($connection), TransactionManager::class)
             ->withService(new PostgresMappedTableAdapter($connection), MappedTableAdapter::class)
-            ->withClass(CompiledMappedProjection::class, ProjectionTablesSchema::class)
+            ->withClass(
+                CompiledMappedProjection::class,
+                ProjectionTablesSchema::class,
+                ApplicationMappedProjectionRows::class,
+            )
             ->withAlias('test.projected_courses', ProjectionTablesSchema::COURSES)
             ->withAlias('test.application_rows', ProjectionTablesSchema::APPLICATION)
             ->withAlias('test.rebuilder', ProjectionRebuilder::class)
@@ -157,10 +158,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $this
             ->projectionUltraLight()
             ->withExtension(new SchemaExtension())
-            ->withExtension(new MappedTableExtension(
-                rowSets: ProjectionTablesSchema::rowSets(),
-                unitOfWork: 'courses.persistence',
-            ))
+            ->withExtension(new MappedTableExtension())
             ->withService(new InMemoryMappedTableAdapter(new InMemoryRowDatabase()), MappedTableAdapter::class)
             ->withClass(
                 CompiledMappedProjection::class,
@@ -203,9 +201,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $container = new ContainerBuilder();
         new ProjectionExtension()->build($container);
         new SchemaExtension()->build($container);
-        new MappedTableExtension(rowSets: [ProjectionTablesSchema::COURSES], unitOfWork: 'courses.persistence')->build(
-            $container,
-        );
+        new MappedTableExtension()->build($container);
         new UnitOfWorkExtension()->build($container);
         $container->register(UltraNormalizer::class);
         $container->register('test.projection_connection', Connection::class)->setSynthetic(true)->setPublic(true);
@@ -247,6 +243,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
     mode: ProjectionMode::Synchronous,
     unitOfWork: ['courses.persistence'],
 )]
+#[MapTable(ProjectionTablesSchema::DETAILS, unitOfWork: 'courses.persistence')]
 final readonly class CompiledMappedProjection
 {
     public function __construct(
@@ -299,6 +296,7 @@ final class ProjectionTablesSchema
     public const string APPLICATION = 'mapped_projection_application';
 
     #[DefineSchema]
+    #[MapTable(self::COURSES, unitOfWork: 'courses.persistence')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -329,13 +327,7 @@ final class ProjectionTablesSchema
             ),
         ]);
     }
-
-    /** @return list<string> */
-    public static function rowSets(): array
-    {
-        return [
-            self::COURSES,
-            self::DETAILS,
-        ];
-    }
 }
+
+#[MapTable(ProjectionTablesSchema::APPLICATION)]
+final class ApplicationMappedProjectionRows {}

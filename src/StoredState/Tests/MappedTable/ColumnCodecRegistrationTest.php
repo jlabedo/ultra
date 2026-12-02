@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
@@ -97,7 +98,7 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         $builder = new ContainerBuilder();
         new SchemaExtension()->build($builder);
         $builder->register(LevelsSchema::class)->setAutoconfigured(true);
-        new MappedTableExtension(rowSets: ['test.levels' => 'levels'])->build($builder);
+        new MappedTableExtension()->build($builder);
         $builder->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setSynthetic(true);
         $builder->setAlias('public.levels', 'test.levels')->setPublic(true);
         $builder->register('test.level_prefix', LevelPrefix::class)->setArguments(['rank:']);
@@ -132,6 +133,7 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
 final class LevelsSchema
 {
     #[DefineSchema]
+    #[MapTable('levels', serviceId: 'test.levels')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([new TableDefinition(

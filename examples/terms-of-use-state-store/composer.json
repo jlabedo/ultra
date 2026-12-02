@@ -21,6 +21,7 @@
         "symfony/framework-bundle": "^8.0",
         "symfony/runtime": "^8.0",
         "symfony/yaml": "^8.0",
+        "ultra/in-memory-storage": "dev-main",
         "ultra/mapped-table": "dev-main",
         "ultra/mapper": "dev-main",
         "ultra/mapper-bundle": "dev-main",

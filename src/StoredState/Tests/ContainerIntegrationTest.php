@@ -13,12 +13,12 @@ use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore\EventStore;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
@@ -225,7 +225,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
     {
         $builder = $this->stateStoreContainer();
         new SchemaExtension()->build($builder);
-        new MappedTableExtension(rowSets: [BundleOrdersSchema::ORDERS])->build($builder);
+        new MappedTableExtension()->build($builder);
         $builder->register(BundleOrdersSchema::class)->setAutoconfigured(true);
         $builder->register(BundleOrderState::class)->setAutoconfigured(true);
         $builder->setAlias('test.orders', BundleOrdersSchema::ORDERS)->setPublic(true);
@@ -421,14 +421,14 @@ final class ContainerIntegrationTest extends StateStoreTestCase
     {
         $this->expectException(InvalidStateConfigurationException::class);
         $this->expectExceptionMessage('must match the owner dependency');
-        $this->createContainer(withoutOwnerDependency: true);
+        $this->createContainer(schema: ScopeOnlyStateStoreSchema::class);
     }
 
     public function test_states_cannot_bind_projection_owned_tables(): void
     {
         $this->expectException(InvalidStateConfigurationException::class);
         $this->expectExceptionMessage('needs a mapped row set definition');
-        $this->createContainer(unitOfWork: 'test.private');
+        $this->createContainer(schema: ProjectionOwnedStateStoreSchema::class);
     }
 
     public function test_bundle_autoconfiguration_marks_states_as_normalizable_resources(): void
@@ -456,27 +456,19 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
     /**
      * @param list<class-string> $extraStates
+     * @param class-string $schema
      */
     private function createContainer(
         bool $withQueryGuard = false,
         ?string $extraGuardRepository = null,
-        bool $withoutOwnerDependency = false,
         array $extraStates = [],
         ?Connection $postgres = null,
-        string $unitOfWork = MappedTableUnitOfWork::class,
+        string $schema = StateStoreSchema::class,
     ): ContainerBuilder {
         $container = $this->stateStoreContainer($postgres);
         new SchemaExtension()->build($container);
-        $container
-            ->register($withoutOwnerDependency ? ScopeOnlyStateStoreSchema::class : StateStoreSchema::class)
-            ->setAutoconfigured(true);
-        new MappedTableExtension(
-            rowSets: [
-                StateStoreSchema::ORDERS,
-                StateStoreSchema::ORDER_LINES,
-            ],
-            unitOfWork: $unitOfWork,
-        )->build($container);
+        $container->register($schema)->setAutoconfigured(true);
+        new MappedTableExtension()->build($container);
         $container->setAlias('test.orders', StateStoreSchema::ORDERS)->setPublic(true);
         $container->setAlias('test.lines', StateStoreSchema::ORDER_LINES)->setPublic(true);
 
@@ -542,6 +534,7 @@ final class BundleOrdersSchema
     public const string ORDERS = 'schema.orders';
 
     #[DefineSchema]
+    #[MapTable(self::ORDERS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -720,8 +713,20 @@ final readonly class BundleOrderEnumView
 final class ScopeOnlyStateStoreSchema
 {
     #[DefineSchema]
+    #[MapTable(StateStoreSchema::ORDERS)]
+    #[MapTable(StateStoreSchema::ORDER_LINES)]
     public static function definition(): SchemaDefinition
     {
         return StateStoreSchema::schema(withOrderLinesOwner: false);
+    }
+}
+
+final class ProjectionOwnedStateStoreSchema
+{
+    #[DefineSchema]
+    #[MapTable(StateStoreSchema::ORDER_LINES, unitOfWork: 'test.private')]
+    public static function definition(): SchemaDefinition
+    {
+        return StateStoreSchema::schema();
     }
 }

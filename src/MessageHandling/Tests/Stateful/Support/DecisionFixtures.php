@@ -14,6 +14,7 @@ use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
 use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStore;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\EventBusInterface;
@@ -989,6 +990,7 @@ final class DecisionSchema
     public const string DEPENDENT_USAGES = 'dependent_usages';
 
     #[DefineSchema]
+    #[MapTable(self::ORDERS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -1043,17 +1045,11 @@ final class DecisionSchema
             ),
         ]);
     }
-
-    /** @return list<string> */
-    public static function rowSets(): array
-    {
-        return [
-            self::ORDERS,
-            self::TERMS,
-            self::ACCEPTANCES,
-            self::DEPENDENT_MEMBERS,
-            self::DEPENDENT_COMPANIES,
-            self::DEPENDENT_USAGES,
-        ];
-    }
 }
+
+#[MapTable(DecisionSchema::TERMS)]
+#[MapTable(DecisionSchema::ACCEPTANCES)]
+#[MapTable(DecisionSchema::DEPENDENT_MEMBERS)]
+#[MapTable(DecisionSchema::DEPENDENT_COMPANIES)]
+#[MapTable(DecisionSchema::DEPENDENT_USAGES)]
+final class DecisionTestTables {}

@@ -13,6 +13,7 @@ use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\Guard\QueryGuardRules;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
@@ -71,15 +72,15 @@ final class DefinedRowSetsTest extends RowSetTestCase
         CompileTimeRowsSchema::$definitions = 0;
 
         try {
-            $container = self::container([
-                CompileTimeRowsSchema::ORDERS,
-                CompileTimeRowsSchema::LINES => ['singleWriter' => $singleWriter],
-            ], [
-                new QueryGuardDefinition('lines', [
-                    new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['tags']),
-                    new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['aliases']),
-                ]),
-            ]);
+            $container = self::container(
+                $singleWriter ? SingleWriterCompileTimeLines::class : CompileTimeLines::class,
+                [
+                    new QueryGuardDefinition('lines', [
+                        new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['tags']),
+                        new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['aliases']),
+                    ]),
+                ],
+            );
             new UnitOfWorkExtension()->build($container);
             if ($syntheticAdapter) {
                 $container->register(MappedTableAdapter::class, $adapter::class)->setSynthetic(true)->setPublic(true);
@@ -199,7 +200,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
 
     public function test_compilation_requires_a_shared_adapter(): void
     {
-        $container = self::container([CompileTimeRowsSchema::ORDERS]);
+        $container = self::container();
         $container->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setShared(false);
 
         $this->expectException(\LogicException::class);
@@ -209,7 +210,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
 
     public function test_compilation_rejects_a_service_that_cannot_bind_mapped_row_sets(): void
     {
-        $container = self::container([CompileTimeRowsSchema::ORDERS]);
+        $container = self::container();
         $container->register(MappedTableAdapter::class, InMemoryRowDatabase::class);
 
         $this->expectException(\LogicException::class);
@@ -219,7 +220,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
 
     public function test_attribute_declares_a_guard_in_a_mapped_table_only_container(): void
     {
-        $container = self::container([CompileTimeRowsSchema::ORDERS]);
+        $container = self::container();
         $container->register(InMemoryRowDatabase::class, InMemoryRowDatabase::class);
         $container
             ->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)
@@ -280,11 +281,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
         string $message,
         bool $registerLines = false,
     ): void {
-        $selections = [CompileTimeRowsSchema::ORDERS];
-        if ($registerLines) {
-            $selections[] = CompileTimeRowsSchema::LINES;
-        }
-        $container = self::container($selections, $guards);
+        $container = self::container($registerLines ? CompileTimeLines::class : null, $guards);
 
         $container->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setSynthetic(true);
 
@@ -295,7 +292,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
 
     public function test_compilation_requires_the_concrete_backend_of_a_synthetic_adapter(): void
     {
-        $container = self::container([CompileTimeRowsSchema::ORDERS]);
+        $container = self::container();
         $container->register(MappedTableAdapter::class, MappedTableAdapter::class)->setSynthetic(true);
 
         $this->expectException(\LogicException::class);
@@ -375,13 +372,16 @@ final class DefinedRowSetsTest extends RowSetTestCase
         );
     }
 
-    /** @param array<array-key, string|array{singleWriter?: bool}> $selections @param list<QueryGuardDefinition> $guards */
-    private static function container(array $selections, array $guards = []): ContainerBuilder
+    /** @param class-string|null $lines @param list<QueryGuardDefinition> $guards */
+    private static function container(?string $lines = null, array $guards = []): ContainerBuilder
     {
         $container = new ContainerBuilder();
         new SchemaExtension()->build($container);
-        new MappedTableExtension($guards, $selections)->build($container);
+        new MappedTableExtension(queryGuards: $guards)->build($container);
         $container->register(CompileTimeRowsSchema::class)->setAutoconfigured(true);
+        if (null !== $lines) {
+            $container->register($lines)->setAutoconfigured(true);
+        }
 
         return $container;
     }
@@ -395,6 +395,7 @@ final class CompileTimeRowsSchema
     public static int $definitions = 0;
 
     #[DefineSchema]
+    #[MapTable(self::ORDERS)]
     public static function definition(): SchemaDefinition
     {
         ++self::$definitions;
@@ -456,3 +457,9 @@ final readonly class AttributeGuardReader
         $this->unitOfWork->flush();
     }
 }
+
+#[MapTable(CompileTimeRowsSchema::LINES)]
+final class CompileTimeLines {}
+
+#[MapTable(CompileTimeRowsSchema::LINES, singleWriter: true)]
+final class SingleWriterCompileTimeLines {}

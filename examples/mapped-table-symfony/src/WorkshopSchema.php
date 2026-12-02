@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MappedTableSymfonyExample;
 
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -18,6 +19,7 @@ final class WorkshopSchema
     public const string WORKSHOP_REFERENCE = 'reservations_workshop_fk';
 
     #[DefineSchema]
+    #[MapTable(self::RESERVATIONS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

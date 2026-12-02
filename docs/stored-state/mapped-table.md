@@ -55,20 +55,40 @@ A reconciliation validates all supplied rows before modifying the buffer. Differ
 
 Declare the table's physical columns, SQL types and primary key in a `TableDefinition`. With
 Symfony, expose the schema through [`#[DefineSchema]`](../schema/README.md#symfony-discovery)
-on a static method of an autoconfigured service. Activate the tables your application uses as row
-sets by listing their stable table IDs in `MappedTableExtension`.
+on a public static method of an autoconfigured service. Add `#[MapTable]` for each table to
+activate as a row set.
 
 ```php
-new MappedTableExtension(rowSets: [
-    WorkshopSchema::RESERVATIONS,
-])->build($container);
+use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\SchemaDefinition;
+use Ultra\Schema\TableDefinition;
+
+final class DocumentSchema
+{
+    #[DefineSchema]
+    #[MapTable('documents')]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([
+            new TableDefinition('documents', columns: [
+                new ColumnDefinition('id', type: 'text'),
+            ], primaryKey: ['id']),
+        ]);
+    }
+}
 ```
 
-The stable table ID is also the default Symfony service ID. Inject that service as a `MappedRowSet`.
-To choose a different service ID, pass `'library.documents' => 'documents'` in `rowSets`. The
-optional `unitOfWork` names a separate coordinator. Bind `MappedTableAdapter` to a shared service
-for the chosen storage and declare its concrete class, including for synthetic services. Tables
-used only for migrations need no activation.
+`#[MapTable]` is repeatable and accepts the stable table ID. Use it on an autoconfigured class
+to activate a table supplied by another Schema fragment. The compiler discovers the attributes
+after assembling the schema. UltraBundle registers `MappedTableExtension` when Mapped Table is
+installed. Register the extension explicitly when assembling a standalone Symfony container.
+
+The stable table ID is also the default Symfony service ID. Use `serviceId:` to give the shared
+`MappedRowSet` a different ID and `unitOfWork:` to put it in a named coordinator. Bind
+`MappedTableAdapter` to a shared service for the chosen storage and declare its concrete class,
+including for synthetic services. Tables used only for migrations need no activation.
 
 A mapped table requires a structured primary key. The adapter receives the declared types and
 nullability. The row set uses physical column names and exposes every declared column. Use a
@@ -476,12 +496,10 @@ are managed by the adapter.
 ### Single-writer mode
 
 Pass `singleWriter: true` to `compileRowSet()` when the application serializes all writes to the PostgreSQL table.
-With Symfony, pass the option in the row-set activation.
+With Symfony, pass the option to `#[MapTable]`.
 
 ```php
-new MappedTableExtension(rowSets: [
-    'projected_inventory' => ['singleWriter' => true],
-], unitOfWork: 'inventory.persistence')->build($container);
+#[MapTable('projected_inventory', unitOfWork: 'inventory.persistence', singleWriter: true)]
 ```
 
 Within each flush phase and table, PostgreSQL groups compatible operations across the entire buffer, regardless
@@ -608,7 +626,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | --- | --- | --- |
 | Definitions compile to shared, adapter-backed row sets with inferred representations | [DefinedRowSetsTest](../../src/StoredState/Tests/MappedTable/DefinedRowSetsTest.php) | Dumped container, shared adapter and schema-derived SQL. |
 | Dedicated coordinators flush independent buffers | [NamedCoordinatorTest](../../src/StoredState/Tests/MappedTable/NamedCoordinatorTest.php) | Native discovery, shared database table, isolated flush and cleanup, parent and guard validation. |
-| Schema tables are activated and compiled explicitly | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Manual assembly, a service alias, unknown types, temporal keys and owner selection. |
+| Symfony discovers mapped Schema tables and activates their owners | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Attribute discovery, an overridden service ID, transitive owner activation, duplicate activations and invalid key declarations. |
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |
 | Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, shared owner and direct overlays, check-only observations. |

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Booking\StateStoreDirect\Persistence;
 
+use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -21,6 +22,10 @@ final class BookingSchema
     public const string ROOMS = 'cw_direct_rooms';
 
     #[DefineSchema]
+    #[MapTable(self::BOOKINGS)]
+    #[MapTable(self::COMPANIES)]
+    #[MapTable(self::MEMBERS)]
+    #[MapTable(self::ROOMS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -96,16 +101,5 @@ final class BookingSchema
                 primaryKey: ['id'],
             ),
         ]);
-    }
-
-    /** @return list<string> */
-    public static function rowSets(): array
-    {
-        return [
-            self::BOOKINGS,
-            self::COMPANIES,
-            self::MEMBERS,
-            self::ROOMS,
-        ];
     }
 }

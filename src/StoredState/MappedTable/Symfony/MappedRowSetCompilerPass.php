@@ -33,13 +33,15 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
 {
     public const string MAPPINGS = 'ultra.mapped_table.compiling.mappings';
     public const string COORDINATORS = 'ultra.mapped_table.compiling.coordinators';
-    public const string ROW_SETS = 'ultra.mapped_table.compiling.row_sets';
+    public const string TABLE_TAG = 'ultra.mapped_table.table';
 
     public function process(ContainerBuilder $container): void
     {
-        /** @var list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $configured */
-        $configured = $container->hasParameter(self::ROW_SETS) ? $container->getParameter(self::ROW_SETS) : [];
-        $container->getParameterBag()->remove(self::ROW_SETS);
+        $configured = [];
+        foreach ($container->findTaggedServiceIds(self::TABLE_TAG, throwOnAbstract: true) as $tags) {
+            /** @var list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $tags */
+            array_push($configured, ...$tags);
+        }
         if ([] === $configured) {
             $container->setParameter(self::MAPPINGS, []);
             $container->setParameter(self::COORDINATORS, []);
