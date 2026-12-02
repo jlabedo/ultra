@@ -438,8 +438,15 @@ final class BufferedRowUpdate
     /** @param array<string, mixed> $values */
     public function setColumns(array $values, bool $allowMissing = false): void
     {
+        $shouldWrite = null;
         foreach ($values as $column => $value) {
-            $this->setColumn($column, $value, $allowMissing);
+            $value = $this->mapping->normalizeWritableValue($column, $value);
+            // Validate the first value before changing the row's write mode.
+            $shouldWrite ??= $this->prepareColumnWrite($allowMissing);
+            if ($shouldWrite) {
+                $this->setColumns[$column] = $value;
+                unset($this->increments[$column]);
+            }
         }
     }
 

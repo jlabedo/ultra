@@ -121,6 +121,15 @@ final class BufferedViewTest extends RowSetTestCase
         $rows->expectSameRowKeys(['present']);
     }
 
+    public function test_optional_column_batch_validates_later_values_for_an_expected_absent_row(): void
+    {
+        $row = $this->fixture()->rows->withKey('missing')->expectAbsent()->updateIfPresent();
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Mapped key column "id" cannot be written.');
+        $row->setColumns(['status' => 'updated', 'id' => 'other']);
+    }
+
     #[DataProvider('backends')]
     public function test_optional_updates_overlay_existing_rows_and_do_not_establish_membership(string $backend): void
     {
