@@ -6,6 +6,7 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -96,6 +97,42 @@ final class KeyIsolationTest extends RowSetTestCase
         $fixture->flush($rows);
         static::assertSame(['status' => 'saved'], $fixture->stored(1, ['status']));
         static::assertSame(['id' => 1], $rows->withKey('1')->get([]));
+    }
+
+    #[DataProvider('backends')]
+    public function test_date_aliases_share_the_buffer_and_plan(string $backend): void
+    {
+        $fixture = $this->fixture($backend, columnTypes: ['id' => 'date']);
+        $fixture->seed(['id' => '2026-03-07', 'status' => 'draft']);
+        $rows = $fixture->rows;
+        $rows->withKey('2026-3-7')->setColumn('status', 'ready');
+        static::assertSame(['status' => 'ready'], $rows->withKey('2026-03-07')->get(['status']));
+        $rows->withKey(['id' => '2026-03-7'])->expectColumnValue('id', '2026-3-07')->setColumn('status', 'saved');
+
+        $updates = $rows->updatePlan()->rowUpdates;
+        static::assertCount(1, $updates);
+        static::assertSame(['id' => '2026-03-07'], $updates[0]->key->values);
+        $fixture->flush($rows);
+        $rows->clear();
+        static::assertSame(
+            [['id' => '2026-03-07', 'status' => 'saved']],
+            $rows->getMany(['2026-3-7'], ['id', 'status']),
+        );
+    }
+
+    #[TestWith(['2025-02-29'])]
+    #[TestWith(['03/07/2026'])]
+    #[TestWith(['0000-01-01'])]
+    public function test_an_invalid_date_key_is_rejected_before_it_enters_the_postgres_buffer(string $key): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'date']);
+        $rows = $fixture->rows;
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage(sprintf(
+            'Invalid key for mapped column "%s.id". Use a valid date key in YYYY-MM-DD format.',
+            $fixture->tableName,
+        ));
+        $rows->withKey($key);
     }
 
     public function test_postgres_normalizes_the_owner_and_item_keys_to_the_same_identity(): void

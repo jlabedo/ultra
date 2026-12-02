@@ -6,6 +6,7 @@ namespace Ultra\Schema;
 
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\Codec\BooleanCodec;
+use Ultra\Schema\Codec\DateCodec;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\JsonbCodec;
 use Ultra\Schema\Codec\ScalarCodec;
@@ -25,7 +26,7 @@ abstract class ColumnCodec
             ColumnType::Int64 => new IntegerCodec(),
             ColumnType::Boolean => new BooleanCodec(),
             ColumnType::Uuid => new UuidCodec(),
-            ColumnType::Date => new TemporalCodec(TemporalCodec::DATE),
+            ColumnType::Date => new DateCodec(),
             ColumnType::Timestamp => new TemporalCodec(TemporalCodec::LOCAL_TIMESTAMP),
             ColumnType::TimestampWithTimeZone => new TemporalCodec(),
             ColumnType::TextArray => new ArrayCodec(),

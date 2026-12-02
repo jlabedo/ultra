@@ -440,10 +440,11 @@ $table = $adapter->compileRowSet($definition)();
 
 The adapter validates the key declaration before creating the buffer. Declare the actual SQL type and
 collation of each primary-key column in Schema. PostgreSQL keys use the compatible built-in codecs
-for `integer`, `bigint`, `uuid`, `text`, or `varchar`. Remove a custom key codec to use the default.
+for `integer`, `bigint`, `uuid`, `date`, `text`, or `varchar`. Remove a custom key codec to use the default.
 For text and varchar keys, use the database default collation, a UTF-8 database and a connection
 configured for UTF-8. These settings are the application's responsibility. A table that needs a
 different key collation can use a UUID primary key for Mapped Table.
+For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL default.
 
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
 In the default multi-writer mode, row-set key expectations acquire transaction-scoped advisory locks.
@@ -537,13 +538,15 @@ When deriving a row set from Schema, the following SQL declarations select built
 | `jsonb` | Decoded JSON value |
 
 A nullable column accepts PHP `null` for SQL `NULL`. Codecs prepare buffered values, encode SQL parameters,
-and decode database results. The built-in integer, text, varchar and UUID codecs support keys.
+and decode database results. The built-in integer, text, varchar, UUID and date codecs support keys.
 UUID keys use a canonical lowercase spelling, including in collection keys and buffered updates.
+Date keys accept calendar dates from year `0001` through `9999` in year-month-day order. The buffer
+normalizes `2026-3-7` and `2026-03-07` to the same key, `2026-03-07`.
 
-UUID columns accept strings and `Stringable` values, including Symfony UUIDs. Date and timestamp columns
-accept strings and `DateTimeInterface`. Mapped Table converts date objects to `YYYY-MM-DD` and timestamp
-objects to SQL date and time strings with microseconds. A `timestamp` keeps the object's local time.
-A `timestamptz` includes the object's offset. Outside UUID keys, supplied strings are kept as written.
+UUID columns accept strings and `Stringable` values, including Symfony UUIDs. For column values, date
+and timestamp codecs accept strings and `DateTimeInterface`. Mapped Table converts date objects to `YYYY-MM-DD`
+and timestamp objects to SQL date and time strings with microseconds. A `timestamp` keeps the object's local time.
+A `timestamptz` includes the object's offset. Non-key date and timestamp strings are kept as written.
 PostgreSQL interprets those strings and applies column precision. Committed reads return the spelling
 provided by PostgreSQL, which depends on the session settings.
 
@@ -636,7 +639,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Declared query guards protect decisions against affected coordinated writes | [QueryGuardTest](../../src/StoredState/Tests/MappedTable/QueryGuardTest.php) | Direct writes, changing guard values, empty reconciliations, consolidation, strict replay and PostgreSQL participation. |
 | Coordinated flush orders explicit child deletions and parent creation atomically | [FlushCoordinationTest](../../src/StoredState/Tests/MappedTable/FlushCoordinationTest.php) | Composite owner keys, immediate foreign keys, checks before writes, rollback and reuse, one active transaction. |
 | Preparation, flush, clear and transactions retain their separate responsibilities | [FlushLifecycleTest](../../src/StoredState/Tests/MappedTable/FlushLifecycleTest.php) | Preparation without I/O, sorted immutable snapshots, check-only writes, successive flushes consuming completed work, complete cleanup, external rollback and in-memory transaction snapshots. |
-| Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, canonical integer addresses, distinct UTF-8 spellings and invalid addresses. |
+| Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, canonical integer and date addresses, distinct UTF-8 spellings and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
 | Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
 | SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Single-writer batching and observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |

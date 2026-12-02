@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\Schema\Codec\DateCodec;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\Codec\UuidCodec;
@@ -22,9 +23,10 @@ final class PostgresKey
             $defaultCodec = match ($type->family) {
                 ColumnType::Int32, ColumnType::Int64 => IntegerCodec::class,
                 ColumnType::Uuid => UuidCodec::class,
+                ColumnType::Date => DateCodec::class,
                 ColumnType::Text, ColumnType::Varchar => TextCodec::class,
                 default => throw new \InvalidArgumentException(sprintf(
-                    'Cannot guarantee PostgreSQL key identity for "%s" with SQL type "%s". Use an integer, bigint, UUID, text or varchar primary key.',
+                    'Cannot guarantee PostgreSQL key identity for "%s" with SQL type "%s". Use an integer, bigint, UUID, date, text or varchar primary key.',
                     $address,
                     $type->sql,
                 )),

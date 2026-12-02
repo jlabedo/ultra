@@ -83,7 +83,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertSame(['internal' => 'raw value'], $row->get(['internal']));
     }
 
-    public function test_a_temporal_column_cannot_be_a_mapped_key(): void
+    public function test_a_timestamp_column_cannot_be_a_mapped_key(): void
     {
         $schema = new SchemaDefinition([new TableDefinition(
             'entries',
