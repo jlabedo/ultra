@@ -6,16 +6,14 @@ namespace Ultra\MappedTable\Storage;
 
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Ultra\MappedTable\MappedRowSetMetadata;
-use Ultra\Schema\Codec\IntegerCodec;
-use Ultra\Schema\Codec\TextCodec;
-use Ultra\Schema\Codec\UuidCodec;
+use Ultra\MappedTable\PostgresKey;
 use Ultra\Schema\ColumnType;
 
 /** @internal PostgreSQL SQL fragments compiled from a row set definition. */
 final readonly class PostgresRowSetSql
 {
     /**
-     * @param array<string, array{identifier: string, assign: string, compare: string, excluded: string, cast: ?string, canonicalKey: bool}> $columns
+     * @param array<string, array{identifier: string, assign: string, compare: string, excluded: string, cast: ?string}> $columns
      * @param list<string> $keyPredicates
      * @param list<string> $ownerColumns
      * @param list<string> $ownerPredicates
@@ -40,6 +38,7 @@ final readonly class PostgresRowSetSql
 
     public static function compile(MappedRowSetMetadata $mapping): self
     {
+        PostgresKey::assertSupported($mapping);
         $quote = new PostgreSQLPlatform()->quoteSingleIdentifier(...);
         $columns = [];
         foreach ($mapping->columnNames as $column) {
@@ -52,14 +51,6 @@ final readonly class PostgresRowSetSql
                 'compare' => $identifier . ' IS NOT DISTINCT FROM ?',
                 'excluded' => $identifier . ' = EXCLUDED.' . $identifier,
                 'cast' => null === $type ? null : '?::' . $type->value,
-                'canonicalKey' => match ($type) {
-                    ColumnType::Int32, ColumnType::Int64 => is_a($mapped->codec, IntegerCodec::class, true),
-                    ColumnType::Uuid => is_a($mapped->codec, UuidCodec::class, true),
-                    // Raw column constraints can specify a collation with different equality.
-                    ColumnType::Text, ColumnType::Varchar => !$mapped->hasConstraints
-                        && is_a($mapped->codec, TextCodec::class, true),
-                    default => false,
-                },
             ];
         }
 

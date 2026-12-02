@@ -690,7 +690,7 @@ final class MappedRowSet
 
         $column = $keyColumns[0];
 
-        return new MappedKey([$column => $this->mapping->column($column)->key($key)]);
+        return new MappedKey([$column => $this->mapping->keyValue($column, $key)]);
     }
 
     /** @return list<RowUpdatePlan> */

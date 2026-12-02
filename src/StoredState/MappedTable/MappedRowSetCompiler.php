@@ -44,7 +44,7 @@ final class MappedRowSetCompiler
                 $column->nullable,
                 $codec,
                 $column->type->sql,
-                [] !== $column->constraints,
+                1 === preg_match('/\bcollate\b/i', implode(' ', $column->constraints)),
             );
         }
 

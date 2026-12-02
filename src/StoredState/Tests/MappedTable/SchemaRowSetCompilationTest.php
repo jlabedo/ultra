@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
@@ -12,8 +13,10 @@ use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\Codec\ScalarCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
@@ -95,6 +98,21 @@ final class SchemaRowSetCompilationTest extends TestCase
         $adapter->compileRowSet($schema->table('entries'));
     }
 
+    #[TestWith(['test.ambiguous_codec', 'Remove codec: to use the default Ultra\\Schema\\Codec\\IntegerCodec'])]
+    #[TestWith(['test.explicit_collation', 'Use the database default collation'])]
+    public function test_postgres_rejects_unproven_key_identity_during_container_compilation(
+        string $table,
+        string $correction,
+    ): void {
+        $container = self::container([$table]);
+        $container->register(MappedTableAdapter::class, PostgresMappedTableAdapter::class)->setSynthetic(true);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage(sprintf('Cannot guarantee PostgreSQL key identity for "%s.id"', $table));
+        $this->expectExceptionMessageMatches('/' . preg_quote($correction, '/') . '/');
+        $container->compile();
+    }
+
     public function test_selecting_a_child_also_activates_its_owners_in_the_same_coordinator(): void
     {
         $container = self::container(['test.active_children' => 'test.children']);
@@ -138,6 +156,23 @@ final class SchemaRowSetCompilationTest extends TestCase
 
 final class MappedRowSetsSchema
 {
+    #[DefineSchema]
+    public static function unsupportedPostgresKeys(): SchemaDefinition
+    {
+        return new SchemaDefinition([
+            new TableDefinition(
+                'test.ambiguous_codec',
+                columns: [new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec())],
+                primaryKey: ['id'],
+            ),
+            new TableDefinition(
+                'test.explicit_collation',
+                columns: [new ColumnDefinition('id', type: 'text', constraints: ['COLLATE case_insensitive'])],
+                primaryKey: ['id'],
+            ),
+        ]);
+    }
+
     #[DefineSchema]
     public static function entries(): SchemaDefinition
     {

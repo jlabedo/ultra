@@ -333,10 +333,8 @@ final class BufferedRowUpdate
 
     public function expectColumnValue(string $column, mixed $value): void
     {
-        $type = $this->mapping->column($column);
-        $value = $this->mapping->normalizeValue($column, $value);
         if ($this->key->contains($column)) {
-            if ($this->key->value($column) !== $type->key($value)) {
+            if ($this->key->value($column) !== $this->mapping->keyValue($column, $value)) {
                 throw new ConcurrencyException('Expected key column value differs from the mapped row key.');
             }
 
@@ -345,6 +343,7 @@ final class BufferedRowUpdate
             return;
         }
 
+        $value = $this->mapping->normalizeValue($column, $value);
         if ($this->isDeleted()) {
             throw new ConcurrencyException(sprintf(
                 'Cannot register expected column values for table "%s", row "%s" because it is deleted in this unit of work.',
@@ -375,7 +374,7 @@ final class BufferedRowUpdate
 
         if (array_key_exists($column, $this->setColumns) || $this->replacesStoredRow()) {
             $written = $this->setColumns[$column] ?? $this->increments[$column] ?? null;
-            if (!$type->equivalent($written, $value)) {
+            if (!$this->mapping->column($column)->equivalent($written, $value)) {
                 $this->rejectBufferedValue($column);
             }
             if (RowUpdatePlan::MODE_INSERT === $this->mode) {

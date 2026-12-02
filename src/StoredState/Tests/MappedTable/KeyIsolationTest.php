@@ -74,6 +74,83 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertSame(['status' => 'string'], $rows->withKey('1')->get(['status']));
     }
 
+    public function test_postgres_integer_aliases_share_the_buffer_and_plan(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'integer']);
+        $fixture->seed(['id' => 1, 'status' => 'draft']);
+        $rows = $fixture->rows;
+        $rows->withKey('01')->expectColumnValue('status', 'draft')->setColumn('status', 'ready');
+        static::assertSame(['status' => 'ready'], $rows->withKey(1)->get(['status']));
+
+        $rows
+            ->withKey(new MappedKey(['id' => '+0001']))
+            ->expectColumnValue('id', '01')
+            ->expectColumnValue('status', 'ready')
+            ->setColumn('status', 'saved');
+
+        $updates = $rows->updatePlan()->rowUpdates;
+        static::assertCount(1, $updates);
+        static::assertSame(['id' => 1], $updates[0]->key->values);
+        static::assertSame(['status' => 'draft'], $updates[0]->expectedColumns);
+        static::assertSame(['status' => 'saved'], $updates[0]->setColumns);
+        $fixture->flush($rows);
+        static::assertSame(['status' => 'saved'], $fixture->stored(1, ['status']));
+        static::assertSame(['id' => 1], $rows->withKey('1')->get([]));
+    }
+
+    public function test_postgres_normalizes_the_owner_and_item_keys_to_the_same_identity(): void
+    {
+        $fixture = $this->fixture('postgres', ['owner', 'id'], columnTypes: ['owner' => 'integer', 'id' => 'integer']);
+        $rows = $fixture->adapter->compileRowSet(
+            new TableDefinition(
+                $fixture->tableName,
+                columns: [
+                    new ColumnDefinition('owner', type: 'integer'),
+                    new ColumnDefinition('id', type: 'integer'),
+                ],
+                primaryKey: ['owner', 'id'],
+                ownerColumns: ['owner'],
+            ),
+        )();
+        $rows->withKey(['owner' => '01', 'id' => '02'])->insert();
+
+        $key = new MappedKey(['owner' => 1, 'id' => 2]);
+        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => 1]));
+        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => '+001']));
+        static::assertCount(1, $rows->updatePlan()->memberships);
+        $fixture->flush($rows);
+        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => '01']));
+    }
+
+    public function test_an_out_of_range_integer_is_rejected_before_it_enters_the_postgres_buffer(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'integer']);
+        $rows = $fixture->rows;
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage(sprintf(
+            'Invalid key for mapped column "%s.id". Mapped integer is outside the PostgreSQL integer range.',
+            $fixture->tableName,
+        ));
+        $rows->withKey('002147483648');
+    }
+
+    public function test_postgres_keeps_distinct_utf8_key_spellings_in_separate_rows(): void
+    {
+        $fixture = $this->fixture('postgres');
+        $rows = $fixture->rows;
+        $composed = "\u{e9}";
+        $decomposed = "e\u{301}";
+        $rows->withKey($composed)->insert()->setColumn('status', 'composed');
+        $rows->withKey($decomposed)->insert()->setColumn('status', 'decomposed');
+
+        static::assertCount(2, $rows->updatePlan()->rowUpdates);
+        $fixture->flush($rows);
+        static::assertSame(
+            [['status' => 'composed'], ['status' => 'decomposed']],
+            $rows->getMany([$composed, $decomposed], ['status']),
+        );
+    }
+
     #[DataProvider('backends')]
     public function test_composite_keys_keep_colliding_item_ids_independent(string $backend): void
     {

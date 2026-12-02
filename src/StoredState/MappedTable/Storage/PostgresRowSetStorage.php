@@ -79,9 +79,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $mapped = [];
         foreach ($rows as $row) {
-            $row = $this->decodeRow($row);
             $key = $this->keyFromRow($row);
-            $mapped[] = new MappedRow($key, array_diff_key($row, $key->values));
+            $mapped[] = new MappedRow($key, $this->decodeRow(array_diff_key($row, $key->values)));
         }
 
         return $mapped;
@@ -567,7 +566,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $expectedColumns = array_keys($first->expectedColumns);
         $typedPlaceholder =
             [] === $increments && [] === $expectedColumns && [] === $expressions
-                ? $this->plainUpdatePlaceholder($updates, $setColumns)
+                ? $this->plainUpdatePlaceholder($setColumns)
                 : null;
         $aliases = [];
         $types = [];
@@ -637,45 +636,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$expressions[$index]->values);
             }
         }
-        $valuesSql = 'VALUES ' . implode(', ', $tuples);
-        $aliasesSql = implode(', ', $aliases);
-        $checkDuplicateKeys =
-            null === $typedPlaceholder && ([] === $increments || $first->allowMissing || [] !== $expressions);
-        $updateSql = sprintf(
-            'UPDATE %s AS mapped_target SET %s FROM %s WHERE %s',
-            $this->sql->table,
-            implode(', ', $set),
-            $checkDuplicateKeys ? 'incoming' : sprintf('(%s) AS incoming (%s)', $valuesSql, $aliasesSql),
-            implode(' AND ', $where),
+        $affected = $this->connection->executeStatement(
+            sprintf(
+                'UPDATE %s AS mapped_target SET %s FROM (VALUES %s) AS incoming (%s) WHERE %s',
+                $this->sql->table,
+                implode(', ', $set),
+                implode(', ', $tuples),
+                implode(', ', $aliases),
+                implode(' AND ', $where),
+            ),
+            $params,
         );
-        if (!$checkDuplicateKeys) {
-            $affected = $this->connection->executeStatement($updateSql, $params);
-        } else {
-            $sql = <<<'SQL'
-                WITH incoming (%s) AS (%s),
-                duplicate_keys AS (SELECT 1 FROM incoming WHERE active GROUP BY %s HAVING count(*) > 1),
-                changed AS (%s AND NOT EXISTS (SELECT 1 FROM duplicate_keys) RETURNING 1)
-                SELECT CASE WHEN EXISTS (SELECT 1 FROM duplicate_keys) THEN NULL ELSE (SELECT count(*) FROM changed) END
-                SQL;
-            $affected = $this->connection->fetchOne(
-                sprintf(
-                    $sql,
-                    $aliasesSql,
-                    $valuesSql,
-                    implode(', ', array_slice($aliases, 1, count($keyColumns))),
-                    $updateSql,
-                ),
-                $params,
-            );
-            if (null === $affected) {
-                // Multiple spellings can address one PostgreSQL key. Apply those writes in plan order.
-                foreach ($updates as $update) {
-                    $this->flushUpdate($update);
-                }
-
-                return;
-            }
-        }
         if (!$first->allowMissing && (int) $affected !== count($updates)) {
             throw new ConcurrencyException(sprintf(
                 'Batch conditional update failed for table "%s": expected %d updates, got %d.',
@@ -686,11 +657,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
     }
 
-    /**
-     * @param list<RowUpdatePlan> $updates
-     * @param list<string> $setColumns
-     */
-    private function plainUpdatePlaceholder(array $updates, array $setColumns): ?string
+    /** @param list<string> $setColumns */
+    private function plainUpdatePlaceholder(array $setColumns): ?string
     {
         $casts = [];
         foreach ([...$this->keyColumns, ...$setColumns] as $column) {
@@ -698,20 +666,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             if (null === $cast) {
                 return null;
             }
-            $casts[$column] = $cast;
-        }
-        foreach ($this->keyColumns as $column) {
-            if (!$this->sql->columns[$column]['canonicalKey']) {
-                return null;
-            }
-            // Non-ASCII text can change identity when converted to the server's encoding.
-            if (in_array($casts[$column], ['?::text', '?::varchar'], true)) {
-                foreach ($updates as $update) {
-                    if (1 === preg_match('/[^\x00-\x7f]/', (string) $update->key->value($column))) {
-                        return null;
-                    }
-                }
-            }
+            $casts[] = $cast;
         }
 
         return '(' . implode(', ', $casts) . ')';
@@ -918,7 +873,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $rowsByPosition = [];
         foreach ($stored as $row) {
             $position = (int) array_shift($row);
-            $key = $this->keyFromRow($this->decodeRow(array_combine($this->keyColumns, $row)));
+            $key = $this->mapping->key(array_combine($this->keyColumns, $row));
             $rowsByPosition[$position][] = new MappedRow($key, []);
         }
         foreach ($batch as $position => $membership) {
@@ -1130,7 +1085,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function decodeRow(array $row): array
     {
         foreach ($row as $column => $value) {
-            $row[$column] = $this->mapping->column($column)->decode($value);
+            $row[$column] = isset($this->mapping->keyColumnSet[$column])
+                ? $this->mapping->keyValue($column, $value)
+                : $this->mapping->column($column)->decode($value);
         }
 
         return $row;

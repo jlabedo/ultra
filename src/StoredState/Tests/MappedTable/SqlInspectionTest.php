@@ -611,8 +611,7 @@ final class SqlInspectionTest extends TestCase
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
         static::assertCount(2, $sql);
         static::assertStringStartsWith('DELETE', $sql[0]);
-        static::assertStringStartsWith('WITH incoming', $sql[1]);
-        static::assertStringContainsString('UPDATE', $sql[1]);
+        static::assertStringStartsWith('UPDATE', $sql[1]);
         static::assertStringContainsString('(TRUE, ?, ?), (TRUE, ?, ?)', $sql[1]);
     }
 

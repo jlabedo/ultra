@@ -71,12 +71,26 @@ readonly class MappedRowSetMetadata
             if (!is_string($name) || !in_array($name, $columns, true)) {
                 throw new \InvalidArgumentException('Mapped key columns must match the declared key.');
             }
-            $key[$name] = $this->column($name)->key($value);
+            $key[$name] = $this->keyValue($name, $value);
         }
         $mapped = new MappedKey($key);
         $mapped->assertColumns($columns);
 
         return $values instanceof MappedKey && $values->values === $mapped->values ? $values : $mapped;
+    }
+
+    /** @internal Apply the same column identity to row keys, owner keys and key expectations. */
+    public function keyValue(string $name, mixed $value): int|string
+    {
+        $column = $this->column($name);
+        try {
+            return $column->key($value);
+        } catch (\InvalidArgumentException $exception) {
+            throw new \InvalidArgumentException(
+                sprintf('Invalid key for mapped column "%s.%s". %s', $this->table, $name, $exception->getMessage()),
+                previous: $exception,
+            );
+        }
     }
 
     public function ownerKey(MappedKey $key): MappedKey

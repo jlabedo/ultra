@@ -46,4 +46,23 @@ final class IntegerCodec extends ColumnCodec
 
         return $value;
     }
+
+    public function key(mixed $value): int
+    {
+        if (is_int($value)) {
+            return $this->normalize($value);
+        }
+        $parts = [];
+        if (!is_string($value) || 1 !== preg_match('/\A([+-]?)([0-9]+)\z/', $value, $parts)) {
+            throw new \InvalidArgumentException('Use an integer or a signed decimal string such as "01".');
+        }
+        $digits = ltrim($parts[2], '0');
+        $decimal = '' === $digits ? '0' : ('-' === $parts[1] ? '-' : '') . $digits;
+        $integer = (int) $decimal;
+        if ((string) $integer !== $decimal) {
+            throw new \InvalidArgumentException('Use a decimal key within the PHP integer range.');
+        }
+
+        return $this->normalize($integer);
+    }
 }

@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
+use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RecordingRowSetStorage;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -48,6 +52,19 @@ final class FlushLifecycleTest extends RowSetTestCase
             array_map(static fn($key) => $key->value('id'), $snapshot->memberships[0]->retainedRowKeys),
         );
         static::assertFalse($rows->hasPendingChanges());
+    }
+
+    public function test_postgres_can_bind_and_buffer_text_keys_without_opening_the_connection(): void
+    {
+        $connection = DriverManager::getConnection(['driver' => 'pdo_pgsql', 'host' => '127.0.0.1', 'port' => 1]);
+        $adapter = new PostgresMappedTableAdapter($connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition('documents', columns: [new ColumnDefinition('id', type: 'text')], primaryKey: ['id']),
+        )();
+        $rows->withKey('clé')->insert();
+
+        static::assertSame(['id' => 'clé'], $rows->updatePlan()->rowUpdates[0]->key->values);
+        static::assertFalse($connection->isConnected());
     }
 
     public function test_key_only_observation_reads_once_and_flushes_an_absence_check(): void

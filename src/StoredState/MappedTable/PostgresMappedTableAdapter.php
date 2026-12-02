@@ -77,6 +77,8 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
     /** @internal */
     public function createCompiled(MappedRowSetMetadata $mapping, PostgresRowSetSql $sql): MappedRowSet
     {
+        PostgresKey::assertSupported($mapping);
+
         return $this->bind(
             $mapping,
             new PostgresRowSetStorage(

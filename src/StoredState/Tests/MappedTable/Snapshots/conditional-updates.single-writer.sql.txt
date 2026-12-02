@@ -1,7 +1,15 @@
 -- 01 BEGIN
 
 -- 02 EXECUTE
-WITH incoming (active, key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8) AS
+UPDATE "conditional_rows" AS mapped_target
+    SET "status" = incoming.value_0, "units" = (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
+    WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_0)
+    THEN (mapped_target."units" + incoming.expression_1)::integer
+    ELSE mapped_target."units" END AS result)
+    SELECT CASE
+    WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_2)
+    THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_3)::integer
+    ELSE (SELECT result FROM mapped_expression_0) END) FROM
     (VALUES (FALSE,
     (NULL::"conditional_rows")."id",
     (NULL::"conditional_rows")."status",
@@ -13,18 +21,7 @@ WITH incoming (active, key_0, value_0, expression_0, expression_1, expression_2,
     (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?),
     (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?),
     (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?),
-    (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)),
-duplicate_keys AS (SELECT 1 FROM incoming
-    WHERE active GROUP BY key_0 HAVING count(*) > 1),
-changed AS (UPDATE "conditional_rows" AS mapped_target
-    SET "status" = incoming.value_0, "units" = (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
-    WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_0)
-    THEN (mapped_target."units" + incoming.expression_1)::integer
-    ELSE mapped_target."units" END AS result)
-    SELECT CASE
-    WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_2)
-    THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_3)::integer
-    ELSE (SELECT result FROM mapped_expression_0) END) FROM incoming
+    (TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) AS incoming (active, key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
     WHERE incoming.active
     AND mapped_target."id" = incoming.key_0
     AND (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
@@ -35,12 +32,6 @@ changed AS (UPDATE "conditional_rows" AS mapped_target
     WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_6)
     THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_7)::integer
     ELSE (SELECT result FROM mapped_expression_0) END IS NOT DISTINCT FROM incoming.expression_8))
-    AND NOT EXISTS (SELECT 1 FROM duplicate_keys)
-    RETURNING 1)
-SELECT CASE
-    WHEN EXISTS (SELECT 1 FROM duplicate_keys)
-    THEN NULL
-    ELSE (SELECT count(*) FROM changed) END
 -- Bind 1 [STRING] "a"
 -- Bind 2 [STRING] "done"
 -- Bind 3 [STRING] "draft"

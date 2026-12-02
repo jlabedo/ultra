@@ -133,6 +133,10 @@ arrays and `MappedKey` objects supply the complete key by column name. Their val
 strings or `Stringable` objects. A `MappedRow` accepts an associative key when constructed and exposes
 its normalized key as a `MappedKey`.
 
+The built-in integer codec accepts integers and signed decimal strings as keys. For example, `01`
+and `1` address the same buffered row and produce one row plan. The same key normalization applies
+to owners and to expectations on a key column.
+
 ```php
 $line = $lines->withKey(['order_id' => 'o-42', 'line_id' => 'l-7']);
 $sku = $line->get(['sku']);
@@ -414,6 +418,13 @@ $adapter = new PostgresMappedTableAdapter($connection);
 $table = $adapter->compileRowSet($definition)();
 ```
 
+The adapter validates the key declaration before creating the buffer. Declare the actual SQL type and
+collation of each primary-key column in Schema. PostgreSQL keys use the compatible built-in codecs
+for `integer`, `bigint`, `uuid`, `text`, or `varchar`. Remove a custom key codec to use the default.
+For text and varchar keys, use the database default collation, a UTF-8 database and a connection
+configured for UTF-8. These settings are the application's responsibility. A table that needs a
+different key collation can use a UUID primary key for Mapped Table.
+
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
 In the default multi-writer mode, row-set key expectations acquire transaction-scoped advisory locks.
 For owner-scoped expectations, PostgreSQL handles up to 256 owners per batch, subject to the bind parameter
@@ -429,13 +440,10 @@ contain up to 256 inserts, subject to the bind parameter limit.
 Explicit deletes share a statement even when their expectations compare different columns. Each row
 keeps its own predicates. Batches with absolute updates, conditional expressions or conditional deletes
 are capped at 256 rows and at the PostgreSQL bind parameter limit. The limit for batches of unconditional
-[relative increments](#incrementing-integer-columns) is the bind parameter limit. A batch that only assigns
-values can use a direct `UPDATE … FROM (VALUES …)` with explicit casts for built-in SQL types. This path
-requires keys whose mapped values have distinct PostgreSQL identities. It covers canonical integer and UUID
-keys and ASCII text keys on columns using the default collation with no declared column constraints. Other
-batches of pure assignments use the table's column types and PostgreSQL's duplicate-key check. If two
-absolute or expression-based updates in a batch address the same PostgreSQL key under different spellings,
-the adapter applies the row writes individually in plan order.
+[relative increments](#incrementing-integer-columns) is the bind parameter limit. Each batched
+`UPDATE … FROM (VALUES …)` receives one source row per PostgreSQL key from the buffer. For simple
+assignments with supported types, the adapter casts the parameters directly. Other update shapes can
+derive parameter types from the physical table.
 
 Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
 complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
@@ -609,7 +617,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Declared query guards protect decisions against affected coordinated writes | [QueryGuardTest](../../src/StoredState/Tests/MappedTable/QueryGuardTest.php) | Direct writes, changing guard values, empty reconciliations, consolidation, strict replay and PostgreSQL participation. |
 | Coordinated flush orders explicit child deletions and parent creation atomically | [FlushCoordinationTest](../../src/StoredState/Tests/MappedTable/FlushCoordinationTest.php) | Composite owner keys, immediate foreign keys, checks before writes, rollback and reuse, one active transaction. |
 | Preparation, flush, clear and transactions retain their separate responsibilities | [FlushLifecycleTest](../../src/StoredState/Tests/MappedTable/FlushLifecycleTest.php) | Preparation without I/O, sorted immutable snapshots, check-only writes, successive flushes consuming completed work, complete cleanup, external rollback and in-memory transaction snapshots. |
-| Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, colliding IDs and invalid addresses. |
+| Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, canonical integer addresses, distinct UTF-8 spellings and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
 | Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
 | SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Single-writer batching and observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |

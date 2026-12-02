@@ -6,15 +6,12 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
-use Ultra\Schema\Codec\ScalarCodec;
 use Ultra\Schema\ColumnDefinition;
-use Ultra\Schema\TableDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -475,51 +472,20 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    #[TestWith([false], 'plain updates')]
-    #[TestWith([true], 'updates with expectations')]
-    public function test_postgres_updates_apply_in_order_when_distinct_mapped_keys_address_the_same_row(bool $expectValues): void
+    public function test_postgres_optional_increments_merge_across_integer_aliases(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4']);
-        $fixture->seed(['id' => 1, 'status' => 'pending']);
-        $definition = new TableDefinition(
-            $fixture->tableName,
-            columns: [
-                new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec()),
-                new ColumnDefinition('status', type: 'text', nullable: true),
-            ],
-            primaryKey: ['id'],
-        );
-        $rows = $fixture->adapter->compileRowSet($definition)();
-        $first = $rows->withKey('01');
-        $second = $rows->withKey(1);
-        if ($expectValues) {
-            $first->expectColumnValue('status', 'pending');
-            $second->expectColumnValue('status', 'active');
-        }
-        $first->setColumn('status', 'active');
-        $second->setColumn('status', 'archived');
-
-        $fixture->flush($rows);
-
-        static::assertSame(['status' => 'archived'], $fixture->stored(1, ['status']));
-    }
-
-    public function test_postgres_optional_increments_apply_when_distinct_mapped_keys_address_the_same_row(): void
-    {
-        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4', 'units' => 'int4']);
+        $fixture = $this->fixture('postgres', columnTypes: [
+            'id' => 'integer',
+            'units' => new ColumnDefinition('units', type: 'integer'),
+        ]);
         $fixture->seed(['id' => 1, 'units' => 10]);
-        $definition = new TableDefinition(
-            $fixture->tableName,
-            columns: [
-                new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec()),
-                new ColumnDefinition('units', type: 'integer'),
-            ],
-            primaryKey: ['id'],
-        );
-        $rows = $fixture->adapter->compileRowSet($definition)();
+        $rows = $fixture->rows;
         $rows->withKey('01')->updateIfPresent()->incrementColumn('units', 2);
         $rows->withKey(1)->updateIfPresent()->incrementColumn('units', 3);
 
+        $updates = $rows->updatePlan()->rowUpdates;
+        static::assertCount(1, $updates);
+        static::assertSame(['units' => 5], $updates[0]->increments);
         $fixture->flush($rows);
 
         static::assertSame(['units' => 15], $fixture->stored(1, ['units']));
@@ -527,19 +493,12 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
 
     public function test_postgres_conditional_updates_apply_in_order_for_distinct_spellings_of_one_key(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4', 'units' => 'int4']);
+        $fixture = $this->fixture('postgres', columnTypes: [
+            'id' => 'integer',
+            'units' => new ColumnDefinition('units', type: 'integer'),
+        ]);
         $fixture->seed(['id' => 1, 'units' => 10, 'status' => 'pending']);
-        $rows = $fixture->adapter->compileRowSet(
-            new TableDefinition(
-                $fixture->tableName,
-                columns: [
-                    new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec()),
-                    new ColumnDefinition('status', type: 'text', nullable: true),
-                    new ColumnDefinition('units', type: 'integer'),
-                ],
-                primaryKey: ['id'],
-            ),
-        )();
+        $rows = $fixture->rows;
         $rows
             ->withKey('01')
             ->incrementColumn('units', 2)
@@ -549,6 +508,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             ->incrementColumn('units', 3)
             ->setColumn('status', 'archived', when: RowCondition::equals('status', 'active'));
 
+        static::assertCount(1, $rows->updatePlan()->rowUpdates);
         $fixture->flush($rows);
 
         static::assertSame(['units' => 15, 'status' => 'archived'], $fixture->stored(1, ['units', 'status']));
