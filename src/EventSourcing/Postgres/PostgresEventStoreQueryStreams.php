@@ -249,21 +249,24 @@ final class PostgresEventStoreQueryStreams implements EventStore
             $branchParams = [];
             $branchTypes = [];
 
-            // Bucket-range predicate (segment-scoped queries)
-            if (null !== $branch->bucketRange) {
+            $bucketRange = $branch->bucketRange;
+            if (null !== $bucketRange) {
+                $segmentPredicate = 'd.identifier_name = ?';
+                $branchParams[] = $bucketRange['dimension'];
+                $branchTypes[] = ParameterType::STRING;
+
+                if (0 !== $bucketRange['from'] || 255 !== $bucketRange['to']) {
+                    $segmentPredicate .= ' AND d.bucket BETWEEN ? AND ?';
+                    array_push($branchParams, $bucketRange['from'], $bucketRange['to']);
+                    array_push($branchTypes, ParameterType::INTEGER, ParameterType::INTEGER);
+                }
+
                 $identifierClauses[] = sprintf('EXISTS (
                         SELECT 1
                         FROM %s d
                         WHERE d.sequence = e.sequence
-                          AND d.identifier_name = ?
-                          AND d.bucket BETWEEN ? AND ?
-                    )', $this->eventDomainIdsTable());
-                $branchParams[] = $branch->bucketRange['dimension'];
-                $branchTypes[] = ParameterType::STRING;
-                $branchParams[] = $branch->bucketRange['from'];
-                $branchTypes[] = ParameterType::INTEGER;
-                $branchParams[] = $branch->bucketRange['to'];
-                $branchTypes[] = ParameterType::INTEGER;
+                          AND %s
+                    )', $this->eventDomainIdsTable(), $segmentPredicate);
             }
 
             // Exact domain identifier predicates

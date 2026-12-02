@@ -247,16 +247,19 @@ final class PostgresEventStoreHStore implements EventStore
             $identifierPredicate = sprintf('e.domain_ids @> %s', $domainIdsSql);
             $identifierTypes = array_fill(0, count($domainIdsParams), ParameterType::STRING);
 
-            if (null !== $branch->bucketRange) {
-                // Match BucketHasher on UTF-8 bytes. A missing dimension produces NULL and is excluded.
-                $identifierPredicate .= " AND (crc32(convert_to(e.domain_ids -> ?, 'UTF8')) & 255) BETWEEN ? AND ?";
-                array_push(
-                    $domainIdsParams,
-                    $branch->bucketRange['dimension'],
-                    $branch->bucketRange['from'],
-                    $branch->bucketRange['to'],
-                );
-                array_push($identifierTypes, ParameterType::STRING, ParameterType::INTEGER, ParameterType::INTEGER);
+            $bucketRange = $branch->bucketRange;
+            if (null !== $bucketRange) {
+                $domainIdsParams[] = $bucketRange['dimension'];
+                $identifierTypes[] = ParameterType::STRING;
+
+                if (0 === $bucketRange['from'] && 255 === $bucketRange['to']) {
+                    $identifierPredicate .= ' AND (e.domain_ids -> ?) IS NOT NULL';
+                } else {
+                    // Match BucketHasher on UTF-8 bytes.
+                    $identifierPredicate .= " AND (crc32(convert_to(e.domain_ids -> ?, 'UTF8')) & 255) BETWEEN ? AND ?";
+                    array_push($domainIdsParams, $bucketRange['from'], $bucketRange['to']);
+                    array_push($identifierTypes, ParameterType::INTEGER, ParameterType::INTEGER);
+                }
             }
 
             if ([] === $branch->eventTypes) {

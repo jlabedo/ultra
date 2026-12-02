@@ -98,11 +98,13 @@ Use `PostgresEventStoreHStore` when you want the simpler storage model based on 
 
 Use `PostgresEventStoreQueryStreams` when you want a normalized domain-identifier index instead of the `hstore` extension.
 
-Both implementations support segment-scoped projection queries. The bucket is the low
-byte of the CRC-32 of the UTF-8 domain identifier value. HStore computes it in SQL
-before pagination. QueryStreams computes it on insert and filters the persisted
-bucket column. Events without the partition identifier are excluded. HStore's GIN
-index covers domain identifiers, so segment reads can scan events outside their bucket range.
+Both implementations support segment-scoped projection queries and exclude events
+without the partition identifier. For the full range `0–255`, they check for the
+partition identifier and skip the bucket comparison. For narrower ranges, HStore
+computes the low byte of the CRC-32 of the UTF-8 identifier value in SQL before
+pagination. QueryStreams computes the bucket on insert and filters the persisted
+column. HStore's GIN index covers domain identifiers, so segment reads can scan
+events outside their bucket range.
 
 ## Benchmarks
 
