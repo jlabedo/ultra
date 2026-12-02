@@ -268,6 +268,59 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('plain-updates-increments-and-deletes');
     }
 
+    public function test_plain_updates_bind_composite_keys_and_nullable_jsonb_with_their_declared_types(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE documents (tenant UUID, id INTEGER, payload JSONB, PRIMARY KEY (tenant, id))',
+        );
+        $tenant = '12345678-9abc-4def-8123-456789abcdef';
+        $this->connection->executeStatement('INSERT INTO documents VALUES (?, 1, NULL), (?, 2, \'{}\')', [
+            $tenant,
+            $tenant,
+        ]);
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'documents',
+                columns: [
+                    new ColumnDefinition('tenant', type: 'uuid'),
+                    new ColumnDefinition('id', type: 'integer'),
+                    new ColumnDefinition('payload', type: 'jsonb', nullable: true),
+                ],
+                primaryKey: ['tenant', 'id'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
+        $rows->withKey(['tenant' => $tenant, 'id' => 1])->setColumn('payload', ['status' => 'ready']);
+        $rows->withKey(['tenant' => $tenant, 'id' => 2])->setColumn('payload', null);
+
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringContainsString('VALUES (?::integer, ?::uuid, ?::jsonb)', $sql[0]);
+        static::assertSame(
+            [
+                ['{"status": "ready"}'],
+                [null],
+            ],
+            $this->connection->fetchAllNumeric('SELECT payload FROM documents ORDER BY id'),
+        );
+
+        $rows->withKey(['tenant' => $tenant, 'id' => 1])->setColumn('payload', null);
+        $rows->withKey(['tenant' => $tenant, 'id' => 3])->setColumn('payload', ['status' => 'missing']);
+        try {
+            $this->connection->transactional($unit->flush(...));
+            static::fail('Expected the missing row to abort the flush.');
+        } catch (ConcurrencyException) {
+            static::assertSame(
+                '{"status": "ready"}',
+                $this->connection->fetchOne('SELECT payload FROM documents WHERE id = 1'),
+            );
+        }
+    }
+
     #[TestWith([false, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'default')]
     #[TestWith([true, [['a', 'b', 'e', 'f'], ['c', 'd'], ['g']]], 'single writer')]
     public function test_conditional_updates_batch_by_expression_shape_and_keep_the_mode_order(

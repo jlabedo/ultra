@@ -565,20 +565,28 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $setColumns = array_keys($first->setColumns);
         $increments = array_keys($first->increments);
         $expectedColumns = array_keys($first->expectedColumns);
-        $aliases = ['active'];
-        $types = ['FALSE'];
-        $where = ['incoming.active'];
+        $typedPlaceholder =
+            [] === $increments && [] === $expectedColumns && [] === $expressions
+                ? $this->plainUpdatePlaceholder($updates, $setColumns)
+                : null;
+        $aliases = [];
+        $types = [];
+        $where = [];
         $set = [];
         foreach ($keyColumns as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'key_' . $index;
-            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            if (null === $typedPlaceholder) {
+                $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            }
             $where[] = 'mapped_target.' . $name . ' = incoming.key_' . $index;
         }
         foreach ($setColumns as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'value_' . $index;
-            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            if (null === $typedPlaceholder) {
+                $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            }
             $set[] = $name . ' = incoming.value_' . $index;
         }
         foreach ($increments as $index => $column) {
@@ -604,9 +612,15 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
         }
 
-        // The inactive tuple supplies the SQL types for the parameters without reading the table.
-        $placeholder = '(TRUE, ' . implode(', ', array_fill(0, count($aliases) - 1, '?')) . ')';
-        $tuples = ['(' . implode(', ', $types) . ')', ...array_fill(0, count($updates), $placeholder)];
+        if (null === $typedPlaceholder) {
+            // The inactive tuple uses the physical types and collations without reading the table.
+            $placeholder = '(TRUE, ' . implode(', ', array_fill(0, count($types), '?')) . ')';
+            $tuples = ['(FALSE, ' . implode(', ', $types) . ')', ...array_fill(0, count($updates), $placeholder)];
+            array_unshift($aliases, 'active');
+            array_unshift($where, 'incoming.active');
+        } else {
+            $tuples = array_fill(0, count($updates), $typedPlaceholder);
+        }
         $params = [];
         foreach ($updates as $index => $update) {
             array_push($params, ...$this->encodedKeyValues($update->key));
@@ -625,7 +639,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
         $valuesSql = 'VALUES ' . implode(', ', $tuples);
         $aliasesSql = implode(', ', $aliases);
-        $checkDuplicateKeys = [] === $increments || $first->allowMissing || [] !== $expressions;
+        $checkDuplicateKeys =
+            null === $typedPlaceholder && ([] === $increments || $first->allowMissing || [] !== $expressions);
         $updateSql = sprintf(
             'UPDATE %s AS mapped_target SET %s FROM %s WHERE %s',
             $this->sql->table,
@@ -653,7 +668,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $params,
             );
             if (null === $affected) {
-                // Native mappings can supply two spellings for one PostgreSQL key. Apply those writes in plan order.
+                // Multiple spellings can address one PostgreSQL key. Apply those writes in plan order.
                 foreach ($updates as $update) {
                     $this->flushUpdate($update);
                 }
@@ -669,6 +684,37 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 (int) $affected,
             ));
         }
+    }
+
+    /**
+     * @param list<RowUpdatePlan> $updates
+     * @param list<string> $setColumns
+     */
+    private function plainUpdatePlaceholder(array $updates, array $setColumns): ?string
+    {
+        $casts = [];
+        foreach ([...$this->keyColumns, ...$setColumns] as $column) {
+            $cast = $this->sql->columns[$column]['cast'];
+            if (null === $cast) {
+                return null;
+            }
+            $casts[$column] = $cast;
+        }
+        foreach ($this->keyColumns as $column) {
+            if (!$this->sql->columns[$column]['canonicalKey']) {
+                return null;
+            }
+            // Non-ASCII text can change identity when converted to the server's encoding.
+            if (in_array($casts[$column], ['?::text', '?::varchar'], true)) {
+                foreach ($updates as $update) {
+                    if (1 === preg_match('/[^\x00-\x7f]/', (string) $update->key->value($column))) {
+                        return null;
+                    }
+                }
+            }
+        }
+
+        return '(' . implode(', ', $casts) . ')';
     }
 
     /**

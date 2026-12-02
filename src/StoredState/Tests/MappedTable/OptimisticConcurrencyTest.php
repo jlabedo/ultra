@@ -6,6 +6,7 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -474,7 +475,9 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    public function test_postgres_updates_apply_in_order_when_distinct_mapped_keys_address_the_same_row(): void
+    #[TestWith([false], 'plain updates')]
+    #[TestWith([true], 'updates with expectations')]
+    public function test_postgres_updates_apply_in_order_when_distinct_mapped_keys_address_the_same_row(bool $expectValues): void
     {
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'int4']);
         $fixture->seed(['id' => 1, 'status' => 'pending']);
@@ -487,8 +490,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             primaryKey: ['id'],
         );
         $rows = $fixture->adapter->compileRowSet($definition)();
-        $rows->withKey('01')->expectColumnValue('status', 'pending')->setColumn('status', 'active');
-        $rows->withKey(1)->expectColumnValue('status', 'active')->setColumn('status', 'archived');
+        $first = $rows->withKey('01');
+        $second = $rows->withKey(1);
+        if ($expectValues) {
+            $first->expectColumnValue('status', 'pending');
+            $second->expectColumnValue('status', 'active');
+        }
+        $first->setColumn('status', 'active');
+        $second->setColumn('status', 'archived');
 
         $fixture->flush($rows);
 

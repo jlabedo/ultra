@@ -40,7 +40,12 @@ final class MappedRowSetCompiler
                     $column->name,
                 ));
             }
-            $columns[$column->name] = new MappedColumn($column->nullable, $codec, $column->type->sql);
+            $columns[$column->name] = new MappedColumn(
+                $column->nullable,
+                $codec,
+                $column->type->sql,
+                [] !== $column->constraints,
+            );
         }
 
         $declared = $table->columnsById();

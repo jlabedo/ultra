@@ -104,6 +104,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                     $column->nullable,
                     $codec,
                     $container->getParameterBag()->escapeValue($column->sqlType),
+                    $column->hasConstraints,
                 ]);
             }
             $metadata = new Definition(MappedRowSetMetadata::class, [
