@@ -37,8 +37,8 @@ final class MappedRowSet
         private readonly bool $sortPlans = true,
     ) {}
 
-    /** @param int|string|MappedKey|\Stringable|array<string, int|string|\Stringable> $key */
-    public function withKey(int|string|MappedKey|\Stringable|array $key): MappedRowHandle
+    /** Resolve a single-column key value or a complete key by column name through the column codecs. */
+    public function withKey(mixed $key): MappedRowHandle
     {
         return new MappedRowHandle($this, $this->normalizeKey($key), $this->generation);
     }
@@ -81,7 +81,7 @@ final class MappedRowSet
     /**
      * Read known keys as a group without registering expectations, returning one result per key in input order.
      *
-     * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
+     * @param iterable<mixed> $keys
      * @param list<string>|null $columns
      * @return list<array<string, mixed>|null>
      */
@@ -93,7 +93,7 @@ final class MappedRowSet
     /**
      * Observe known keys as a group, returning one result per requested key in input order.
      *
-     * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
+     * @param iterable<mixed> $keys
      * @param list<string>|null $columns
      * @return list<array<string, mixed>|null>
      */
@@ -104,7 +104,7 @@ final class MappedRowSet
 
     /**
      * @internal Allows object views to hydrate additional columns outside their optimistic mapping.
-     * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
+     * @param iterable<mixed> $keys
      * @param list<string>|null $columns
      * @param array<string, true>|null $observedColumns
      * @return list<array<string, mixed>|null>
@@ -115,7 +115,7 @@ final class MappedRowSet
     }
 
     /**
-     * @param iterable<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys
+     * @param iterable<mixed> $keys
      * @param list<string>|null $columns
      * @param array<string, true>|null $observedColumns
      * @return list<array<string, mixed>|null>
@@ -210,7 +210,7 @@ final class MappedRowSet
     }
 
     /**
-     * @param MappedKey|array<string, int|string|\Stringable> $owner
+     * @param MappedKey|array<string, mixed> $owner
      * @param iterable<MappedRow> $rows
      */
     public function reconcileForOwner(MappedKey|array $owner, iterable $rows): void
@@ -339,7 +339,7 @@ final class MappedRowSet
      * Reads the owner's visible rows. Omit the projection or pass null for all mapped columns.
      * An empty projection returns complete keys with empty column maps.
      *
-     * @param MappedKey|array<string, int|string|\Stringable> $owner
+     * @param MappedKey|array<string, mixed> $owner
      * @param list<string>|null $columns
      * @return list<MappedRow>
      */
@@ -351,7 +351,7 @@ final class MappedRowSet
     /**
      * Reads the complete item keys visible for this owner and observes their membership.
      *
-     * @param MappedKey|array<string, int|string|\Stringable> $owner
+     * @param MappedKey|array<string, mixed> $owner
      * @return list<MappedKey>
      */
     public function observeKeysForOwner(MappedKey|array $owner): array
@@ -509,7 +509,7 @@ final class MappedRowSet
         return ['values' => $values, 'storedValues' => $storedValues, 'initializedColumns' => $initializedColumns];
     }
 
-    /** @param list<int|string|MappedKey|\Stringable|array<string, int|string|\Stringable>> $keys */
+    /** @param list<mixed> $keys */
     public function expectSameRowKeys(array $keys): void
     {
         $this->assertWholeTableMembership();
@@ -517,8 +517,8 @@ final class MappedRowSet
     }
 
     /**
-     * @param MappedKey|array<string, int|string|\Stringable> $owner
-     * @param list<MappedKey|array<string, int|string|\Stringable>> $keys
+     * @param MappedKey|array<string, mixed> $owner
+     * @param list<MappedKey|array<string, mixed>> $keys
      */
     public function expectSameRowKeysForOwner(MappedKey|array $owner, array $keys): void
     {
@@ -615,7 +615,7 @@ final class MappedRowSet
         }
     }
 
-    /** @param MappedKey|array<string, int|string|\Stringable> $owner */
+    /** @param MappedKey|array<string, mixed> $owner */
     private function normalizeOwner(MappedKey|array $owner): MappedKey
     {
         return $this->mapping->owner($owner);
@@ -674,15 +674,14 @@ final class MappedRowSet
         return $columns;
     }
 
-    /** @param int|string|MappedKey|\Stringable|array<string, int|string|\Stringable> $key */
-    private function normalizeKey(int|string|MappedKey|\Stringable|array $key): MappedKey
+    private function normalizeKey(mixed $key): MappedKey
     {
         if ($key instanceof MappedKey || is_array($key)) {
             return $this->mapping->key($key);
         }
         $keyColumns = $this->mapping->keyColumns;
         if (1 !== count($keyColumns)) {
-            throw new \InvalidArgumentException(sprintf('A scalar key cannot address row-set key columns [%s].', implode(
+            throw new \InvalidArgumentException(sprintf('Use a MappedKey or an associative array to address row-set key columns [%s].', implode(
                 ', ',
                 $keyColumns,
             )));

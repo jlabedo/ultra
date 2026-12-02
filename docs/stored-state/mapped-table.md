@@ -147,11 +147,14 @@ the caller rolls back and clears the pending buffers. The transactional runner h
 ## Reading and observing rows
 
 `withKey()` returns a `MappedRowHandle` for one row. It prepares no work until a caller registers an
-expectation or a mutation.
-Use a scalar `int`, `string` or `Stringable` for a single-column key. Associative
-arrays and `MappedKey` objects supply the complete key by column name. Their values can be integers,
-strings or `Stringable` objects. A `MappedRow` accepts an associative key when constructed and exposes
-its normalized key as a `MappedKey`.
+expectation or a mutation. It immediately validates each key value through its column codec and
+stores the resulting `int` or `string` in the handle's `MappedKey`.
+
+For a single-column key, pass the input value directly. For example, a `date` key accepts a
+`DateTimeImmutable` and uses the calendar date in the object's time zone. Arrays passed to `withKey()`
+are interpreted as complete keys by column name. If a column's codec accepts an array value, place it
+under that column name. You can also supply the complete key as a `MappedKey`. A `MappedRow` accepts
+an associative key when constructed and exposes its normalized key as a `MappedKey`.
 
 The built-in integer codec accepts integers and signed decimal strings as keys. For example, `01`
 and `1` address the same buffered row and produce one row plan. The same key normalization applies

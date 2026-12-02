@@ -11,6 +11,7 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Codec\ScalarCodec;
+use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 
@@ -75,6 +76,44 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertSame(['status' => 'string'], $rows->withKey('1')->get(['status']));
     }
 
+    public function test_a_custom_codec_normalizes_a_domain_key_before_buffering(): void
+    {
+        $codec = new class extends ColumnCodec {
+            public static function representation(): string
+            {
+                return 'string';
+            }
+
+            public static function supportsKeys(): bool
+            {
+                return true;
+            }
+
+            public function normalize(mixed $value): string
+            {
+                return match (true) {
+                    $value instanceof WarehouseKey => $value->value,
+                    is_string($value) => $value,
+                    default => throw new \InvalidArgumentException('Expected a warehouse key.'),
+                };
+            }
+        };
+        $fixture = $this->fixture('memory', columnTypes: ['id' => new ColumnDefinition(
+            'id',
+            type: 'text',
+            codec: $codec,
+        )]);
+        $rows = $fixture->rows;
+        $rows->withKey(WarehouseKey::North)->insert()->setColumn('status', 'pending');
+        $rows->withKey('north')->setColumn('status', 'saved');
+
+        $updates = $rows->updatePlan()->rowUpdates;
+        static::assertCount(1, $updates);
+        static::assertSame(['id' => 'north'], $updates[0]->key->values);
+        $fixture->flush($rows);
+        static::assertSame([['status' => 'saved']], $rows->getMany([WarehouseKey::North], ['status']));
+    }
+
     public function test_postgres_integer_aliases_share_the_buffer_and_plan(): void
     {
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'integer']);
@@ -105,32 +144,34 @@ final class KeyIsolationTest extends RowSetTestCase
         $fixture = $this->fixture($backend, columnTypes: ['id' => 'date']);
         $fixture->seed(['id' => '2026-03-07', 'status' => 'draft']);
         $rows = $fixture->rows;
-        $rows->withKey('2026-3-7')->setColumn('status', 'ready');
-        static::assertSame(['status' => 'ready'], $rows->withKey('2026-03-07')->get(['status']));
-        $rows->withKey(['id' => '2026-03-7'])->expectColumnValue('id', '2026-3-07')->setColumn('status', 'saved');
+        $date = new \DateTimeImmutable('2026-03-07T00:15:00+02:00');
+        $rows->withKey($date)->setColumn('status', 'ready');
+        static::assertSame(['status' => 'ready'], $rows->withKey('2026-3-7')->get(['status']));
+        $rows->withKey(['id' => $date])->expectColumnValue('id', '2026-3-07')->setColumn('status', 'saved');
 
         $updates = $rows->updatePlan()->rowUpdates;
         static::assertCount(1, $updates);
         static::assertSame(['id' => '2026-03-07'], $updates[0]->key->values);
         $fixture->flush($rows);
         $rows->clear();
-        static::assertSame(
-            [['id' => '2026-03-07', 'status' => 'saved']],
-            $rows->getMany(['2026-3-7'], ['id', 'status']),
-        );
+        static::assertSame([['id' => '2026-03-07', 'status' => 'saved']], $rows->getMany([$date], ['id', 'status']));
     }
 
     #[TestWith(['2025-02-29'])]
     #[TestWith(['03/07/2026'])]
     #[TestWith(['0000-01-01'])]
-    public function test_an_invalid_date_key_is_rejected_before_it_enters_the_postgres_buffer(string $key): void
-    {
+    #[TestWith([null, 'Expected a date string or DateTimeInterface.'])]
+    public function test_an_invalid_date_key_is_rejected_before_it_enters_the_postgres_buffer(
+        mixed $key,
+        string $reason = 'Use a valid date key in YYYY-MM-DD format.',
+    ): void {
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'date']);
         $rows = $fixture->rows;
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage(sprintf(
-            'Invalid key for mapped column "%s.id". Use a valid date key in YYYY-MM-DD format.',
+            'Invalid key for mapped column "%s.id". %s',
             $fixture->tableName,
+            $reason,
         ));
         $rows->withKey($key);
     }
@@ -288,4 +329,9 @@ final class KeyIsolationTest extends RowSetTestCase
             }
         };
     }
+}
+
+enum WarehouseKey: string
+{
+    case North = 'north';
 }
