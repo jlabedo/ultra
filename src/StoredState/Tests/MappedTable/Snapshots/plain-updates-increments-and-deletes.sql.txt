@@ -1,0 +1,47 @@
+-- 01 BEGIN
+
+-- 02 EXECUTE
+DELETE FROM "plain_stock"
+    WHERE ("id" = ?) OR ("id" = ?)
+-- Bind 1 [STRING] "e"
+-- Bind 2 [STRING] "f"
+
+-- 03 EXECUTE
+WITH incoming (active, key_0, value_0) AS
+    (VALUES (FALSE,
+    (NULL::"plain_stock")."id",
+    (NULL::"plain_stock")."status"),
+    (TRUE, ?, ?),
+    (TRUE, ?, ?)),
+duplicate_keys AS (SELECT 1 FROM incoming
+    WHERE active GROUP BY key_0 HAVING count(*) > 1),
+changed AS (UPDATE "plain_stock" AS mapped_target
+    SET "status" = incoming.value_0 FROM incoming
+    WHERE incoming.active
+    AND mapped_target."id" = incoming.key_0
+    AND NOT EXISTS (SELECT 1 FROM duplicate_keys)
+    RETURNING 1)
+SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM duplicate_keys)
+    THEN NULL
+    ELSE (SELECT count(*) FROM changed) END
+-- Bind 1 [STRING] "a"
+-- Bind 2 [STRING] "ready"
+-- Bind 3 [STRING] "b"
+-- Bind 4 [STRING] "archived"
+
+-- 04 EXECUTE
+UPDATE "plain_stock" AS mapped_target
+    SET "units" = mapped_target."units" + incoming.delta_0 FROM
+    (VALUES (FALSE,
+    (NULL::"plain_stock")."id", NULL::bigint),
+    (TRUE, ?, ?),
+    (TRUE, ?, ?)) AS incoming (active, key_0, delta_0)
+    WHERE incoming.active
+    AND mapped_target."id" = incoming.key_0
+-- Bind 1 [STRING] "c"
+-- Bind 2 [STRING] 2
+-- Bind 3 [STRING] "d"
+-- Bind 4 [STRING] -3
+
+-- 05 COMMIT

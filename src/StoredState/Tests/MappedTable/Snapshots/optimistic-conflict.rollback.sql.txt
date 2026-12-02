@@ -1,0 +1,19 @@
+-- 01 BEGIN
+
+-- 02 EXECUTE
+UPDATE "conflicting_rows"
+    SET "status" = ?
+    WHERE "id" = ?
+-- Bind 1 [STRING] "done"
+-- Bind 2 [STRING] "a"
+
+-- 03 EXECUTE
+UPDATE "conflicting_rows"
+    SET "status" = ?
+    WHERE "id" = ?
+    AND "status" IS NOT DISTINCT FROM ?
+-- Bind 1 [STRING] "done"
+-- Bind 2 [STRING] "b"
+-- Bind 3 [STRING] "draft"
+
+-- 04 ROLLBACK

@@ -603,6 +603,21 @@ includes scenarios for grouped writes, check-only observations and optimistic co
 temporary data and automatic cleanup. The example owns setup, authoring and report instructions; the storage
 and transaction contracts remain unchanged.
 
+`SqlInspectionTest` compares the PostgreSQL driver trace against
+[versioned flush snapshots](../../src/StoredState/Tests/MappedTable/Snapshots/). They show completed SQL
+and transaction calls in order, with each bound value and its driver type. The snapshot renderer adds
+line breaks to the parameterized SQL for readability. Fixture setup, verification queries and elapsed times
+are outside the snapshot. The tests also check the rows persisted or restored by the transaction.
+The cases cover ordinary inserts, upserts, assignments, increments and deletes, conditional batching in
+both writer modes, and rollback after an optimistic conflict.
+
+After an intentional change to the flush SQL, regenerate the snapshots against the development database
+and review the diff.
+
+```bash
+UPDATE_MAPPED_TABLE_SQL_SNAPSHOTS=1 bin/phpunit src/StoredState/Tests/MappedTable/SqlInspectionTest.php
+```
+
 ## Test ownership and maintenance
 
 Each suite owns one guarantee and its cases. Tests are not grouped by implementation class or physical table.

@@ -26,6 +26,7 @@ use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Schema\SchemaRowSet;
+use Ultra\MappedTable\Tests\Support\FlushSqlSnapshot;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -184,6 +185,71 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
+    public function test_plain_inserts_and_upserts_keep_their_own_batches_and_defaults(): void
+    {
+        $this->connection->executeStatement(
+            "CREATE TEMP TABLE plain_records (id TEXT PRIMARY KEY, status TEXT DEFAULT 'draft', note TEXT DEFAULT 'generated')",
+        );
+        $this->connection->executeStatement("INSERT INTO plain_records VALUES ('c', 'previous', 'keep')");
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition('plain_records', ['id', 'status', 'note'], ['id']),
+        )();
+        $unit = new MappedTableUnitOfWork(['plain_records' => $rows], $adapter);
+        $rows->withKey('a')->insert()->setColumn('status', 'ready');
+        $rows->withKey('b')->insert()->setColumn('note', null);
+        $rows->withKey('c')->upsert()->setColumn('status', 'published');
+        $rows->withKey('d')->upsert()->setColumn('status', 'ready');
+
+        $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
+
+        static::assertSame(
+            [
+                ['a', 'ready',     'generated'],
+                ['b', 'draft',     null],
+                ['c', 'published', 'keep'],
+                ['d', 'ready',     'generated'],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, status, note FROM plain_records ORDER BY id'),
+        );
+        $this->assertFlushSnapshot('plain-inserts-and-upserts');
+    }
+
+    public function test_plain_updates_increments_and_deletes_keep_their_own_batches(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE plain_stock (id TEXT PRIMARY KEY, status TEXT, units INT NOT NULL)',
+        );
+        $this->connection->executeStatement("INSERT INTO plain_stock VALUES
+            ('a', 'draft', 10), ('b', 'draft', 20), ('c', 'draft', 30),
+            ('d', 'draft', 40), ('e', 'draft', 50), ('f', 'draft', 60)");
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                'plain_stock',
+                ['id', 'status', 'units'],
+                ['id'],
+                codecs: ['units' => new IntegerCodec(int32: true)],
+                nullable: ['status'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['plain_stock' => $rows], $adapter);
+        $rows->withKey('a')->setColumn('status', 'ready');
+        $rows->withKey('b')->setColumn('status', 'archived');
+        $rows->withKey('c')->incrementColumn('units', 2);
+        $rows->withKey('d')->incrementColumn('units', -3);
+        $rows->withKey('e')->delete();
+        $rows->withKey('f')->delete();
+
+        $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
+
+        static::assertSame(
+            [['a', 'ready', 10], ['b', 'archived', 20], ['c', 'draft', 32], ['d', 'draft', 37]],
+            $this->connection->fetchAllNumeric('SELECT id, status, units FROM plain_stock ORDER BY id'),
+        );
+        $this->assertFlushSnapshot('plain-updates-increments-and-deletes');
+    }
+
     #[TestWith([false, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'default')]
     #[TestWith([true, [['a', 'b', 'e', 'f'], ['c', 'd'], ['g']]], 'single writer')]
     public function test_conditional_updates_batch_by_expression_shape_and_keep_the_mode_order(
@@ -231,14 +297,13 @@ final class SqlInspectionTest extends TestCase
         $conditional('e', 'draft', 3, RowCondition::atLeast('units', 9), 4);
         $conditional('f', 'queue', 1, RowCondition::atLeast('units', 6), 7);
         $conditional('g', 'draft', 1, RowCondition::equals('units', 5), 4);
-        $this->trace->clear();
 
-        $this->connection->transactional($unit->flush(...));
+        $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
 
         $keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
         $statements = array_values(array_filter(
             $this->trace->entries(),
-            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+            static fn(SqlTraceEntry $entry): bool => 'flush' === $entry->phase && null !== $entry->sql,
         ));
         static::assertSame($expectedBatches, array_map(
             static fn(SqlTraceEntry $entry): array => array_values(array_intersect($entry->parameters, $keys)),
@@ -256,6 +321,41 @@ final class SqlInspectionTest extends TestCase
             ],
             $this->connection->fetchAllNumeric('SELECT id, status, units FROM conditional_rows ORDER BY id'),
         );
+        $this->assertFlushSnapshot($singleWriter ? 'conditional-updates.single-writer' : 'conditional-updates.default');
+    }
+
+    public function test_optimistic_conflict_rolls_back_an_earlier_statement_and_stops_the_flush(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE conflicting_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT)',
+        );
+        $this->connection->executeStatement(
+            "INSERT INTO conflicting_rows VALUES ('a', 'draft', NULL), ('b', 'changed', NULL), ('c', 'draft', NULL)",
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition('conflicting_rows', ['id', 'status', 'note'], ['id']),
+        )();
+        $unit = new MappedTableUnitOfWork(['conflicting_rows' => $rows], $adapter);
+        $rows->withKey('a')->setColumn('status', 'done');
+        $rows->withKey('b')->expectColumnValue('status', 'draft')->setColumn('status', 'done');
+        $rows->withKey('c')->setColumn('note', 'next statement');
+
+        try {
+            $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
+            static::fail('Expected the stale write to abort the flush.');
+        } catch (ConcurrencyException) {
+            static::assertSame(
+                [
+                    ['a', 'draft',   null],
+                    ['b', 'changed', null],
+                    ['c', 'draft',   null],
+                ],
+                $this->connection->fetchAllNumeric('SELECT id, status, note FROM conflicting_rows ORDER BY id'),
+            );
+        }
+
+        $this->assertFlushSnapshot('optimistic-conflict.rollback');
     }
 
     public function test_single_writer_batches_conditional_deletes_and_replacements_with_rollback(): void
@@ -743,6 +843,17 @@ final class SqlInspectionTest extends TestCase
     {
         $scenario = require dirname(__DIR__, 4) . '/examples/mapped-table-sql/scenarios/' . $name . '.php';
         return new Inspector($this->connection, $this->trace)->run($scenario);
+    }
+
+    private function assertFlushSnapshot(string $name): void
+    {
+        $file = __DIR__ . '/Snapshots/' . $name . '.sql.txt';
+        $actual = FlushSqlSnapshot::render($this->trace->entries());
+        if ('1' === getenv('UPDATE_MAPPED_TABLE_SQL_SNAPSHOTS')) {
+            static::assertSame(strlen($actual), file_put_contents($file, $actual, LOCK_EX), 'Could not write ' . $file);
+        }
+
+        static::assertStringEqualsFile($file, $actual);
     }
 
     /** @return list<SqlTraceEntry> */

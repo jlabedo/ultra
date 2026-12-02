@@ -1,0 +1,22 @@
+-- 01 BEGIN
+
+-- 02 EXECUTE
+INSERT INTO "plain_records" ("id", "status", "note")
+    VALUES (?, ?, DEFAULT),
+    (?, DEFAULT, ?) ON CONFLICT ("id") DO NOTHING
+-- Bind 1 [STRING] "a"
+-- Bind 2 [STRING] "ready"
+-- Bind 3 [STRING] "b"
+-- Bind 4 [STRING] null
+
+-- 03 EXECUTE
+INSERT INTO "plain_records" ("id", "status")
+    VALUES (?, ?),
+    (?, ?) ON CONFLICT ("id") DO UPDATE
+    SET "status" = EXCLUDED."status"
+-- Bind 1 [STRING] "c"
+-- Bind 2 [STRING] "published"
+-- Bind 3 [STRING] "d"
+-- Bind 4 [STRING] "ready"
+
+-- 04 COMMIT
