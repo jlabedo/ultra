@@ -128,6 +128,66 @@ final readonly class ColumnExpression
      */
     public function sql(\Closure $quote, \Closure $bind, \Closure $bindDelta): string
     {
+        $nodes = [];
+        $shared = [];
+        $this->collectNodes($nodes, $shared);
+        $definitions = [];
+        $references = [];
+        // Emit definitions in dependency order, so parameter binding follows their SQL order.
+        foreach ($nodes as $id => $node) {
+            if (!isset($shared[$id])) {
+                continue;
+            }
+            $name = 'mapped_expression_' . count($references);
+            $definition = $node->renderSql($quote, $bind, $bindDelta, $references);
+            $definitions[] = "{$name} AS MATERIALIZED (SELECT {$definition} AS result)";
+            $references[$id] = "(SELECT result FROM {$name})";
+        }
+        $result = $this->renderSql($quote, $bind, $bindDelta, $references);
+
+        // Scalar references pull each shared value only if its CASE branch needs it.
+        return [] === $definitions ? $result : '(WITH ' . implode(', ', $definitions) . ' SELECT ' . $result . ')';
+    }
+
+    /**
+     * @param array<int, self> $nodes Expressions in dependency order.
+     * @param array<int, true> $shared
+     */
+    private function collectNodes(array &$nodes, array &$shared): void
+    {
+        $id = spl_object_id($this);
+        if (isset($nodes[$id])) {
+            $shared[$id] = true;
+
+            return;
+        }
+
+        $operation = $this->operation;
+        $children = match ($operation['kind']) {
+            'stored', 'literal' => [],
+            'increment' => [$operation['base']],
+            'comparison' => [$operation['operand']],
+            'conditional' => [$operation['condition'], $operation['ifTrue'], $operation['otherwise']],
+        };
+        foreach ($children as $child) {
+            $child->collectNodes($nodes, $shared);
+        }
+        $nodes[$id] = $this;
+    }
+
+    /**
+     * @param \Closure(string): string $quote
+     * @param \Closure(string, mixed): string $bind
+     * @param \Closure(int): string $bindDelta
+     * @param array<int, string> $references
+     */
+    private function renderSql(\Closure $quote, \Closure $bind, \Closure $bindDelta, array $references): string
+    {
+        $reference = $references[spl_object_id($this)] ?? null;
+        if (null !== $reference) {
+            return $reference;
+        }
+
         $operation = $this->operation;
 
         return match ($operation['kind']) {
@@ -135,21 +195,21 @@ final readonly class ColumnExpression
             'literal' => $bind($this->column, $this->type->copy($operation['value'])),
             'increment' => sprintf(
                 '(%s + %s)::%s',
-                $operation['base']->sql($quote, $bind, $bindDelta),
+                $operation['base']->renderSql($quote, $bind, $bindDelta, $references),
                 $bindDelta($operation['delta']),
                 $operation['sqlType'],
             ),
             'comparison' => sprintf(
                 '(%s %s %s)',
-                $operation['operand']->sql($quote, $bind, $bindDelta),
+                $operation['operand']->renderSql($quote, $bind, $bindDelta, $references),
                 $operation['atLeast'] ? '>=' : 'IS NOT DISTINCT FROM',
                 $bind($this->column, $this->type->copy($operation['value'])),
             ),
             'conditional' => sprintf(
                 'CASE WHEN %s THEN %s ELSE %s END',
-                $operation['condition']->sql($quote, $bind, $bindDelta),
-                $operation['ifTrue']->sql($quote, $bind, $bindDelta),
-                $operation['otherwise']->sql($quote, $bind, $bindDelta),
+                $operation['condition']->renderSql($quote, $bind, $bindDelta, $references),
+                $operation['ifTrue']->renderSql($quote, $bind, $bindDelta, $references),
+                $operation['otherwise']->renderSql($quote, $bind, $bindDelta, $references),
             ),
         };
     }

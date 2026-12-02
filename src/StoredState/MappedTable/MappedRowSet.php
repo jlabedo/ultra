@@ -18,6 +18,9 @@ final class MappedRowSet
     /** @var array<string, BufferedRowUpdate> */
     private array $updates = [];
 
+    /** @var array<string, true> Keys with conditional dependencies to check at the next owner read. */
+    private array $conditionalKeys = [];
+
     private bool $coordinated = false;
 
     private int $generation = 0;
@@ -54,6 +57,14 @@ final class MappedRowSet
         $this->assertHandleGeneration($generation);
 
         return $this->updates[$key->fingerprint()] ??= $this->newUpdate($key);
+    }
+
+    /** @internal */
+    public function trackConditionalUpdate(BufferedRowUpdate $update): void
+    {
+        if ([] !== $this->mapping->ownerColumns && [] !== $update->expressions()) {
+            $this->conditionalKeys[$update->key->fingerprint()] = true;
+        }
     }
 
     private function newUpdate(MappedKey $key): BufferedRowUpdate
@@ -359,18 +370,13 @@ final class MappedRowSet
     private function readOwnerRows(MappedKey $owner, ?array $columns): array
     {
         $projection = $this->selectedColumns($columns);
-        $dependencies = [];
-        if ([] !== $projection) {
-            foreach ($this->updates as $update) {
-                $sources = $update->dependenciesFor($projection);
-                if ([] !== $sources && $this->belongsTo($update->key, $owner)) {
-                    $dependencies += $sources;
-                }
-            }
+        $selected = [] === $projection ? $this->mapping->keyColumns : $projection;
+        if ([] !== $projection && [] !== $this->conditionalKeys) {
+            $selected = $this->withDependencies($projection, $this->conditionalDependenciesForOwner(
+                $owner,
+                $projection,
+            ));
         }
-        $selected = [] === $projection
-            ? $this->mapping->keyColumns
-            : $this->withDependencies($projection, $dependencies);
         $rows = [];
         foreach ($this->adapter->rows($this->mapping->table, $selected, $owner) as $row) {
             $storedKey = $this->mapping->key($row->key);
@@ -403,6 +409,28 @@ final class MappedRowSet
         ksort($rows, SORT_STRING);
 
         return array_values($rows);
+    }
+
+    /**
+     * @param list<string> $projection
+     * @return array<string, true>
+     */
+    private function conditionalDependenciesForOwner(MappedKey $owner, array $projection): array
+    {
+        $dependencies = [];
+        foreach ($this->conditionalKeys as $fingerprint => $_) {
+            $update = $this->updates[$fingerprint];
+            if ([] === $update->expressions()) {
+                unset($this->conditionalKeys[$fingerprint]);
+                continue;
+            }
+            $sources = $update->dependenciesFor($projection);
+            if ([] !== $sources && $this->belongsTo($update->key, $owner)) {
+                $dependencies += $sources;
+            }
+        }
+
+        return $dependencies;
     }
 
     /**
@@ -569,6 +597,7 @@ final class MappedRowSet
     {
         ++$this->generation;
         $this->updates = [];
+        $this->conditionalKeys = [];
         $this->memberships = [];
     }
 

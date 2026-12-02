@@ -68,6 +68,38 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertSame(['units' => 13], $fixture->stored('row', ['units']));
     }
 
+    public function test_postgres_flushes_a_chain_of_eleven_increments_conditioned_on_their_own_column(): void
+    {
+        $fixture = $this->stock('postgres');
+        $fixture->seed(['id' => 'row', 'units' => 0, 'event_count' => 0]);
+        $row = $fixture->rows->withKey('row');
+        for ($minimum = 0; $minimum < 11; ++$minimum) {
+            $row->incrementColumn('units', 1, when: RowCondition::atLeast('units', $minimum));
+        }
+
+        $fixture->flush();
+
+        static::assertSame(['units' => 11], $fixture->stored('row', ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_an_unused_branch_does_not_evaluate_its_shared_increment(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'row', 'units' => 2_147_483_647, 'event_count' => 0, 'status' => 'reset']);
+        $reset = RowCondition::equals('status', 'reset');
+        $fixture
+            ->rows
+            ->withKey('row')
+            ->incrementColumn('units', 1, when: $reset)
+            ->incrementColumn('units', 1, when: RowCondition::atLeast('units', 0))
+            ->setColumn('units', 0, when: $reset);
+
+        $fixture->flush();
+
+        static::assertSame(['units' => 0], $fixture->stored('row', ['units']));
+    }
+
     #[DataProvider('backends')]
     public function test_increments_accumulate_on_the_current_row_or_initialize_an_upsert(string $backend): void
     {

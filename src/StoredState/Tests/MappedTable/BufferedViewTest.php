@@ -22,9 +22,15 @@ final class BufferedViewTest extends RowSetTestCase
         $owner = ['tenant' => 'shop', 'owner' => 'order'];
         $key = new MappedKey($owner + ['id' => 'row']);
         $fixture->seed($key->values + ['status' => null, 'note' => 'old']);
-        $rows->withKey($key)->setColumn('note', 'new', when: RowCondition::equals('status', null));
+        $row = $rows->withKey($key);
+        $condition = RowCondition::equals('status', null);
+        $row->setColumn('note', 'new', when: $condition);
 
         static::assertSame([['note' => 'new']], $rows->getMany([$key], ['note']));
+        static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        $row->setColumn('note', 'intermediate');
+        static::assertSame(['note' => 'intermediate'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        $row->setColumn('note', 'new', when: $condition);
         static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
         $fixture->flush($rows);
 
