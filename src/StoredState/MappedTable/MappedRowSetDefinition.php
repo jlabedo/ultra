@@ -15,6 +15,7 @@ final readonly class MappedRowSetDefinition
      * @param array<string, ColumnCodec|string> $codecs Column names mapped to codec instances or Symfony service IDs.
      * @param list<string> $ownerColumns
      * @param ?list<string> $nullable Known nullable columns when supplied by a schema.
+     * @param bool $singleWriter The caller serializes access by all writers of the PostgreSQL table.
      */
     public function __construct(
         public string $table,
@@ -24,6 +25,7 @@ final readonly class MappedRowSetDefinition
         public array $ownerColumns = [],
         public ?MappedRowSetOwner $owner = null,
         public ?array $nullable = null,
+        public bool $singleWriter = false,
     ) {}
 
     /**
@@ -62,6 +64,13 @@ final readonly class MappedRowSetDefinition
             }
         }
 
-        return new MappedRowSetMapping($this->table, $columns, $this->primaryKey, $this->ownerColumns, $this->owner);
+        return new MappedRowSetMapping(
+            $this->table,
+            $columns,
+            $this->primaryKey,
+            $this->ownerColumns,
+            $this->owner,
+            $this->singleWriter,
+        );
     }
 }

@@ -43,18 +43,20 @@ use Ultra\UnitOfWork\UnitOfWorkExtension;
 #[CoversNamespace('Ultra\MappedTable')]
 final class DefinedRowSetsTest extends RowSetTestCase
 {
-    /** @return iterable<string, array{string, bool}> */
+    /** @return iterable<string, array{string, bool, bool}> */
     public static function configuredAdapters(): iterable
     {
-        yield 'memory adapter resolved at runtime' => ['memory', true];
-        yield 'Postgres adapter resolved at runtime' => ['postgres', true];
-        yield 'Postgres adapter configured as a service' => ['postgres', false];
+        yield 'memory adapter resolved at runtime' => ['memory', true, true];
+        yield 'Postgres adapter resolved at runtime' => ['postgres', true, false];
+        yield 'Postgres adapter configured as a service' => ['postgres', false, false];
+        yield 'single-writer Postgres adapter' => ['postgres', true, true];
     }
 
     #[DataProvider('configuredAdapters')]
     public function test_definitions_compile_to_shared_row_sets_using_the_application_adapter(
         string $backend,
         bool $syntheticAdapter,
+        bool $singleWriter,
     ): void {
         $fixture = $this->fixture($backend);
         $storage = $fixture->storage;
@@ -72,7 +74,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
         try {
             $container = self::container([
                 CompileTimeRowsSchema::ORDERS,
-                CompileTimeRowsSchema::LINES => ['owner' => 'owner'],
+                CompileTimeRowsSchema::LINES => ['owner' => 'owner', 'singleWriter' => $singleWriter],
             ], [
                 new QueryGuardDefinition('lines', [
                     new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['tags']),
@@ -174,6 +176,18 @@ final class DefinedRowSetsTest extends RowSetTestCase
             $lines->reconcileForOwner($owner, []);
             $fixture->flush($unitOfWork);
             static::assertSame([], $lines->rowsForOwner($owner));
+
+            $lines->withKey(['owner' => 'one', 'id' => 'b'])->insert();
+            $lines->withKey(['owner' => 'one', 'id' => 'a'])->insert();
+            static::assertSame(
+                'postgres' === $backend && $singleWriter ? ['b', 'a'] : ['a', 'b'],
+                array_map(
+                    static fn(MappedKey $key) => $key->value('id'),
+                    array_column($lines->updatePlan()->rowUpdates, 'key'),
+                ),
+            );
+            $fixture->flush($unitOfWork);
+            static::assertSame('a', $lines->rowsForOwner($owner)[0]->key->value('id'));
             static::assertSame(1, CompileTimeRowsSchema::$definitions);
         } finally {
             if (!$storage instanceof InMemoryRowDatabase) {
@@ -385,7 +399,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
         );
     }
 
-    /** @param array<array-key, string|array{owner: string}> $selections @param list<QueryGuardDefinition> $guards */
+    /** @param array<array-key, string|array{owner: string, singleWriter?: bool}> $selections @param list<QueryGuardDefinition> $guards */
     private static function container(array $selections, array $guards = []): ContainerBuilder
     {
         $container = new ContainerBuilder();

@@ -14,7 +14,7 @@ The core package owns:
 - row-set reads that reflect buffered row changes before flush
 - optimistic expectation merging
 - row-set key expectations for detecting inserts and deletes
-- deterministic flush ordering
+- dependency ordering and row ordering for concurrent writers
 - fluent row update configuration
 
 Adapters own:
@@ -223,7 +223,7 @@ An observation of a delta initialized by an upsert on an absent row checks absen
 insertion. An explicit `expectColumnValue()` after a relative increment on an existing row checks
 the corresponding base value. Expectations recorded earlier survive subsequent writes.
 
-PostgreSQL groups consecutive writes of the same shape in flush order. Its upsert checks
+The default PostgreSQL mode batches compatible consecutive writes in flush order. Its upsert checks
 the insertion candidate against the applicable table constraints, even when a conflicting row
 exists and the updated row would pass those constraints. For example, a negative delta for a
 column with `CHECK (units >= 0)` can be applied with a plain increment when the resulting value
@@ -333,7 +333,8 @@ storage operations.
 Committed reads return mutable values detached from storage and other rows. Each observation also records
 an independent snapshot for its optimistic expectation.
 
-The immutable types under `Ultra\MappedTable\Plan` describe the sorted row operations and membership entries. Each membership entry carries
+The immutable types under `Ultra\MappedTable\Plan` describe the row operations and membership entries.
+Multi-writer row sets sort these plans by key. Each membership entry carries
 its owner key (or `null` for the whole table), the expected and ignored keys, and the final retained keys
 when reconciliation was requested. An empty retained set removes all rows covered by the entry.
 Row plans carry relative deltas in `increments` and absolute assignments in `setColumns`.
@@ -403,7 +404,7 @@ $table = $adapter->compileRowSet($definition)();
 ```
 
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
-Row-set key expectations use a transaction-scoped advisory lock and therefore require an active transaction.
+In the default multi-writer mode, row-set key expectations acquire transaction-scoped advisory locks.
 For owner-scoped expectations, PostgreSQL handles up to 256 owners per batch, subject to the bind parameter
 limit. It first acquires the owner locks in plan order, then reads the complete row keys for those owners
 in a separate statement. Under `READ COMMITTED` the read takes its snapshot after any wait for those locks.
@@ -445,6 +446,34 @@ for inspection. Defined row sets in a coordinated unit of work can participate i
 [compiled query guards](query-guards.md#mappedtable-query-guards). The coordinator acquires these guards and
 replays the recorded queries before checking and applying the writes. The persistence locks described above
 are managed by the adapter.
+
+### Single-writer mode
+
+Set `singleWriter: true` on `MappedRowSetDefinition` or `SchemaRowSet::fromTable()` when the application
+serializes all writes to the PostgreSQL table. With Symfony schema selection, pass the same option in the
+table's configuration.
+
+```php
+new MappedTableExtension(rowSets: [
+    'projected_inventory' => ['singleWriter' => true],
+], unitOfWork: 'inventory.persistence')->build($container);
+```
+
+Within each flush phase and table, PostgreSQL groups compatible operations across the entire buffer, regardless
+of the order in which the caller supplied their columns. Inserts can share a batch across column lists, and
+explicit deletes share batches with their individual predicates. A replacement batch deletes its rows, then
+inserts the replacements. The PostgreSQL batching limits above also apply in this mode.
+Any dependency on the execution order of targets in a phase, such as a trigger or unique constraint, requires
+separate flushes in the same transaction. The coordinator applies the usual parent-child order between tables.
+
+Check-only row expectations use ordinary reads. Membership checks omit advisory locks and SQL ordering, and
+the adapter skips advisory locks for absent keys. Explicit row and membership expectations validate against
+storage. Check-only absence uses the [table policy](#table-policy). Explicitly configured
+[query guards](query-guards.md#mappedtable-query-guards) apply, and the flush requires an active transaction.
+In-memory row sets accept the same definition and use their usual execution path.
+
+The caller owns writer exclusivity for the full read and write operation, including direct SQL, other
+coordinators and maintenance operations. Use the default mode when writes to the table can overlap.
 
 ### Column types
 
@@ -561,7 +590,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, colliding IDs and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
 | Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
-| Standalone inspection preserves pending plans and distinguishes actual SQL, failures and fixture work | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Merged batches, reads before transactions, checks without writes, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
+| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Single-writer batching and observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
 
 Add or change a case in the suite owning its guarantee. A new file needs a distinct guarantee, rather than a
 new implementation class. Use another dataset for a different input or failure mode of the same guarantee;

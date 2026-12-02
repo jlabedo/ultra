@@ -18,6 +18,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         array $keyColumns,
         array $ownerColumns = [],
         ?MappedRowSetOwner $owner = null,
+        bool $singleWriter = false,
     ) {
         if ('' === $table) {
             throw new \InvalidArgumentException('A mapped table name cannot be empty.');
@@ -80,6 +81,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             array_values(array_diff($columnNames, $keyColumns)),
             array_fill_keys($keyColumns, true),
             array_fill_keys($ownerColumns, true),
+            $singleWriter,
         );
     }
 }

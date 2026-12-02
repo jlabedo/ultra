@@ -67,11 +67,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $rows = $this->connection->fetchAllAssociative(
             sprintf(
-                'SELECT %s FROM %s%s ORDER BY %s',
+                'SELECT %s FROM %s%s%s',
                 $projection,
                 $this->sql->table,
                 null === $owner ? '' : $this->sql->ownerWhere,
-                $this->sql->keyList,
+                $this->mapping->singleWriter ? '' : ' ORDER BY ' . $this->sql->keyList,
             ),
             $this->ownerParams($owner),
         );
@@ -134,7 +134,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function writeRows(array $writes): void
     {
-        foreach ($this->groupConsecutive($writes) as $batch) {
+        foreach ($this->writeBatches($writes) as $batch) {
             if (1 === count($batch)) {
                 $this->flushOne($batch[0]);
                 continue;
@@ -225,11 +225,32 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     /**
      * @param list<RowUpdatePlan> $updates
-     * @return list<list<RowUpdatePlan>>
+     * @return iterable<list<RowUpdatePlan>>
      */
-    private function groupConsecutive(array $updates): array
+    private function writeBatches(array $updates): iterable
     {
+        if (!$this->mapping->singleWriter) {
+            yield from $this->groupConsecutive($updates);
+
+            return;
+        }
+
         $groups = [];
+        foreach ($updates as $update) {
+            $groups[$this->batchKey($update)][] = $update;
+        }
+        foreach ($groups as $group) {
+            yield from $this->groupConsecutive($group, alreadyGrouped: true);
+        }
+    }
+
+    /**
+     * @param list<RowUpdatePlan> $updates
+     * @return iterable<list<RowUpdatePlan>>
+     */
+    private function groupConsecutive(array $updates, bool $alreadyGrouped = false): iterable
+    {
+        $keyCount = count($this->keyColumns);
         $currentKey = null;
         $current = [];
         $limit = PHP_INT_MAX;
@@ -240,39 +261,22 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $increments = [] !== $update->increments;
             $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
             $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
-            $conditionalDelete = $delete && [] !== $update->expectedColumns;
+            $replace = RowUpdatePlan::MODE_REPLACE === $update->mode;
+            $conditionalDelete = ($delete || $replace) && [] !== $update->expectedColumns;
             $insertColumns = RowUpdatePlan::MODE_INSERT === $update->mode
                 ? [...array_keys($update->setColumns), ...array_keys($update->increments)]
                 : null;
+            if ($alreadyGrouped && null !== $insertColumns) {
+                sort($insertColumns, SORT_STRING);
+            }
+            $columnsWritten = count($update->setColumns) + count($update->increments);
             $paramsForRow = match (true) {
-                null !== $insertColumns => count($this->keyColumns) + count($insertColumns),
-                $delete => count($this->keyColumns) + count($update->expectedColumns),
+                null !== $insertColumns, RowUpdatePlan::MODE_UPSERT === $update->mode => $keyCount + $columnsWritten,
+                $delete => $keyCount + count($update->expectedColumns),
+                $replace => $keyCount + max($columnsWritten, count($update->expectedColumns)),
                 default => 0,
             };
-            $key = match (true) {
-                null !== $insertColumns => 'insert',
-                $increments || $updateBatch => serialize([
-                    $update->mode,
-                    array_keys($update->setColumns),
-                    array_keys($update->increments),
-                    array_keys($update->expectedColumns),
-                    // A conditional replacement must enforce its own optimistic predicates.
-                    RowUpdatePlan::MODE_REPLACE === $update->mode && [] !== $update->expectedColumns
-                        ? $update->key->fingerprint()
-                        : null,
-                ]),
-                default => match ($update->mode) {
-                    RowUpdatePlan::MODE_UPSERT => 'upsert:' . implode(',', array_keys($update->setColumns)),
-                    RowUpdatePlan::MODE_DELETE => 'delete',
-                    RowUpdatePlan::MODE_REPLACE => [] === $update->expectedColumns
-                        ? 'replace:' . implode(',', array_keys($update->setColumns))
-                        : 'replace:' . $update->key->fingerprint(),
-                    default => $update->mode . ':' . $update->key->fingerprint(),
-                },
-            };
-            if ($update->allowMissing) {
-                $key = 'allow-missing:' . $key;
-            }
+            $key = $alreadyGrouped ? '' : $this->batchKey($update);
             if (
                 $key !== $currentKey
                 || count($current) >= $limit
@@ -283,7 +287,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 && count($current) >= self::MAX_MIXED_INSERT_BATCH_ROWS
             ) {
                 if ([] !== $current) {
-                    $groups[] = $current;
+                    yield $current;
                 }
                 $currentKey = $key;
                 $current = [];
@@ -294,10 +298,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 if (null === $insertColumns && ($increments || $updateBatch)) {
                     $limit = intdiv(
                         self::MAX_PARAMETERS,
-                        count($this->keyColumns)
-                        + count($update->setColumns)
-                        + count($update->increments)
-                        + count($update->expectedColumns),
+                        $keyCount + $columnsWritten + count($update->expectedColumns),
                     );
                     if (!$increments) {
                         $limit = min($limit, self::MAX_CONDITIONAL_BATCH_ROWS);
@@ -312,10 +313,34 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
         }
         if ([] !== $current) {
-            $groups[] = $current;
+            yield $current;
+        }
+    }
+
+    private function batchKey(RowUpdatePlan $update): string
+    {
+        if (RowUpdatePlan::MODE_INSERT === $update->mode || RowUpdatePlan::MODE_DELETE === $update->mode) {
+            return serialize([$update->mode, $update->allowMissing]);
+        }
+        if (
+            !$this->mapping->singleWriter
+            && RowUpdatePlan::MODE_REPLACE === $update->mode
+            && [] !== $update->expectedColumns
+        ) {
+            return serialize([$update->mode, $update->key->fingerprint()]);
         }
 
-        return $groups;
+        $assigned = array_keys($update->setColumns);
+        $incremented = array_keys($update->increments);
+        // The delete half of a replacement uses its own predicates for each row.
+        $expected = RowUpdatePlan::MODE_UPDATE === $update->mode ? array_keys($update->expectedColumns) : [];
+        if ($this->mapping->singleWriter) {
+            sort($assigned, SORT_STRING);
+            sort($incremented, SORT_STRING);
+            sort($expected, SORT_STRING);
+        }
+
+        return serialize([$update->mode, $update->allowMissing, $assigned, $incremented, $expected]);
     }
 
     /** @param list<RowUpdatePlan> $updates */
@@ -417,7 +442,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         [$columns, $params] = $this->insertValues($first);
         $rowPlaceholder = '(' . implode(', ', array_fill(0, count($columns), '?')) . ')';
         foreach (array_slice($updates, 1) as $update) {
-            [, $rowParams] = $this->insertValues($update);
+            [$rowColumns, $rowParams] = $this->insertValues($update);
+            if ($rowColumns !== $columns) {
+                $values = array_combine($rowColumns, $rowParams);
+                $rowParams = array_map(static fn(string $column): mixed => $values[$column], $columns);
+            }
             array_push($params, ...$rowParams);
         }
         $assignments = array_map($this->conflictAssignment(...), array_keys($first->setColumns));
@@ -482,12 +511,14 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $params = [];
         foreach ($updates as $update) {
             array_push($params, ...$this->encodedKeyValues($update->key));
-            foreach ($update->setColumns as $column => $value) {
-                $params[] = $this->encodeColumnValue($column, $value);
+            foreach ($setColumns as $column) {
+                $params[] = $this->encodeColumnValue($column, $update->setColumns[$column]);
             }
-            array_push($params, ...array_values($update->increments));
-            foreach ($update->expectedColumns as $column => $value) {
-                $params[] = $this->encodeColumnValue($column, $value);
+            foreach ($increments as $column) {
+                $params[] = $update->increments[$column];
+            }
+            foreach ($expectedColumns as $column) {
+                $params[] = $this->encodeColumnValue($column, $update->expectedColumns[$column]);
             }
         }
         $valuesSql = 'VALUES ' . implode(', ', $tuples);
@@ -546,7 +577,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      */
     private function lockAbsentKeys(array $updates): void
     {
-        if (!$this->policy->allowAbsentObservations) {
+        if ($this->mapping->singleWriter || !$this->policy->allowAbsentObservations) {
             return;
         }
 
@@ -588,8 +619,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /**
-     * Checks the rows that are only expected: present rows with their expected columns, locked FOR SHARE until the
-     * transaction ends, and absent rows, whose keys lockAbsentKeys() holds.
+     * Checks present and absent rows without writes. Multi-writer row sets also hold the row or advisory locks
+     * until the transaction ends.
      *
      * @param list<RowUpdatePlan> $checks
      */
@@ -608,7 +639,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$whereParams);
             }
             $matched = $this->connection->fetchAllAssociative(
-                sprintf('SELECT 1 FROM %s WHERE %s FOR SHARE', $this->sql->table, implode(' OR ', $branches)),
+                sprintf(
+                    'SELECT 1 FROM %s WHERE %s%s',
+                    $this->sql->table,
+                    implode(' OR ', $branches),
+                    $this->mapping->singleWriter ? '' : ' FOR SHARE',
+                ),
                 $params,
             );
             if (count($matched) !== count($present)) {
@@ -679,10 +715,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     private function assertExpectedRowKeys(RowMembershipPlan $membership): void
     {
-        $this->connection->executeStatement('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
-            $this->tableName,
-            $this->membershipLockKey($membership),
-        ]);
+        if (!$this->mapping->singleWriter) {
+            $this->connection->executeStatement('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
+                $this->tableName,
+                $this->membershipLockKey($membership),
+            ]);
+        }
 
         $this->assertMatchingMembership($membership, $this->rows($this->keyColumns(), $membership->owner));
     }
@@ -690,18 +728,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     /** @param list<RowMembershipPlan> $batch */
     private function assertExpectedOwnerRows(array $batch): void
     {
-        // Lock in plan order. A separate read takes its snapshot after any lock wait under READ COMMITTED.
-        $this->connection->executeQuery(
-            <<<'SQL'
-                SELECT count(pg_advisory_xact_lock(hashtext(?), hashtext(lock_key)))
-                FROM (
-                    SELECT lock_key
-                    FROM jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS requests(lock_key, position)
-                    ORDER BY position
-                ) AS ordered_requests
-                SQL,
-            [$this->tableName, json_encode(array_map($this->membershipLockKey(...), $batch), JSON_THROW_ON_ERROR)],
-        );
+        if (!$this->mapping->singleWriter) {
+            $this->lockExpectedOwners($batch);
+        }
 
         $aliases = ['position'];
         $types = ['-1'];
@@ -747,6 +776,23 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         foreach ($batch as $position => $membership) {
             $this->assertMatchingMembership($membership, $rowsByPosition[$position] ?? []);
         }
+    }
+
+    /** @param list<RowMembershipPlan> $batch */
+    private function lockExpectedOwners(array $batch): void
+    {
+        // Lock in plan order. A separate read takes its snapshot after any lock wait under READ COMMITTED.
+        $this->connection->executeQuery(
+            <<<'SQL'
+                SELECT count(pg_advisory_xact_lock(hashtext(?), hashtext(lock_key)))
+                FROM (
+                    SELECT lock_key
+                    FROM jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS requests(lock_key, position)
+                    ORDER BY position
+                ) AS ordered_requests
+                SQL,
+            [$this->tableName, json_encode(array_map($this->membershipLockKey(...), $batch), JSON_THROW_ON_ERROR)],
+        );
     }
 
     private function membershipLockKey(RowMembershipPlan $membership): string

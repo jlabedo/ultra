@@ -31,6 +31,7 @@ final class MappedRowSet
     public function __construct(
         private readonly MappedTableAdapter $adapter,
         private readonly MappedRowSetMetadata $mapping,
+        private readonly bool $sortPlans = true,
     ) {}
 
     /** @param int|string|MappedKey|\Stringable|array<string, int|string|\Stringable> $key */
@@ -236,7 +237,9 @@ final class MappedRowSet
     public function updatePlan(): RowSetUpdatePlan
     {
         $memberships = $this->memberships;
-        ksort($memberships, SORT_STRING);
+        if ($this->sortPlans) {
+            ksort($memberships, SORT_STRING);
+        }
         $membershipPlans = [];
         $updatesByMembership = [];
         if ([] !== $memberships) {
@@ -254,7 +257,7 @@ final class MappedRowSet
             );
         }
 
-        return new RowSetUpdatePlan($this->sortedPlans(), $membershipPlans);
+        return new RowSetUpdatePlan($this->rowPlans(), $membershipPlans);
     }
 
     /**
@@ -600,7 +603,7 @@ final class MappedRowSet
     }
 
     /** @return list<RowUpdatePlan> */
-    private function sortedPlans(): array
+    private function rowPlans(): array
     {
         $plans = [];
         foreach ($this->updates as $fingerprint => $update) {
@@ -610,7 +613,9 @@ final class MappedRowSet
             }
         }
 
-        ksort($plans, SORT_STRING);
+        if ($this->sortPlans) {
+            ksort($plans, SORT_STRING);
+        }
 
         return array_values($plans);
     }

@@ -116,6 +116,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->nonKeyColumns,
                 $mapping->keyColumnSet,
                 $mapping->ownerColumnSet,
+                $mapping->singleWriter,
             ]);
             $rowSet = $postgres
                 ? $this->postgresRowSet($container, $mapping, $metadata)
@@ -164,10 +165,10 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         }
     }
 
-    /** @return list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>}, string}> */
+    /** @return list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}, string}> */
     private function selections(ContainerBuilder $container): array
     {
-        /** @var list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>}, string}> $selections */
+        /** @var list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}, string}> $selections */
         $selections = $container->getParameter(self::ROW_SETS);
         $container->getParameterBag()->remove(self::ROW_SETS);
         foreach ($container->findTaggedServiceIds(self::FACTORY_TAG, throwOnAbstract: true) as $service => $tags) {

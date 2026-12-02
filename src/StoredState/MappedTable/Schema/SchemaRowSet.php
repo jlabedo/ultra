@@ -33,6 +33,7 @@ final class SchemaRowSet
         ?string $owner = null,
         array $ownerColumns = [],
         array $codecs = [],
+        bool $singleWriter = false,
     ): MappedRowSetDefinition {
         $schema->validateForeignKeys();
         $tables = $schema->tablesById();
@@ -89,7 +90,16 @@ final class SchemaRowSet
             );
         }
 
-        return new MappedRowSetDefinition($table->name, $mapping, $keys, $codecs, $scope, $dependency, $nullable);
+        return new MappedRowSetDefinition(
+            $table->name,
+            $mapping,
+            $keys,
+            $codecs,
+            $scope,
+            $dependency,
+            $nullable,
+            $singleWriter,
+        );
     }
 
     /** Codecs for the optional Schema integration. Unrecognized types use the raw driver value. */

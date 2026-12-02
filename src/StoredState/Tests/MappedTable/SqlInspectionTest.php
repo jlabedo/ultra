@@ -13,11 +13,14 @@ use MappedTableSqlExample\TextReport;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 use Ultra\MappedTable\Codec\IntegerCodec;
+use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetDefinition;
+use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -60,6 +63,220 @@ final class SqlInspectionTest extends TestCase
         if (isset($this->connection)) {
             $this->connection->close();
         }
+    }
+
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_single_writer_flush_skips_lock_ordering_and_observation_locks(bool $singleWriter): void
+    {
+        $this->connection->executeStatement('CREATE TEMP TABLE single_writer_rows (id TEXT PRIMARY KEY, status TEXT)');
+        $this->connection->insert('single_writer_rows', ['id' => 'present', 'status' => 'ready']);
+        $adapter = new PostgresMappedTableAdapter($this->connection, [
+            'single_writer_rows' => new MappedTablePolicy(allowAbsentObservations: true),
+        ]);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition('single_writer_rows', ['id', 'status'], ['id'], singleWriter: $singleWriter),
+        )();
+        $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);
+
+        $rows->expectSameRowKeys(['present']);
+        $rows->withKey('present')->expectColumnValue('status', 'ready');
+        $rows->withKey('absent')->expectAbsent();
+        $rows->withKey('b')->upsert()->setColumn('status', 'second');
+        $rows->withKey('a')->upsert()->setColumn('status', 'first');
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        $sql = implode("\n", array_column($queries, 'sql'));
+        if ($singleWriter) {
+            static::assertCount(4, $queries);
+            static::assertStringNotContainsString('pg_advisory_xact_lock', $sql);
+            static::assertStringNotContainsString('FOR SHARE', $sql);
+            static::assertStringNotContainsString('ORDER BY', $sql);
+        } else {
+            static::assertCount(6, $queries);
+            static::assertStringContainsString('pg_advisory_xact_lock', $sql);
+            static::assertStringContainsString('FOR SHARE', $sql);
+            static::assertStringContainsString('ORDER BY "id"', $sql);
+        }
+        $upsert = array_last($queries);
+        static::assertStringStartsWith('INSERT', $upsert->sql);
+        static::assertSame(
+            $singleWriter ? ['b', 'second', 'a', 'first'] : ['a', 'first', 'b', 'second'],
+            array_values($upsert->parameters),
+        );
+        static::assertSame(
+            ['a' => 'first', 'b' => 'second', 'present' => 'ready'],
+            $this->connection->fetchAllKeyValue('SELECT id, status FROM single_writer_rows ORDER BY id'),
+        );
+        static::assertFalse($unit->hasPendingChanges());
+    }
+
+    #[TestWith([false, 8], 'default')]
+    #[TestWith([true, 4], 'single writer')]
+    public function test_single_writer_batches_interleaved_writes_by_their_columns(
+        bool $singleWriter,
+        int $statementCount,
+    ): void {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE batched_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT, units INT NOT NULL DEFAULT 0)',
+        );
+        $this->connection->executeStatement(
+            "INSERT INTO batched_rows VALUES ('a', 'old', NULL, 0),
+            ('c', 'old', NULL, 10), ('e', 'old', 'before', 0), ('h', 'old', 'before', 0)",
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                'batched_rows',
+                ['id', 'status', 'note', 'units'],
+                ['id'],
+                codecs: ['units' => new IntegerCodec()],
+                nullable: ['status', 'note'],
+                singleWriter: $singleWriter,
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
+
+        $rows
+            ->withKey('a')
+            ->expectColumnValues(['status' => 'old', 'note' => null])
+            ->setColumns([
+                'status' => 'updated-a',
+                'note' => 'note-a',
+            ]);
+        $rows->withKey('b')->insert()->setColumns(['status' => 'inserted-b', 'note' => 'note-b']);
+        $rows->withKey('c')->upsert()->incrementColumn('units', -2);
+        $rows->withKey('d')->upsert()->setColumns(['status' => 'upserted-d', 'note' => 'note-d']);
+        $rows
+            ->withKey('e')
+            ->expectColumnValues(['note' => 'before', 'status' => 'old'])
+            ->setColumns([
+                'note' => null,
+                'status' => 'updated-e',
+            ]);
+        $rows->withKey('f')->insert()->setColumns(['note' => 'note-f', 'status' => 'inserted-f']);
+        $rows->withKey('g')->upsert()->incrementColumn('units', 3);
+        $rows->withKey('h')->upsert()->setColumns(['note' => null, 'status' => 'upserted-h']);
+
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_filter(array_column($this->trace->entries(), 'sql'));
+        static::assertCount($statementCount, $sql);
+        static::assertSame(
+            [
+                ['a', 'updated-a',  'note-a', 0],
+                ['b', 'inserted-b', 'note-b', 0],
+                ['c', 'old',        null,     8],
+                ['d', 'upserted-d', 'note-d', 0],
+                ['e', 'updated-e',  null,     0],
+                ['f', 'inserted-f', 'note-f', 0],
+                ['g', null,         null,     3],
+                ['h', 'upserted-h', null,     0],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, status, note, units FROM batched_rows ORDER BY id'),
+        );
+    }
+
+    public function test_single_writer_batches_conditional_deletes_and_replacements_with_rollback(): void
+    {
+        $this->connection->executeStatement(
+            "CREATE TEMP TABLE replaced_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT DEFAULT 'default')",
+        );
+        $this->connection->executeStatement(
+            "INSERT INTO replaced_rows VALUES
+            ('a', 'old', NULL), ('b', 'old', 'note'), ('c', 'old', NULL), ('d', 'old', 'note')",
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition('replaced_rows', ['id', 'status', 'note'], ['id'], singleWriter: true),
+        )();
+        $unit = new MappedTableUnitOfWork(['replaced_rows' => $rows], $adapter);
+        $buffer = static function (string $expectedNote) use ($rows): void {
+            $rows->withKey('a')->expectColumnValue('status', 'old')->delete();
+            $rows->withKey('b')->expectColumnValue('note', 'note')->delete();
+            $rows->withKey('c')->expectColumnValue('status', 'old')->delete()->insert()->setColumn('status', 'new-c');
+            $rows
+                ->withKey('d')
+                ->expectColumnValue('note', $expectedNote)
+                ->delete()
+                ->insert()
+                ->setColumn('status', 'new-d');
+        };
+
+        $buffer('incorrect');
+        try {
+            $this->connection->transactional($unit->flush(...));
+            static::fail('Expected the replacement batch to enforce the individual condition.');
+        } catch (ConcurrencyException) {
+            static::assertSame(
+                ['a', 'b', 'c', 'd'],
+                $this->connection->fetchFirstColumn('SELECT id FROM replaced_rows ORDER BY id'),
+            );
+        }
+        $unit->clear();
+        $buffer('note');
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(3, $sql);
+        static::assertStringStartsWith('DELETE', $sql[0]);
+        static::assertStringStartsWith('DELETE', $sql[1]);
+        static::assertStringStartsWith('INSERT', $sql[2]);
+        static::assertSame(
+            [
+                ['c', 'new-c', 'default'],
+                ['d', 'new-d', 'default'],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, status, note FROM replaced_rows ORDER BY id'),
+        );
+    }
+
+    public function test_single_writer_checks_and_reconciles_multiple_owners_in_batches(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE reconciled_rows (owner TEXT, id TEXT, PRIMARY KEY (owner, id))',
+        );
+        $this->connection->executeStatement(
+            "INSERT INTO reconciled_rows VALUES
+            ('a', 'keep'), ('a', 'remove'), ('b', 'remove'), ('c', 'keep')",
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                'reconciled_rows',
+                ['owner', 'id'],
+                ['owner', 'id'],
+                ownerColumns: ['owner'],
+                singleWriter: true,
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['reconciled_rows' => $rows], $adapter);
+        $rows->expectSameRowKeysForOwner(['owner' => 'a'], [
+            ['owner' => 'a', 'id' => 'keep'],
+            ['owner' => 'a', 'id' => 'remove'],
+        ]);
+        $rows->expectSameRowKeysForOwner(['owner' => 'b'], [['owner' => 'b', 'id' => 'remove']]);
+        $rows->reconcileForOwner(['owner' => 'a'], [new MappedRow(['owner' => 'a', 'id' => 'keep'], [])]);
+        $rows->reconcileForOwner(['owner' => 'b'], []);
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(3, $sql);
+        static::assertStringStartsWith('SELECT requested.position', $sql[0]);
+        static::assertStringStartsWith('DELETE', $sql[1]);
+        static::assertStringStartsWith('INSERT', $sql[2]);
+        static::assertSame(
+            [['a', 'keep'], ['c', 'keep']],
+            $this->connection->fetchAllNumeric('SELECT owner, id FROM reconciled_rows ORDER BY owner, id'),
+        );
     }
 
     public function test_increment_writes_batch_by_shape_without_reading_rows(): void

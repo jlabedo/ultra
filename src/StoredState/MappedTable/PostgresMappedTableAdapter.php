@@ -87,6 +87,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
                 $mapping,
                 policy: $this->tablePolicies[$mapping->table] ?? new MappedTablePolicy(),
             ),
+            sortPlans: !$mapping->singleWriter,
         );
     }
 }

@@ -112,8 +112,11 @@ abstract class MappedTableAdapter
         }
     }
 
-    final protected function bind(MappedRowSetMetadata $mapping, RowSetStorage $storage): MappedRowSet
-    {
+    final protected function bind(
+        MappedRowSetMetadata $mapping,
+        RowSetStorage $storage,
+        bool $sortPlans = true,
+    ): MappedRowSet {
         if ($mapping->keyColumns !== $storage->keyColumns()) {
             throw new \InvalidArgumentException('A defined row set must use its declared key.');
         }
@@ -128,6 +131,6 @@ abstract class MappedTableAdapter
         }
         $this->tables[$table] ??= $storage;
 
-        return new MappedRowSet($this, $mapping);
+        return new MappedRowSet($this, $mapping, $sortPlans);
     }
 }

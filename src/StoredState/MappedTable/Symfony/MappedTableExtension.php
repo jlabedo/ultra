@@ -17,7 +17,7 @@ final readonly class MappedTableExtension implements ContainerExtension
 {
     /**
      * @param list<QueryGuardDefinition> $queryGuards
-     * @param array<array-key, MappedRowSetDefinition|string|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>}> $rowSets
+     * @param array<array-key, MappedRowSetDefinition|string|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}> $rowSets
      */
     public function __construct(
         private array $queryGuards = [],
@@ -51,7 +51,7 @@ final readonly class MappedTableExtension implements ContainerExtension
             ...$this->queryGuards,
         ]);
 
-        /** @var list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>}, string}> $selections */
+        /** @var list<array{string, MappedRowSetDefinition|array{columns?: list<string>, owner?: string, ownerColumns?: list<string>, codecs?: array<string, ColumnCodec|string>, singleWriter?: bool}, string}> $selections */
         $selections = $container->hasParameter(MappedRowSetCompilerPass::ROW_SETS)
             ? $container->getParameter(MappedRowSetCompilerPass::ROW_SETS)
             : [];

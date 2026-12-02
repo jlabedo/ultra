@@ -143,6 +143,11 @@ Handlers, replay, initialization and reset reuse the same services. The applicat
 its own buffers throughout a synchronous append. Configure the projection's repository with its dedicated
 buffer. Commands can use a separate read interface for the projected data.
 
+An asynchronous projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
+when its deployment serializes writes to the table, including reset, replay and worker takeover.
+Claims are scoped to segments. Keep the default mode if multiple segments can write to the same table
+at the same time or if a worker can continue writing after another worker takes over.
+
 PostgreSQL participants must use the transaction's connection. Symfony checks the built-in PostgreSQL
 adapters' direct connection references. Custom factories and supplied instances must use the same connection.
 The [Symfony event sourcing example](../../examples/symfony-event-sourcing/README.md) exercises a

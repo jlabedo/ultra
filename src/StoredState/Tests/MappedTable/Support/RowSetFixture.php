@@ -87,12 +87,16 @@ final class RowSetFixture
     }
 
     /** @param array<string, ColumnCodec> $codecs */
-    public function newRows(?MappedTableAdapter $adapter = null, array $codecs = []): MappedRowSet
-    {
+    public function newRows(
+        ?MappedTableAdapter $adapter = null,
+        array $codecs = [],
+        bool $singleWriter = false,
+    ): MappedRowSet {
         $definition = SchemaRowSet::fromTable(
             new SchemaDefinition([$this->definition]),
             $this->tableName,
             codecs: $codecs,
+            singleWriter: $singleWriter,
         );
 
         return ($adapter ?? $this->adapter)->compileRowSet($definition)();

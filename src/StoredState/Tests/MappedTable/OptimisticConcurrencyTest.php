@@ -212,14 +212,17 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    /** @return iterable<string, array{string, string, bool}> */
+    /** @return iterable<string, array{string, string, bool, bool}> */
     public static function observations(): iterable
     {
         foreach (['memory', 'postgres'] as $backend) {
             foreach (['columns', 'present', 'absent'] as $expectation) {
-                yield $backend . ' explicit ' . $expectation => [$backend, $expectation, false];
-                yield $backend . ' read ' . $expectation => [$backend, $expectation, true];
+                yield $backend . ' explicit ' . $expectation => [$backend, $expectation, false, false];
+                yield $backend . ' read ' . $expectation => [$backend, $expectation, true, false];
             }
+        }
+        foreach (['columns', 'absent'] as $expectation) {
+            yield 'Postgres single writer ' . $expectation => ['postgres', $expectation, false, true];
         }
     }
 
@@ -228,9 +231,10 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         string $backend,
         string $expectation,
         bool $observe,
+        bool $singleWriter,
     ): void {
         $fixture = $this->fixture($backend, allowAbsentObservations: 'absent' === $expectation);
-        $rows = $fixture->rows;
+        $rows = $fixture->newRows(singleWriter: $singleWriter);
         if ('absent' !== $expectation) {
             $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => null]);
         }
@@ -254,7 +258,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         };
         $register();
         static::assertTrue($rows->hasPendingChanges());
-        $fixture->flush();
+        $fixture->flush($rows);
         static::assertFalse($rows->hasPendingChanges());
         $register();
         if ('absent' === $expectation) {
@@ -262,7 +266,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             $fixture->seed(['id' => 'row', 'status' => 'created']);
         } elseif ('present' === $expectation) {
             $fixture->seed(['id' => 'row', 'status' => 'value changes are allowed']);
-            $fixture->flush();
+            $fixture->flush($rows);
             static::assertSame(['status' => 'value changes are allowed'], $fixture->stored('row', ['status']));
             $register();
             $fixture->delete('row');
@@ -270,7 +274,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             $fixture->seed(['id' => 'row', 'status' => 'concurrent']);
         }
         $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
+        $fixture->flush($rows);
     }
 
     #[DataProvider('backends')]
@@ -556,15 +560,27 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture->flush();
     }
 
-    #[DataProvider('conditionalWrites')]
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function optionalAndRequiredWrites(): iterable
+    {
+        foreach (self::conditionalWrites() as $name => [$backend, $operation]) {
+            yield $name => [$backend, $operation, false];
+        }
+        yield 'single-writer update' => ['postgres', 'update', true];
+        yield 'single-writer delete' => ['postgres', 'delete', true];
+    }
+
+    #[DataProvider('optionalAndRequiredWrites')]
     public function test_optional_writes_do_not_relax_other_rows_in_the_same_flush(
         string $backend,
         string $operation,
+        bool $singleWriter,
     ): void {
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'a-optional', 'units' => 3, 'event_count' => 1]);
-        $optional = $fixture->rows->withKey('a-optional');
-        $required = $fixture->rows->withKey('b-required');
+        $rows = $fixture->newRows(singleWriter: $singleWriter);
+        $optional = $rows->withKey('a-optional');
+        $required = $rows->withKey('b-required');
         if ('delete' === $operation) {
             $optional->deleteIfPresent();
             $required->delete();
@@ -575,7 +591,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
 
         $this->expectException(ConcurrencyException::class);
         try {
-            $fixture->flush();
+            $fixture->flush($rows);
         } finally {
             static::assertSame(['units' => 3], $fixture->stored('a-optional', ['units']));
         }
@@ -658,36 +674,39 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    /** @return iterable<string, array{string, string}> */
+    /** @return iterable<string, array{string, string, bool}> */
     public static function membershipChanges(): iterable
     {
         foreach (['memory', 'postgres'] as $backend) {
             foreach (['insertion', 'deletion'] as $change) {
-                yield $backend . ' ' . $change => [$backend, $change];
+                yield $backend . ' ' . $change => [$backend, $change, false];
             }
         }
+        yield 'Postgres single writer insertion' => ['postgres', 'insertion', true];
     }
 
     #[DataProvider('membershipChanges')]
     public function test_membership_expectations_detect_both_insertions_and_deletions(
         string $backend,
         string $change,
+        bool $singleWriter,
     ): void {
         $fixture = $this->fixture($backend);
+        $rows = $fixture->newRows(singleWriter: $singleWriter);
         $fixture->seed(['id' => 'first']);
         $fixture->seed(['id' => 'second']);
-        $fixture->rows->expectSameRowKeys(['second', 'first']);
-        static::assertTrue($fixture->rows->hasPendingChanges());
-        $fixture->flush();
-        static::assertFalse($fixture->rows->hasPendingChanges());
-        $fixture->rows->expectSameRowKeys(['second', 'first']);
+        $rows->expectSameRowKeys(['second', 'first']);
+        static::assertTrue($rows->hasPendingChanges());
+        $fixture->flush($rows);
+        static::assertFalse($rows->hasPendingChanges());
+        $rows->expectSameRowKeys(['second', 'first']);
         if ('insertion' === $change) {
             $fixture->seed(['id' => 'late']);
         } else {
             $fixture->delete('second');
         }
         $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
+        $fixture->flush($rows);
     }
 
     #[DataProvider('backends')]

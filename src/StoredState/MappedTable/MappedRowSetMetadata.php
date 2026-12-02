@@ -31,6 +31,7 @@ readonly class MappedRowSetMetadata
         public array $nonKeyColumns,
         public array $keyColumnSet,
         public array $ownerColumnSet,
+        public bool $singleWriter,
     ) {
         $incrementable = [];
         foreach ($nonKeyColumns as $name) {
