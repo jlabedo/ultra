@@ -236,9 +236,16 @@ $documents->withKey($id)
     ->incrementJsonKey('payload', 'attempts', 1);
 ```
 
-Both methods update an existing row and require a `jsonb` column mapped with the built-in
+Both methods require a `jsonb` column mapped with the built-in
 `JsonbCodec`. The caller is responsible for ensuring the column contains a JSON object.
-`updateIfPresent()` skips an absent row.
+A plain update requires a stored row at flush. `updateIfPresent()` skips an absent row.
+
+After `insert()`, both methods operate on the document buffered for insertion, including when
+called through another handle for the same key. A first merge on an unset column supplies the
+initial object explicitly, so the insert uses that value instead of a database default.
+An increment requires a key initialized by an earlier assignment or merge. A replacement
+uses the same rules for its new document. For an upsert that can also update a stored row, use
+`setColumn()` to supply a complete document.
 
 `mergeJsonObject()` takes an associative array or a `stdClass` representing an object. It adds
 or replaces properties at the top level, preserves other properties and replaces a supplied nested

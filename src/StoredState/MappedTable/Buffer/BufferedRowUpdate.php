@@ -502,12 +502,29 @@ final class BufferedRowUpdate
     public function mergeJsonObject(string $column, array|\stdClass $properties, bool $allowMissing): void
     {
         $expression = $this->jsonObjectExpression($column)->mergedWith($properties);
-        $this->writeExpression($column, $expression, $allowMissing);
+        $this->writeJsonExpression($column, $expression, $allowMissing);
     }
 
     public function incrementJsonKey(string $column, string $key, int $delta, bool $allowMissing): void
     {
         $expression = $this->jsonObjectExpression($column)->withIncrementedKey($key, $delta);
+        $this->writeJsonExpression($column, $expression, $allowMissing);
+    }
+
+    private function writeJsonExpression(string $column, ColumnExpression $expression, bool $allowMissing): void
+    {
+        if (
+            $this->replacesStoredRow()
+            || RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence && !$allowMissing && !$this->isDeleted()
+        ) {
+            // A prior assignment is a literal in the expression. An unset insert column starts as an empty object.
+            $result = $expression->value([$column => new \stdClass()]);
+            assert([] !== $result, 'The insert supplies the base document.');
+            $this->setColumn($column, $result[0], $allowMissing);
+
+            return;
+        }
+
         $this->writeExpression($column, $expression, $allowMissing);
     }
 

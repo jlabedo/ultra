@@ -125,14 +125,60 @@ final class WriteSemanticsTest extends RowSetTestCase
         }
     }
 
-    public function test_json_object_writes_reject_plans_that_can_create_a_row(): void
+    #[DataProvider('backends')]
+    public function test_json_mutations_use_the_pending_insert_document(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $rows = $fixture->rows;
+        $rows->withKey('assigned')->insert()->setColumn('payload', ['attempts' => 1, 'source' => 'import']);
+        $rows->withKey('initialized')->insert();
+        $rows->withKey('absent')->expectAbsent()->mergeJsonObject('payload', ['attempts' => 0]);
+        $rows
+            ->withKey('assigned')
+            ->incrementJsonKey('payload', 'attempts', 2)
+            ->mergeJsonObject('payload', ['ready' => true]);
+        $rows
+            ->withKey('initialized')
+            ->mergeJsonObject('payload', ['attempts' => 4])
+            ->incrementJsonKey('payload', 'attempts', 1);
+
+        $expected = [
+            'assigned' => ['payload' => ['attempts' => 3, 'source' => 'import', 'ready' => true]],
+            'initialized' => ['payload' => ['attempts' => 5]],
+            'absent' => ['payload' => ['attempts' => 0]],
+        ];
+        foreach ($expected as $id => $document) {
+            static::assertEquals($document, $rows->withKey($id)->get(['payload']));
+            static::assertFalse($fixture->stored($id, ['payload']));
+        }
+        $fixture->flush();
+        foreach ($expected as $id => $document) {
+            static::assertEquals($document, $fixture->stored($id, ['payload']));
+        }
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_replacement_cannot_increment_the_previous_documents_counter(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['attempts' => 2, 'old' => true]);
+        $fixture->flush();
+        $new = $fixture->rows->withKey('doc')->delete()->insert();
+        try {
+            $new->incrementJsonKey('payload', 'attempts', 1);
+            static::fail('A new document needs an initial counter.');
+        } catch (\InvalidArgumentException) {
+            static::assertSame([], $new->get(['payload']));
+        }
+        $new->mergeJsonObject('payload', ['attempts' => 0])->incrementJsonKey('payload', 'attempts', 1);
+        $fixture->flush();
+        static::assertSame(['payload' => ['attempts' => 1]], $fixture->stored('doc', ['payload']));
+    }
+
+    public function test_json_writes_requiring_a_stored_value_reject_plans_that_can_create_a_row(): void
     {
         $rows = $this->fixture()->rows;
         foreach ([
-            fn() => $rows
-                ->withKey('a')
-                ->insert()
-                ->mergeJsonObject('payload', (object) []),
             fn() => $rows->withKey('b')->upsert()->incrementJsonKey('payload', 'n', 1),
             fn() => $rows->withKey('c')->incrementJsonKey('payload', 'n', 1)->insert(),
             fn() => $rows->withKey('d')->mergeJsonObject('payload', ['n' => 1])->upsert(),
