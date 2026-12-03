@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Bundle;
 
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -14,10 +15,10 @@ use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Bundle\Command\ListSegmentsCommand;
-use Ultra\Projection\Bundle\Command\ProjectionWorkerCommand;
 use Ultra\Projection\Bundle\Command\RebuildProjectionCommand;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionDefaultsCompilerPass;
+use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionEntryPointCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionPersistenceCompilerPass;
 use Ultra\Projection\Coordination\ProjectionActivatorInterface;
 use Ultra\Projection\Coordination\ProjectionActivity;
@@ -94,7 +95,8 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectionActivityRecorder::class),
                 new Reference(TransactionManager::class),
                 new Reference(ProjectionStateRepository::class),
-            ]);
+            ])
+            ->addTag(ProjectionEntryPointCompilerPass::TAG);
 
         $container
             ->register(ProjectionRunner::class, ProjectionRunner::class)
@@ -128,15 +130,27 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectionScalingPolicyInterface::class),
             ]);
 
-        $container
-            ->register(ProjectionWorkerCommand::class, ProjectionWorkerCommand::class)
-            ->setArguments([new Reference(ProjectionCoordinator::class)])
-            ->addTag('console.command');
+        $this->registerConsoleCommands($container);
+        $this->registerMessageHandlingIntegration($container);
+
+        $container->addCompilerPass(new ProjectionEntryPointCompilerPass(), priority: 75);
+        $container->addCompilerPass(new ProjectionCompilerPass(), priority: -20);
+        $container->addCompilerPass(new ProjectionDefaultsCompilerPass());
+        $container->addCompilerPass(new TransactionManagerDefaultsPass());
+        $container->addCompilerPass(new ProjectionPersistenceCompilerPass(), PassConfig::TYPE_BEFORE_REMOVING);
+    }
+
+    private function registerConsoleCommands(ContainerBuilder $container): void
+    {
+        if (!class_exists(Command::class)) {
+            return;
+        }
 
         $container
             ->register(ListSegmentsCommand::class, ListSegmentsCommand::class)
             ->setArguments([new Reference(ProjectionSegmentRepositoryInterface::class)])
-            ->addTag('console.command');
+            ->addTag('console.command')
+            ->addTag(ProjectionEntryPointCompilerPass::TAG);
 
         $container
             ->register(RebuildProjectionCommand::class)
@@ -145,14 +159,8 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectionRebuilder::class),
                 new Reference(ProjectionRunner::class),
             ])
-            ->addTag('console.command');
-
-        $this->registerMessageHandlingIntegration($container);
-
-        $container->addCompilerPass(new ProjectionCompilerPass(), priority: -20);
-        $container->addCompilerPass(new ProjectionDefaultsCompilerPass());
-        $container->addCompilerPass(new TransactionManagerDefaultsPass());
-        $container->addCompilerPass(new ProjectionPersistenceCompilerPass(), PassConfig::TYPE_BEFORE_REMOVING);
+            ->addTag('console.command')
+            ->addTag(ProjectionEntryPointCompilerPass::TAG);
     }
 
     private function registerMessageHandlingIntegration(ContainerBuilder $container): void
@@ -169,6 +177,7 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectionCoordinator::class),
             ])
             ->addTag('ultra.message_handler', ['method' => 'handleWakeProjectionCoordinator'])
-            ->addTag('ultra.message_handler', ['method' => 'handleRunProjectionSegment']);
+            ->addTag('ultra.message_handler', ['method' => 'handleRunProjectionSegment'])
+            ->addTag(ProjectionEntryPointCompilerPass::TAG);
     }
 }

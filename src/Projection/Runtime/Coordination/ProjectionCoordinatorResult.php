@@ -11,5 +11,7 @@ final readonly class ProjectionCoordinatorResult
         public int $processedEvents,
         public int $acknowledgedBuckets,
         public int $requestedWorkerActivations,
+        public int $processedBatches = 0,
+        public bool $retryRecommended = false,
     ) {}
 }

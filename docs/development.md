@@ -126,8 +126,8 @@ For functional application tests with Ultra's storage in memory across Symfony k
 see [in-memory test sessions](testing/in-memory.md).
 
 The complete package's installation guarantee is owned by [ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php). It installs Ultra in a separate application without development dependencies and exercises mapper compilation, Symfony assembly, stores, projection commands and coordination. The test belongs to `slow`, requires Composer on `PATH` and network access to resolve its public dependencies. Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
-The same suite exercises standalone packages, including in-memory test services through
-DependencyInjection with Symfony Config and HttpKernel absent.
+The same suite exercises standalone packages, including in-memory test services and
+read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
 
 Postgres tests use the local database through DBAL's `pdo_pgsql` driver by default; PHP must have `pdo_pgsql` enabled.
 Set `ULTRA_TEST_POSTGRES_DSN` to use another database or driver. An explicit `pgsql://` DSN keeps the native `pgsql` driver.

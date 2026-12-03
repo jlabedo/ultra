@@ -18,7 +18,7 @@ php bin/console app:orders schema
 php bin/console app:orders place order-1 Ada
 php bin/console app:orders ship order-1
 php bin/console app:orders list
-php bin/console app:orders project
+php bin/console ultra:read-model:run --once -v
 php bin/console app:orders list
 ```
 
@@ -27,23 +27,21 @@ une seule fois et échoue si celles de l'event store existent déjà. La créati
 transactionnelle. `DATABASE_URL` a pour valeur par défaut la connexion locale ci-dessus ;
 l'application n'utilise pas de fichier `.env`.
 
-Chaque commande affiche les lignes de `order_summary`. Avant `project`, la liste
-est vide ; après, elle contient `order-1`, `Ada`, `shipped`. Les invocations sont
+`app:orders list` affiche les lignes de `order_summary`. La liste est vide avant
+le passage du worker et contient ensuite `order-1`, `Ada`, `shipped`. Les invocations sont
 des processus indépendants : événements, activité et checkpoints sont persistés.
 Une deuxième création ou expédition du même identifiant est refusée.
 
-`project` effectue un passage borné du coordinateur ; le relancer si nécessaire
-pour un historique important. Pour traiter les arrivées continuellement :
+`ultra:read-model:run --once` effectue un passage du coordinateur. Pour traiter les
+arrivées continuellement, lancer le même worker sans `--once`.
 
 ```bash
-php bin/console ultra:projection:run -v
+php bin/console ultra:read-model:run -v
 ```
 
-Le worker interroge l'activité persistée. Le choix explicite d'un activateur en
-mémoire suffit ici car aucun transport de réveil n'est nécessaire au polling.
 Les commandes passent par `MediatorInterface` et ses handlers de décision.
-L'activateur en mémoire évite de déclencher la projection pendant le flush des
-commandes ; le worker la traite séparément.
+Le worker interroge l'activité persistée. L'activateur en mémoire permet à
+l'exemple de laisser le worker traiter la projection dans un processus séparé.
 
 Pour reconstruire la projection depuis les événements, arrêter les workers puis :
 

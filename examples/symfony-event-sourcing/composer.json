@@ -21,6 +21,7 @@
         "symfony/console": "^8.0",
         "symfony/framework-bundle": "^8.0",
         "symfony/yaml": "^8.0",
+        "ultra/coordination": "dev-main",
         "ultra/coordination-postgres": "dev-main",
         "ultra/event-sourced-state": "dev-main",
         "ultra/event-sourced-state-compiler": "dev-main",

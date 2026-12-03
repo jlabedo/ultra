@@ -11,7 +11,10 @@ use App\Projection\OrderSummarySchema;
 use App\Schema;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception as DbalException;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
@@ -91,6 +94,23 @@ final class OrderFlowTest extends KernelTestCase
                 self::assertSame(2, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM event_store_events'));
             }
         }
+    }
+
+    public function test_the_shared_console_worker_projects_orders_from_a_new_kernel(): void
+    {
+        $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
+        $this->mediator->send(new ShipOrder('order-1'));
+        self::assertSame([], $this->rows());
+
+        $this->restartKernel();
+        self::assertInstanceOf(Kernel::class, self::$kernel);
+        $command = new Application(self::$kernel)->find('ultra:read-model:run');
+        $tester = new CommandTester($command);
+        $tester->execute(['--once' => true], ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]);
+
+        $tester->assertCommandIsSuccessful();
+        self::assertStringContainsString('ultra.projections: Progressed', $tester->getDisplay());
+        self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
     }
 
     public function test_failed_work_discards_events_and_activity_and_runner_can_be_reused(): void

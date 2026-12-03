@@ -8,8 +8,9 @@ use ComplianceExample\ComplianceSchema;
 use ComplianceExample\ReferenceQueries;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Ultra\Coordination\Attribute\MaterializedView;
+use Ultra\Coordination\Refresh\RefreshHandler;
 use Ultra\Coordination\Refresh\RefreshStep;
-use Ultra\Coordination\Refresh\RefreshWorker;
 use Ultra\Coordination\Tracking\PendingKey;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
@@ -17,7 +18,8 @@ use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 
-final readonly class EligibilityRefresh
+#[MaterializedView(ComplianceSchema::ELIGIBILITY)]
+final readonly class EligibilityRefresh implements RefreshHandler
 {
     /** @var \Closure(): MappedRowSet */
     private \Closure $resultRows;
@@ -25,32 +27,27 @@ final readonly class EligibilityRefresh
     public function __construct(
         private Connection $connection,
         private ReferenceQueries $reference,
-        private RefreshWorker $worker,
         private MappedTableAdapter $adapter,
+        private SubjectBatchSize $subjectBatchSize,
     ) {
         $this->resultRows = $adapter->compileRowSet(ComplianceSchema::definition()->table(
             ComplianceSchema::ELIGIBILITY,
         ));
     }
 
-    public function run(string $account, int $maxSteps, int $subjectBatchSize): int
+    public function prepare(PendingKey $marker): RefreshStep
     {
-        return $this->worker->run(
-            Scope::channel($account),
-            function (PendingKey $marker) use ($account, $subjectBatchSize): RefreshStep {
-                if (str_starts_with($marker->key, Scope::SUBJECT)) {
-                    return $this->subject($account, substr($marker->key, strlen(Scope::SUBJECT)), $marker->counter);
-                }
-                if (str_starts_with($marker->key, Scope::QUALIFICATION)) {
-                    $qualification = substr($marker->key, strlen(Scope::QUALIFICATION));
+        $account = Scope::account($marker->channel);
+        if (str_starts_with($marker->key, Scope::SUBJECT)) {
+            return $this->subject($account, substr($marker->key, strlen(Scope::SUBJECT)), $marker->counter);
+        }
+        if (str_starts_with($marker->key, Scope::QUALIFICATION)) {
+            $qualification = substr($marker->key, strlen(Scope::QUALIFICATION));
 
-                    return $this->qualification($account, $qualification, $marker->counter, $subjectBatchSize);
-                }
+            return $this->qualification($account, $qualification, $marker->counter);
+        }
 
-                throw new \LogicException('Unknown eligibility refresh scope.');
-            },
-            $maxSteps,
-        );
+        throw new \LogicException('Unknown eligibility refresh scope.');
     }
 
     private function subject(string $account, string $subject, int $counter): RefreshStep
@@ -68,12 +65,8 @@ final readonly class EligibilityRefresh
         return new RefreshStep($persistence->flush(...), $counter);
     }
 
-    private function qualification(
-        string $account,
-        string $qualification,
-        int $counter,
-        int $subjectBatchSize,
-    ): RefreshStep {
+    private function qualification(string $account, string $qualification, int $counter): RefreshStep
+    {
         $progress = $this->connection->fetchAssociative(
             'SELECT after_subject, observed_counter FROM compliance_qualification_refresh
              WHERE account_id = ? AND qualification_id = ?',
@@ -86,9 +79,9 @@ final readonly class EligibilityRefresh
             $account,
             $qualification,
             $progress['after_subject'] ?? null,
-            $subjectBatchSize + 1,
+            $this->subjectBatchSize->value + 1,
         );
-        $finished = count($page) <= $subjectBatchSize;
+        $finished = count($page) <= $this->subjectBatchSize->value;
         if (!$finished) {
             array_pop($page);
         }

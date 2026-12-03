@@ -31,7 +31,15 @@ $container->setParameter('kernel.build_dir', __DIR__ . '/container-build');
 $bundle->build($container);
 verify($container->hasDefinition(Ultra\Mapper\UltraNormalizer::class), 'Mapper service missing.');
 verify($container->hasDefinition(Ultra\StateStore\StateStore::class), 'StateStore service missing.');
-verify(class_exists(Ultra\Projection\Bundle\Command\ProjectionWorkerCommand::class), 'Projection command missing.');
+verify(
+    class_exists(Ultra\Projection\Bundle\Command\RebuildProjectionCommand::class),
+    'Projection rebuild command missing.',
+);
+verify(class_exists(Ultra\Coordination\Symfony\CoordinationExtension::class), 'Coordination extension missing.');
+verify(
+    class_exists(Ultra\Coordination\Symfony\Command\ReadModelWorkerCommand::class),
+    'Read-model worker command missing.',
+);
 verify(class_exists(Ultra\EventStore_Postgres\PostgresEventStoreHStore::class), 'PostgreSQL event store missing.');
 verify(class_exists(Ultra\StateStore\StateStore::class), 'StateStore missing.');
 

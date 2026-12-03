@@ -69,6 +69,29 @@ final readonly class PostgresDirtyKeyTracker implements DirtyKeyTracker
         return $this->hydrate($rows);
     }
 
+    public function pendingChannels(?string $after = null, int $limit = 256): array
+    {
+        if ($limit < 1) {
+            return [];
+        }
+
+        $sql = sprintf('SELECT DISTINCT channel FROM %s WHERE counter > 0', $this->table);
+        $params = [];
+        $types = [];
+        if (null !== $after) {
+            $sql .= ' AND channel > ?';
+            $params[] = $after;
+            $types[] = ParameterType::STRING;
+        }
+        $params[] = $limit;
+        $types[] = ParameterType::INTEGER;
+
+        return array_map(
+            static fn(mixed $channel): string => (string) $channel,
+            $this->connection->fetchFirstColumn($sql . ' ORDER BY channel LIMIT ?', $params, $types),
+        );
+    }
+
     public function pendingForChannel(string $channel, int $limit = 256): array
     {
         $rows = $this->connection

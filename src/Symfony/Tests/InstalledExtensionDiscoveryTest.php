@@ -12,6 +12,7 @@ use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
+use Ultra\Coordination\Symfony\CoordinationExtension;
 use Ultra\Events\EventsExtension;
 use Ultra\EventSourcedState\EventSourcedStateExtension;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
@@ -41,6 +42,7 @@ final class InstalledExtensionDiscoveryTest extends TestCase
         StateStoreExtension::class,
         StatefulMessageHandlingExtension::class,
         ProjectionExtension::class,
+        CoordinationExtension::class,
     ];
 
     public function test_available_packages_supply_all_default_extensions_in_order(): void
@@ -67,13 +69,17 @@ final class InstalledExtensionDiscoveryTest extends TestCase
         $container = new ContainerBuilder();
         new UltraBundle()->build($container);
 
-        static::assertSame($available !== [], $container->hasAlias(UnitOfWorkRunner::class));
+        static::assertSame(
+            in_array(UnitOfWorkExtension::class, $available, true),
+            $container->hasAlias(UnitOfWorkRunner::class),
+        );
     }
 
     /** @return iterable<string, array{list<class-string<ContainerExtension>>}> */
     public static function optionalPackages(): iterable
     {
-        yield 'one installed package' => [[UnitOfWorkExtension::class]];
+        yield 'only unit of work' => [[UnitOfWorkExtension::class]];
+        yield 'only coordination' => [[CoordinationExtension::class]];
         yield 'no optional packages' => [[]];
     }
 

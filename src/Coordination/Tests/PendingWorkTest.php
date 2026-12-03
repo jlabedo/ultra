@@ -51,6 +51,24 @@ final class PendingWorkTest extends CoordinationTestCase
 
         static::assertEquals([new PendingKey('42', 'key', 1)], $tracker->pending());
         static::assertEquals([new PendingKey('42', 'key', 1)], $tracker->pendingForChannel('42'));
+        static::assertSame(['42'], $tracker->pendingChannels());
+    }
+
+    #[DataProvider('backends')]
+    public function test_pending_channel_pages_are_distinct_bounded_and_exclude_drained_channels(string $backend): void
+    {
+        $tracker = $this->tracker($backend);
+        $tracker->bump('c', 'key');
+        $tracker->bump('a', 'first');
+        $tracker->bump('a', 'second');
+        $tracker->bump('b', 'key');
+        $tracker->drainSeen('b', ['key' => 1]);
+
+        static::assertSame(['a'], $tracker->pendingChannels(limit: 1));
+        static::assertSame(['c'], $tracker->pendingChannels(after: 'a', limit: 1));
+        static::assertSame(['a', 'c'], $tracker->pendingChannels());
+        static::assertSame([], $tracker->pendingChannels(after: 'c'));
+        static::assertSame([], $tracker->pendingChannels(limit: 0));
     }
 
     #[DataProvider('backends')]

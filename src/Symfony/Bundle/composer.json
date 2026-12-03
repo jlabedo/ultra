@@ -16,6 +16,7 @@
         "ultra/container": "self.version"
     },
     "suggest": {
+        "ultra/coordination": "Registers the read model maintenance extension when installed.",
         "ultra/event-sourced-state": "Registers the event-sourced state container extension when installed.",
         "ultra/events": "Registers event metadata and registry support when installed.",
         "ultra/mapper-bundle": "Registers mapper services and compiler support when installed.",

@@ -6,6 +6,7 @@ namespace Ultra\Projection;
 
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
+use Ultra\EventStore\LoadResult;
 use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
@@ -267,7 +268,8 @@ final readonly class ProjectionRunner
     }
 
     /**
-     * Initialize once and yield each batch result until catch-up or loss of the claim.
+     * Initialize once and yield each batch result until catch-up, loss of the claim or the batch limit.
+     * The last allowed batch releases its claim even if the segment has more events.
      *
      * @return \Generator<int, ProjectionRunResult, void, void>
      */
@@ -277,18 +279,23 @@ final readonly class ProjectionRunner
         int $bucketFrom,
         string $workerId,
         int $limit = 100,
+        ?int $maxBatches = null,
     ): \Generator {
         if ($projectionId !== $runtime->projectionId()) {
             throw new \InvalidArgumentException('Runtime and claimed projection must match.');
         }
 
-        yield from $this->runBatches($runtime, $bucketFrom, $workerId, $limit);
+        yield from $this->runBatches($runtime, $bucketFrom, $workerId, $limit, $maxBatches);
     }
 
     /** @return \Generator<int, ProjectionRunResult, void, void> */
-    public function runFullRangeBatches(ProjectionRuntime $runtime, string $workerId, int $limit = 100): \Generator
-    {
-        return $this->runBatches($runtime, null, $workerId, $limit);
+    public function runFullRangeBatches(
+        ProjectionRuntime $runtime,
+        string $workerId,
+        int $limit = 100,
+        ?int $maxBatches = null,
+    ): \Generator {
+        return $this->runBatches($runtime, null, $workerId, $limit, $maxBatches);
     }
 
     /**
@@ -296,14 +303,23 @@ final readonly class ProjectionRunner
      *
      * @return \Generator<int, ProjectionRunResult, void, void>
      */
-    private function runBatches(ProjectionRuntime $runtime, ?int $bucketFrom, string $workerId, int $limit): \Generator
-    {
+    private function runBatches(
+        ProjectionRuntime $runtime,
+        ?int $bucketFrom,
+        string $workerId,
+        int $limit,
+        ?int $maxBatches,
+    ): \Generator {
+        if (null !== $maxBatches && $maxBatches < 1) {
+            throw new \InvalidArgumentException('The projection batch limit must be positive.');
+        }
         if (null !== $bucketFrom || ProjectionMode::Synchronous === $runtime->definition()->mode) {
             $this->ensureInitialized($runtime);
         }
         $projectionId = $runtime->projectionId();
         $observation = null;
         do {
+            $releaseClaim = null !== $maxBatches && 0 === --$maxBatches;
             try {
                 $result = $this->runInitializedBatch(
                     $runtime,
@@ -312,12 +328,13 @@ final readonly class ProjectionRunner
                     $workerId,
                     $limit,
                     $observation,
+                    $releaseClaim,
                 );
             } catch (ProjectionClaimLost) {
                 $result = new ProjectionRunResult(0, false, null);
             }
             yield $result;
-        } while ($result->claimedSegment && !$result->caughtUp);
+        } while ($result->claimedSegment && !$result->caughtUp && !$releaseClaim);
     }
 
     /** @param array{counters: array<int, int>, bucketTo: int, checkpoint: Checkpoint, ...}|null $observation */
@@ -328,9 +345,18 @@ final readonly class ProjectionRunner
         string $workerId,
         int $limit,
         ?array &$observation,
+        bool $releaseClaim,
     ): ProjectionRunResult {
         if (ProjectionMode::Asynchronous === $runtime->definition()->mode) {
-            return $this->runClaimedOnceBatch($runtime, $projectionId, $bucketFrom, $workerId, $limit, $observation);
+            return $this->runClaimedOnceBatch(
+                $runtime,
+                $projectionId,
+                $bucketFrom,
+                $workerId,
+                $limit,
+                $observation,
+                $releaseClaim,
+            );
         }
 
         return $this->transactionManager->transactional(function () use (
@@ -340,6 +366,7 @@ final readonly class ProjectionRunner
             $workerId,
             $limit,
             &$observation,
+            $releaseClaim,
         ): ProjectionRunResult {
             $this->states->lockRegistrationShared();
             $this->states->lockShared($projectionId);
@@ -349,7 +376,15 @@ final readonly class ProjectionRunner
             }
             $this->assertCompatibleState($runtime, $state);
 
-            return $this->runClaimedOnceBatch($runtime, $projectionId, $bucketFrom, $workerId, $limit, $observation);
+            return $this->runClaimedOnceBatch(
+                $runtime,
+                $projectionId,
+                $bucketFrom,
+                $workerId,
+                $limit,
+                $observation,
+                $releaseClaim,
+            );
         }, TransactionMode::JoinOrStart);
     }
 
@@ -361,6 +396,7 @@ final readonly class ProjectionRunner
         string $workerId,
         int $limit,
         ?array &$observation,
+        bool $releaseClaim,
     ): ProjectionRunResult {
         // The observation belongs to the first claim. Subsequent batches can only renew it.
         if (null === $bucketFrom && null === $observation) {
@@ -410,32 +446,15 @@ final readonly class ProjectionRunner
             $result = $this->eventStore->load($query, $segment->checkpoint, null, $limit);
             $caughtUp = !$result->hasMore;
 
-            $acknowledgedBuckets = $this->transactionManager->transactional(function () use (
+            $acknowledgedBuckets = $this->applyClaimedBatch(
                 $runtime,
                 $segment,
                 $result,
                 $workerId,
                 $caughtUp,
                 $seenCounters,
-            ): int {
-                if (ProjectionMode::Synchronous === $runtime->definition()->mode) {
-                    $this->assertWorkerDefinition($runtime);
-                }
-                $runtime->applyBatch($result->events);
-                $acknowledged = $this->segmentRepository->completeClaimedSegment(
-                    $segment,
-                    $result->checkpoint,
-                    $workerId,
-                    $caughtUp,
-                    activity: $caughtUp ? $this->activityRepository?->tracker : null,
-                    seenCounters: $seenCounters,
-                );
-                if (null === $acknowledged) {
-                    throw new ProjectionClaimLost();
-                }
-
-                return $acknowledged;
-            }, TransactionMode::JoinOrStart);
+                $releaseClaim,
+            );
 
             $observation = [
                 'counters' => $seenCounters,
@@ -570,28 +589,7 @@ final readonly class ProjectionRunner
             $result = $this->eventStore->load($query, $segment->checkpoint, null, $limit);
             $caughtUp = !$result->hasMore;
 
-            $this->transactionManager->transactional(function () use (
-                $runtime,
-                $segment,
-                $result,
-                $workerId,
-                $caughtUp,
-            ): void {
-                if (ProjectionMode::Synchronous === $runtime->definition()->mode) {
-                    $this->assertWorkerDefinition($runtime);
-                }
-                $runtime->applyBatch($result->events);
-                if (
-                    null === $this->segmentRepository->completeClaimedSegment(
-                        $segment,
-                        $result->checkpoint,
-                        $workerId,
-                        $caughtUp,
-                    )
-                ) {
-                    throw new ProjectionClaimLost();
-                }
-            }, TransactionMode::JoinOrStart);
+            $this->applyClaimedBatch($runtime, $segment, $result, $workerId, $caughtUp);
 
             return new ProjectionRunResult(
                 processedEvents: count($result->events),
@@ -606,6 +604,46 @@ final readonly class ProjectionRunner
 
             throw $e;
         }
+    }
+
+    /** @param array<int, int>|null $seenCounters Backfill has no activity observation. */
+    private function applyClaimedBatch(
+        ProjectionRuntime $runtime,
+        ProjectionSegment $segment,
+        LoadResult $result,
+        string $workerId,
+        bool $caughtUp,
+        ?array $seenCounters = null,
+        bool $releaseClaim = false,
+    ): int {
+        return $this->transactionManager->transactional(function () use (
+            $runtime,
+            $segment,
+            $result,
+            $workerId,
+            $caughtUp,
+            $seenCounters,
+            $releaseClaim,
+        ): int {
+            if (ProjectionMode::Synchronous === $runtime->definition()->mode) {
+                $this->assertWorkerDefinition($runtime);
+            }
+            $runtime->applyBatch($result->events);
+            $acknowledged = $this->segmentRepository->completeClaimedSegment(
+                $segment,
+                $result->checkpoint,
+                $workerId,
+                $caughtUp,
+                activity: $caughtUp && null !== $seenCounters ? $this->activityRepository?->tracker : null,
+                seenCounters: $seenCounters ?? [],
+                releaseClaim: $releaseClaim,
+            );
+            if (null === $acknowledged) {
+                throw new ProjectionClaimLost();
+            }
+
+            return $acknowledged;
+        }, TransactionMode::JoinOrStart);
     }
 
     private function mergeCheckpoint(Checkpoint ...$checkpoints): Checkpoint

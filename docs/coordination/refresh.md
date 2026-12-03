@@ -1,8 +1,9 @@
 # Refreshing materialized queries
 
-`RefreshWorker` prepares work from current source state and publishes a replacement for a
-bounded part of a materialized result. The application owns the query, the marker keys and
-the rows each key affects. For an event-sourced example, see [compliance](../../examples/compliance/README.md).
+`RefreshWorker` discovers pending work and publishes replacements for bounded parts
+of a materialized result. The application owns the query, the marker keys and the
+rows each key affects. A `RefreshHandler` prepares one replacement for the supplied
+`PendingKey`. For an event-sourced example, see [compliance](../../examples/compliance/README.md).
 
 ## Declare and record effects
 
@@ -37,11 +38,18 @@ observed count covered by the whole scan. For example, retain the count from the
 so changes arriving between pages remain pending. Progress and readiness written by the
 application belong to the same transaction as the corresponding result rows.
 
-The worker processes up to the supplied number of steps and stops on empty work or a
-publication conflict. Its return value counts committed steps. A poller should keep polling
-or inspect pending keys to distinguish a conflict from a drained queue. The worker neither
-schedules activation nor guarantees a fresh answer to a reader. The application decides when
-results are readable and whether to fall back to the source query.
+`run()` executes a turn for a specified channel. It returns the number of committed
+steps and the stop reason (`Idle`, `Conflict` or `StepLimit`). `runPending()` discovers
+channels from the worker's tracker and gives them turns under a shared step budget.
+The worker remembers its position across passes so a busy channel leaves an
+opportunity for other channels on a later pass. A conflict on one channel does not
+prevent a refresh on another. `MoreChannels` means the discovery window may have
+left pending channels for another pass. The worker reads the publication revision
+before fetching the key and counter for each candidate channel.
+
+Use the [read-model coordinator](README.md#read-model-maintenance) to schedule refresh
+alongside other work. The application decides when results are readable and whether
+to fall back to the source query.
 
 Declare the revision table in [UltraBundle's migration configuration](README.md#postgresql-migrations)
 or use `PostgresRefreshPublicationSchema` to install it directly. The tracker, publication

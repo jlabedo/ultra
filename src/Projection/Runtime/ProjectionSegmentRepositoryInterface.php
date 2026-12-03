@@ -32,6 +32,7 @@ interface ProjectionSegmentRepositoryInterface
 
     /**
      * Advance the checkpoint and optionally drain the observed activity after catch-up.
+     * A paused worker can release the claim without draining activity.
      * Returns the number of reduced counters, or null if the claim was lost.
      *
      * @param array<int, int> $seenCounters
@@ -44,6 +45,7 @@ interface ProjectionSegmentRepositoryInterface
         Duration $leaseDuration = new Duration(seconds: 60),
         ?DirtyKeyTracker $activity = null,
         array $seenCounters = [],
+        bool $releaseClaim = false,
     ): ?int;
 
     public function releaseClaimedSegment(ProjectionSegment $segment, string $workerId): void;

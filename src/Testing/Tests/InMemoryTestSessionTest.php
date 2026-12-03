@@ -299,10 +299,13 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame(1, $this->drainNamedQueue());
         self::assertSame(['ada'], $notifier->recipients);
         $worker = new RefreshWorker($this->service(DirtyKeyTracker::class), $this->service(RefreshPublication::class));
-        self::assertSame(1, $worker->run(
-            'analytics',
-            static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
-        ));
+        self::assertSame(
+            1,
+            $worker->run(
+                'analytics',
+                static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
+            )->publishedSteps,
+        );
 
         $this->reboot();
         self::assertSame([], $this->service(DirtyKeyTracker::class)->pending());

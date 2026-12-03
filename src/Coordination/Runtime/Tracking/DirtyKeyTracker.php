@@ -45,6 +45,14 @@ interface DirtyKeyTracker
     public function pending(int $limit = 256): array;
 
     /**
+     * List distinct channels with pending work in channel order, strictly after the optional cursor.
+     * The ordering follows the backend's string comparison. A non-positive limit yields no channels.
+     *
+     * @return list<string>
+     */
+    public function pendingChannels(?string $after = null, int $limit = 256): array;
+
+    /**
      * Pending keys within a single channel (counter descending), capped at
      * `$limit`.
      *

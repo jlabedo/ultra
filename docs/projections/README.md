@@ -436,6 +436,12 @@ productive work.
 
 Coordinator liveness uses [CoordinatorLease](../../src/Coordination/Runtime/Lease/CoordinatorLease.php).
 
+[`ProjectionMaintenance`](../../src/Projection/Runtime/Coordination/ProjectionMaintenance.php)
+adapts the coordinator to [read-model maintenance](../coordination/README.md#read-model-maintenance).
+Its budget counts local projection batches. An unfinished local segment releases its
+claim with the committed checkpoint so the next turn can resume it. A live synchronous
+projection applies its events in the append transaction.
+
 ### Activation
 
 [ProjectionActivatorInterface](../../src/Projection/Runtime/Coordination/ProjectionActivatorInterface.php)
@@ -467,6 +473,10 @@ Supply the application's `EventStore` and `ProjectionImplementationInterface` se
 implementation creates its persistence and coordination adapters; declared projection handlers also require Mapper.
 The compiled catalog can route events from projection metadata before instantiating the
 projection services. For test-specific selection, see [projection isolation](../testing/in-memory.md#projection-isolation).
+
+Use [`ultra:read-model:run`](../coordination/README.md#symfony-worker) to run the
+compiled projections and materialized views from a single Symfony command. The worker
+gives the native projection coordinator one turn for the whole projection group.
 
 ## In-Memory Implementations
 
@@ -557,6 +567,11 @@ Use `--event-store=hstore` for the HStore implementation. The default `--phase=a
 runs the append and worker workloads. Select `--phase=coordinator` to run the backlog
 and sparse workloads. Use `--worker-batches=1` to measure single-event batches explicitly,
 or `--help` for the full set of options.
+For `--phase=coordinator`, use `--coordinator=read-model` to run the same workloads
+through `ReadModelCoordinator` and `ProjectionMaintenance`. This variant gives the
+adapter enough budget for the full workload. Compare with the default
+`--coordinator=projection` using the same batch sizes and trace settings.
+
 Reverse the order on a second pass when dispersion is large relative to the difference.
 
 ## Guarantee suites
@@ -576,7 +591,6 @@ All projection suites live in [src/Projection/Tests](../../src/Projection/Tests)
 | Split/merge ranges, checkpoint gaps and stale completion | [SegmentTopologyTest](../../src/Projection/Tests/SegmentTopologyTest.php) |
 | Deduplicated activity and acknowledgement of observed counters | [ActivityAcknowledgementTest](../../src/Projection/Tests/ActivityAcknowledgementTest.php) |
 | Leader processing, worker scaling, fairness and loop termination | [CoordinationSchedulingTest](../../src/Projection/Tests/CoordinationSchedulingTest.php) |
-| Standalone projection lease expiry and wake debounce | [LeaderLivenessTest](../../src/Projection/Tests/LeaderLivenessTest.php) |
 | Concurrent leader/follower execution across independent segments | [ConcurrentExecutionTest](../../src/Projection/Tests/ConcurrentExecutionTest.php) |
 | Catalog lookup, Symfony discovery, application activation/scaling overrides and activity-enabled append | [ProjectionRegistrationTest](../../src/Projection/Tests/ProjectionRegistrationTest.php) |
 | Delivery of coordinator wakeups and durable worker claims | [ActivationDeliveryTest](../../src/Projection/Tests/ActivationDeliveryTest.php) |

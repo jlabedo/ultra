@@ -6,12 +6,14 @@ namespace Ultra\Projection\Tests\Benchmark;
 
 use Composer\InstalledVersions;
 use Symfony\Component\Process\Process;
+use Ultra\Coordination\Maintenance\MaintenanceResult;
+use Ultra\Coordination\Maintenance\ReadModelCoordinator;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\MappedRowHandle;
 use Ultra\Projection\Coordination\ProjectionCoordinator;
-use Ultra\Projection\Coordination\ProjectionCoordinatorResult;
+use Ultra\Projection\Coordination\ProjectionMaintenance;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionDefinition;
 use Ultra\Projection\ProjectionRunner;
@@ -26,6 +28,7 @@ $options = getopt('', [
     'event-store:',
     'item-stock:',
     'phase:',
+    'coordinator:',
     'events:',
     'append-batch:',
     'worker-batches:',
@@ -40,6 +43,7 @@ if (isset($options['help'])) {
           --event-store=NAME       query-streams (default) or hstore
           --item-stock=MODE        mapped when supported by the checkout (default), or direct
           --phase=PHASE            append, worker, all (default, append and worker), or coordinator
+          --coordinator=MODE       projection (default), or read-model for the common coordinator
           --events=N               Events per workload (default 240, minimum 4)
           --append-batch=N         Events per append (default 16)
           --worker-batches=LIST    Worker and coordinator batch sizes (default 32,128)
@@ -74,6 +78,16 @@ if (
     throw new \InvalidArgumentException(
         'Choose query-streams or hstore and an all, append, worker or coordinator phase.',
     );
+}
+$coordinatorMode = $options['coordinator'] ?? 'projection';
+if (
+    isset($options['coordinator'])
+    && ('coordinator' !== $phase || !in_array($coordinatorMode, ['projection', 'read-model'], true))
+) {
+    throw new \InvalidArgumentException('Choose projection or read-model for the coordinator phase.');
+}
+if ('read-model' === $coordinatorMode && !class_exists(ProjectionMaintenance::class)) {
+    throw new \InvalidArgumentException('The selected checkout does not support read-model maintenance.');
 }
 $supportsMappedStock = method_exists(MappedRowHandle::class, 'incrementColumn');
 $itemStock = $options['item-stock'] ?? ($supportsMappedStock ? 'mapped' : 'direct');
@@ -147,7 +161,16 @@ if ('coordinator' === $phase) {
         foreach (['backlog' => false, 'sparse' => true] as $mode => $sparse) {
             $label = "coordinator-{$mode}-{$limit}";
             $cases[$label] = static fn(AsyncProjectionEnvironment $env, AsyncProjectionWorkload $workload): array => [
-                $label => measureCoordinator($env, $workload, $eventCount, $appendBatch, $limit, $sparse, $trace),
+                $label => measureCoordinator(
+                    $env,
+                    $workload,
+                    $eventCount,
+                    $appendBatch,
+                    $limit,
+                    $sparse,
+                    $coordinatorMode,
+                    $trace,
+                ),
             ];
         }
     }
@@ -179,6 +202,7 @@ echo
         'item_stock' => $itemStock,
         'events' => $eventCount,
         'append_batch' => $appendBatch,
+        'coordinator' => 'coordinator' === $phase ? $coordinatorMode : null,
         'samples' => $lastSample,
         'warmups' => null === $trace ? 1 : 0,
         'workloads' => array_map(summarize(...), $observations),
@@ -318,6 +342,7 @@ function measureCoordinator(
     int $appendBatch,
     int $limit,
     bool $sparse,
+    string $coordinatorMode,
     ?SqlTrace $trace,
 ): array {
     $catalog = new ProjectionCatalog(...$workload->runtimes);
@@ -326,6 +351,18 @@ function measureCoordinator(
         $env->projectionTablePrefix,
     )->createCoordinatorLease();
     $coordinator = new ProjectionCoordinator($catalog, $env->runner, $env->activity, $leases, $env->activator);
+    if ('read-model' === $coordinatorMode) {
+        $readModels = new ReadModelCoordinator(['projections' => new ProjectionMaintenance($coordinator, $limit)]);
+        $run = static fn(): bool => (
+            MaintenanceResult::Progressed === $readModels->run('benchmark-coordinator')['projections']
+        );
+    } else {
+        $run = static function () use ($coordinator, $limit): bool {
+            $result = $coordinator->run('benchmark-coordinator', $limit);
+
+            return $result->acquiredLease && $result->processedEvents > 0 && 0 === $result->requestedWorkerActivations;
+        };
+    }
     $store = $env->appendStore($catalog);
     $events = $workload->events($eventCount);
     if (!$sparse) {
@@ -342,11 +379,11 @@ function measureCoordinator(
             $signals = $env->activator->workSignals();
             $store->append([$event]);
             if ($env->activator->workSignals() > $signals) {
-                $results[] = $coordinator->run('benchmark-coordinator', $limit);
+                $results[] = $run();
             }
         }
     } else {
-        $results[] = $coordinator->run('benchmark-coordinator', $limit);
+        $results[] = $run();
     }
     $elapsed = (hrtime(true) - $started) / 1_000_000;
     $sql = sqlCounts($trace);
@@ -360,14 +397,7 @@ function measureCoordinator(
             throw new \RuntimeException('The sparse workload must run the coordinator once per matching event.');
         }
     }
-    if (array_any(
-        $results,
-        static fn(ProjectionCoordinatorResult $result): bool => (
-            !$result->acquiredLease
-            || 0 === $result->processedEvents
-            || 0 !== $result->requestedWorkerActivations
-        ),
-    )) {
+    if (in_array(false, $results, true)) {
         throw new \RuntimeException(
             'The coordinator did not acquire its lease and process the pending events locally.',
         );

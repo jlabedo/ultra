@@ -19,14 +19,47 @@ composer test
 ```
 
 Depuis la racine, on peut aussi lancer `bin/phpunit -c examples/compliance/phpunit.xml.dist`.
-Les tests et la démo créent puis suppriment leur propre schéma PostgreSQL.
+Les tests et la démo sans arguments créent puis suppriment leur propre schéma PostgreSQL.
+
+## Exécuter les traitements en arrière-plan
+
+Depuis `examples/compliance`, installer le schéma persistant, puis démarrer le worker.
+Les commandes utilisent le même DSN et le même schéma. `ULTRA_COMPLIANCE_SCHEMA`
+permet de choisir le nom du schéma, `compliance` par défaut.
+
+```bash
+php bin/console compliance:setup
+php bin/console ultra:read-model:run -v
+```
+
+Dans un autre terminal configuré de la même façon, écrire et lire depuis des processus distincts.
+Attendre que le worker affiche `Progressed` pour la matérialisation avant chaque lecture.
+Après la publication initiale, Ada a l’habilitation `base`. Le retrait du justificatif
+d’assurance déclenche le recalcul. Une lecture après publication retourne une liste vide.
+
+```bash
+php bin/demo.php --write acme
+php bin/demo.php --read acme
+php bin/demo.php --withdraw acme
+php bin/demo.php --read acme
+```
+
+`php bin/console ultra:read-model:run --once --max-steps=10 -v` exécute un tour et
+accorde jusqu’à dix étapes à chaque traitement. Le worker découvre les comptes
+depuis les marqueurs en base. Il peut reprendre le travail après un arrêt.
 
 ## Assemblage Symfony
 
 Le [kernel Symfony](src/Kernel.php) compile le conteneur avec `UltraBundle`. Le
 [runtime](src/Runtime.php) lui fournit une connexion DBAL commune aux services
-d’écriture, de projection et de rafraîchissement. La démo et les tests démarrent
-ce même kernel sur leur connexion de test.
+d’écriture, de projection et de rafraîchissement. La console, la démo et les tests
+démarrent ce même kernel.
+
+`UltraBundle` charge l’extension fournie par `ultra/coordination`. Celle-ci
+assemble le groupe qui exécute [la projection source](src/SourceProjection.php) et
+le [rafraîchissement des habilitations](src/Refresh/EligibilityRefresh.php),
+déclaré avec `#[MaterializedView]`. La commande `ultra:read-model:run` affiche les
+résultats de `ultra.projections` et de `compliance_eligibility` en mode verbeux.
 
 Le [schéma Compliance](src/ComplianceSchema.php) déclare les clés et les index des tables
 de justificatifs, d’exigences et d’habilitations. Cette même définition fournit le DDL
@@ -41,19 +74,20 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
    un identifiant inédit, un justificatif fourni et un justificatif retiré. L’Unit
    of Work persiste les événements des commandes acceptées dans l’EventStore.
    Voir les [décisions avec état](../../docs/message-handling/stateful.md).
-2. `Runtime::project()` fait tourner le `ProjectionCoordinator` à la demande sur les
-   événements persistés. [SourceProjection](src/SourceProjection.php) est partitionnée par
+2. Le tour de projection traite les événements persistés.
+   [SourceProjection](src/SourceProjection.php) est partitionnée par
    compte et reçoit les Mapped Tables des justificatifs et des exigences par injection.
    Le conteneur compile leur unité de travail privée. Chaque lot écrit les lignes de
    référence, enregistre les périmètres invalidés et avance le checkpoint dans une seule
    transaction.
-3. `Runtime::refresh($account, $maxSteps)` relève les marqueurs du compte. La [requête de référence](src/ReferenceQueries.php)
+3. Le tour de rafraîchissement découvre les canaux en attente. La [requête de référence](src/ReferenceQueries.php)
    calcule les lignes attendues. Le [worker](../../docs/coordination/refresh.md) publie le résultat et acquitte
    les marqueurs dans sa propre transaction.
 
-Le coordinateur suit les lots d’événements à projeter. Le worker de rafraîchissement
-suit les périmètres à recalculer à partir des données de référence. Chacun utilise
-son propre registre de travail en attente.
+Le [coordinateur de modèles de lecture](../../docs/coordination/README.md#read-model-maintenance)
+accorde un tour à chaque traitement. La projection suit les lots d’événements, et le
+rafraîchissement suit les périmètres à recalculer. Chacun utilise son propre registre
+de travail en attente et son propre protocole de publication.
 
 | Changement | Périmètre invalidé | Recalcul |
 | --- | --- | --- |
@@ -82,8 +116,8 @@ traitement. `$runtime->reference` expose les deux requêtes directement sur les 
 référence pour comparer leurs résultats ou lire l’état projeté sans attendre le rafraîchissement.
 
 La progression d’un scan reprend après redémarrage. Une reconstruction complète
-est une opération hors ligne : arrêter les deux traitements, vider les résultats,
+est une opération hors ligne. Arrêter le worker, vider les résultats,
 les curseurs et les compteurs du rafraîchissement, puis rejouer la projection source
 avec `ProjectionRunner::replayFromBeginning()`. Ce rejeu recrée les marqueurs à
-dépiler par le worker. Le polling ordinaire de `Runtime::project()` attend que
-l’EventStore signale l’activité de nouveaux appends.
+dépiler après le redémarrage du worker. En fonctionnement normal, le tour de projection
+attend que l’EventStore signale l’activité de nouveaux appends.

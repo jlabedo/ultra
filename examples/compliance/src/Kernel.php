@@ -8,6 +8,7 @@ use ComplianceExample\Event\EvidenceProvided;
 use ComplianceExample\Event\EvidenceWithdrawn;
 use ComplianceExample\Event\QualificationDefined;
 use ComplianceExample\Refresh\EligibilityRefresh;
+use ComplianceExample\Refresh\SubjectBatchSize;
 use ComplianceExample\State\EvidenceState;
 use ComplianceExample\State\QualificationState;
 use ComplianceExample\Write\DefineQualification;
@@ -15,8 +16,10 @@ use ComplianceExample\Write\ProvideEvidence;
 use ComplianceExample\Write\WithdrawEvidence;
 use Doctrine\DBAL\Connection;
 use Symfony\Component\Config\Loader\LoaderInterface;
+use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
+use Ultra\Coordination\Maintenance\ReadModelCoordinator;
 use Ultra\Coordination\Refresh\RefreshPublication;
 use Ultra\Coordination\Refresh\RefreshWorker;
 use Ultra\Coordination\Tracking\DirtyKeyTracker;
@@ -40,6 +43,8 @@ use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 final class Kernel extends BaseKernel
 {
+    public const string READ_MODEL_COORDINATOR = 'compliance.read_model_coordinator';
+
     public function getProjectDir(): string
     {
         return dirname(__DIR__);
@@ -62,6 +67,7 @@ final class Kernel extends BaseKernel
     {
         $loader->load(static function (ContainerBuilder $container): void {
             $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
+            $container->register(SubjectBatchSize::class)->setSynthetic(true)->setPublic(true);
 
             foreach ([
                 EventStore::class => PostgresEventStoreQueryStreams::class,
@@ -101,17 +107,24 @@ final class Kernel extends BaseKernel
             $container->getDefinition(SourceProjection::class)->addTag(TagNames::PERSISTENCE, [
                 'service' => 'compliance.sources.persistence',
             ]);
-            $container->register(RefreshWorker::class)->setAutowired(true);
+            $container->register(RefreshWorker::class)->setAutowired(true)->setPublic(true);
+            $container
+                ->register(EligibilityRefresh::class)
+                ->setAutowired(true)
+                ->setAutoconfigured(true)
+                ->setPublic(true);
             foreach ([
                 Compliance::class,
                 EligibilityQueries::class,
                 ReferenceQueries::class,
-                EligibilityRefresh::class,
             ] as $class) {
                 $container->register($class)->setAutowired(true)->setPublic(true);
             }
             $container->getDefinition(ProjectionCoordinator::class)->setPublic(true);
+            $container->setAlias(self::READ_MODEL_COORDINATOR, ReadModelCoordinator::class)->setPublic(true);
             $container->setAlias(UnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class)->setPublic(true);
+            $container->register(SetupCommand::class)->setAutowired(true)->addTag('console.command');
+            $container->addCompilerPass(new AddConsoleCommandPass());
         });
     }
 }

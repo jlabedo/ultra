@@ -1,0 +1,27 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use ComplianceExample\CliDatabase;
+use ComplianceExample\Runtime;
+use Symfony\Component\Console\Application;
+use Symfony\Component\Console\ConsoleEvents;
+use Symfony\Component\Console\Event\ConsoleCommandEvent;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+
+require dirname(__DIR__) . '/bootstrap.php';
+
+$connection = CliDatabase::connect();
+$runtime = new Runtime($connection);
+$dispatcher = new EventDispatcher();
+$dispatcher->addListener(ConsoleEvents::COMMAND, static function (ConsoleCommandEvent $event) use ($connection): void {
+    if (str_starts_with((string) $event->getCommand()->getName(), 'ultra:')) {
+        CliDatabase::selectSchema($connection, CliDatabase::schema());
+    }
+});
+
+$console = new Application('Compliance');
+$console->setCommandLoader($runtime->commands);
+$console->setDispatcher($dispatcher);
+$console->run();

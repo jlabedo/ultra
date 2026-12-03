@@ -36,8 +36,16 @@ final readonly class ProjectionCoordinator
         private ClockInterface $clock = new SystemClock(),
     ) {}
 
-    public function run(string $workerId, int $batchSize = 100, int $maxCycles = 32): ProjectionCoordinatorResult
-    {
+    /** A local batch budget pauses unfinished segments at their last committed checkpoint. */
+    public function run(
+        string $workerId,
+        int $batchSize = 100,
+        int $maxCycles = 32,
+        ?int $maxBatches = null,
+    ): ProjectionCoordinatorResult {
+        if (null !== $maxBatches && $maxBatches < 1) {
+            throw new \InvalidArgumentException('The projection batch limit must be positive.');
+        }
         $renewAt = $this->clock->now()->add(Duration::seconds(self::RENEW_AFTER_SECONDS));
         $acquiredLease = $this->leaseRepository->acquire(
             self::COORDINATOR_KEY,
@@ -45,17 +53,20 @@ final readonly class ProjectionCoordinator
             Duration::seconds(self::LEASE_SECONDS),
         );
         if (!$acquiredLease) {
-            return new ProjectionCoordinatorResult(false, 0, 0, 0);
+            return new ProjectionCoordinatorResult(false, 0, 0, 0, retryRecommended: true);
         }
 
         $processedEvents = 0;
         $acknowledgedBuckets = 0;
         $requestedWorkerActivations = 0;
+        $processedBatches = 0;
+        $sawReplayableActivity = false;
         $localPlan = [];
 
         try {
-            for ($cycle = 0; $cycle < $maxCycles; ++$cycle) {
+            for ($cycle = 0; $cycle < $maxCycles && $maxBatches !== $processedBatches; ++$cycle) {
                 $this->renewIfDue($workerId, $renewAt);
+                $remainingBatches = null === $maxBatches ? null : $maxBatches - $processedBatches;
 
                 if ($this->scalingPolicy instanceof DefaultProjectionScalingPolicy) {
                     $freshPlan = [] === $localPlan;
@@ -64,11 +75,18 @@ final readonly class ProjectionCoordinator
                     }
 
                     $claimed = false;
-                    foreach ($this->runLocalAssignment($localPlan, $workerId, $batchSize) as $result) {
+                    foreach ($this->runLocalAssignment(
+                        $localPlan,
+                        $workerId,
+                        $batchSize,
+                        $remainingBatches,
+                        $sawReplayableActivity,
+                    ) as $result) {
                         $claimed = true;
+                        ++$processedBatches;
                         $processedEvents += $result->processedEvents;
                         $acknowledgedBuckets += $result->acknowledgedBuckets;
-                        if (!$result->caughtUp) {
+                        if (!$result->caughtUp && $maxBatches !== $processedBatches) {
                             $this->renewIfDue($workerId, $renewAt);
                         }
                     }
@@ -89,24 +107,21 @@ final readonly class ProjectionCoordinator
                 $remoteAssignments = 0;
                 $claimedAny = false;
 
-                foreach ($this->groupByProjection($affectedBuckets) as $projectionId => $projectionBuckets) {
-                    $runtime = $this->catalog->runtime($projectionId);
+                foreach ($this->groupByProjection($affectedBuckets) as $id => $projectionBuckets) {
+                    $runtime = $this->catalog->runtime($id);
                     if (!$this->runner->isReplayable($runtime)) {
-                        $this->drainObsoleteActivity($projectionId, $projectionBuckets);
+                        $this->drainObsoleteActivity($id, $projectionBuckets);
 
                         continue;
                     }
 
+                    $sawReplayableActivity = true;
                     $this->runner->ensureInitialized($runtime);
-                    $this->runner->recoverExpiredClaims($projectionId);
+                    $this->runner->recoverExpiredClaims($id);
                     $this->splitUntilSegmentCount($runtime, $additionalWorkers + 1);
 
-                    foreach ($this->runner->availableSegments($projectionId) as $segment) {
-                        $pending = $this->activity->pendingInSegment(
-                            $projectionId,
-                            $segment->bucketFrom,
-                            $segment->bucketTo,
-                        );
+                    foreach ($this->runner->availableSegments($id) as $segment) {
+                        $pending = $this->activity->pendingInSegment($id, $segment->bucketFrom, $segment->bucketTo);
                         if ([] === $pending) {
                             continue;
                         }
@@ -116,7 +131,7 @@ final readonly class ProjectionCoordinator
                         }
                         $claimWorkerId = null === $localAssignment
                             ? $workerId
-                            : $this->workerIdFor($workerId, $projectionId, $segment->bucketFrom);
+                            : $this->workerIdFor($workerId, $id, $segment->bucketFrom);
 
                         $claimedSegment = $this->runner->claimSegment($runtime, $segment->bucketFrom, $claimWorkerId);
                         if (null === $claimedSegment) {
@@ -125,29 +140,34 @@ final readonly class ProjectionCoordinator
 
                         $claimedAny = true;
                         if (null === $localAssignment) {
-                            $localAssignment = [$runtime, $projectionId, $segment->bucketFrom, $workerId];
+                            $localAssignment = [$runtime, $id, $segment->bucketFrom, $workerId];
 
                             continue;
                         }
 
-                        $this->activator->activateWorker($projectionId, $segment->bucketFrom, $claimWorkerId);
+                        $this->activator->activateWorker($id, $segment->bucketFrom, $claimWorkerId);
                         ++$remoteAssignments;
                         ++$requestedWorkerActivations;
                     }
                 }
 
                 if (null !== $localAssignment) {
-                    [$runtime, $projectionId, $bucketFrom, $claimWorkerId] = $localAssignment;
+                    [$runtime, $id, $bucketFrom, $claimWorkerId] = $localAssignment;
                     foreach ($this->runner->runClaimedBatches(
                         $runtime,
-                        $projectionId,
+                        $id,
                         $bucketFrom,
                         $claimWorkerId,
                         $batchSize,
+                        $remainingBatches,
                     ) as $result) {
+                        if (!$result->claimedSegment) {
+                            break;
+                        }
+                        ++$processedBatches;
                         $processedEvents += $result->processedEvents;
                         $acknowledgedBuckets += $result->acknowledgedBuckets;
-                        if (!$result->caughtUp) {
+                        if (!$result->caughtUp && $maxBatches !== $processedBatches) {
                             $this->renewIfDue($workerId, $renewAt);
                         }
                     }
@@ -166,6 +186,8 @@ final readonly class ProjectionCoordinator
             $processedEvents,
             $acknowledgedBuckets,
             $requestedWorkerActivations,
+            $processedBatches,
+            retryRecommended: 0 === $processedBatches && 0 === $requestedWorkerActivations && $sawReplayableActivity,
         );
     }
 
@@ -185,8 +207,13 @@ final readonly class ProjectionCoordinator
      *
      * @return \Generator<int, ProjectionRunResult, void, void>
      */
-    private function runLocalAssignment(array &$plan, string $workerId, int $batchSize): \Generator
-    {
+    private function runLocalAssignment(
+        array &$plan,
+        string $workerId,
+        int $batchSize,
+        ?int $maxBatches,
+        bool &$sawReplayableActivity,
+    ): \Generator {
         foreach ($plan as $projectionId => $projectionBuckets) {
             unset($plan[$projectionId]);
             $runtime = $this->catalog->runtime($projectionId);
@@ -196,7 +223,8 @@ final readonly class ProjectionCoordinator
                 continue;
             }
 
-            foreach ($this->localAssignments($runtime, $workerId, $batchSize) as $batches) {
+            $sawReplayableActivity = true;
+            foreach ($this->localAssignments($runtime, $workerId, $batchSize, $maxBatches) as $batches) {
                 $claimed = false;
                 foreach ($batches as $result) {
                     if (!$result->claimedSegment) {
@@ -214,15 +242,19 @@ final readonly class ProjectionCoordinator
     }
 
     /** @return \Generator<int, iterable<ProjectionRunResult>, void, void> */
-    private function localAssignments(ProjectionRuntime $runtime, string $workerId, int $batchSize): \Generator
-    {
-        yield $this->runner->runFullRangeBatches($runtime, $workerId, $batchSize);
+    private function localAssignments(
+        ProjectionRuntime $runtime,
+        string $workerId,
+        int $batchSize,
+        ?int $maxBatches,
+    ): \Generator {
+        yield $this->runner->runFullRangeBatches($runtime, $workerId, $batchSize, $maxBatches);
 
         $projectionId = $runtime->projectionId();
         $this->runner->recoverExpiredClaims($projectionId);
         $segments = $this->runner->listSegments($projectionId);
         if ([] === $segments) {
-            yield $this->runner->runClaimedBatches($runtime, $projectionId, 0, $workerId, $batchSize);
+            yield $this->runner->runClaimedBatches($runtime, $projectionId, 0, $workerId, $batchSize, $maxBatches);
 
             return;
         }
@@ -242,6 +274,7 @@ final readonly class ProjectionCoordinator
                     $segment->bucketFrom,
                     $workerId,
                     $batchSize,
+                    $maxBatches,
                 );
             }
         }

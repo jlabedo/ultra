@@ -5,6 +5,74 @@ coordinating workers and signaling work availability. Projections use these
 primitives for activity tracking and scheduling. [Materialized query refresh](refresh.md)
 uses them with a separate publication protocol for results derived from current state.
 
+## Read-model maintenance
+
+[`ReadModelCoordinator`](../../src/Coordination/Runtime/Maintenance/ReadModelCoordinator.php)
+takes a map of model IDs to `ReadModelMaintenance` implementations. One pass gives each
+model one turn in registration order. A turn accepts a positive step limit. By default,
+a single model uses its own limit and a shared pass gives each model up to 100 steps.
+A step can be a projection batch or a refresh publication. The budget applies at step
+boundaries. Elapsed time depends on how long each step takes.
+
+A turn reports `Progressed` when work advanced, `Idle` when no work was available,
+or `Retry` when contention or incomplete discovery calls for another pass.
+Execution errors propagate to the caller, which owns polling and wake-up policy.
+Each implementation discovers its units of work and owns its transaction, progress
+and publication requirements. The model ID identifies the registered maintenance
+implementation, which determines its dirty keys and concurrency scopes.
+
+The [compliance application](../../examples/compliance/README.md#exécuter-les-traitements-en-arrière-plan)
+registers both its source projection and its materialized eligibility query. The
+projection writes the downstream invalidations in its source transaction. This lets
+both models run with their own progress and protection against stale writes.
+
+### DependencyInjection integration
+
+`ultra/coordination` includes the extension for compiling the maintenance registry.
+It uses `ultra/container`, which brings in Symfony DependencyInjection and is already
+installed with UltraBundle. The Coordination runtime can be used without Symfony.
+Register an autoconfigured
+[`RefreshHandler`](../../src/Coordination/Runtime/Refresh/RefreshHandler.php) with
+[`#[MaterializedView('order_totals')]`](../../src/Coordination/Runtime/Attribute/MaterializedView.php).
+The handler prepares a `RefreshStep` for the supplied `PendingKey`. Coordination
+discovers channels, schedules refresh and handles publication. See
+[EligibilityRefresh](../../examples/compliance/src/Refresh/EligibilityRefresh.php).
+
+A view uses the `RefreshWorker` service by default. When declaring several views,
+name a worker service for each with `worker: 'app.order_totals_worker'` and give
+each worker its own dirty-key tracker. Producers use that same tracker to mark dirty scopes.
+
+[`CoordinationExtension`](../../src/Coordination/Runtime/Symfony/CoordinationExtension.php)
+works with a plain `ContainerBuilder`. `UltraBundle` discovers it in Symfony applications
+that use the default extension list. When assembling the container directly, install
+`ultra/container` and call `(new CoordinationExtension())->build($container)` before
+compilation. Inject `ReadModelCoordinator` into the application's worker. Symfony
+Console is optional.
+`ProjectionExtension` contributes the projection group when `#[Projection]` services
+are registered. Integrations that supply their own scheduling strategy can register a
+`ReadModelMaintenance` with the `ultra.read_model_maintenance` tag, a model `id` and
+an optional integer `priority`. Higher priority entries run first.
+
+### Symfony worker
+
+With Symfony Console installed, Coordination registers the shared worker command.
+
+```bash
+php bin/console ultra:read-model:run
+php bin/console ultra:read-model:run --once --max-steps=10
+```
+
+The command runs one pass per iteration and polls again after a pause when nothing
+advanced. `--once` executes one pass and exits. Use `-v` for model statuses and
+`--worker-id` to supply a worker identifier. `--max-steps` sets the limit per model.
+Each shared pass gives the projection group a turn before the materialized views.
+With projections only, the default uses the native coordinator's cycle and batch
+settings. The projection group uses the native global poll and assignment plan.
+
+The application owns the query and the mapping from source changes to dirty keys.
+Configure the [refresh publication and tracker](refresh.md) on the same connection
+as the result writes, and record invalidations in the source write transaction.
+
 ## Primitives
 
 ### `Tracking\DirtyKeyTracker`
@@ -109,6 +177,7 @@ in the context's support fixture, with assertions in the suites.
 | --- | --- |
 | Coalesced observations, busiest keys, limits, channel isolation, lost-update-safe acknowledgements and reduced-key counts | [PendingWorkTest](../../src/Coordination/Tests/PendingWorkTest.php) |
 | Optimistic refresh publication, overlapping workers, surviving invalidations and rollback | [RefreshPublicationTest](../../src/Coordination/Tests/RefreshPublicationTest.php) |
+| One budgeted turn per read model and a result for each turn | [ReadModelCoordinatorTest](../../src/Coordination/Tests/ReadModelCoordinatorTest.php) |
 | Exclusive ownership, holder-only release and renewal, independent keys and expiration | [LeaseOwnershipTest](../../src/Coordination/Tests/LeaseOwnershipTest.php) |
 | Wake debounce, live-holder suppression, expiry and recorded work signals | [WakeSignalsTest](../../src/Coordination/Tests/WakeSignalsTest.php) |
 | Postgres contention on absent and existing keys, exclusive lease and wake reservations, live-holder suppression, transaction visibility and rollback | [LeasePersistenceTest](../../src/Coordination/Tests/LeasePersistenceTest.php) |

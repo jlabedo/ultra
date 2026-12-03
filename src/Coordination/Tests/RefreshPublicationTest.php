@@ -8,7 +8,11 @@ use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\Coordination\InMemory\InMemoryRefreshPublication;
+use Ultra\Coordination\Maintenance\MaintenanceResult;
+use Ultra\Coordination\Refresh\RefreshHandler;
+use Ultra\Coordination\Refresh\RefreshMaintenance;
 use Ultra\Coordination\Refresh\RefreshStep;
+use Ultra\Coordination\Refresh\RefreshStopReason;
 use Ultra\Coordination\Refresh\RefreshWorker;
 use Ultra\Coordination\Tests\Support\CoordinationTestCase;
 use Ultra\Coordination\Tracking\PendingKey;
@@ -39,15 +43,33 @@ final class RefreshPublicationTest extends CoordinationTestCase
 
         static::assertSame(0, $publication->revision('account'));
         static::assertSame(1, $dirty->pendingForChannel('account')[0]->counter);
-        static::assertSame(1, $worker->run(
-            'account',
-            static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
-        ));
+        static::assertSame(
+            1,
+            $worker->run(
+                'account',
+                static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
+            )->publishedSteps,
+        );
         static::assertFalse($publication->publish('account', 0, static function (): void {
             static::fail('A stale refresh must not run its write.');
         }));
         static::assertSame(1, $publication->revision('account'));
         static::assertSame([], $dirty->pendingForChannel('account'));
+    }
+
+    public function test_a_turn_reports_idle_after_publishing_the_last_step(): void
+    {
+        $dirty = $this->tracker('memory');
+        $worker = new RefreshWorker($dirty, new InMemoryRefreshPublication());
+        $dirty->bump('account', 'subject');
+
+        $result = $worker->run(
+            'account',
+            static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
+        );
+
+        static::assertSame(1, $result->publishedSteps);
+        static::assertSame(RefreshStopReason::Idle, $result->stopReason);
     }
 
     #[TestWith([false])]
@@ -72,12 +94,18 @@ final class RefreshPublicationTest extends CoordinationTestCase
             }
             $dirty->bump('account', 'subject');
 
-            $steps = $worker->run('account', static function (PendingKey $key) use ($other, $otherDirty): RefreshStep {
+            $result = $worker->run('account', static function (PendingKey $key) use ($other, $otherDirty): RefreshStep {
                 static::assertSame('subject', $key->key);
-                static::assertSame(1, $other->run(
-                    'account',
-                    static fn(PendingKey $otherKey) => new RefreshStep(static function (): void {}, $otherKey->counter),
-                ));
+                static::assertSame(
+                    1,
+                    $other->run(
+                        'account',
+                        static fn(PendingKey $otherKey) => new RefreshStep(
+                            static function (): void {},
+                            $otherKey->counter,
+                        ),
+                    )->publishedSteps,
+                );
                 $otherDirty->bump('account', 'subject');
 
                 return new RefreshStep(static function (): void {
@@ -85,7 +113,8 @@ final class RefreshPublicationTest extends CoordinationTestCase
                 }, $key->counter);
             });
 
-            static::assertSame(0, $steps);
+            static::assertSame(0, $result->publishedSteps);
+            static::assertSame(RefreshStopReason::Conflict, $result->stopReason);
             static::assertSame($publishedBefore ? 2 : 1, $publication->revision('account'));
             static::assertSame(1, $dirty->pendingForChannel('account')[0]->counter);
         } finally {
@@ -104,7 +133,7 @@ final class RefreshPublicationTest extends CoordinationTestCase
         $otherDirty->bump('account', 'qualification');
 
         try {
-            $steps = $worker->run(
+            $result = $worker->run(
                 'account',
                 static function (PendingKey $key) use ($connection, $otherDirty): RefreshStep {
                     static::assertFalse($connection->isTransactionActive());
@@ -119,11 +148,12 @@ final class RefreshPublicationTest extends CoordinationTestCase
                 maxSteps: 1,
             );
 
-            static::assertSame(1, $steps);
+            static::assertSame(1, $result->publishedSteps);
+            static::assertSame(RefreshStopReason::StepLimit, $result->stopReason);
             static::assertSame(3, $dirty->pendingForChannel('account')[0]->counter);
             static::assertSame(['first'], $connection->fetchFirstColumn('SELECT page FROM refresh_result'));
 
-            $steps = $worker->run(
+            $result = $worker->run(
                 'account',
                 static function (PendingKey $key) use ($connection, $otherDirty): RefreshStep {
                     static::assertSame(3, $key->counter);
@@ -136,12 +166,57 @@ final class RefreshPublicationTest extends CoordinationTestCase
                 maxSteps: 1,
             );
 
-            static::assertSame(1, $steps);
+            static::assertSame(1, $result->publishedSteps);
             static::assertSame(2, $dirty->pendingForChannel('account')[0]->counter);
             static::assertSame(
                 ['first', 'last'],
                 $connection->fetchFirstColumn('SELECT page FROM refresh_result ORDER BY page'),
             );
+        } finally {
+            $otherConnection->close();
+        }
+    }
+
+    public function test_a_contended_channel_does_not_stop_refreshing_other_channels(): void
+    {
+        [$connection, $revisions, $markers] = $this->refreshTables();
+        $dirty = new PostgresDirtyKeyTracker($connection, $markers);
+        $worker = new RefreshWorker($dirty, new PostgresRefreshPublication($connection, $revisions));
+        $otherConnection = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
+        $other = new RefreshWorker(
+            new PostgresDirtyKeyTracker($otherConnection, $markers),
+            new PostgresRefreshPublication($otherConnection, $revisions),
+        );
+        $dirty->bump('contended', 'key');
+        $dirty->bump('independent', 'key');
+        $handler = $this->createStub(RefreshHandler::class);
+        $handler
+            ->method('prepare')
+            ->willReturnCallback(static function (PendingKey $key) use ($other, $connection): RefreshStep {
+                if ('contended' === $key->channel) {
+                    $competingTurn = $other->run(
+                        'contended',
+                        static fn(PendingKey $key) => new RefreshStep(static function (): void {}, 0),
+                        maxSteps: 1,
+                    );
+                    static::assertSame(1, $competingTurn->publishedSteps);
+
+                    return new RefreshStep(static function (): void {
+                        static::fail('A losing refresh must not run its write.');
+                    }, $key->counter);
+                }
+
+                return new RefreshStep(static function () use ($key, $connection): void {
+                    $connection->insert('refresh_result', ['page' => $key->channel]);
+                }, $key->counter);
+            });
+        $maintenance = new RefreshMaintenance($worker, $handler);
+
+        try {
+            static::assertSame(MaintenanceResult::Progressed, $maintenance->run('worker', 1));
+            static::assertSame(['independent'], $connection->fetchFirstColumn('SELECT page FROM refresh_result'));
+            static::assertSame(['contended'], $dirty->pendingChannels());
+            static::assertSame(MaintenanceResult::Retry, $maintenance->run('worker', 1));
         } finally {
             $otherConnection->close();
         }

@@ -109,6 +109,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         ?Duration $leaseDuration = null,
         ?DirtyKeyTracker $activity = null,
         array $seenCounters = [],
+        bool $releaseClaim = false,
     ): ?int {
         $leaseDuration ??= Duration::seconds(60);
         $row = $this->segments->values[$segment->projectionId][$segment->bucketFrom] ?? null;
@@ -127,10 +128,11 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
             return null;
         }
 
+        $release = $caughtUp || $releaseClaim;
         $row['checkpoint'] = $checkpoint;
-        $row['leaseExpiresAt'] = $caughtUp ? null : $now->add($leaseDuration);
+        $row['leaseExpiresAt'] = $release ? null : $now->add($leaseDuration);
         unset($row['claimVersion']);
-        if ($caughtUp) {
+        if ($release) {
             $row['workerId'] = null;
         }
 

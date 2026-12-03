@@ -12,7 +12,6 @@
     "require": {
         "php": ">=8.4",
         "psr/clock": "^1.0",
-        "symfony/console": "7.*|8.*",
         "symfony/dependency-injection": "7.*|8.*",
         "ultra/container": "*",
         "ultra/coordination": "self.version",
@@ -23,6 +22,7 @@
         "ultra/unit-of-work": "self.version"
     },
     "suggest": {
+        "symfony/console": "Enables the segment listing and projection rebuild commands.",
         "ultra/in-memory-storage": "Required to use the in-memory projection persistence adapters.",
         "ultra/message-handling": "Enables mediator-based projection worker activation.",
         "ultra/message-handling-compiler": "Compiles the optional projection message handlers for Symfony applications."

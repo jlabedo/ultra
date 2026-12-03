@@ -56,6 +56,10 @@ final class EntityLoaderCompilerPass implements CompilerPassInterface
             $loaderReferences[$entityClass] = new Reference($loaderServiceId);
         }
 
+        if ([] === $loaderReferences && !$container->has(EventStore::class)) {
+            return;
+        }
+
         $storeDefinition = new Definition(EventSourcedStateStore::class, [
             $loaderReferences,
             new Reference(EventStore::class),

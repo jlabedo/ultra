@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
 use Ultra\Coordination\Lease\CoordinatorLease;
+use Ultra\Coordination\Maintenance\MaintenanceResult;
 use Ultra\Coordination\Tracking\PendingKey;
 use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
@@ -20,6 +22,7 @@ use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Coordination\DefaultProjectionScalingPolicy;
 use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Projection\Coordination\ProjectionCoordinator;
+use Ultra\Projection\Coordination\ProjectionMaintenance;
 use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectionCatalog;
@@ -45,7 +48,9 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
     private const string KEY = ProjectionCoordinator::COORDINATOR_KEY;
     private const string CLOCK_START = '2024-01-01T00:00:00+00:00';
 
-    public function test_scaling_claims_remote_work_while_the_leader_processes_its_own_segment(): void
+    #[TestWith([false], 'unbounded')]
+    #[TestWith([true], 'paused at the local batch limit')]
+    public function test_scaling_claims_remote_work_while_the_leader_processes_its_own_segment(bool $bounded): void
     {
         $fixture = $this->fixture('memory');
         $projection = new CoordinatorProjection();
@@ -67,6 +72,7 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
         $thirdCourse = self::courseIdInBucketRange(128, 255);
         $eventStore->append([
             self::courseEvent($firstCourse, 'Math'),
+            self::courseEvent($firstCourse, 'Geometry'),
             self::courseEvent($secondCourse, 'Science'),
             self::courseEvent($thirdCourse, 'Physics'),
         ]);
@@ -75,15 +81,24 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
         $activity->bump('coordinator_projection', BucketHasher::bucketFor($secondCourse));
         $activity->bump('coordinator_projection', BucketHasher::bucketFor($thirdCourse));
 
-        $result = $coordinator->run('coordinator-1');
+        $result = $bounded
+            ? $coordinator->run('coordinator-1', batchSize: 1, maxBatches: 1)
+            : $coordinator->run('coordinator-1');
 
         static::assertTrue($result->acquiredLease);
-        static::assertSame(1, $result->processedEvents);
-        static::assertSame(1, $result->acknowledgedBuckets);
+        static::assertSame($bounded ? 1 : 2, $result->processedEvents);
+        static::assertSame($bounded ? 0 : 1, $result->acknowledgedBuckets);
         static::assertSame(2, $result->requestedWorkerActivations);
-        static::assertSame([$firstCourse => 'Math'], $projection->names);
-        static::assertCount(3, $segments->listSegments('coordinator_projection'));
-        static::assertCount(2, $activator->workerClaims());
+        static::assertSame([$firstCourse => $bounded ? 'Math' : 'Geometry'], $projection->names);
+        $assigned = $segments->listSegments('coordinator_projection');
+        static::assertCount(3, $assigned);
+        static::assertNull($assigned[0]->workerId);
+        $owners = array_column($assigned, 'workerId', 'bucketFrom');
+        $remoteClaims = $activator->workerClaims();
+        static::assertCount(2, $remoteClaims);
+        foreach ($remoteClaims as $claim) {
+            static::assertSame($claim['workerId'], $owners[$claim['bucketFrom']]);
+        }
         static::assertFalse($leases->hasLiveCoordinator(self::KEY));
     }
 
@@ -113,6 +128,7 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
         static::assertSame(0, $result->requestedWorkerActivations);
         static::assertSame([], $projection->names);
         static::assertSame([], $activator->workerClaims());
+        static::assertSame(MaintenanceResult::Retry, new ProjectionMaintenance($coordinator)->run('worker-1', 1));
     }
 
     public function test_the_leader_respects_a_live_initial_segment_claim_and_takes_it_over_after_expiry(): void
@@ -137,6 +153,7 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
         static::assertSame(0, $live->acknowledgedBuckets);
         static::assertSame([], $projection->names);
         static::assertSame('worker-1', $fixture->segments->listSegments($projectionId)[0]->workerId);
+        static::assertSame(MaintenanceResult::Retry, new ProjectionMaintenance($coordinator)->run('worker-2', 1));
 
         $clock->sleep(Duration::seconds(1));
         $expired = $coordinator->run('worker-2', maxCycles: 1);
@@ -218,6 +235,50 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
         static::assertSame(1, $firstResult->acknowledgedBuckets);
         static::assertSame([], $activity->pendingInSegment('coordinator_projection', 0, 255));
         static::assertSame(['alpha' => 'Advanced Math'], $projection->names);
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_bounded_maintenance_pass_leaves_activity_for_another_worker_to_resume(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $projection = new CoordinatorProjection();
+        $otherProjection = new RuntimeProjection();
+        $normalizer = new UltraNormalizer();
+        $runtime = new ProjectionRuntime($projection, $normalizer);
+        $otherRuntime = new ProjectionRuntime($otherProjection, $normalizer);
+        $projectionId = $runtime->projectionId();
+        $coordinator = new ProjectionCoordinator(
+            new ProjectionCatalog($runtime, $otherRuntime),
+            $fixture->runner,
+            $fixture->activity,
+            $fixture->leases,
+            $fixture->activator,
+        );
+        $maintenance = new ProjectionMaintenance($coordinator, batchSize: 1);
+
+        $fixture->store->append([
+            self::courseEvent('alpha', 'Math'),
+            self::courseEvent('alpha', 'Algebra'),
+            self::courseEvent('alpha', 'Geometry'),
+            new Event('course.created', ['courseId' => 'beta', 'name' => 'Physics'], ['courseId' => 'beta']),
+        ]);
+        $fixture->activity->bump($projectionId, BucketHasher::bucketFor('alpha'));
+        $fixture->activity->bump($otherRuntime->projectionId(), BucketHasher::bucketFor('beta'));
+
+        static::assertSame(MaintenanceResult::Progressed, $maintenance->run('worker-1', 2));
+        static::assertSame(['alpha' => 'Algebra'], $projection->names);
+        static::assertCount(1, $fixture->activity->pendingInSegment($projectionId, 0, 255));
+        static::assertNull($fixture->segments->listSegments($projectionId)[0]->workerId);
+
+        static::assertSame(MaintenanceResult::Progressed, $maintenance->run('worker-2', 1));
+        static::assertSame(['alpha' => 'Geometry'], $projection->names);
+        static::assertSame([], $fixture->activity->pendingInSegment($projectionId, 0, 255));
+        static::assertSame([], $otherProjection->names);
+        static::assertCount(1, $fixture->activity->pendingInSegment($otherRuntime->projectionId(), 0, 255));
+
+        static::assertSame(MaintenanceResult::Progressed, $maintenance->run('worker-2', 1));
+        static::assertSame(['beta' => 'Physics'], $otherProjection->names);
+        static::assertSame(MaintenanceResult::Idle, $maintenance->run('worker-2', 1));
     }
 
     public function test_an_empty_poll_stops_and_releases_the_leader_lease(): void
@@ -360,11 +421,13 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
     /** @param list<?string> $expectedActivityReads */
     #[TestWith([32, 4, [null, 'runtime_projection', 'secondary_runtime_projection', null], 0], 'catch-up')]
     #[TestWith([1, 2, [null, 'runtime_projection'], 2], 'one cycle')]
+    #[TestWith([32, 3, [null, 'runtime_projection', 'secondary_runtime_projection'], 2, 3], 'three batches')]
     public function test_the_leader_plans_multiple_projections_from_one_global_activity_read(
         int $maxCycles,
         int $expectedProcessedEvents,
         array $expectedActivityReads,
         int $remainingSecondaryBuckets,
+        ?int $maxBatches = null,
     ): void {
         $primaryProjection = new RuntimeProjection();
         $secondaryProjection = new SecondaryRuntimeProjection();
@@ -392,11 +455,11 @@ final class CoordinationSchedulingTest extends ProjectionTestCase
 
         $eventStore->append($events);
 
-        $result = $coordinator->run('coordinator-1', batchSize: 1, maxCycles: $maxCycles);
+        $result = $coordinator->run('coordinator-1', batchSize: 1, maxCycles: $maxCycles, maxBatches: $maxBatches);
 
         static::assertTrue($result->acquiredLease);
         static::assertSame($expectedProcessedEvents, $result->processedEvents);
-        static::assertSame($expectedProcessedEvents, $result->acknowledgedBuckets);
+        static::assertSame(4 - $remainingSecondaryBuckets, $result->acknowledgedBuckets);
         static::assertSame(0, $result->requestedWorkerActivations);
         static::assertSame($expectedActivityReads, $tracker->pendingReadChannels);
         static::assertSame(['course-1' => 'Math', 'course-2' => 'Physics'], $primaryProjection->names);

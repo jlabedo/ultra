@@ -6,12 +6,17 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
+use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStore;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\MediatorInterface;
+use Ultra\Projection\Bundle\Command\RebuildProjectionCommand;
+use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Coordination\ProjectionActivatorInterface;
 use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionActivator;
@@ -40,6 +45,23 @@ use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 #[CoversNamespace('Ultra\\Projection_Postgres')]
 final class ProjectionRegistrationTest extends ProjectionTestCase
 {
+    public function test_skipping_unconfigured_projection_entry_points_preserves_an_application_replacement(): void
+    {
+        $container = new ContainerBuilder();
+        new ProjectionExtension()->build($container);
+        $container->addCompilerPass(new AddConsoleCommandPass(), PassConfig::TYPE_BEFORE_REMOVING);
+        $container
+            ->register(RebuildProjectionCommand::class, StandaloneApplicationCommand::class)
+            ->setArguments(['app:worker'])
+            ->addTag('console.command', ['command' => 'app:worker']);
+
+        $container->compile();
+
+        $commands = $container->get('console.command_loader');
+        static::assertFalse($commands->has('projection:segment:list'));
+        static::assertSame('app:worker', $commands->get('app:worker')->getName());
+    }
+
     public function test_projection_owned_repositories_are_not_flushed_by_the_parent_composite(): void
     {
         require_once __DIR__ . '/Support/ProjectionModes.php';
@@ -327,3 +349,5 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         static::assertSame(1, $activator->workSignals());
     }
 }
+
+final class StandaloneApplicationCommand extends Command {}

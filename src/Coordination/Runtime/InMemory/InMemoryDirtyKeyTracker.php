@@ -61,6 +61,27 @@ final class InMemoryDirtyKeyTracker implements DirtyKeyTracker
         return array_slice($all, 0, $limit);
     }
 
+    public function pendingChannels(?string $after = null, int $limit = 256): array
+    {
+        if ($limit < 1) {
+            return [];
+        }
+
+        $channels = [];
+        foreach ($this->rows->values as $channel => $keys) {
+            $channel = (string) $channel;
+            if (null !== $after && strcmp($channel, $after) <= 0) {
+                continue;
+            }
+            if (array_any($keys, static fn(int $counter): bool => $counter > 0)) {
+                $channels[] = $channel;
+            }
+        }
+        sort($channels, SORT_STRING);
+
+        return array_slice($channels, 0, $limit);
+    }
+
     public function pendingForChannel(string $channel, int $limit = 256): array
     {
         $pending = [];

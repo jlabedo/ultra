@@ -13,6 +13,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Ultra\Container\ContainerExtension;
+use Ultra\Coordination\Symfony\CoordinationExtension;
 use Ultra\Coordination_Postgres\PostgresCoordinationSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
@@ -159,6 +160,7 @@ final class UltraBundle extends AbstractBundle
             'Ultra\\StateStore_Bundle\\StateStoreExtension',
             'Ultra\\StatefulMessageHandling\\StatefulMessageHandlingExtension',
             'Ultra\\Projection\\Bundle\\ProjectionExtension',
+            CoordinationExtension::class,
         ];
 
         $extensions = [];

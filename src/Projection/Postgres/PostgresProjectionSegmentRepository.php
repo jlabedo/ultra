@@ -155,8 +155,10 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
         Duration $leaseDuration = new Duration(seconds: 60),
         ?DirtyKeyTracker $activity = null,
         array $seenCounters = [],
+        bool $releaseClaim = false,
     ): ?int {
         $now = $this->clock->now();
+        $release = $caughtUp || $releaseClaim;
         $sql = sprintf(
             'UPDATE %s
              SET checkpoint = ?, worker_id = ?, lease_expires_at = CAST(? AS TIMESTAMPTZ), updated_at = CAST(? AS TIMESTAMPTZ)
@@ -165,8 +167,8 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
         );
         $params = [
             $checkpoint->serialize(),
-            $caughtUp ? null : $workerId,
-            $caughtUp ? null : $now->add($leaseDuration),
+            $release ? null : $workerId,
+            $release ? null : $now->add($leaseDuration),
             $now,
             $segment->projectionId,
             $segment->bucketFrom,
@@ -175,8 +177,8 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
         ];
         $types = [
             ParameterType::STRING,
-            $caughtUp ? ParameterType::NULL : ParameterType::STRING,
-            $caughtUp ? ParameterType::NULL : ParameterType::STRING,
+            $release ? ParameterType::NULL : ParameterType::STRING,
+            $release ? ParameterType::NULL : ParameterType::STRING,
             ParameterType::STRING,
             ParameterType::STRING,
             ParameterType::INTEGER,

@@ -424,6 +424,11 @@ final class CountingDirtyKeyTracker implements DirtyKeyTracker
         return $this->inner->pending($limit);
     }
 
+    public function pendingChannels(?string $after = null, int $limit = 256): array
+    {
+        return $this->inner->pendingChannels($after, $limit);
+    }
+
     public function pendingForChannel(string $channel, int $limit = 256): array
     {
         ++$this->pendingForChannelCalls;

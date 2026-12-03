@@ -14,6 +14,9 @@ A state reconstructed from the history of relevant events.
 **Stored state**:
 A state represented by its persisted current values.
 
+**Read model**:
+Persisted data maintained to answer a set of application queries. A read model can be maintained by applying events or by recalculating it from current source state.
+
 **Consistency boundary**:
 The information whose concurrent modification must invalidate a decision. It can vary from one decision to another and can include dependencies beyond the states declared in the handler signature.
 
