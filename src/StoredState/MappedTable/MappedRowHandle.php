@@ -168,6 +168,22 @@ final readonly class MappedRowHandle
         return $this;
     }
 
+    /** Merges top-level properties into an existing JSONB object. */
+    public function mergeJsonObject(string $column, array|\stdClass $properties): self
+    {
+        $this->update()->mergeJsonObject($column, $properties, $this->allowMissingOnUpdate);
+
+        return $this;
+    }
+
+    /** Adds a signed delta to an existing integer property of a JSONB object. */
+    public function incrementJsonKey(string $column, string $key, int $delta): self
+    {
+        $this->update()->incrementJsonKey($column, $key, $delta, $this->allowMissingOnUpdate);
+
+        return $this;
+    }
+
     /**
      * @param array<string, mixed> $values
      */

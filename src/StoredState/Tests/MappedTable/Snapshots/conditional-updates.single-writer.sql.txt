@@ -2,27 +2,27 @@
 
 -- 02 EXECUTE
 UPDATE "conditional_rows" AS mapped_target
-    SET "status" = incoming.value_0, "units" = (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
+    SET "status" = incoming.value_0, "units" = (WITH mapped_expression_0 AS NOT MATERIALIZED (SELECT CASE
     WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_0)
     THEN (mapped_target."units" + incoming.expression_1)::integer
-    ELSE mapped_target."units" END AS result)
+    ELSE mapped_target."units" END AS mapped_value OFFSET 0)
     SELECT CASE
-    WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_2)
-    THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_3)::integer
-    ELSE (SELECT result FROM mapped_expression_0) END) FROM
+    WHEN (mapped_expression_0.mapped_value >= incoming.expression_2)
+    THEN (mapped_expression_0.mapped_value + incoming.expression_3)::integer
+    ELSE mapped_expression_0.mapped_value END FROM mapped_expression_0) FROM
     (VALUES (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
     (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
     (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
     (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer)) AS incoming (key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
     WHERE mapped_target."id" = incoming.key_0
-    AND (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
+    AND (WITH mapped_expression_0 AS NOT MATERIALIZED (SELECT CASE
     WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_4)
     THEN (mapped_target."units" + incoming.expression_5)::integer
-    ELSE mapped_target."units" END AS result)
+    ELSE mapped_target."units" END AS mapped_value OFFSET 0)
     SELECT (CASE
-    WHEN ((SELECT result FROM mapped_expression_0) >= incoming.expression_6)
-    THEN ((SELECT result FROM mapped_expression_0) + incoming.expression_7)::integer
-    ELSE (SELECT result FROM mapped_expression_0) END IS NOT DISTINCT FROM incoming.expression_8))
+    WHEN (mapped_expression_0.mapped_value >= incoming.expression_6)
+    THEN (mapped_expression_0.mapped_value + incoming.expression_7)::integer
+    ELSE mapped_expression_0.mapped_value END IS NOT DISTINCT FROM incoming.expression_8) FROM mapped_expression_0)
 -- Bind 1 [STRING] "a"
 -- Bind 2 [STRING] "done"
 -- Bind 3 [STRING] "draft"
@@ -81,23 +81,23 @@ UPDATE "conditional_rows" AS mapped_target
 
 -- 04 EXECUTE
 UPDATE "conditional_rows"
-    SET "status" = ?, "units" = (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
+    SET "status" = ?, "units" = (WITH mapped_expression_0 AS NOT MATERIALIZED (SELECT CASE
     WHEN ("status" IS NOT DISTINCT FROM ?::text)
     THEN ("units" + ?::bigint)::integer
-    ELSE "units" END AS result)
+    ELSE "units" END AS mapped_value OFFSET 0)
     SELECT CASE
-    WHEN ((SELECT result FROM mapped_expression_0) IS NOT DISTINCT FROM ?::integer)
-    THEN ((SELECT result FROM mapped_expression_0) + ?::bigint)::integer
-    ELSE (SELECT result FROM mapped_expression_0) END)
+    WHEN (mapped_expression_0.mapped_value IS NOT DISTINCT FROM ?::integer)
+    THEN (mapped_expression_0.mapped_value + ?::bigint)::integer
+    ELSE mapped_expression_0.mapped_value END FROM mapped_expression_0)
     WHERE "id" = ?
-    AND (WITH mapped_expression_0 AS MATERIALIZED (SELECT CASE
+    AND (WITH mapped_expression_0 AS NOT MATERIALIZED (SELECT CASE
     WHEN ("status" IS NOT DISTINCT FROM ?::text)
     THEN ("units" + ?::bigint)::integer
-    ELSE "units" END AS result)
+    ELSE "units" END AS mapped_value OFFSET 0)
     SELECT (CASE
-    WHEN ((SELECT result FROM mapped_expression_0) IS NOT DISTINCT FROM ?::integer)
-    THEN ((SELECT result FROM mapped_expression_0) + ?::bigint)::integer
-    ELSE (SELECT result FROM mapped_expression_0) END IS NOT DISTINCT FROM ?::integer))
+    WHEN (mapped_expression_0.mapped_value IS NOT DISTINCT FROM ?::integer)
+    THEN (mapped_expression_0.mapped_value + ?::bigint)::integer
+    ELSE mapped_expression_0.mapped_value END IS NOT DISTINCT FROM ?::integer) FROM mapped_expression_0)
 -- Bind 1 [STRING] "done"
 -- Bind 2 [STRING] "draft"
 -- Bind 3 [STRING] 1

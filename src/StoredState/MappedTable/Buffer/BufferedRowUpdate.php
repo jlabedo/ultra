@@ -10,6 +10,7 @@ use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowCondition;
 use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\JsonbCodec;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**
@@ -169,7 +170,7 @@ final class BufferedRowUpdate
     public function insert(): void
     {
         if ([] !== $this->expressions) {
-            $this->rejectConditionalCreation();
+            $this->rejectExpressionCreation();
         }
 
         if (
@@ -268,7 +269,7 @@ final class BufferedRowUpdate
             RowUpdatePlan::EXPECTED_PRESENT !== $this->expectedPresence
             && [] !== array_diff_key($this->expressions, $overwrittenColumns)
         ) {
-            $this->rejectConditionalCreation();
+            $this->rejectExpressionCreation();
         }
     }
 
@@ -498,6 +499,32 @@ final class BufferedRowUpdate
         }
     }
 
+    public function mergeJsonObject(string $column, array|\stdClass $properties, bool $allowMissing): void
+    {
+        $expression = $this->jsonObjectExpression($column)->mergedWith($properties);
+        $this->writeExpression($column, $expression, $allowMissing);
+    }
+
+    public function incrementJsonKey(string $column, string $key, int $delta, bool $allowMissing): void
+    {
+        $expression = $this->jsonObjectExpression($column)->withIncrementedKey($key, $delta);
+        $this->writeExpression($column, $expression, $allowMissing);
+    }
+
+    private function jsonObjectExpression(string $column): ColumnExpression
+    {
+        $type = $this->mapping->column($column);
+        if ('jsonb' !== $type->sqlType || !$type->codec instanceof JsonbCodec) {
+            throw new \InvalidArgumentException(sprintf(
+                'JSON object updates require a jsonb column mapped with JsonbCodec, got "%s.%s".',
+                $this->mapping->table,
+                $column,
+            ));
+        }
+
+        return $this->expressionFor($column);
+    }
+
     private function expressionFor(string $column): ColumnExpression
     {
         if (isset($this->expressions[$column])) {
@@ -518,7 +545,7 @@ final class BufferedRowUpdate
         string $column,
         ColumnExpression $expression,
         bool $allowMissing,
-        ?RowCondition $when,
+        ?RowCondition $when = null,
     ): void {
         if (null !== $when) {
             $condition = $when->bind($this->mapping, $this->expressionFor($when->column));
@@ -531,9 +558,9 @@ final class BufferedRowUpdate
         }
     }
 
-    private function rejectConditionalCreation(): never
+    private function rejectExpressionCreation(): never
     {
-        throw new \LogicException('A conditional column write requires an update of an existing row.');
+        throw new \LogicException('This column expression requires an update of an existing row.');
     }
 
     private function prepareColumnWrite(bool $allowMissing, bool $requiresStoredRow = false): bool
@@ -565,7 +592,7 @@ final class BufferedRowUpdate
                 || RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
             )
         ) {
-            $this->rejectConditionalCreation();
+            $this->rejectExpressionCreation();
         }
 
         $this->allowMissingOnUpdate = $allowMissing && (null === $this->mode || $this->allowMissingOnUpdate);

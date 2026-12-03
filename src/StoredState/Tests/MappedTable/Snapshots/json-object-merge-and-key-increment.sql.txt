@@ -1,0 +1,10 @@
+-- 01 BEGIN
+
+-- 02 EXECUTE
+UPDATE "documents"
+    SET "payload" = ("payload" || ?::jsonb)
+    WHERE "id" = ?
+-- Bind 1 [STRING] "{\"attempts\":5}"
+-- Bind 2 [STRING] "doc"
+
+-- 03 COMMIT

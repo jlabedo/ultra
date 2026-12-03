@@ -19,6 +19,47 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_json_updates_accumulate_across_units_and_preserve_unrelated_keys(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
+        $fixture->flush();
+
+        $first = $fixture->newRows();
+        $first->withKey('doc')->mergeJsonObject('payload', ['first' => true])->incrementJsonKey('payload', 'n', 2);
+        $second = $fixture
+            ->rows
+            ->withKey('doc')
+            ->incrementJsonKey('payload', 'n', -3)
+            ->mergeJsonObject('payload', ['second' => true]);
+        static::assertEquals(['payload' => ['n' => 7, 'second' => true]], $second->get(['payload']));
+
+        $fixture->flush($first);
+        $fixture->flush();
+        static::assertEquals(
+            ['payload' => ['n' => 9, 'first' => true, 'second' => true]],
+            $fixture->stored('doc', ['payload']),
+        );
+    }
+
+    #[DataProvider('backends')]
+    public function test_observing_a_json_increment_protects_the_whole_object(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
+        $fixture->flush();
+
+        $row = $fixture->rows->withKey('doc')->incrementJsonKey('payload', 'n', 1);
+        static::assertSame(['payload' => ['n' => 11]], $row->observe(['payload']));
+        $other = $fixture->newRows();
+        $other->withKey('doc')->mergeJsonObject('payload', ['status' => 'ready']);
+        $fixture->flush($other);
+
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
     public function test_observing_a_conditional_value_protects_the_columns_used_for_its_result(string $backend): void
     {
         $fixture = $this->fixture($backend);

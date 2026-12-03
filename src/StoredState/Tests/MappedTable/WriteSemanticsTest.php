@@ -18,6 +18,135 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class WriteSemanticsTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_json_object_writes_merge_top_level_keys_and_use_each_rows_operands(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $rows = $fixture->rows;
+        $original = ['nested' => ['old' => true], 'keep' => [1, 2]];
+        foreach (['a', 'b'] as $id) {
+            $rows->withKey($id)->insert()->setColumn('payload', $original);
+        }
+        $fixture->flush();
+
+        $empty = new \stdClass();
+        $expected = [];
+        foreach (['a' => '0', 'b' => 'key.with "quotes"'] as $id => $key) {
+            $delta = 'a' === $id ? -5 : 2;
+            $row = $rows
+                ->withKey($id)
+                ->mergeJsonObject('payload', (object) [$key => 4, 'reason' => 'previous'])
+                ->mergeJsonObject('payload', ['nested' => $empty, 'reason' => null])
+                ->incrementJsonKey('payload', $key, $delta);
+            $expected[$id] = [
+                'payload' => ['keep' => [1, 2], 'nested' => new \stdClass(), 'reason' => null, $key => 4 + $delta],
+            ];
+            static::assertEquals($expected[$id], $row->get(['payload']));
+        }
+        $empty->late = true;
+        $fixture->flush();
+        foreach ($expected as $id => $document) {
+            static::assertEquals($document, $fixture->stored($id, ['payload']));
+        }
+    }
+
+    /** @return iterable<string, array{string, mixed, int}> */
+    public static function invalidJsonCounters(): iterable
+    {
+        foreach (self::backends() as $name => [$backend]) {
+            foreach ([
+                'missing' => (object) [],
+                'null' => ['n' => null],
+                'string' => ['n' => '3'],
+                'fraction' => ['n' => 3.5],
+            ] as $label => $base) {
+                yield "$name increment $label member" => [$backend, $base, 1];
+            }
+            yield "$name overflow" => [$backend, ['n' => PHP_INT_MAX], 1];
+            yield "$name underflow" => [$backend, ['n' => PHP_INT_MIN], -1];
+        }
+    }
+
+    #[DataProvider('invalidJsonCounters')]
+    public function test_invalid_json_counters_fail_in_the_view_and_at_flush_even_when_optional(
+        string $backend,
+        mixed $base,
+        int $delta,
+    ): void {
+        $fixture = $this->fixture($backend);
+        $fixture->rows->withKey('doc')->insert()->setColumn('payload', $base);
+        $fixture->flush();
+        $row = $fixture->rows->withKey('doc')->updateIfPresent()->incrementJsonKey('payload', 'n', $delta);
+
+        try {
+            $row->get(['payload']);
+            static::fail('A buffered read must reject the invalid document.');
+        } catch (\InvalidArgumentException|\OverflowException $exception) {
+            $this->expectException('postgres' === $backend ? DriverException::class : $exception::class);
+        }
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_json_object_writes_require_an_existing_row_unless_optional(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $missing = $fixture
+            ->rows
+            ->withKey('doc')
+            ->updateIfPresent()
+            ->mergeJsonObject('payload', ['n' => PHP_INT_MAX])
+            ->incrementJsonKey('payload', 'n', 1);
+        static::assertNull($missing->get(['payload']));
+        $fixture->flush();
+        static::assertFalse($fixture->stored('doc'));
+
+        $fixture->rows->withKey('doc')->mergeJsonObject('payload', ['n' => 1]);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    public function test_json_object_writes_reject_invalid_operands_before_registering_work(): void
+    {
+        $rows = $this->fixture()->rows;
+        $row = $rows->withKey('doc');
+        foreach ([
+            fn() => $row->mergeJsonObject('payload', []),
+            fn() => $row->mergeJsonObject('payload', [1, 2]),
+            fn() => $row->incrementJsonKey('payload', "bad\0key", 1),
+            fn() => $row->incrementJsonKey('status', 'count', 1),
+            fn() => $row->mergeJsonObject('id', ['id' => 1]),
+        ] as $invalidWrite) {
+            try {
+                $invalidWrite();
+                static::fail('Expected an invalid JSON object write.');
+            } catch (\InvalidArgumentException) {
+                static::assertFalse($rows->hasPendingChanges());
+            }
+        }
+    }
+
+    public function test_json_object_writes_reject_plans_that_can_create_a_row(): void
+    {
+        $rows = $this->fixture()->rows;
+        foreach ([
+            fn() => $rows
+                ->withKey('a')
+                ->insert()
+                ->mergeJsonObject('payload', (object) []),
+            fn() => $rows->withKey('b')->upsert()->incrementJsonKey('payload', 'n', 1),
+            fn() => $rows->withKey('c')->incrementJsonKey('payload', 'n', 1)->insert(),
+            fn() => $rows->withKey('d')->mergeJsonObject('payload', ['n' => 1])->upsert(),
+        ] as $invalidWrite) {
+            try {
+                $invalidWrite();
+                static::fail('Expected an update-only expression to reject row creation.');
+            } catch (\LogicException $exception) {
+                static::assertStringContainsString('existing row', $exception->getMessage());
+            }
+        }
+    }
+
+    #[DataProvider('backends')]
     public function test_conditions_use_earlier_writes_to_other_columns(string $backend): void
     {
         $fixture = $this->stock($backend);

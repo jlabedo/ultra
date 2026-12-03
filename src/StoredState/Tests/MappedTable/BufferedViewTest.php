@@ -16,6 +16,33 @@ use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 final class BufferedViewTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_json_object_assignments_compose_in_call_order_and_preserve_numeric_property_names(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'doc']);
+        $row = $fixture
+            ->rows
+            ->withKey('doc')
+            ->setColumn('payload', (object) [])
+            ->mergeJsonObject('payload', (object) ['0' => 3])
+            ->incrementJsonKey('payload', '0', 2)
+            ->incrementJsonKey('payload', '0', -1);
+        $expected = (object) ['0' => 4];
+        static::assertEquals(['payload' => $expected], $row->get(['payload']));
+        $fixture->flush();
+        static::assertEquals(['payload' => $expected], $fixture->stored('doc', ['payload']));
+
+        $fixture
+            ->rows
+            ->withKey('doc')
+            ->incrementJsonKey('payload', '0', 1)
+            ->expectColumnValue('payload', (object) ['0' => 5])
+            ->setColumn('payload', ['finished' => true]);
+        $fixture->flush();
+        static::assertSame(['payload' => ['finished' => true]], $fixture->stored('doc', ['payload']));
+    }
+
+    #[DataProvider('backends')]
     public function test_conditional_values_are_visible_in_owner_and_grouped_projections(string $backend): void
     {
         [$fixture, $rows] = $this->ownedRows($backend);

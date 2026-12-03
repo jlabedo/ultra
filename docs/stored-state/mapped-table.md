@@ -228,6 +228,34 @@ exists and the updated row would pass those constraints. For example, a negative
 column with `CHECK (units >= 0)` can be applied with a plain increment when the resulting value
 satisfies the check.
 
+## Updating JSONB objects
+
+```php
+$documents->withKey($id)
+    ->mergeJsonObject('payload', ['status' => 'processed'])
+    ->incrementJsonKey('payload', 'attempts', 1);
+```
+
+Both methods update an existing row and require a `jsonb` column mapped with the built-in
+`JsonbCodec`. The caller is responsible for ensuring the column contains a JSON object.
+`updateIfPresent()` skips an absent row.
+
+`mergeJsonObject()` takes an associative array or a `stdClass` representing an object. It adds
+or replaces properties at the top level, preserves other properties and replaces a supplied nested
+object in full. A property supplied as PHP `null` is stored as JSON null. Use `(object) []` for
+an empty object and `(object) ['0' => 3]` for an object with a lone numeric key.
+
+`incrementJsonKey()` treats its key as a literal property name and adds a signed integer delta.
+The existing property and the result must both be signed 64-bit integers. A missing property,
+JSON null, a numeric string, a decimal or an overflow raises an error. Initialize a counter
+explicitly by assigning its starting value in a merge.
+
+Writes compose in call order. Buffered reads show the result. PostgreSQL applies the operations
+together in the row update against the current document at flush, so independent writers can
+accumulate increments and preserve each other's edits to distinct keys. Observing the result
+with `observe()` or `observeMany()` protects the entire stored column if it supplied the base.
+A later `setColumn()` replaces the pending result and preserves earlier expectations.
+
 ## Conditional column writes
 
 `setColumn()` and `incrementColumn()` accept a `when:` predicate on any exposed column of the same row.
@@ -326,8 +354,7 @@ $rows->withKey($key)->updateIfPresent()->setColumn('status', 'archived');
 $rows->withKey($key)->deleteIfPresent();
 ```
 
-`updateIfPresent()` returns a handle whose `setColumn()`, `setColumns()` and `incrementColumn()` calls
-update an existing row only. `deleteIfPresent()` requests deletion by key. Both operations buffer
+`updateIfPresent()` returns a handle whose column writes update an existing row only. `deleteIfPresent()` requests deletion by key. Both operations buffer
 their work without reading storage. The write at flush determines whether the row exists. A row deleted
 before the write is skipped, and a row created before the write can be affected.
 

@@ -1,0 +1,12 @@
+-- 01 BEGIN
+
+-- 02 EXECUTE
+UPDATE "documents"
+    SET "payload" = jsonb_set("payload", ARRAY[?::text], to_jsonb(COALESCE(("payload" -> ?::text)::text, 'null')::bigint + ?::bigint))
+    WHERE "id" = ?
+-- Bind 1 [STRING] "attempts"
+-- Bind 2 [STRING] "attempts"
+-- Bind 3 [STRING] 1
+-- Bind 4 [STRING] "doc"
+
+-- 03 COMMIT

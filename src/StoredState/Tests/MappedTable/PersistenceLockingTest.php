@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -12,10 +13,13 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
+use Ultra\Schema\TableDefinition;
 use Ultra\Testing\Concurrent\Cluster;
+use Ultra\Testing\Concurrent\Worker;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -219,7 +223,6 @@ final class PersistenceLockingTest extends RowSetTestCase
     {
         [$fixture, $rows] = $this->ownedRows('postgres');
         $holder = $fixture->connection();
-        $holderPid = (int) $holder->fetchOne('SELECT pg_backend_pid()');
         $dsn = (string) getenv('ULTRA_TEST_POSTGRES_DSN');
         $table = $fixture->tableName;
         $lockedOwner = ['tenant' => 'locked', 'owner' => 'order'];
@@ -259,22 +262,7 @@ final class PersistenceLockingTest extends RowSetTestCase
                     $connection->close();
                 }
             });
-            $waitingPid = $worker->awaitCheckpoint('ready')->payload;
-            $worker->release('ready');
-
-            $deadline = microtime(true) + 5.0;
-            do {
-                $blocked =
-                    (int) $holder->fetchOne('SELECT count(*) FROM unnest(pg_blocking_pids(CAST(? AS INTEGER))) AS blocker(pid) WHERE pid = ?', [
-                        $waitingPid,
-                        $holderPid,
-                    ]);
-                if (1 === $blocked || null !== $worker->outcome()) {
-                    break;
-                }
-                usleep(1_000);
-            } while (microtime(true) < $deadline);
-            static::assertSame(1, $blocked, 'The competing membership check must wait on the owner lock.');
+            $this->awaitBlockedWorker($holder, $worker);
 
             $holder->commit();
             $outcome = $worker->join();
@@ -283,6 +271,89 @@ final class PersistenceLockingTest extends RowSetTestCase
             $worker?->stop();
             PostgresConnectionSupport::resetSharedConnection($holder);
         }
+    }
+
+    #[Group('slow')]
+    public function test_a_waiting_json_update_uses_the_document_committed_by_the_lock_holder(): void
+    {
+        $fixture = $this->fixture('postgres');
+        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
+        $fixture->flush();
+        $holder = $fixture->connection();
+        $dsn = (string) getenv('ULTRA_TEST_POSTGRES_DSN');
+        $table = $fixture->tableName;
+        $worker = null;
+        $holder->beginTransaction();
+        try {
+            $fixture
+                ->rows
+                ->withKey('doc')
+                ->mergeJsonObject('payload', ['first' => true])
+                ->incrementJsonKey('payload', 'n', 2);
+            $fixture->unit()->flush();
+            $cluster = new Cluster(timeout: 5.0);
+            $worker = $cluster->spawn(static function () use ($dsn, $table): void {
+                $connection = PostgresConnectionSupport::connection($dsn);
+                try {
+                    $adapter = new PostgresMappedTableAdapter($connection);
+                    $rows = $adapter->compileRowSet(
+                        new TableDefinition(
+                            $table,
+                            columns: [
+                                new ColumnDefinition('id', type: 'text'),
+                                new ColumnDefinition('payload', type: 'jsonb', nullable: true),
+                            ],
+                            primaryKey: ['id'],
+                        ),
+                    )();
+                    $rows
+                        ->withKey('doc')
+                        ->incrementJsonKey('payload', 'n', -3)
+                        ->mergeJsonObject('payload', ['second' => true])
+                        ->setColumn('payload', ['stale' => true], when: RowCondition::equals('payload', [
+                            'n' => 7,
+                            'second' => true,
+                        ]));
+                    $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
+                    $connection->transactional(static function () use ($connection, $unit): void {
+                        $connection->executeStatement('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+                        checkpoint('ready', (int) $connection->fetchOne('SELECT pg_backend_pid()'));
+                        $unit->flush();
+                    });
+                } finally {
+                    $connection->close();
+                }
+            });
+            $this->awaitBlockedWorker($holder, $worker);
+            $holder->commit();
+            $outcome = $worker->join();
+            static::assertTrue($outcome->isSuccess(), $outcome->exceptionMessage());
+            static::assertEquals(
+                ['payload' => ['n' => 9, 'first' => true, 'second' => true]],
+                $fixture->stored('doc', ['payload']),
+            );
+        } finally {
+            $worker?->stop();
+            PostgresConnectionSupport::resetSharedConnection($holder);
+        }
+    }
+
+    private function awaitBlockedWorker(Connection $holder, Worker $worker): void
+    {
+        $waitingPid = $worker->awaitCheckpoint('ready')->payload;
+        $worker->release('ready');
+        $deadline = microtime(true) + 5.0;
+        do {
+            $blocked =
+                (int) $holder->fetchOne('SELECT count(*) FROM unnest(pg_blocking_pids(CAST(? AS INTEGER))) AS blocker(pid) WHERE pid = pg_backend_pid()', [
+                    $waitingPid,
+                ]);
+            if (1 === $blocked || null !== $worker->outcome()) {
+                break;
+            }
+            usleep(1_000);
+        } while (microtime(true) < $deadline);
+        static::assertSame(1, $blocked, 'The competing writer must be waiting for this transaction.');
     }
 
     /** @return iterable<string, array{string}> */

@@ -415,8 +415,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $this->sql->columns[$column]['parameter'],
             $this->encodeColumnValue($column, $value),
         );
-        $bindDelta = static fn(int $delta): string => $bind('?::bigint', $delta);
-        $render = static fn(ColumnExpression $expression): string => $expression->sql($quote, $bindColumn, $bindDelta);
+        $render = static fn(ColumnExpression $expression): string => $expression->sql($quote, $bindColumn, $bind);
         $assignments = $update->expressions;
         if ($this->mapping->singleWriter) {
             ksort($assignments, SORT_STRING);
@@ -977,10 +976,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
                 return $this->sql->columns[$column]['parameter'];
             },
-            static function (int $delta) use (&$params): string {
-                $params[] = $delta;
+            static function (string $placeholder, int|string $value) use (&$params): string {
+                $params[] = $value;
 
-                return '?::bigint';
+                return $placeholder;
             },
         );
     }

@@ -268,6 +268,44 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('plain-updates-increments-and-deletes');
     }
 
+    #[TestWith([null, 2, 'json-key-increment'], 'stored counter')]
+    #[TestWith([4, 5, 'json-object-merge-and-key-increment'], 'counter supplied by merge')]
+    public function test_json_key_increment_flushes_as_one_update(
+        ?int $mergedAttempts,
+        int $expectedAttempts,
+        string $snapshot,
+    ): void {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE documents (id TEXT PRIMARY KEY, payload JSONB NOT NULL)',
+        );
+        $this->connection->insert('documents', ['id' => 'doc', 'payload' => '{"source":"import","attempts":1}']);
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'documents',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('payload', type: 'jsonb'),
+                ],
+                primaryKey: ['id'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
+        $row = $rows->withKey('doc');
+        if (null !== $mergedAttempts) {
+            $row->mergeJsonObject('payload', ['attempts' => $mergedAttempts]);
+        }
+        $row->incrementJsonKey('payload', 'attempts', 1);
+
+        $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
+
+        static::assertJsonStringEqualsJsonString(
+            sprintf('{"source":"import","attempts":%d}', $expectedAttempts),
+            $this->connection->fetchOne("SELECT payload FROM documents WHERE id = 'doc'"),
+        );
+        $this->assertFlushSnapshot($snapshot);
+    }
+
     public function test_plain_updates_bind_composite_keys_and_nullable_jsonb_with_their_declared_types(): void
     {
         $this->connection->executeStatement(

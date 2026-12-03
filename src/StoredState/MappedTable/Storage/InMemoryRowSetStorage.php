@@ -9,6 +9,7 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\MappedTablePolicy;
+use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -197,10 +198,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
     {
         $evaluated = [];
         foreach ($update->expressions as $column => $expression) {
-            $value = $expression->value($row);
-            if ([] !== $value) {
-                $evaluated[$column] = $value[0];
-            }
+            $evaluated[$column] = $this->storedValue($expression, $row);
         }
         foreach ($update->increments as $column => $delta) {
             $row[$column] = $this->mapping->column($column)->increment(
@@ -233,12 +231,24 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             }
         }
         foreach ($update->expectedExpressions as $expected) {
-            if ([true] !== $expected->value($row)) {
+            if (true !== $this->storedValue($expected, $row)) {
                 throw $this->concurrency($message, $update);
             }
         }
 
         return $row;
+    }
+
+    /** @param array<string, mixed> $row */
+    private function storedValue(ColumnExpression $expression, array $row): mixed
+    {
+        // Sparse stored rows expose omitted columns as null, just like projected reads.
+        $input = $row + array_fill_keys(array_keys($expression->dependencies), null);
+
+        $result = $expression->value($input);
+        assert([] !== $result, 'All stored column dependencies are present.');
+
+        return $result[0];
     }
 
     private function concurrency(string $message, RowUpdatePlan $update): ConcurrencyException
