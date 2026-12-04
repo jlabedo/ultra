@@ -12,6 +12,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Attribute\Projection;
+use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
 use Ultra\Projection\Bundle\Command\RebuildProjectionCommand;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionEntryPointCompilerPass;
@@ -54,6 +55,11 @@ final class ProjectionExtension implements ContainerExtension
             return;
         }
 
+        $container
+            ->register(ProjectionSegmentsCommand::class)
+            ->setArguments([new Reference(ProjectionRefresh::class)])
+            ->addTag('console.command')
+            ->addTag(ProjectionEntryPointCompilerPass::TAG);
         $container
             ->register(RebuildProjectionCommand::class)
             ->setArguments([

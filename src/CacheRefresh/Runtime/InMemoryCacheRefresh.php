@@ -63,22 +63,81 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
         return true;
     }
 
-    public function works(string $family, ?array $keys = null): array
+    public function works(string|array $families, ?array $keys = null): array
     {
         $result = [];
         foreach ($this->works->values as $id => $work) {
-            if (!($family === $work['family'] && (null === $keys || in_array($work['work_key'], $keys, true)))) {
+            if (
+                !in_array($work['family'], (array) $families, true)
+                || null !== $keys && !in_array($work['work_key'], $keys, true)
+            ) {
                 continue;
             }
 
             $result[] = [
                 'id' => (string) $id,
+                'family' => $work['family'],
                 'work_key' => $work['work_key'],
                 'phase' => $work['phase'],
                 'signature' => $work['signature'],
             ];
         }
         return $result;
+    }
+
+    public function lockRouting(array $families, bool $exclusive = false): void
+    {
+        // The memory transaction executes on a single thread.
+    }
+
+    public function replace(string $family, array $ids, callable $plan): void
+    {
+        $this->transactions->transactional(function () use ($family, $ids, $plan): void {
+            $cursors = [];
+            foreach ($ids as $id) {
+                $work = $this->works->values[$id] ?? null;
+                if (
+                    null === $work
+                    || $work['family'] !== $family
+                    || 'building' !== $work['phase']
+                    || null !== $work['signature']
+                    || [] !== array_filter(
+                        $this->requests->values[$id] ?? [],
+                        static fn(?string $tag): bool => null !== $tag,
+                    )
+                ) {
+                    throw new \LogicException('Only asynchronous whole work can be replaced.');
+                }
+                $cursors[$work['work_key']] = $work['cursor'];
+            }
+            if ([] === $ids || count($cursors) !== count($ids) || [] === ($new = $plan($cursors))) {
+                throw new \LogicException('Invalid replacement.');
+            }
+            foreach ($this->works($family, array_map(strval(...), array_keys($new))) as $existing) {
+                if (!in_array($existing['id'], $ids, true)) {
+                    throw new \LogicException('Duplicate replacement key.');
+                }
+            }
+            foreach ($ids as $id) {
+                unset(
+                    $this->works->values[$id],
+                    $this->requests->values[$id],
+                    $this->wakes->values[$id],
+                    $this->continuations->values[$id],
+                );
+            }
+            foreach ($new as $key => $cursor) {
+                $id = bin2hex(random_bytes(16));
+                $this->works->values[$id] = [
+                    'family' => $family,
+                    'work_key' => (string) $key,
+                    'phase' => 'building',
+                    'signature' => null,
+                    'cursor' => $cursor,
+                ];
+                $this->invalidate([['work' => $id]]);
+            }
+        }, TransactionMode::JoinOrStart);
     }
 
     public function invalidate(array $targets, bool $wake = true): void
@@ -166,15 +225,17 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
     }
 
     /** @param array<string, RefreshWork> $families
-     * @param null|callable(string): bool $enabled
+     * @param null|callable(string):bool $enabled Additional filter on eligible work keys.
      */
     public function processOne(array $families, ?callable $enabled = null): bool
     {
         return $this->transactions->transactional(function () use ($families, $enabled): bool {
             $id = array_find_key(
                 $this->wakes->values,
-                fn(bool $pending, string|int $id): bool => null === $enabled
-                || $enabled($this->works->values[$id]['work_key']),
+                fn(bool $pending, string|int $id): bool => (
+                    isset($families[$this->works->values[$id]['family']])
+                    && (null === $enabled || $enabled($this->works->values[$id]['work_key']))
+                ),
             );
             if (null === $id) {
                 return false;

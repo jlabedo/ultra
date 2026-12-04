@@ -51,8 +51,11 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame(['Shared'], $sync->names());
         self::assertSame(['apply', 'flush'], array_column($async->rows(), 'action'));
         self::assertSame(
-            ['durable_projection', 'mode_projection'],
-            $f->connection->fetchFirstColumn('SELECT work_key FROM cache_refresh_work ORDER BY work_key'),
+            [
+                ['family' => 'projection[' . $f->prefix . ']:durable_projection', 'work_key' => '0-255'],
+                ['family' => 'projection[' . $f->prefix . ']:mode_projection', 'work_key' => '0-255'],
+            ],
+            $f->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work ORDER BY family'),
         );
     }
 

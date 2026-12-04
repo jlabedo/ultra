@@ -6,21 +6,13 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
-use Ultra\EventStore\BucketHasher;
-use Ultra\EventStore\Checkpoint;
-use Ultra\EventStore\Sequence;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
-use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\Tests\Support\CallbackEventStore;
 use Ultra\Projection\Tests\Support\OwnedProjectionRows;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Testing\PostgresConnectionSupport;
-use Ultra\Time\Duration;
-use Ultra\Time\StatickClock;
-use Ultra\UnitOfWork\UnitOfWork;
 
 require_once __DIR__ . '/Support/ProjectionModes.php';
 
@@ -72,74 +64,6 @@ final class BatchAtomicityTest extends ProjectionTestCase
         $projection->failAt = null;
         static::assertSame(1, $refresh->rebuild($runtime, 1, false));
         static::assertSame(['apply', 'flush'], array_column($projection->rows(), 'action'));
-    }
-
-    #[TestWith([null], 'expired after flush')]
-    #[TestWith(['worker-2'], 'reassigned after observation')]
-    #[TestWith(['worker-1'], 'reassigned to the same worker ID')]
-    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
-    public function test_a_lost_claim_keeps_the_model_checkpoint_and_activity_retryable(?string $successor): void
-    {
-        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
-        $clock = new StatickClock(new \DateTimeImmutable('2024-01-01T00:00:00Z'));
-        $fixture = $this->fixture('postgres', $clock);
-        $projection = $fixture->durableProjection();
-        $normalizer = new UltraNormalizer();
-        $runtime = new ProjectionRuntime($projection, $normalizer);
-        $projectionId = $runtime->projectionId();
-        $bucket = BucketHasher::bucketFor('course-1');
-        $fixture->runner->ensureInitialized($runtime);
-        $fixture->store->append([self::courseCreatedEvent('course-1', 'Math')]);
-        $fixture->activity->bump($projectionId, $bucket);
-
-        $eventStore = new CallbackEventStore($fixture->store, static function () use (
-            $fixture,
-            $projectionId,
-            $bucket,
-            $successor,
-        ): void {
-            $fixture->activity->bump($projectionId, $bucket);
-            if (null !== $successor) {
-                $segment = $fixture->segments->listSegments($projectionId)[0];
-                $fixture->segments->releaseClaimedSegment($segment, 'worker-1');
-                static::assertNotNull($fixture->segments->claimSegment($projectionId, 0, $successor));
-            }
-        });
-        $afterFlush = $this->createStub(UnitOfWork::class);
-        $afterFlush
-            ->method('flush')
-            ->willReturnCallback(static function () use ($clock, $successor): void {
-                if (null === $successor) {
-                    $clock->sleep(Duration::seconds(61));
-                }
-            });
-        $interruptedRuntime = new ProjectionRuntime($projection, $normalizer, unitOfWork: [$afterFlush]);
-        $runner = new ProjectionRunner($eventStore, $fixture->segments, $fixture->transactions, $fixture->activity);
-
-        $result = $runner->runClaimedOnce($interruptedRuntime, $projectionId, 0, 'worker-1');
-
-        static::assertFalse($result->claimedSegment);
-        static::assertSame(0, $result->processedEvents);
-        static::assertSame(0, $result->acknowledgedBuckets);
-        static::assertSame([], array_column($projection->rows(), 'action'));
-        $segment = $fixture->segments->listSegments($projectionId)[0];
-        static::assertSame(Checkpoint::beginning()->serialize(), $segment->checkpoint->serialize());
-        static::assertFalse($fixture->connection->isTransactionActive());
-        $pending = $fixture->activity->pendingInSegment($projectionId, 0, 255);
-        static::assertSame([2], array_column($pending, 'counter'));
-        if (null !== $successor) {
-            static::assertSame($successor, $segment->workerId);
-        }
-
-        $fixture->runner->recoverExpiredClaims($projectionId);
-        $retry = $fixture->runner->runClaimedOnce($runtime, $projectionId, 0, $successor ?? 'worker-2');
-
-        static::assertTrue($retry->claimedSegment);
-        static::assertSame(1, $retry->processedEvents);
-        static::assertSame(1, $retry->acknowledgedBuckets);
-        static::assertSame(['apply', 'flush'], array_column($projection->rows(), 'action'));
-        static::assertTrue($fixture->segments->listSegments($projectionId)[0]->checkpoint->contains(new Sequence(1)));
-        static::assertSame([], $fixture->activity->pendingInSegment($projectionId, 0, 255));
     }
 
     #[TestWith(['apply'])]

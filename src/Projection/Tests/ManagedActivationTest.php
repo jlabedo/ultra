@@ -123,25 +123,6 @@ final class ManagedActivationTest extends ProjectionTestCase
         static::assertSame(['history', 'tail'], $f->projection->names());
     }
 
-    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
-    public function test_activation_catches_up_all_split_segments_and_revokes_outstanding_claims(): void
-    {
-        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous, true);
-        $f->refresh->activate($f->runtime->projectionId());
-        $f->runner->splitSegment($f->runtime, 0);
-        $left = self::courseIdInBucketRange(0, 127);
-        $right = self::courseIdInBucketRange(128, 255);
-        $f->store->append([self::courseCreatedEvent($left, 'left'), self::courseCreatedEvent($right, 'right')]);
-        $f->runner->claimSegment($f->runtime, 0, 'queued');
-        static::assertSame(2, $f->rebuilder->activate($f->runtime, 1));
-        static::assertSame(['left', 'right'], $f->projection->names());
-        foreach ($f->fixture->segments->listSegments('mode_projection') as $segment) {
-            static::assertNull($segment->workerId);
-        }
-        static::assertFalse($f->runner->runClaimedOnce($f->runtime, 'mode_projection', 0, 'queued')->claimedSegment);
-    }
-
     public function test_writer_checks_a_stored_fingerprint_only_when_its_projection_handles_the_event(): void
     {
         $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous);

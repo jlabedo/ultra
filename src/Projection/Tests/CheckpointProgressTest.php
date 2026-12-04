@@ -6,9 +6,7 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\TrackingProjection;
@@ -68,32 +66,5 @@ final class CheckpointProgressTest extends ProjectionTestCase
         static::assertSame(['First', 'Second'], $projection->applied);
         static::assertSame(['projection-resume-course' => 'Second'], $projection->names);
         static::assertSame(2, $projection->flushes);
-    }
-
-    #[DataProvider('backends')]
-    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
-    public function test_a_segment_applies_only_its_partition_range_and_handled_event_types(string $backend): void
-    {
-        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
-        $fixture = $this->fixture($backend);
-        $projection = new TrackingProjection();
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
-        $left = self::courseIdInBucketRange(0, 127);
-        $right = self::courseIdInBucketRange(128, 255);
-        $fixture->store->append([
-            self::courseCreatedEvent($right, 'Other partition'),
-            new Event('unhandled.projection-event', [], ['courseId' => $left]),
-            self::courseCreatedEvent($left, 'First'),
-            self::courseCreatedEvent($left, 'Second'),
-        ]);
-        $fixture->runner->ensureInitialized($runtime);
-        $fixture->runner->splitSegment($runtime, 0);
-
-        $result = $fixture->runner->backfillClaimedOnce($runtime, 'tracking_projection', 0, 'left-worker');
-
-        static::assertSame(2, $result->processedEvents);
-        static::assertSame(['First', 'Second'], $projection->applied);
-        static::assertSame([$left => 'Second'], $projection->names);
-        static::assertSame(0, $fixture->segments->listSegments('tracking_projection')[1]->checkpoint->gapFloor->value);
     }
 }

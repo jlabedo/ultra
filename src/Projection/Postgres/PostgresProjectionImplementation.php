@@ -67,7 +67,7 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
             $this->transactions(),
             $events,
             $catalog,
-            'projection:' . $this->tablePrefix,
+            $this->tablePrefix,
             $batchSize,
         );
     }

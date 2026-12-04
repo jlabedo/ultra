@@ -9,10 +9,24 @@ interface CacheRefresh
     public function activate(string $id, string $family, string $key, ?string $signature = null): bool;
 
     /** Lock routed works until the source transaction ends.
+     * @param string|list<string> $families
      * @param ?list<string> $keys
-     * @return list<array{id: string, work_key: string, phase: string, signature: ?string}>
+     * @return list<array{id: string, family: string, work_key: string, phase: string, signature: ?string}>
      */
-    public function works(string $family, ?array $keys = null): array;
+    public function works(string|array $families, ?array $keys = null): array;
+
+    /** Stabilize routing for these families through the caller's transaction.
+     * @param list<string> $families
+     */
+    public function lockRouting(array $families, bool $exclusive = false): void;
+
+    /**
+     * Replace whole-work-only building works under the exclusive routing lock.
+     * The planner receives the latest opaque cursors by work key and returns new keys with their initial cursors.
+     * @param list<string> $ids
+     * @param callable(array<array-key, ?string>): array<array-key, ?string> $plan
+     */
+    public function replace(string $family, array $ids, callable $plan): void;
 
     /** @param list<array{work: string, tag?: ?string}> $targets */
     public function invalidate(array $targets, bool $wake = true): void;

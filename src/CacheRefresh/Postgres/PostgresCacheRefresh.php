@@ -50,17 +50,18 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
     }
 
     /**
+     * @param string|list<string> $families
      * @param ?list<string> $keys Limit routing locks to the requested keys when they are already known.
-     * @return list<array{id: string, work_key: string, phase: string, signature: ?string}>
+     * @return list<array{id: string, family: string, work_key: string, phase: string, signature: ?string}>
      */
-    public function works(string $family, ?array $keys = null): array
+    public function works(string|array $families, ?array $keys = null): array
     {
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Resolve works inside the transaction that invalidates them.');
         }
-        $sql = "SELECT id, current_setting('transaction_isolation') AS isolation FROM cache_refresh_work WHERE family = ?";
-        $parameters = [$family];
-        $types = [ParameterType::STRING];
+        $sql = "SELECT id, current_setting('transaction_isolation') AS isolation FROM cache_refresh_work WHERE family IN (?)";
+        $parameters = [(array) $families];
+        $types = [ArrayParameterType::STRING];
         if (null !== $keys) {
             $sql .= ' AND work_key IN (?)';
             $parameters[] = $keys;
@@ -74,12 +75,82 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
             throw new \LogicException('Routing refresh work requires READ COMMITTED isolation.');
         }
         // This distinct statement sees a cutover committed while the locks were being acquired.
-        /** @var list<array{id: string, work_key: string, phase: string, signature: ?string}> */
+        /** @var list<array{id: string, family: string, work_key: string, phase: string, signature: ?string}> */
         return $this->connection->fetchAllAssociative(
-            'SELECT id, work_key, phase, signature FROM cache_refresh_work WHERE id IN (?) ORDER BY id',
+            'SELECT id, family, work_key, phase, signature FROM cache_refresh_work WHERE id IN (?) ORDER BY id',
             [array_column($locked, 'id')],
             [ArrayParameterType::STRING],
         );
+    }
+
+    public function lockRouting(array $families, bool $exclusive = false): void
+    {
+        if (!$this->connection->isTransactionActive()) {
+            throw new \LogicException('Routing locks require an active transaction.');
+        }
+        $lock = $exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared';
+        $this->connection->executeQuery(
+            "SELECT {$lock}(lock_id) FROM (
+                SELECT DISTINCT hashtextextended(jsonb_build_array('cache-refresh-routing', family)::text, 0) AS lock_id
+                FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS families(family) ORDER BY lock_id
+            ) locks",
+            [json_encode($families, JSON_THROW_ON_ERROR)],
+        );
+    }
+
+    public function replace(string $family, array $ids, callable $plan): void
+    {
+        $this->connection->transactional(function () use ($family, $ids, $plan): void {
+            $rows = $this->connection->fetchAllAssociative(
+                "SELECT id, family, work_key, phase, signature, encode(cursor, 'hex') AS cursor FROM cache_refresh_work
+                 WHERE family = ? AND id IN (?) ORDER BY id FOR UPDATE",
+                [$family, $ids],
+                [ParameterType::STRING, ArrayParameterType::STRING],
+            );
+            if ([] === $rows || count($rows) !== count($ids)) {
+                throw new \LogicException('Refresh topology changed.');
+            }
+            $cursors = [];
+            foreach ($rows as $row) {
+                if ('building' !== $row['phase'] || null !== $row['signature']) {
+                    throw new \LogicException('Only asynchronous work can be replaced.');
+                }
+                $cursors[$row['work_key']] = null === $row['cursor'] ? null : pack('H*', $row['cursor']);
+            }
+            if (
+                false !== $this->connection->fetchOne(
+                    'SELECT 1 FROM cache_refresh_request WHERE work IN (?) AND tag IS NOT NULL LIMIT 1',
+                    [$ids],
+                    [ArrayParameterType::STRING],
+                )
+            ) {
+                throw new \LogicException('Replacing tagged invalidations requires explicit routing.');
+            }
+            $new = $plan($cursors);
+            if ([] === $new) {
+                throw new \LogicException('Replacement requires a successor.');
+            }
+            foreach ($ids as $id) {
+                $this->clearRequests($id);
+            }
+            $this->connection->executeStatement(
+                'DELETE FROM cache_refresh_work WHERE id IN (?)',
+                [$ids],
+                [ArrayParameterType::STRING],
+            );
+            $targets = [];
+            foreach ($new as $key => $cursor) {
+                $id = bin2hex(random_bytes(16));
+                $this->connection->executeStatement("INSERT INTO cache_refresh_work (id, family, work_key, cursor) VALUES (?, ?, ?, decode(?, 'hex'))", [
+                    $id,
+                    $family,
+                    (string) $key,
+                    null === $cursor ? null : bin2hex($cursor),
+                ]);
+                $targets[] = ['work' => $id];
+            }
+            $this->invalidate($targets);
+        });
     }
 
     /** @param list<array{work: string, tag?: ?string}> $targets */

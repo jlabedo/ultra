@@ -21,18 +21,33 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
         TransactionManager $transactions,
         EventStore $events,
         ProjectionCatalog $catalog,
-        string $family,
+        string $tablePrefix,
         int $batchSize = 100,
     ) {
-        parent::__construct($postgres, $transactions, $events, $catalog, $family, $batchSize);
+        $namespace = PostgresProjectionImplementation::DEFAULT_TABLE_PREFIX === $tablePrefix
+            ? 'projection'
+            : 'projection[' . rawurlencode($tablePrefix) . ']';
+        parent::__construct(
+            $postgres,
+            $transactions,
+            $events,
+            $catalog,
+            $namespace,
+            $batchSize,
+            'projection:' . $tablePrefix,
+        );
     }
 
     /** @param array<string, RefreshWork> $families */
     public function worker(array $families = []): RefreshWorker
     {
-        if (isset($families[$this->family])) {
-            throw new \LogicException('The projection refresh family is reserved: ' . $this->family);
+        $handlers = $this->handlers($this->catalog->definitions());
+        foreach ($families as $family => $handler) {
+            if (isset($handlers[$family])) {
+                throw new \LogicException('The projection refresh family is reserved: ' . $family);
+            }
+            $handlers[$family] = $handler;
         }
-        return $this->postgres->worker([$this->family => $this] + $families);
+        return $this->postgres->worker($handlers);
     }
 }

@@ -27,6 +27,11 @@ final readonly class ProjectionDefinition
         public string $fingerprint,
     ) {}
 
+    public function refreshSignature(): ?string
+    {
+        return ProjectionMode::Synchronous === $this->mode ? $this->fingerprint : null;
+    }
+
     public static function fromClass(string $class): self
     {
         if (!class_exists($class)) {

@@ -42,19 +42,34 @@ read models need commutative effects or a deterministic conflict rule.
 
 ## PostgreSQL asynchronous projections
 
-With `PostgresProjectionImplementation`, each asynchronous projection owns one [CacheRefresh work](../cache-refresh/README.md) covering buckets 0–255. A matching append invalidates each touched projection once, without tags, in the same transaction as the events. The first matching append registers the work. To start from existing history before another append, run:
+With `PostgresProjectionImplementation`, each asynchronous projection starts with one [CacheRefresh work](../cache-refresh/README.md) covering buckets 0–255. A matching append hashes each partition identifier and invalidates each touched work once, without tags, in the same transaction as the events. The first matching append registers the work. To start from existing history before another append, run:
 
 ```bash
 bin/console ultra:projection:register <projection-id>
 ```
 
-Registration schedules the initial replay. Repeating it preserves the read model and cursor. The command returns after registration commits. Each queue delivery reads one bounded page from the persistent EventStore, applies and flushes it through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A redelivered wake cannot apply a committed batch twice. The full range is fixed for this version.
+Registration schedules the initial replay. Repeating it preserves the read model and cursor. The command returns after registration commits. Each queue delivery reads one bounded page from the persistent EventStore, applies and flushes it through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A redelivered wake cannot apply a committed batch twice.
 
 In Symfony, the shared `QueueWorker` consumes these deliveries. Call `processOne('cache-refresh')` or `drain('cache-refresh')` to select this queue. With the [MessageHandling console command](../message-handling/async.md#consume-a-queue), run `ultra:queue:drain cache-refresh` to drain available deliveries and exit. The same consumer processes historical batches of synchronous projections.
 
-Configure `ultra.async_queue.postgres` with the same DBAL connection service as the projection. The projection uses the raw sender for the logical queue `cache-refresh` so its wake commits with the invalidation. The projection storage prefix identifies the cache work family; keep it stable across restarts. Symfony includes the cache and queue schema fragments for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefreshQueue()` and `createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+Configure `ultra.async_queue.postgres` with the same DBAL connection service as the projection. The projection uses the raw sender for the logical queue `cache-refresh` so its wake commits with the invalidation. The projection storage prefix identifies the namespace shared by its projection families; keep it stable across restarts. Symfony includes the cache and queue schema fragments for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefreshQueue()` and `createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
 A newly registered work starts at the beginning of the journal. Existing populated read models with legacy segment checkpoints require an explicit migration or a fresh read model rebuilt from history. Disable the former projection workers before changing ownership.
+
+### Manual split and merge
+
+```bash
+bin/console ultra:projection:segments split orders 0 255
+bin/console ultra:projection:segments merge orders 0 255
+```
+
+Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. These commands apply to asynchronous projections. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their wakes commit together.
+
+Each projection has its own CacheRefresh family. With the default namespace, `orders` uses the family `projection:orders` and starts with the work key `0-255`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection. Synchronous projections keep the single work key `0-255`.
+
+A custom PostgreSQL storage prefix qualifies the namespace. For example, prefix `reporting_` yields `projection[reporting_]:orders`. The prefix inside the brackets is URL-encoded and the projection identifier is used verbatim.
+
+Each child inherits the complete checkpoints for its range. A merged work keeps its former ranges and their individual checkpoints inside one cursor. Each batch visits ranges in rotation within its event budget. Adjacent ranges with identical checkpoints can be read together. For existing works, stop producers and workers while moving each work to its projection's family and setting its key to the inclusive range. Preserve the work IDs and cursors so pending wakes still address the same work. Deploy compatible producers and workers before resuming.
 
 ## Projection handlers
 
@@ -164,7 +179,7 @@ ultra:
             table_prefix: reporting_
 ```
 
-The prefix identifies the cache work family. Keep it stable. Apply the CacheRefresh and queue schemas before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
+The prefix identifies the namespace of the projection families. Keep it stable. Apply the CacheRefresh and queue schemas before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
 
 ## In-memory execution
 
@@ -186,7 +201,7 @@ generated dispatch does not justify its additional complexity.
 
 ## Guarantee suites
 
-[Managed activation](../../src/Projection/Tests/ManagedActivationTest.php) covers replay, explicit cutover, rollback and independent projection versions. [PostgreSQL concurrency](../../src/Projection/Tests/ActivationConcurrencyTest.php) exercises independent connections and a writer blocked during activation. [Synchronous execution](../../src/Projection/Tests/SynchronousExecutionTest.php) covers source transactions, metadata and private persistence. [Asynchronous delivery](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers late commits and redelivery. The V1 work covers buckets 0–255.
+[Managed activation](../../src/Projection/Tests/ManagedActivationTest.php) covers replay, explicit cutover, rollback and independent projection versions. [PostgreSQL concurrency](../../src/Projection/Tests/ActivationConcurrencyTest.php) exercises independent connections and a writer blocked during activation. [Synchronous execution](../../src/Projection/Tests/SynchronousExecutionTest.php) covers source transactions, metadata and private persistence. [Asynchronous delivery](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers late commits and redelivery. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers replacement, concurrent workers and producer routing.
 
 ## Asynchronous projection benchmarks
 

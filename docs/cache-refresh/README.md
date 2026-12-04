@@ -2,6 +2,8 @@
 
 A work has an ID, a family, a key interpreted by that family and one nullable binary cursor. One worker executes one batch for a work at a time. Different works can advance independently. Producers resolve the affected works and supply optional text tags. A whole-work invalidation starts a traversal. A tagged invalidation requests a complete recalculation of that scope.
 
+The pair `(family, work_key)` identifies a work. Families choose their key format. A producer can acquire a shared `lockRouting()` on the affected families and use `works()` to load their works in one batch. An optional list of exact work keys narrows the lookup. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. Replacement supports unsigned building works with whole-work signals. Each successor receives a fresh ID, a whole-work invalidation and a wake in the same transaction. Deliveries for retired IDs are harmless.
+
 ## PostgreSQL setup
 
 Install `ultra/cache-refresh-postgres` and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Configure the [ordinary async queue](../message-handling/async.md) and its schema. Use the same DBAL connection for the refresh store, the transactional queue sender and the handler's materialized writes. Use the PostgreSQL sender directly so enqueue failures roll back the cache operation.

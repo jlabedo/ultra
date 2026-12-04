@@ -89,7 +89,7 @@ final class PostgresCacheRefreshTest extends TestCase
             $this->counts->afterRead = null;
             $this->peer->transactional(function (): void {
                 self::assertSame(
-                    [['id' => 'daily', 'work_key' => 'all', 'phase' => 'building', 'signature' => null]],
+                    [['id' => 'daily', 'family' => 'counts', 'work_key' => 'all', 'phase' => 'building', 'signature' => null]],
                     $this->producer->works('counts'),
                 );
                 $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");

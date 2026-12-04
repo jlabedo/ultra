@@ -65,5 +65,5 @@ jobs:
           done
           docker logs ${{ job.services.postgres.id }}
           exit 1
-      - run: bin/phpunit --all --exclude-group projection-legacy --fail-on-skipped
+      - run: bin/phpunit --all --fail-on-skipped
       - run: bin/phpunit -c examples/compliance/phpunit.xml.dist --fail-on-skipped
