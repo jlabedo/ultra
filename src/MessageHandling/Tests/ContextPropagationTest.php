@@ -304,7 +304,10 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
 
         $context = $propagator->normalizeContext(MessageContext::empty());
 
-        static::assertNotSame('', $context->get(MessageContextKeys::MESSAGE_ID));
+        static::assertMatchesRegularExpression(
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D',
+            $context->get(MessageContextKeys::MESSAGE_ID),
+        );
         static::assertSame(
             $context->get(MessageContextKeys::MESSAGE_ID),
             $context->get(MessageContextKeys::CORRELATION_ID),

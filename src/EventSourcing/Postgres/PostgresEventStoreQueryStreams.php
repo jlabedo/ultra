@@ -105,14 +105,12 @@ final class PostgresEventStoreQueryStreams implements EventStore
             $payload = json_decode((string) $row['payload'], true, 512, JSON_THROW_ON_ERROR);
             /** @var array<string, string> $domainIds */
             $domainIds = json_decode((string) $row['domain_ids'], true, 512, JSON_THROW_ON_ERROR);
-            /** @var array<array-key, mixed> $metadata */
-            $metadata = json_decode((string) $row['metadata'], true, 512, JSON_THROW_ON_ERROR);
             $events[] = new Event(
                 eventType: (string) $row['event_type'],
                 payload: $payload,
                 domainIds: $domainIds,
                 recordedAt: new \DateTimeImmutable((string) $row['recorded_at']),
-                metadata: $metadata,
+                metadata: EventMetadataColumns::decode($row),
             );
         }
 
@@ -136,7 +134,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
                         CASE WHEN e.xid >= pg_snapshot_xmin(snap.s) THEN 1 ELSE 0 END AS in_gap,
                         e.event_type,
                         e.payload,
-                        e.metadata,
+                        e.metadata, e.message_id, e.correlation_id, e.causation_id,
                         e.domain_ids,
                         e.recorded_at
                  FROM %s e, snap
@@ -170,7 +168,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
         $types[] = ParameterType::INTEGER;
 
         $rows = $this->connection
-            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.domain_ids, e.recorded_at
+            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, e.domain_ids, e.recorded_at
                  FROM %s e
                  WHERE %s
                  ORDER BY e.sequence ASC
@@ -196,25 +194,24 @@ final class PostgresEventStoreQueryStreams implements EventStore
      */
     private function insertEvents(array $events): void
     {
-        $placeholders = implode(', ', array_fill(0, count($events), '(?, ?::jsonb, ?::jsonb, ?::jsonb)'));
+        $placeholders = implode(', ', array_fill(
+            0,
+            count($events),
+            '(?, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ?::jsonb)',
+        ));
         $params = [];
-        $types = [];
         foreach ($events as $event) {
             $params[] = $event->eventType;
-            $types[] = ParameterType::STRING;
             $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
-            $types[] = ParameterType::STRING;
-            $params[] = json_encode($event->metadata, JSON_THROW_ON_ERROR);
-            $types[] = ParameterType::STRING;
+            array_push($params, ...EventMetadataColumns::encode($event->metadata));
             // PHP can turn numeric dimension names into array indexes. The SQL expands a JSON object.
             $params[] = json_encode((object) $event->domainIds, JSON_THROW_ON_ERROR);
-            $types[] = ParameterType::STRING;
         }
 
         // Hash the UTF-8 bytes of each identifier, as BucketHasher does in PHP.
         $this->connection->executeStatement(sprintf(<<<'SQL'
             WITH inserted_events AS (
-                INSERT INTO %s (event_type, payload, metadata, domain_ids)
+                INSERT INTO %s (event_type, payload, message_id, correlation_id, causation_id, metadata, domain_ids)
                 VALUES %s
                 RETURNING sequence, domain_ids
             )
@@ -222,7 +219,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
             SELECT e.sequence, id.key, id.value, crc32(convert_to(id.value, 'UTF8')) & 255
             FROM inserted_events e
             CROSS JOIN LATERAL jsonb_each_text(e.domain_ids) AS id
-            SQL, $this->eventsTable(), $placeholders, $this->eventDomainIdsTable()), $params, $types);
+            SQL, $this->eventsTable(), $placeholders, $this->eventDomainIdsTable()), $params);
     }
 
     private function eventsTable(): string

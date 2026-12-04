@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore\Tests;
 
+use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\DomainIdentifier;
@@ -21,14 +22,21 @@ final class EventValuePersistenceTest extends StorageTestCase
         $store = $this->fixture($backend)->store;
         $domainIds = ['course' => 'course-"123"\\example', 'student' => 's1'];
         $query = StreamQuery::forStream(new DomainIdentifier('course', $domainIds['course']));
-        $metadata = ['message_id' => 'event-1', 'correlation_id' => 'trace-1', 'tags' => ['a', 'b']];
+        $metadata = [
+            'message_id' => '7290bb55-6301-4320-bd5a-132ccb31a80c',
+            'correlation_id' => 'dc4a2010-f78d-40de-a9de-e6caae48e023',
+            'causation_id' => 'c1332aa4-f689-4de5-8e15-32e74154388d',
+            'tags' => ['a', 'b'],
+        ];
         $payload = ['name' => 'Événement', 'nested' => ['slot' => 1], 'active' => true, 'optional' => null];
         $store->append([
             self::event('unregistered.created', $domainIds, $payload, $metadata),
             self::event('unregistered.updated', ['course' => $domainIds['course'], 'student' => 's2'], ['slot' => 2]),
         ], $store->load($query)->appendCondition());
 
-        $events = $store->load($query)->events;
+        $page = $store->load($query);
+        $events = $page->events;
+        static::assertSame($events[0]->metadata, $store->load($query, to: $page->checkpoint)->events[0]->metadata);
         static::assertSame(['unregistered.created', 'unregistered.updated'], array_column($events, 'eventType'));
         static::assertSame(self::sortAssociativeKeys($domainIds), self::sortAssociativeKeys($events[0]->domainIds));
         static::assertSame(self::sortAssociativeKeys($payload), self::sortAssociativeKeys($events[0]->payload));
@@ -50,6 +58,23 @@ final class EventValuePersistenceTest extends StorageTestCase
                 'slot',
             ),
         );
+    }
+
+    #[DataProvider('postgresBackends')]
+    public function test_invalid_uuid_rejects_the_batch(string $backend): void
+    {
+        $store = $this->fixture($backend)->store;
+        try {
+            $store->append([
+                self::event('created', ['course' => 'c1']),
+                self::event('renamed', ['course' => 'c1'], metadata: ['message_id' => 'invalid']),
+            ]);
+            static::fail('PostgreSQL must reject an invalid message UUID.');
+        } catch (DriverException $error) {
+            static::assertSame('22P02', $error->getSQLState());
+        }
+
+        static::assertSame([], $store->load(StreamQuery::all())->events);
     }
 
     /**

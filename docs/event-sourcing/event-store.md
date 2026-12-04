@@ -23,7 +23,8 @@ It defaults to `SystemClock`. Users of the standalone `ultra/event-store` packag
 
 The `metadata` array defaults to `[]`. For a direct append, supply metadata values
 in the representation that consumers should read after persistence. For example,
-pass a UUID as a canonical string. Events appended by event-sourced decisions
+pass a UUID as a canonical string. The [Postgres metadata contract](postgres.md#implementations)
+defines the three UUID fields shared by both adapters. Events appended by event-sourced decisions
 receive metadata from the propagated message context. See
 [event publication](../message-handling/stateful.md#event-publication-and-commit).
 

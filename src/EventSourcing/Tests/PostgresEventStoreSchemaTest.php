@@ -110,7 +110,20 @@ final class PostgresEventStoreSchemaTest extends TestCase
 
             $query = StreamQuery::forStream(new DomainIdentifier('order', '42'))->ofTypes('Placed');
             $condition = $store->load($query)->appendCondition();
-            $store->append([new Event('Placed', ['total' => 17], ['order' => '42'])], $condition);
+            $metadata = [
+                'message_id' => 'e460e346-5ab0-4bdb-b7a4-e73062ec7e65',
+                'correlation_id' => '41e1bddf-60b1-42b3-99fb-f82bc84d222c',
+                'causation_id' => '27853025-21ef-4aa3-981a-057510d936a5',
+            ];
+            $store->append([new Event('Placed', ['total' => 17], ['order' => '42'], metadata: $metadata)], $condition);
+            $row = $connection->fetchAssociative(sprintf(
+                'SELECT message_id, correlation_id, causation_id, metadata FROM %sevents',
+                $prefix,
+            ));
+            self::assertSame($metadata + ['metadata' => null], $row);
+            foreach (array_keys($metadata) as $column) {
+                self::assertStringContainsString(sprintf('"%s" uuid', $column), strtolower($sql));
+            }
             self::assertSame(['total' => 17], $store->load($query)->events[0]->payload);
         } finally {
             if ($connection->isTransactionActive()) {

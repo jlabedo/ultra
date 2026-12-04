@@ -15,6 +15,13 @@ Both implementations share the same public contract:
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
 Unbounded reads use one SQL statement with `pg_current_snapshot()` to build a gap-aware checkpoint in sequence space.
 
+Both variants store non-null `message_id`, `correlation_id` and `causation_id` metadata in
+nullable PostgreSQL `uuid` columns. Pass UUID strings for these keys. Reads return the
+canonical lowercase, hyphenated representation. Other metadata stays in JSONB, including
+explicit null entries. An empty remainder is stored as SQL NULL. Events written before the
+columns were added still expose their original JSONB metadata after the schema migration.
+Adding the columns does not reclaim space from historical rows.
+
 ## Schema migrations
 
 Declare the installation under `ultra.event_store.postgres` in `config/packages/ultra.yaml`:
