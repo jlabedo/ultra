@@ -68,7 +68,11 @@ final class PostgresProjectionServices
         $container
             ->register(PostgresProjectionRefresh::ROUTE, RefreshWorker::class)
             ->setFactory([$refresh, 'worker'])
-            ->setArguments([$families])
+            ->setArguments(
+                $container->hasParameter('ultra.cache_refresh.max_pages_per_wake')
+                    ? [$families, '%ultra.cache_refresh.max_pages_per_wake%']
+                    : [$families],
+            )
             ->setPublic(true);
         $container->setAlias(ProjectionRefresh::class, PostgresProjectionRefresh::class);
         if (class_exists(Command::class)) {

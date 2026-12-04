@@ -20,9 +20,9 @@ final readonly class Runtime
     public CommandLoaderInterface $commands;
     public QueueWorker $worker;
 
-    public function __construct(Connection $connection, int $subjectBatchSize = 100)
+    public function __construct(Connection $connection, int $subjectBatchSize = 100, string $environment = 'dev')
     {
-        $kernel = new Kernel('dev', true);
+        $kernel = new Kernel($environment, true);
         $kernel->boot();
         $container = $kernel->getContainer();
         $container->set(Connection::class, $connection);

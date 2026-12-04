@@ -39,8 +39,10 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
     }
 
     /** @param array<string, RefreshWork> $families */
-    public function worker(array $families = []): RefreshWorker
-    {
+    public function worker(
+        array $families = [],
+        int $maxPagesPerWake = RefreshWorker::DEFAULT_PAGES_PER_WAKE,
+    ): RefreshWorker {
         $handlers = $this->handlers($this->catalog->definitions());
         foreach ($families as $family => $handler) {
             if (isset($handlers[$family])) {
@@ -48,6 +50,6 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
             }
             $handlers[$family] = $handler;
         }
-        return $this->postgres->worker($handlers);
+        return $this->postgres->worker($handlers, maxPagesPerWake: $maxPagesPerWake);
     }
 }

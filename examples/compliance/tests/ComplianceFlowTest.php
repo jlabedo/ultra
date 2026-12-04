@@ -33,7 +33,7 @@ final class ComplianceFlowTest extends TestCase
             $connection->executeStatement('SET search_path TO ' . $this->schema);
             Schema::install($connection);
         });
-        $this->runtime = new Runtime($this->connection, subjectBatchSize: 1);
+        $this->runtime = new Runtime($this->connection, subjectBatchSize: 1, environment: 'test');
     }
 
     protected function tearDown(): void

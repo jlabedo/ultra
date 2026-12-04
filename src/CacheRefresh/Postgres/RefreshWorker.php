@@ -15,6 +15,8 @@ use Ultra\MessageHandling\MessageContext;
 
 final readonly class RefreshWorker implements MessageHandlerInterface
 {
+    public const int DEFAULT_PAGES_PER_WAKE = 8;
+
     /** A second whole-work signal waits for the current traversal to end.
      * New invalidations of a failed scope respect its outstanding retry.
      */
@@ -34,9 +36,10 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         private RefreshWakes $wakes,
         private array $families,
         private int $batchSize = 100,
+        private int $maxPagesPerWake = self::DEFAULT_PAGES_PER_WAKE,
     ) {
-        if ($batchSize < 1) {
-            throw new \InvalidArgumentException('Batch size must be positive.');
+        if ($batchSize < 1 || $maxPagesPerWake < 1) {
+            throw new \InvalidArgumentException('Batch size and page budget must be positive.');
         }
     }
 
@@ -45,45 +48,57 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         if (!$message instanceof RefreshWake) {
             throw new \InvalidArgumentException('Expected a cache refresh wake.');
         }
-        $wake = $message;
-        $this->connection->transactional(function () use ($wake): void {
-            $work = $this->connection->fetchAssociative(
-                <<<'SQL'
-                    SELECT family, work_key, phase, signature, encode(cursor, 'hex') AS cursor
-                    FROM cache_refresh_work w
-                    JOIN cache_refresh_wake wake ON wake.work = w.id
-                    WHERE w.id = ? AND wake.id = ?
-                    FOR NO KEY UPDATE OF w FOR KEY SHARE OF wake
-                    SQL,
-                [$wake->work, $wake->id],
-            );
-            if (false === $work) {
-                return;
+        // A caller-owned transaction has no independent commit boundary between pages.
+        $budget = $this->connection->isTransactionActive() ? 1 : $this->maxPagesPerWake;
+        for ($page = 1; $page <= $budget; ++$page) {
+            if (!$this->connection->transactional(fn(): bool => $this->processPage($message, $page < $budget))) {
+                break;
             }
-
-            $rows = 'building' === $work['phase'] ? $this->batch($wake->work) : [];
-            if ([] !== $rows) {
-                $family = (string) $work['family'];
-                $handler = $this->families[$family] ?? throw new \LogicException("Unknown refresh family: {$family}");
-                if (
-                    $handler instanceof SignedRefreshWork
-                    && $handler->signature((string) $work['work_key']) !== $work['signature']
-                ) {
-                    throw new \LogicException('Worker has an incompatible refresh definition.');
-                }
-                $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
-                $this->runBatch($handler, $wake->work, (string) $work['work_key'], $cursor, $rows);
-            }
-
-            // Wait for producers sharing this wake before taking the next statement's snapshot.
-            $this->connection->executeStatement('DELETE FROM cache_refresh_wake WHERE id = ?', [$wake->id]);
-            $candidates = 'WITH candidates AS (
-                SELECT r.work, min(r.retry_at) AS available_at FROM cache_refresh_request r
-                WHERE r.work = ? AND ' . self::ELIGIBLE_SCOPE . ' GROUP BY r.work
-            )';
-            $this->wakes->enqueue($candidates, [$wake->work]);
-        });
+        }
         return null;
+    }
+
+    private function processPage(RefreshWake $wake, bool $canContinue): bool
+    {
+        $work = $this->connection->fetchAssociative(
+            <<<'SQL'
+                SELECT family, work_key, phase, signature, encode(cursor, 'hex') AS cursor
+                FROM cache_refresh_work w
+                JOIN cache_refresh_wake wake ON wake.work = w.id
+                WHERE w.id = ? AND wake.id = ?
+                FOR NO KEY UPDATE OF w FOR KEY SHARE OF wake
+                SQL,
+            [$wake->work, $wake->id],
+        );
+        if (false === $work) {
+            return false;
+        }
+
+        $rows = 'building' === $work['phase'] ? $this->batch($wake->work) : [];
+        if ([] !== $rows) {
+            $family = (string) $work['family'];
+            $handler = $this->families[$family] ?? throw new \LogicException("Unknown refresh family: {$family}");
+            if (
+                $handler instanceof SignedRefreshWork
+                && $handler->signature((string) $work['work_key']) !== $work['signature']
+            ) {
+                throw new \LogicException('Worker has an incompatible refresh definition.');
+            }
+            $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
+            $more = $this->runBatch($handler, $wake->work, (string) $work['work_key'], $cursor, $rows);
+            if ($more && $canContinue) {
+                return true;
+            }
+        }
+
+        // Wait for producers sharing this wake before taking the next statement's snapshot.
+        $this->connection->executeStatement('DELETE FROM cache_refresh_wake WHERE id = ?', [$wake->id]);
+        $candidates = 'WITH candidates AS (
+            SELECT r.work, min(r.retry_at) AS available_at FROM cache_refresh_request r
+            WHERE r.work = ? AND ' . self::ELIGIBLE_SCOPE . ' GROUP BY r.work
+        )';
+        $this->wakes->enqueue($candidates, [$wake->work]);
+        return false;
     }
 
     /** @return list<array{id: int|string, tag: ?string}> */
@@ -112,12 +127,19 @@ final readonly class RefreshWorker implements MessageHandlerInterface
     }
 
     /** @param non-empty-list<array{id: int|string, tag: ?string}> $rows */
-    private function runBatch(RefreshWork $handler, string $work, string $key, ?string $cursor, array $rows): void
+    private function runBatch(RefreshWork $handler, string $work, string $key, ?string $cursor, array $rows): bool
     {
         $ids = array_column($rows, 'id');
         try {
             // Nested DBAL transaction = savepoint. Keep the work lock on recoverable failure.
-            $this->connection->transactional(function () use ($handler, $work, $key, $cursor, $rows, $ids): void {
+            return $this->connection->transactional(function () use (
+                $handler,
+                $work,
+                $key,
+                $cursor,
+                $rows,
+                $ids,
+            ): bool {
                 if (null !== $rows[0]['tag']) {
                     $this->connection->executeStatement(
                         'DELETE FROM cache_refresh_request WHERE id IN (?)',
@@ -127,25 +149,27 @@ final readonly class RefreshWorker implements MessageHandlerInterface
                     /** @var non-empty-list<string> $tags */
                     $tags = array_values(array_unique(array_column($rows, 'tag')));
                     $handler->refreshTags($key, $tags);
-                    return;
+                    return false;
                 }
                 $progress = $handler->refresh($key, $cursor);
                 // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
-                $this->connection->executeStatement(
-                    <<<'SQL'
-                        WITH consumed AS (
-                            DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING work
-                        ), advanced AS (
-                            UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
-                            WHERE id = ? RETURNING id
-                        )
-                        INSERT INTO cache_refresh_request (work, continuation)
-                        SELECT id, true FROM advanced
-                        WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
-                        SQL,
-                    [$ids, null === $progress->cursor ? null : bin2hex($progress->cursor), $work, $progress->more],
-                    [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN],
-                );
+                $this->connection->executeStatement(<<<'SQL'
+                    WITH consumed AS (
+                        DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING work
+                    ), advanced AS (
+                        UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
+                        WHERE id = ? RETURNING id
+                    )
+                    INSERT INTO cache_refresh_request (work, continuation)
+                    SELECT id, true FROM advanced
+                    WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
+                    SQL, [
+                    $ids,
+                    null === $progress->cursor ? null : bin2hex($progress->cursor),
+                    $work,
+                    $progress->more,
+                ], [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN]);
+                return $progress->more;
             });
         } catch (\Throwable $failure) {
             $this->connection->executeStatement(
@@ -155,6 +179,7 @@ final readonly class RefreshWorker implements MessageHandlerInterface
                 [str_replace("\0", '', $failure->getMessage()), $ids],
                 [ParameterType::STRING, ArrayParameterType::STRING],
             );
+            return false;
         }
     }
 }

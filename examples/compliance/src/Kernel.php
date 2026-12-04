@@ -54,7 +54,10 @@ final class Kernel extends BaseKernel
 
     public function registerContainerConfiguration(LoaderInterface $loader): void
     {
-        $loader->load(static function (ContainerBuilder $container): void {
+        $loader->load(function (ContainerBuilder $container): void {
+            if ('test' === $this->getEnvironment()) {
+                $container->setParameter('ultra.cache_refresh.max_pages_per_wake', 1);
+            }
             $container->loadFromExtension('ultra', [
                 'async_queue' => ['postgres' => ['connection' => Connection::class]],
             ]);

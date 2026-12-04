@@ -113,7 +113,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $delivery = $queue->reserve();
         self::assertNotNull($delivery);
         $wake = $delivery->envelope->message;
-        $worker = $refresh->worker();
+        $worker = $refresh->worker(maxPagesPerWake: 1);
         $worker($wake, MessageContext::empty());
         self::assertSame(['apply', 'flush'], array_column($model->rows(), 'action'));
         $cursor = $db->fetchOne("SELECT convert_from(cursor,'UTF8') FROM cache_refresh_work");

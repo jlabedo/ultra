@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Container;
 use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\SignedRefreshWork;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
@@ -63,7 +64,7 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->cache = new PostgresCacheRefresh($this->db, $this->queue);
         $this->producer = new PostgresCacheRefresh($this->peer, new PostgresAsyncQueue($this->peer, $codec));
         $this->counts = new DailyCounts($this->db);
-        $this->worker = $this->cache->worker(['counts' => $this->counts]);
+        $this->worker = $this->cache->worker(['counts' => $this->counts], maxPagesPerWake: 1);
         $container = new Container();
         $container->set(RefreshWorker::class, $this->worker);
         $this->consumer = new QueueWorker($this->queue, $container);
@@ -264,7 +265,7 @@ final class PostgresCacheRefreshTest extends TestCase
 
             public function refreshTags(string $key, array $tags): void {}
         };
-        $worker = $this->cache->worker(['scan' => $handler]);
+        $worker = $this->cache->worker(['scan' => $handler], maxPagesPerWake: 1);
         $this->cache->activate('scan', 'scan', 'all');
         for ($i = 0; $i < 3; ++$i) {
             $delivery = $this->queue->reserve();
@@ -276,6 +277,60 @@ final class PostgresCacheRefreshTest extends TestCase
             }
         }
         self::assertSame([null, "\xFF\0", ''], $handler->positions);
+        self::assertNull($this->queue->reserve());
+    }
+
+    public function test_redelivery_resumes_after_the_last_committed_page_and_yields_at_the_budget(): void
+    {
+        $handler = new class($this->db) implements SignedRefreshWork {
+            private int $calls = 0;
+
+            public function __construct(private Connection $db) {}
+
+            public function signature(string $key): ?string
+            {
+                return ++$this->calls === 2 ? 'incompatible' : 'v1';
+            }
+
+            public function refresh(string $key, ?string $cursor): RefreshProgress
+            {
+                $next = (int) $cursor + 1;
+                $this->db->executeStatement("INSERT INTO action VALUES (?, '2026-12-03')", [(string) $next]);
+                return new RefreshProgress((string) $next, $next < 4);
+            }
+
+            public function refreshTags(string $key, array $tags): void {}
+        };
+        $this->cache->activate('scan', 'scan', 'all', 'v1');
+        $worker = $this->cache->worker(['scan' => $handler], maxPagesPerWake: 2);
+        $delivery = $this->queue->reserve();
+        self::assertNotNull($delivery);
+        $wake = $delivery->envelope->message;
+        try {
+            $worker($wake, MessageContext::empty());
+            self::fail('The second page must reject the incompatible handler.');
+        } catch (\LogicException $exception) {
+            self::assertSame('Worker has an incompatible refresh definition.', $exception->getMessage());
+        }
+
+        $cursor = fn() => $this->peer->fetchOne("SELECT convert_from(cursor,'UTF8') FROM cache_refresh_work");
+        self::assertSame('1', $cursor());
+        self::assertSame(['1'], $this->peer->fetchFirstColumn('SELECT username FROM action'));
+        $this->queue->release($delivery);
+        $retry = $this->queue->reserve();
+        self::assertNotNull($retry);
+        self::assertSame($wake->id, $retry->envelope->message->id);
+        $worker($retry->envelope->message, MessageContext::empty());
+        self::assertSame('3', $cursor());
+        $worker($wake, MessageContext::empty());
+        self::assertSame('3', $cursor());
+        $this->queue->acknowledge($retry);
+        $next = $this->queue->reserve();
+        self::assertNotNull($next);
+        $worker($next->envelope->message, MessageContext::empty());
+        $this->queue->acknowledge($next);
+        self::assertSame('4', $cursor());
+        self::assertSame(['1', '2', '3', '4'], $this->peer->fetchFirstColumn('SELECT username FROM action ORDER BY username'));
         self::assertNull($this->queue->reserve());
     }
 

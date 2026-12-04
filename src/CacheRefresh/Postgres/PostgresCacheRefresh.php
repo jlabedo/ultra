@@ -304,8 +304,11 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
     }
 
     /** @param array<string, RefreshWork> $families */
-    public function worker(array $families, int $batchSize = 100): RefreshWorker
-    {
-        return new RefreshWorker($this->connection, $this->wakes, $families, $batchSize);
+    public function worker(
+        array $families,
+        int $batchSize = 100,
+        int $maxPagesPerWake = RefreshWorker::DEFAULT_PAGES_PER_WAKE,
+    ): RefreshWorker {
+        return new RefreshWorker($this->connection, $this->wakes, $families, $batchSize, $maxPagesPerWake);
     }
 }
