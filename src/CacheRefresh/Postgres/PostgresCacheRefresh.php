@@ -59,7 +59,7 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Resolve works inside the transaction that invalidates them.');
         }
-        $sql = "SELECT id, current_setting('transaction_isolation') AS isolation FROM cache_refresh_work WHERE family IN (?)";
+        $sql = 'SELECT id FROM cache_refresh_work WHERE family IN (?)';
         $parameters = [(array) $families];
         $types = [ArrayParameterType::STRING];
         if (null !== $keys) {
@@ -67,18 +67,15 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
             $parameters[] = $keys;
             $types[] = ArrayParameterType::STRING;
         }
-        $locked = $this->connection->fetchAllAssociative($sql . ' ORDER BY id FOR KEY SHARE', $parameters, $types);
-        if ([] === $locked) {
+        $ids = $this->connection->fetchFirstColumn($sql . ' ORDER BY id FOR KEY SHARE', $parameters, $types);
+        if ([] === $ids) {
             return [];
-        }
-        if ('read committed' !== $locked[0]['isolation']) {
-            throw new \LogicException('Routing refresh work requires READ COMMITTED isolation.');
         }
         // This distinct statement sees a cutover committed while the locks were being acquired.
         /** @var list<array{id: string, family: string, work_key: string, phase: string, signature: ?string}> */
         return $this->connection->fetchAllAssociative(
             'SELECT id, family, work_key, phase, signature FROM cache_refresh_work WHERE id IN (?) ORDER BY id',
-            [array_column($locked, 'id')],
+            [$ids],
             [ArrayParameterType::STRING],
         );
     }
@@ -228,9 +225,6 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                 return false;
             }
             $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
-            if ('read committed' !== $this->connection->fetchOne('SHOW transaction_isolation')) {
-                throw new \LogicException('Refresh reconstruction requires READ COMMITTED isolation.');
-            }
             $continuing =
                 false !== $this->connection->fetchOne('SELECT id FROM cache_refresh_request WHERE work = ? AND continuation', [
                     $id,

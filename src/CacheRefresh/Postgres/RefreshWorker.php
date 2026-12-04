@@ -49,8 +49,7 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         $this->connection->transactional(function () use ($wake): void {
             $work = $this->connection->fetchAssociative(
                 <<<'SQL'
-                    SELECT family, work_key, phase, signature, encode(cursor, 'hex') AS cursor,
-                           current_setting('transaction_isolation') AS isolation
+                    SELECT family, work_key, phase, signature, encode(cursor, 'hex') AS cursor
                     FROM cache_refresh_work w
                     JOIN cache_refresh_wake wake ON wake.work = w.id
                     WHERE w.id = ? AND wake.id = ?
@@ -62,9 +61,6 @@ final readonly class RefreshWorker implements MessageHandlerInterface
                 return;
             }
 
-            if ('read committed' !== $work['isolation']) {
-                throw new \LogicException('Refresh workers require READ COMMITTED isolation.');
-            }
             $rows = 'building' === $work['phase'] ? $this->batch($wake->work) : [];
             if ([] !== $rows) {
                 $family = (string) $work['family'];

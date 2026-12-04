@@ -6,6 +6,8 @@ The pair `(family, work_key)` identifies a work. Families choose their key forma
 
 ## PostgreSQL setup
 
+Configure the connections used by producers, workers and live activation with `READ COMMITTED`. The application owns this setting. CacheRefresh relies on a fresh snapshot after lock acquisition.
+
 Install `ultra/cache-refresh-postgres` and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Configure the [ordinary async queue](../message-handling/async.md) and its schema. Use the same DBAL connection for the refresh store, the transactional queue sender and the handler's materialized writes. Use the PostgreSQL sender directly so enqueue failures roll back the cache operation.
 
 Implement [RefreshWork](../../src/CacheRefresh/Runtime/RefreshWork.php) for each family. Register the worker in the queue worker's handler container under its route (by default `RefreshWorker::class`).
@@ -41,7 +43,7 @@ One SQL statement appends distinct pairs and claims the wakes needed for the dis
 
 ## Worker and recovery
 
-The worker requires PostgreSQL READ COMMITTED. It locks the work for the duration of a batch. For a traversal it calls `refresh($key, $cursor)`. The returned cursor may contain arbitrary bytes, including an empty string. The work chooses whether to keep it even when the pass completes. Returning `more: true` puts a continuation at the back of the pending requests. A whole-work invalidation arriving during a pass waits for that pass to finish.
+The worker locks the work for the duration of a batch. For a traversal it calls `refresh($key, $cursor)`. The returned cursor may contain arbitrary bytes, including an empty string. The work chooses whether to keep it even when the pass completes. Returning `more: true` puts a continuation at the back of the pending requests. A whole-work invalidation arriving during a pass waits for that pass to finish.
 
 For tagged requests the worker takes a bounded batch, deduplicates tags and calls `refreshTags($key, $tags)`. This leaves the traversal cursor intact. The oldest eligible request chooses the next batch kind. A traversal and targeted corrections can take turns. Each batch commits its materialized output, consumption of the selected request IDs, cursor and next wake together. The [daily counter fixture](../../src/CacheRefresh/Tests/DailyCounts.php) shows both operations for a counter per user and day.
 
@@ -74,6 +76,6 @@ $cache->goLive('daily', $dailyCounts);
 | Historical page | `FOR NO KEY UPDATE` on one work | Writes and cursor commit together. Producers can record invalidations during the page. |
 | Cutover | `FOR UPDATE` on one work | Waits for previous source transactions and historical batches. Other works remain available. |
 
-Use READ COMMITTED. An explicit `refreshPage()` commits one historical batch and records a continuation when more pages remain. Cutover finishes the traversal, honors outstanding whole-work invalidations and tagged corrections including delayed retries, retires wake markers and publishes `live` in one transaction. Failure restores the building state, progress and pending requests. Repeated cutover of live work is idempotent. Low-level `invalidate()` on live work raises an error because it lacks the synchronous source payload.
+An explicit `refreshPage()` commits one historical batch and records a continuation when more pages remain. Cutover finishes the traversal, honors outstanding whole-work invalidations and tagged corrections including delayed retries, retires wake markers and publishes `live` in one transaction. Failure restores the building state, progress and pending requests. Repeated cutover of live work is idempotent. Low-level `invalidate()` on live work raises an error because it lacks the synchronous source payload.
 
 The [in-memory backend](../../src/CacheRefresh/Runtime/InMemoryCacheRefresh.php) keeps pending work and phases in shared process storage. Its worker is driven by `processOne()`. Use the same `InMemoryStorage` and transaction manager for rollback across the source and derived data.
