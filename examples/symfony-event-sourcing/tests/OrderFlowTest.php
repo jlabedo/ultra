@@ -13,7 +13,6 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception as DbalException;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
-use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
@@ -98,12 +97,11 @@ final class OrderFlowTest extends KernelTestCase
 
         $this->restartKernel();
         self::assertInstanceOf(Kernel::class, self::$kernel);
-        $command = new Application(self::$kernel)->find('ultra:read-model:run');
+        $command = new Application(self::$kernel)->find('ultra:queue:drain');
         $tester = new CommandTester($command);
-        $tester->execute(['--once' => true], ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]);
+        $tester->execute(['queue' => 'cache-refresh']);
 
         $tester->assertCommandIsSuccessful();
-        self::assertStringContainsString('ultra.projections: Progressed', $tester->getDisplay());
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
     }
 

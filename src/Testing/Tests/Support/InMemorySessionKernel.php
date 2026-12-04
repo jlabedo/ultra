@@ -9,9 +9,6 @@ use Symfony\Component\DependencyInjection\Kernel\AbstractKernel;
 use Symfony\Component\DependencyInjection\Kernel\KernelTrait;
 use Symfony\Component\DependencyInjection\Kernel\ServicesBundle;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Refresh\RefreshPublication;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Events\Attribute\Event;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
@@ -137,9 +134,6 @@ final class InMemorySessionKernel extends AbstractKernel
             ProjectionCatalog::class,
             ProjectionRebuilder::class,
             \Ultra\Projection\ProjectionRefresh::class,
-            DirtyKeyTracker::class,
-            CoordinatorLease::class,
-            RefreshPublication::class,
             InMemoryRowDatabase::class,
         ] as $id) {
             $services->alias('test.' . $id, $id)->public();

@@ -32,8 +32,6 @@ final class ComposerConsumerTest extends TestCase
             ]],
             'require' => [
                 'ultra/ultra' => 'dev-main',
-                'ultra/coordination' => 'dev-main',
-                'ultra/coordination-postgres' => 'dev-main',
             ],
             'config' => ['allow-plugins' => false],
         ];
@@ -80,36 +78,7 @@ final class ComposerConsumerTest extends TestCase
         ], 'testing-in-memory.php');
     }
 
-    public function test_coordination_runtime_installs_without_symfony(): void
-    {
-        $this->runConsumer([
-            'name' => 'ultra-verification/coordination-runtime-consumer',
-            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
-            'minimum-stability' => 'dev',
-            'prefer-stable' => true,
-            'require' => [
-                'ultra/coordination' => '*',
-                'ultra/in-memory-storage' => '*',
-            ],
-        ], 'coordination-runtime.php');
-    }
-
-    public function test_coordination_compiles_with_dependency_injection_without_the_bundle_or_console(): void
-    {
-        $this->runConsumer([
-            'name' => 'ultra-verification/coordination-consumer',
-            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
-            'minimum-stability' => 'dev',
-            'prefer-stable' => true,
-            'require' => [
-                'ultra/container' => '*',
-                'ultra/coordination' => '*',
-                'ultra/in-memory-storage' => '*',
-            ],
-        ], 'coordination-dependency-injection.php');
-    }
-
-    public function test_projection_contributes_to_coordination_without_the_bundle_or_console(): void
+    public function test_projection_compiles_without_the_bundle_or_console(): void
     {
         $this->runConsumer([
             'name' => 'ultra-verification/projection-consumer',
@@ -117,11 +86,10 @@ final class ComposerConsumerTest extends TestCase
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
             'require' => [
-                'ultra/coordination' => '*',
                 'ultra/in-memory-storage' => '*',
                 'ultra/projection' => '*',
             ],
-        ], 'projection-coordination.php');
+        ], 'projection-runtime.php');
     }
 
     /** @param array<string, mixed> $manifest */

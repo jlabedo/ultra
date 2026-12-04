@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
-use Ultra\Coordination\InMemory\InMemoryDirtyKeyTracker;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
@@ -19,8 +16,6 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Coordination\ProjectionActivity;
-use Ultra\Time\Duration;
 
 #[EventAttribute('student.subscribed')]
 final readonly class StudentSubscribed
@@ -299,97 +294,6 @@ final class CoordinatorProjection
     public function onCourseCreated(CoordinatorCourseCreated $event): void
     {
         $this->names[$event->courseId] = $event->name;
-    }
-}
-
-final class CountingLeaseRepository implements CoordinatorLease
-{
-    public int $acquireCalls = 0;
-    public int $renewCalls = 0;
-    public int $releaseCalls = 0;
-
-    public function acquire(
-        string $coordinatorKey,
-        string $workerId,
-        Duration $leaseDuration = new Duration(seconds: 60),
-    ): bool {
-        ++$this->acquireCalls;
-
-        return true;
-    }
-
-    public function renew(
-        string $coordinatorKey,
-        string $workerId,
-        Duration $leaseDuration = new Duration(seconds: 60),
-    ): void {
-        ++$this->renewCalls;
-    }
-
-    public function release(string $coordinatorKey, string $workerId): void
-    {
-        ++$this->releaseCalls;
-    }
-
-    public function hasLiveCoordinator(string $coordinatorKey): bool
-    {
-        return false;
-    }
-
-    public function markWakeEnqueued(string $coordinatorKey, Duration $ttl = new Duration(seconds: 30)): bool
-    {
-        return true;
-    }
-}
-
-/** Spies on the generic tracker calls made through ProjectionActivity. */
-final class CountingDirtyKeyTracker implements DirtyKeyTracker
-{
-    public int $bumpManyCalls = 0;
-    public int $pendingCalls = 0;
-    public int $pendingForChannelCalls = 0;
-    /** @var list<?string> */
-    public array $pendingReadChannels = [];
-
-    public function __construct(
-        private readonly DirtyKeyTracker $inner = new InMemoryDirtyKeyTracker(),
-    ) {}
-
-    public function bump(string $channel, string $key): void
-    {
-        $this->inner->bump($channel, $key);
-    }
-
-    public function bumpMany(array $keys): void
-    {
-        ++$this->bumpManyCalls;
-        $this->inner->bumpMany($keys);
-    }
-
-    public function pending(int $limit = 256): array
-    {
-        ++$this->pendingCalls;
-        $this->pendingReadChannels[] = null;
-
-        return $this->inner->pending($limit);
-    }
-
-    public function pendingChannels(?string $after = null, int $limit = 256): array
-    {
-        return $this->inner->pendingChannels($after, $limit);
-    }
-
-    public function pendingForChannel(string $channel, int $limit = 256): array
-    {
-        ++$this->pendingForChannelCalls;
-        $this->pendingReadChannels[] = $channel;
-
-        return $this->inner->pendingForChannel($channel, $limit);
-    }
-
-    public function drainSeen(string $channel, array $seen): int
-    {
-        return $this->inner->drainSeen($channel, $seen);
     }
 }
 

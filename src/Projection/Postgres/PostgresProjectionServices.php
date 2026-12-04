@@ -15,6 +15,7 @@ use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\QueueWorker;
+use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
@@ -91,6 +92,7 @@ final class PostgresProjectionServices
         $container
             ->register(self::CONSUMER, QueueWorker::class)
             ->setArguments([new Reference(self::QUEUE), $handlers])
+            ->addTag(TagNames::QUEUE_WORKER, ['name' => 'cache-refresh'])
             ->setPublic(true);
         $container->setAlias(ProjectionRefresh::class, PostgresProjectionRefresh::class);
         if (class_exists(Command::class)) {

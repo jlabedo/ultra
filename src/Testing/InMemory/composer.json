@@ -7,7 +7,6 @@
         "php": ">=8.5",
         "symfony/dependency-injection": "^8.1",
         "ultra/container": "self.version",
-        "ultra/coordination": "self.version",
         "ultra/event-store": "self.version",
         "ultra/in-memory-storage": "self.version",
         "ultra/mapped-table": "self.version",

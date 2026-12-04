@@ -10,12 +10,6 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Filesystem\Filesystem;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Refresh\RefreshPublication;
-use Ultra\Coordination\Refresh\RefreshStep;
-use Ultra\Coordination\Refresh\RefreshWorker;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
-use Ultra\Coordination\Tracking\PendingKey;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
@@ -88,11 +82,6 @@ final class InMemoryTestSessionTest extends TestCase
             new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
             new AsyncEnqueueOptions(delay: Duration::seconds(5)),
         );
-        self::assertTrue($this->service(CoordinatorLease::class)->acquire(
-            'clock-test',
-            'worker',
-            Duration::seconds(5),
-        ));
         $this->appendSynchronousEvent('before reboot');
 
         $this->reboot();
@@ -104,11 +93,9 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertNotSame($firstClock, $clock);
         self::assertInstanceOf(StatickClock::class, $clock);
         self::assertNull($queue->reserve());
-        self::assertTrue($this->service(CoordinatorLease::class)->hasLiveCoordinator('clock-test'));
 
         $clock->sleep(Duration::seconds(8));
         self::assertNotNull($queue->reserve());
-        self::assertFalse($this->service(CoordinatorLease::class)->hasLiveCoordinator('clock-test'));
         $this->appendSynchronousEvent('after reboot');
         $events = $this->service(EventStore::class)->load(StreamQuery::all())->events;
         self::assertCount(2, $events);
@@ -237,40 +224,24 @@ final class InMemoryTestSessionTest extends TestCase
 
     public function test_optional_storages_are_shared_by_the_kernels_in_one_session(): void
     {
-        $this->service(DirtyKeyTracker::class)->bump('analytics', 'course');
-        self::assertTrue($this->service(CoordinatorLease::class)->acquire('analytics', 'first-worker'));
         $key = new MappedKey(['id' => 'ddd']);
         $this->service(InMemoryRowDatabase::class)->seedRow('courses', 'id', $key->values);
         $this->service(MediatorInterface::class)->send(new SessionNotification('ada'));
 
         $this->reboot();
-        self::assertFalse($this->service(CoordinatorLease::class)->acquire('analytics', 'second-worker'));
         self::assertSame($key->values, $this->service(InMemoryRowDatabase::class)->rowByKey('courses', $key));
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
         $notifier = $this->kernel->getContainer()->get(SessionNotifier::class);
         self::assertSame([], $notifier->recipients);
         self::assertSame(1, $this->drainNamedQueue());
         self::assertSame(['ada'], $notifier->recipients);
-        $worker = new RefreshWorker($this->service(DirtyKeyTracker::class), $this->service(RefreshPublication::class));
-        self::assertSame(
-            1,
-            $worker->run(
-                'analytics',
-                static fn(PendingKey $key) => new RefreshStep(static function (): void {}, $key->counter),
-            )->publishedSteps,
-        );
-
         $this->reboot();
-        self::assertSame([], $this->service(DirtyKeyTracker::class)->pending());
-        self::assertSame(1, $this->service(RefreshPublication::class)->revision('analytics'));
         self::assertSame(0, $this->drainNamedQueue());
 
         $this->kernel->shutdown();
         InMemoryTestBundle::startStorage();
         $this->kernel->boot();
-        self::assertTrue($this->service(CoordinatorLease::class)->acquire('analytics', 'another-worker'));
         self::assertFalse($this->service(InMemoryRowDatabase::class)->rowByKey('courses', $key));
-        self::assertSame(0, $this->service(RefreshPublication::class)->revision('analytics'));
     }
 
     public function test_unflushed_work_is_discarded_with_the_container(): void

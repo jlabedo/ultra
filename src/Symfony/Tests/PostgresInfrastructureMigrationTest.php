@@ -14,9 +14,6 @@ use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\Filesystem\Filesystem;
-use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLease;
-use Ultra\Coordination_Postgres\Refresh\PostgresRefreshPublication;
-use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTracker;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncMessageId;
@@ -36,45 +33,27 @@ use Ultra\Testing\PostgresConnectionSupport;
 
 final class PostgresInfrastructureMigrationTest extends TestCase
 {
-    public function test_configured_queue_and_coordination_tables_support_the_postgres_adapters(): void
+    public function test_configured_queue_table_prefix_preserves_pending_deliveries(): void
     {
         $this->withMigrationWorkspace(function (Connection $connection, string $directory): void {
             $first = [
                 'async_queue' => ['postgres' => []],
-                'coordination' => ['postgres' => [
-                    'dirty_keys' => 'refresh_dirty_keys',
-                    'refresh_revisions' => 'refresh_revisions',
-                ]],
             ];
             $this->generate($directory, $first, 'create-infrastructure');
             $creation = file_get_contents($directory . '/migrations/schema/000001-create-infrastructure/migration.sql');
             self::assertIsString($creation);
-            self::assertStringNotContainsString('CREATE TABLE "coordination_leases"', $creation);
             self::assertStringContainsString('WHERE lease_id IS NULL AND failed_at IS NULL;', $creation);
             self::assertStringContainsString('WHERE lease_id IS NOT NULL AND failed_at IS NULL;', $creation);
             self::assertStringContainsString('WHERE schedule_key IS NOT NULL AND failed_at IS NULL;', $creation);
             self::assertStringContainsString('WHERE failed_at IS NOT NULL;', $creation);
-            self::assertStringContainsString('CHECK (revision > 0)', $creation);
 
             $this->applyMigration($connection, $creation);
 
             $codec = new MapperAsyncEnvelopeCodec(new UltraNormalizer());
             $queue = new PostgresAsyncQueue($connection, $codec);
             $queue->enqueue(new AsyncEnvelope(new QueueMessage('pending'), MessageContext::empty()));
-            new PostgresDirtyKeyTracker($connection, 'refresh_dirty_keys')->bump('refresh', 'account');
-            self::assertTrue(new PostgresRefreshPublication($connection, 'refresh_revisions')->publish(
-                'refresh',
-                0,
-                static function (): void {},
-            ));
-
             $second = [
                 'async_queue' => ['postgres' => ['table_prefix' => 'worker_']],
-                'coordination' => ['postgres' => [
-                    'dirty_keys' => 'worker_dirty_keys',
-                    'leases' => 'worker_leases',
-                    'refresh_revisions' => 'worker_revisions',
-                ]],
             ];
             $this->generate($directory, $second, 'update-infrastructure');
             $update = file_get_contents($directory . '/migrations/schema/000002-update-infrastructure/migration.sql');
@@ -92,12 +71,6 @@ final class PostgresInfrastructureMigrationTest extends TestCase
             self::assertEquals(new QueueMessage('pending'), $delivery->envelope->message);
             $queue->acknowledge($delivery);
             self::assertNull($queue->reserve());
-            self::assertCount(
-                1,
-                new PostgresDirtyKeyTracker($connection, 'worker_dirty_keys')->pendingForChannel('refresh'),
-            );
-            self::assertSame(1, new PostgresRefreshPublication($connection, 'worker_revisions')->revision('refresh'));
-            self::assertTrue(new PostgresCoordinatorLease($connection, 'worker_leases')->acquire('refresh', 'worker'));
             self::assertStringContainsString('No schema changes.', $this->generate($directory, $second, 'unchanged'));
         });
     }

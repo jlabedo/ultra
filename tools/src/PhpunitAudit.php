@@ -285,7 +285,6 @@ final class PhpunitAudit extends SingleCommandApplication
             'Mapper' => 'Mapping',
             'Projection' => 'Projections',
             'CacheRefresh' => 'Cache refresh',
-            'Coordination' => 'Coordination',
             'UnitOfWork' => 'Transactions',
             'Schema' => 'Schema',
             'Symfony' => 'Symfony integration',

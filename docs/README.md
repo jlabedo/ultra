@@ -22,9 +22,6 @@ Source code and documentation follow functional contexts. Use the task table to 
 | Normalization, custom types or generated normalizers | [Mapping](mapping/README.md) | [Mapper](../src/Mapper) | Mapper, Mapper_Compiler, Mapper_Bundle |
 | Schema comparison, renames or migration generation | [Schema](schema/README.md) | [Schema](../src/Schema) | Schema |
 | Queue-triggered cache invalidation, tagged batches or resumable refresh work | [Cache refresh](cache-refresh/README.md) | [CacheRefresh](../src/CacheRefresh) | CacheRefresh, CacheRefresh_Postgres |
-| Materialized query refresh, scoped invalidation or publication conflicts | [Materialized queries](coordination/refresh.md) | [Coordination](../src/Coordination) | Coordination, Coordination_Postgres |
-| Dirty-key tracking, coordinator leases or wake signals | [Coordination](coordination/README.md) | [Coordination](../src/Coordination) | Coordination, Coordination_Postgres |
-| Running projections and materialized query refreshes together, including compiled declarations and worker command | [Read-model maintenance](coordination/README.md#read-model-maintenance), [DependencyInjection integration](coordination/README.md#dependencyinjection-integration) | [Coordination](../src/Coordination), [Projection](../src/Projection) | Coordination, Projection |
 | Flush ordering, transaction boundaries, nested work or shared in-memory storage | [Transactions](transactions/README.md) | [UnitOfWork](../src/UnitOfWork) | ultra/transaction, ultra/unit-of-work, ultra/in-memory-storage |
 | Symfony assembly or extension registration | [UltraBundle](../src/Symfony/Bundle/UltraBundle.php), [ContainerExtension](../src/Symfony/Container/ContainerExtension.php), then the affected context's integration page | [Symfony](../src/Symfony) | SymfonyBundle, Container |
 | Shared compiler helpers or clock primitives | Current contracts and tests in [CodeGeneration](../src/CodeGeneration) or [Time](../src/Time) | [CodeGeneration](../src/CodeGeneration), [Time](../src/Time) | CodeGeneration, Time |
@@ -61,4 +58,4 @@ Guarantee suites and fixtures live outside package directories. A context can us
 - [ADRs](adr/README.md) own architectural rationale. Read them when changing the relevant boundary, especially [compilation versus runtime](adr/0002-prefer-compiled-runtime-code.md).
 - [TODO](../TODO.md) owns planned work. An open direction is not a current guarantee.
 
-Read related contexts when a change crosses their boundary: decisions use persistence contracts, asynchronous delivery uses transaction contracts, and projections use event-store and coordination contracts. Example setup and scenarios remain under `examples/`.
+Read related contexts when a change crosses their boundary: decisions use persistence contracts, asynchronous delivery uses transaction contracts, and projections use event-store and cache-refresh contracts. Example setup and scenarios remain under `examples/`.

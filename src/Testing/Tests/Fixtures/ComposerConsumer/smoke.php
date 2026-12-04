@@ -35,17 +35,10 @@ verify(
     class_exists(Ultra\Projection\Bundle\Command\RebuildProjectionCommand::class),
     'Projection rebuild command missing.',
 );
-verify(class_exists(Ultra\Coordination\Symfony\CoordinationExtension::class), 'Coordination extension missing.');
-verify(
-    class_exists(Ultra\Coordination\Symfony\Command\ReadModelWorkerCommand::class),
-    'Read-model worker command missing.',
-);
+verify(class_exists(Ultra\MessageHandling\Command\DrainQueueCommand::class), 'Queue drain command missing.');
 verify(class_exists(Ultra\EventStore_Postgres\PostgresEventStoreHStore::class), 'PostgreSQL event store missing.');
 verify(class_exists(Ultra\StateStore\StateStore::class), 'StateStore missing.');
 
-$tracker = new Ultra\Coordination\InMemory\InMemoryDirtyKeyTracker();
-$tracker->bump('consumer', 'sample');
-verify(1 === $tracker->pending()[0]->counter, 'Coordination failed.');
 verify(class_exists(Doctrine\DBAL\DriverManager::class), 'DBAL missing.');
 verify(!Composer\InstalledVersions::isInstalled('phpunit/phpunit'), 'Development tools were installed.');
 

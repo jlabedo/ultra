@@ -31,10 +31,10 @@ processus distincts avec le même DSN et le même `ULTRA_COMPLIANCE_SCHEMA`
 ```bash
 php bin/console compliance:setup
 php bin/demo.php --write acme
-php bin/console compliance:refresh
+php bin/console ultra:queue:drain cache-refresh
 php bin/demo.php --read acme
 php bin/demo.php --withdraw acme
-php bin/console compliance:refresh
+php bin/console ultra:queue:drain cache-refresh
 php bin/demo.php --read acme
 ```
 

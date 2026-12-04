@@ -22,7 +22,7 @@ use Ultra\UnitOfWork\DbalTransactionManager;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if (InstalledVersions::isInstalled('ultra/in-memory-storage') || InstalledVersions::isInstalled('ultra/coordination')) {
+if (InstalledVersions::isInstalled('ultra/in-memory-storage')) {
     throw new LogicException('The PostgreSQL runtime must install without in-memory storage.');
 }
 

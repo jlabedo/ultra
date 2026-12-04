@@ -765,6 +765,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $workerDef = new Definition(QueueWorker::class, $args);
             $container->setDefinition(QueueWorker::class, $workerDef);
         }
+        $container->findDefinition(QueueWorker::class)->addTag(TagNames::QUEUE_WORKER, ['name' => 'default']);
     }
 
     private function ensureAsyncQueueUnitOfWork(ContainerBuilder $container): void

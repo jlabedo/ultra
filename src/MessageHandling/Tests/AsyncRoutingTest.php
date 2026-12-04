@@ -6,6 +6,7 @@ namespace Ultra\MessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
 use Ultra\MessageHandling\Async\AsyncDispatch;
@@ -16,6 +17,7 @@ use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
@@ -53,6 +55,31 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
         static::assertTrue($container->asyncQueue()->isEmpty());
         static::assertFalse($container->queueWorker()->processOne());
         static::assertSame(0, $container->queueWorker()->drain());
+    }
+
+    public function test_console_drains_the_default_queue_without_a_cache_or_postgres(): void
+    {
+        $log = new EventDeliveryLog();
+        $container = $this
+            ->ultraLight()
+            ->withEventClass(RecordedEvent::class)
+            ->withService(new SecondQueuedListener($log))
+            ->withAlias('test.drain', DrainQueueCommand::class)
+            ->boot();
+        $container->eventBus()->publish(new RecordedEvent('payload'));
+        $command = $container->get('test.drain');
+        self::assertInstanceOf(DrainQueueCommand::class, $command);
+        $tester = new CommandTester($command);
+        try {
+            $tester->execute(['queue' => 'unknown']);
+            self::fail('An unknown queue must be rejected before reserving a delivery.');
+        } catch (\InvalidArgumentException $exception) {
+            self::assertSame('Unknown queue "unknown".', $exception->getMessage());
+        }
+        self::assertSame([], $log->entries);
+        $tester->execute([]);
+        $tester->assertCommandIsSuccessful();
+        self::assertSame(['second:payload'], $log->entries);
     }
 
     public function test_sync_and_async_handlers_on_different_messages(): void

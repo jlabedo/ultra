@@ -8,6 +8,14 @@ first failure. Continue polling after reporting the failure to process ready mes
 Postgres reservations use leases and `SKIP LOCKED`. Workers can renew a lease through the receiver while
 processing long-running work.
 
+## Consume a queue
+
+With the MessageHandling extension and Symfony Console, `bin/console ultra:queue:drain`
+consumes the default worker's available deliveries and exits. Pass a worker name to
+select another queue, e.g. `bin/console ultra:queue:drain cache-refresh`. Tag an
+application's `QueueWorker` service with `ultra.queue_worker` and a unique `name`
+to expose it to this command. Each worker uses its own receiver and handler routes.
+
 ## Retries and dead letters
 
 `PostgresAsyncQueue` and `InMemoryQueue` use an [`AsyncRetryPolicy`](../../src/MessageHandling/Runtime/Async/AsyncRetryPolicy.php).

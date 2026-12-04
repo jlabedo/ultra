@@ -17,7 +17,7 @@ $runtime = new Runtime($connection);
 $dispatcher = new EventDispatcher();
 $dispatcher->addListener(ConsoleEvents::COMMAND, static function (ConsoleCommandEvent $event) use ($connection): void {
     $name = (string) $event->getCommand()->getName();
-    if ('compliance:refresh' === $name || str_starts_with($name, 'ultra:')) {
+    if (str_starts_with($name, 'ultra:')) {
         CliDatabase::selectSchema($connection, CliDatabase::schema());
     }
 });

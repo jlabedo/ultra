@@ -18,7 +18,6 @@ use Doctrine\DBAL\Connection;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
@@ -27,7 +26,6 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
-use Ultra\Projection_Postgres\PostgresProjectionServices;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
@@ -100,10 +98,6 @@ final class Kernel extends BaseKernel
                 $container->register($class)->setAutowired(true)->setPublic(true);
             }
             $container->setAlias(UnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class)->setPublic(true);
-            $container
-                ->register(RefreshCommand::class)
-                ->setArgument('$worker', new Reference(PostgresProjectionServices::CONSUMER))
-                ->addTag('console.command');
             $container->register(SetupCommand::class)->setAutowired(true)->addTag('console.command');
             $container->addCompilerPass(new AddConsoleCommandPass());
         });

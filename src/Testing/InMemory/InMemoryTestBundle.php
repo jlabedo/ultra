@@ -9,14 +9,6 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\Kernel\BundleInterface;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Container\ContainerExtension;
-use Ultra\Coordination\InMemory\InMemoryActivator;
-use Ultra\Coordination\InMemory\InMemoryCoordinatorLease;
-use Ultra\Coordination\InMemory\InMemoryDirtyKeyTracker;
-use Ultra\Coordination\InMemory\InMemoryRefreshPublication;
-use Ultra\Coordination\Lease\Activator;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Refresh\RefreshPublication;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\InMemory\InMemoryStorage;
@@ -105,10 +97,6 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
             InMemoryEventStore::class,
             InMemoryProjectionImplementation::class,
             InMemoryQueue::class,
-            InMemoryDirtyKeyTracker::class,
-            InMemoryCoordinatorLease::class,
-            InMemoryActivator::class,
-            InMemoryRefreshPublication::class,
         ] as $adapter) {
             $container->register($adapter, $adapter)->setAutowired(true)->setArgument('$storage', $storage);
         }
@@ -128,10 +116,6 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
         $container->setAlias(ProjectionImplementationInterface::class, InMemoryProjectionImplementation::class);
         $container->setAlias(AsyncMessageSender::class, InMemoryQueue::class);
         $container->setAlias(AsyncMessageReceiver::class, InMemoryQueue::class);
-        $container->setAlias(DirtyKeyTracker::class, InMemoryDirtyKeyTracker::class);
-        $container->setAlias(CoordinatorLease::class, InMemoryCoordinatorLease::class);
-        $container->setAlias(Activator::class, InMemoryActivator::class);
-        $container->setAlias(RefreshPublication::class, InMemoryRefreshPublication::class);
 
         if (!$container->hasParameter(self::ACTIVATE_SYNCHRONOUS_PROJECTIONS)) {
             $container->setParameter(self::ACTIVATE_SYNCHRONOUS_PROJECTIONS, true);

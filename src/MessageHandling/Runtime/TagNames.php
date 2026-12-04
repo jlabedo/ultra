@@ -6,6 +6,7 @@ namespace Ultra\MessageHandling;
 
 final class TagNames
 {
+    public const string QUEUE_WORKER = 'ultra.queue_worker';
     public const ROUTER = 'ultra.message_router';
     public const HANDLER = 'ultra.message_handler';
     public const SELF_HANDLER = 'ultra.message_self_handler';

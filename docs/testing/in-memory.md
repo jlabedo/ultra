@@ -1,9 +1,9 @@
 # In-memory test sessions
 
 `InMemoryTestBundle` provides defaults for Ultra's Event Store, async sender and receiver,
-projection implementation and coordination interfaces. The bundle keeps one
+projection implementation. The bundle keeps one
 `InMemoryStorage` per active test session. Successive kernels share events, queued messages,
-projection checkpoints and coordination data. Each container builds the adapters, their
+projection checkpoints. Each container builds the adapters, their
 dependencies, handlers and unit-of-work buffers.
 
 ## Symfony and PHPUnit
@@ -72,7 +72,7 @@ php bin/phpunit --filter FacultyHttpTest
 ## Clock
 
 Declare `Ultra\Time\ClockInterface` in the test container to control timestamps and timing
-for the Event Store, queues, leases and projections. The adapters resolve the clock from
+for the Event Store, queues and projections. The adapters resolve the clock from
 the current kernel, as in [Coworking's clock configuration](../../examples/coworking/config/services.yaml).
 To advance a single frozen clock across multiple requests, use a service factory that
 returns the clock owned by the current test on each boot.

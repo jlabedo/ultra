@@ -18,7 +18,7 @@ php bin/console app:orders schema
 php bin/console app:orders place order-1 Ada
 php bin/console app:orders ship order-1
 php bin/console app:orders list
-php bin/console ultra:read-model:run --once -v
+php bin/console ultra:queue:drain cache-refresh
 php bin/console app:orders list
 ```
 
@@ -31,13 +31,6 @@ l'application n'utilise pas de fichier `.env`.
 le passage du worker et contient ensuite `order-1`, `Ada`, `shipped`. Les invocations sont
 des processus indépendants : événements, activité et checkpoints sont persistés.
 Une deuxième création ou expédition du même identifiant est refusée.
-
-`ultra:read-model:run --once` effectue un passage du coordinateur. Pour traiter les
-arrivées continuellement, lancer le même worker sans `--once`.
-
-```bash
-php bin/console ultra:read-model:run -v
-```
 
 Les commandes passent par `MediatorInterface` et ses handlers de décision.
 Le worker consomme les réveils CacheRefresh persistés dans la file PostgreSQL. Chaque livraison applique un lot dans sa propre transaction.
