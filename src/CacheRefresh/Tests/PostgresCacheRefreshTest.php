@@ -90,7 +90,13 @@ final class PostgresCacheRefreshTest extends TestCase
             $this->counts->afterRead = null;
             $this->peer->transactional(function (): void {
                 self::assertSame(
-                    [['id' => 'daily', 'family' => 'counts', 'work_key' => 'all', 'phase' => 'building', 'signature' => null]],
+                    [[
+                        'id' => 'daily',
+                        'family' => 'counts',
+                        'work_key' => 'all',
+                        'phase' => 'building',
+                        'signature' => null,
+                    ]],
                     $this->producer->works('counts'),
                 );
                 $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
@@ -165,7 +171,10 @@ final class PostgresCacheRefreshTest extends TestCase
         try {
             $this->peer->fetchOne("SELECT id FROM cache_refresh_work WHERE id = 'north' FOR UPDATE");
             $routes = $this->db->transactional(fn(): array => $this->cache->routingWorks('accounts'));
-            self::assertSame(['north' => 'region/north', 'south' => 'region/south'], array_column($routes, 'work_key', 'id'));
+            self::assertSame(
+                ['north' => 'region/north', 'south' => 'region/south'],
+                array_column($routes, 'work_key', 'id'),
+            );
         } finally {
             $this->peer->rollBack();
         }
@@ -285,7 +294,9 @@ final class PostgresCacheRefreshTest extends TestCase
         $handler = new class($this->db) implements SignedRefreshWork {
             private int $calls = 0;
 
-            public function __construct(private Connection $db) {}
+            public function __construct(
+                private Connection $db,
+            ) {}
 
             public function signature(string $key): ?string
             {
@@ -330,7 +341,10 @@ final class PostgresCacheRefreshTest extends TestCase
         $worker($next->envelope->message, MessageContext::empty());
         $this->queue->acknowledge($next);
         self::assertSame('4', $cursor());
-        self::assertSame(['1', '2', '3', '4'], $this->peer->fetchFirstColumn('SELECT username FROM action ORDER BY username'));
+        self::assertSame(
+            ['1', '2', '3', '4'],
+            $this->peer->fetchFirstColumn('SELECT username FROM action ORDER BY username'),
+        );
         self::assertNull($this->queue->reserve());
     }
 
