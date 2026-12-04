@@ -4,18 +4,12 @@ declare(strict_types=1);
 
 namespace ComplianceExample\Tests;
 
-use ComplianceExample\ComplianceSchema;
-use ComplianceExample\Refresh\Scope;
 use ComplianceExample\Requirements;
 use ComplianceExample\Runtime;
 use ComplianceExample\Schema;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\TestCase;
-use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
-use Ultra\Coordination\Maintenance\MaintenanceResult;
-use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTracker;
 use Ultra\Testing\PostgresConnectionSupport;
 
 final class ComplianceFlowTest extends TestCase
@@ -82,84 +76,56 @@ final class ComplianceFlowTest extends TestCase
         $compliance = $this->runtime->compliance;
         $queries = $this->runtime->queries;
         $compliance->define('acme', 'base', new Requirements([['passport', 'id'], ['insurance']]));
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame([], $queries->subjects('acme', 'base'));
 
         $compliance->provide('acme', 'ada', 'p-1', 'passport');
         $compliance->provide('acme', 'ada', 'i-1', 'insurance');
-        self::assertSame(0, $this->runtime->refresh('acme'));
         self::assertSame([], $queries->qualifications('acme', 'ada'));
 
-        $this->runtime->project();
+        $this->runtime->worker->processOne();
         self::assertSame(['ada'], $this->runtime->reference->subjects('acme', 'base'));
         self::assertSame([], $queries->subjects('acme', 'base'));
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame(['ada'], $queries->subjects('acme', 'base'));
         self::assertSame(['base'], $queries->qualifications('acme', 'ada'));
 
         $compliance->withdraw('acme', 'ada', 'i-1');
-        $this->runtime->project();
+        $this->runtime->worker->processOne();
         self::assertSame([], $this->runtime->reference->qualifications('acme', 'ada'));
         self::assertSame(['ada'], $queries->subjects('acme', 'base'));
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame([], $queries->subjects('acme', 'base'));
         self::assertSame([], $queries->qualifications('acme', 'ada'));
-        self::assertSame(0, $this->runtime->refresh('acme'));
+        self::assertSame(0, $this->runtime->worker->drain());
     }
 
-    public function test_a_restarted_worker_discovers_accounts_and_shares_its_refresh_budget_across_them(): void
+    public function test_a_restarted_worker_picks_up_both_accounts_from_the_queue(): void
     {
-        $compliance = $this->runtime->compliance;
-        $queries = $this->runtime->queries;
         foreach (['acme', 'other'] as $account) {
-            $compliance->define($account, 'base', new Requirements([['insurance']]));
-            $compliance->provide($account, 'ada', 'proof', 'insurance');
+            $this->runtime->compliance->define($account, 'base', new Requirements([['insurance']]));
+            $this->runtime->compliance->provide($account, 'ada', 'proof', 'insurance');
         }
-
-        self::assertSame(
-            [
-                'ultra.projections' => MaintenanceResult::Progressed,
-                ComplianceSchema::ELIGIBILITY => MaintenanceResult::Progressed,
-            ],
-            $this->runWorker('initial-worker', 100),
-        );
-
+        $this->runtime->worker->drain();
         foreach (['acme', 'other'] as $account) {
-            self::assertSame(['ada'], $queries->subjects($account, 'base'));
-            $compliance->withdraw($account, 'ada', 'proof');
+            self::assertSame(['ada'], $this->runtime->queries->subjects($account, 'base'));
+            $this->runtime->compliance->withdraw($account, 'ada', 'proof');
         }
-        self::assertSame(['ada'], $queries->subjects('acme', 'base'));
-        self::assertSame(['ada'], $queries->subjects('other', 'base'));
-
-        self::assertSame(
-            [
-                'ultra.projections' => MaintenanceResult::Progressed,
-                ComplianceSchema::ELIGIBILITY => MaintenanceResult::Progressed,
-            ],
-            $this->runWorker('first-worker', 1),
-        );
-        self::assertSame([], $this->runtime->reference->subjects('acme', 'base'));
-        self::assertSame([], $this->runtime->reference->subjects('other', 'base'));
-        $published = [$queries->subjects('acme', 'base'), $queries->subjects('other', 'base')];
-        self::assertEqualsCanonicalizing([[], ['ada']], $published);
-
-        self::assertSame(
-            [
-                'ultra.projections' => MaintenanceResult::Idle,
-                ComplianceSchema::ELIGIBILITY => MaintenanceResult::Progressed,
-            ],
-            $this->runWorker('restarted-worker', 1),
-        );
-        self::assertSame([], $queries->subjects('acme', 'base'));
-        self::assertSame([], $queries->subjects('other', 'base'));
-        self::assertSame(
-            [
-                'ultra.projections' => MaintenanceResult::Idle,
-                ComplianceSchema::ELIGIBILITY => MaintenanceResult::Idle,
-            ],
-            $this->runWorker('restarted-worker', 1),
-        );
+        self::assertTrue($this->runtime->worker->processOne());
+        self::assertTrue($this->runtime->worker->processOne());
+        self::assertEqualsCanonicalizing([[], ['ada']], [
+            $this->runtime->queries->subjects('acme', 'base'),
+            $this->runtime->queries->subjects('other', 'base'),
+        ]);
+        $connection = PostgresConnectionSupport::connection($this->dsn);
+        try {
+            $connection->executeStatement('SET search_path TO ' . $this->schema);
+            self::assertSame(1, new Runtime($connection)->worker->drain());
+        } finally {
+            $connection->close();
+        }
+        self::assertSame([], $this->runtime->queries->subjects('acme', 'base'));
+        self::assertSame([], $this->runtime->queries->subjects('other', 'base'));
     }
 
     public function test_a_refresh_can_publish_before_the_source_projection_has_caught_up(): void
@@ -169,7 +135,7 @@ final class ComplianceFlowTest extends TestCase
         $reference = $this->runtime->reference;
         $compliance->define('acme', 'base', new Requirements([['insurance']]));
         $compliance->provide('acme', 'ada', 'proof', 'insurance');
-        $this->runWorker('initial-worker', 100);
+        $this->runtime->worker->drain();
         self::assertSame(['ada'], $queries->subjects('acme', 'base'));
 
         $this->runtime->work->run(static function () use ($compliance): void {
@@ -181,40 +147,23 @@ final class ComplianceFlowTest extends TestCase
             $compliance->provide('acme', 'lin', 'proof', 'insurance');
         });
 
-        self::assertSame(
-            [
-                'ultra.projections' => MaintenanceResult::Progressed,
-                ComplianceSchema::ELIGIBILITY => MaintenanceResult::Progressed,
-            ],
-            $this->runWorker('first-worker', 1),
-        );
+        self::assertTrue($this->runtime->worker->processOne());
         self::assertSame([], $reference->subjects('acme', 'base'));
+        self::assertTrue($this->runtime->worker->processOne());
         self::assertSame([], $queries->subjects('acme', 'base'));
-
-        self::assertSame(
-            [
-                'ultra.projections' => MaintenanceResult::Progressed,
-                ComplianceSchema::ELIGIBILITY => MaintenanceResult::Progressed,
-            ],
-            $this->runWorker('restarted-worker', 1),
-        );
+        $this->runtime->worker->drain();
         self::assertSame(['lin'], $reference->subjects('acme', 'base'));
         self::assertSame(['lin'], $queries->subjects('acme', 'base'));
     }
 
-    public function test_the_bundle_worker_command_runs_both_read_model_strategies(): void
+    public function test_the_refresh_command_drains_projection_and_eligibility_wakes(): void
     {
         $this->runtime->compliance->define('acme', 'base', new Requirements([['insurance']]));
         $this->runtime->compliance->provide('acme', 'ada', 'proof', 'insurance');
 
-        $tester = new CommandTester($this->runtime->commands->get('ultra:read-model:run'));
-        $tester->execute(['--once' => true, '--max-steps' => '10'], [
-            'verbosity' => OutputInterface::VERBOSITY_VERBOSE,
-        ]);
-
+        $tester = new CommandTester($this->runtime->commands->get('compliance:refresh'));
+        $tester->execute([]);
         $tester->assertCommandIsSuccessful();
-        self::assertStringContainsString('ultra.projections: Progressed', $tester->getDisplay());
-        self::assertStringContainsString('compliance_eligibility: Progressed', $tester->getDisplay());
         self::assertSame(['ada'], $this->runtime->queries->subjects('acme', 'base'));
     }
 
@@ -223,9 +172,9 @@ final class ComplianceFlowTest extends TestCase
         $this->runtime->compliance->provide('acme', 'ada', 'proof', 'passport');
         $this->runtime->compliance->withdraw('acme', 'ada', 'proof');
 
-        self::assertSame(1, $this->runtime->project());
+        self::assertTrue($this->runtime->worker->processOne());
         self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM compliance_evidence'));
-        self::assertSame(0, $this->runtime->project());
+        self::assertFalse($this->runtime->worker->processOne());
     }
 
     public function test_partial_recalculation_respects_alternatives_and_removes_the_last_match(): void
@@ -243,19 +192,17 @@ final class ComplianceFlowTest extends TestCase
         $compliance->provide('acme', 'sam', 'p-1', 'passport');
         $compliance->provide('acme', 'sam', 'i-1', 'insurance');
         $compliance->withdraw('acme', 'sam', 'i-1');
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame(['ada', 'lin'], $queries->subjects('acme', 'base'));
 
         $compliance->withdraw('acme', 'ada', 'p-1');
         $compliance->withdraw('acme', 'ada', 'id-1');
-        $this->runtime->project();
-        self::assertSame(1, $this->runtime->refresh('acme'));
+        $this->runtime->worker->processOne();
+        self::assertSame(2, $this->runtime->worker->drain());
         self::assertSame(['base', 'insured'], $queries->qualifications('acme', 'ada'));
 
         $compliance->withdraw('acme', 'ada', 'p-2');
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame(['lin'], $queries->subjects('acme', 'base'));
         self::assertSame(['ada', 'lin'], $queries->subjects('acme', 'insured'));
         self::assertSame(['insured'], $queries->qualifications('acme', 'ada'));
@@ -272,14 +219,13 @@ final class ComplianceFlowTest extends TestCase
         foreach (['ada', 'sam'] as $subject) {
             $compliance->provide('acme', $subject, 'i-1', 'insurance');
         }
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame(['ada', 'lin', 'sam'], $this->runtime->queries->subjects('acme', 'base'));
 
         $compliance->define('acme', 'base_v2', new Requirements([['passport'], ['insurance']]));
-        $this->runtime->project();
+        $this->runtime->worker->processOne();
         $this->assertQualificationBuilding('base_v2');
-        self::assertSame(1, $this->runtime->refresh('acme', maxSteps: 1));
+        self::assertTrue($this->runtime->worker->processOne());
         $this->assertQualificationBuilding('base_v2');
         self::assertSame(['base'], $this->runtime->queries->qualifications('acme', 'ada'));
 
@@ -287,51 +233,34 @@ final class ComplianceFlowTest extends TestCase
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
         $restarted->compliance->provide('acme', 'aa', 'p-1', 'passport');
         $restarted->compliance->provide('acme', 'aa', 'i-1', 'insurance');
-        $restarted->project();
-        $restarted->refresh('acme');
+        $restarted->worker->drain();
         self::assertSame(['aa', 'ada', 'sam'], $restarted->queries->subjects('acme', 'base_v2'));
         self::assertSame(['aa', 'ada', 'lin', 'sam'], $restarted->queries->subjects('acme', 'base'));
         self::assertSame(['base', 'base_v2'], $restarted->queries->qualifications('acme', 'ada'));
         self::assertSame(['base'], $restarted->queries->qualifications('acme', 'lin'));
     }
 
-    public function test_invalidation_during_a_qualification_scan_restarts_from_the_first_page(): void
+    public function test_a_withdrawal_behind_the_cursor_survives_restart(): void
     {
         $compliance = $this->runtime->compliance;
-        $compliance->provide('acme', 'ada', 'p-1', 'passport');
-        $compliance->provide('acme', 'lin', 'p-1', 'passport');
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        foreach (['ada', 'lin', 'sam'] as $subject) {
+            $compliance->provide('acme', $subject, 'p-1', 'passport');
+        }
+        $this->runtime->worker->drain();
         $compliance->define('acme', 'base', new Requirements([['passport']]));
-        $this->runtime->project();
-        self::assertSame(1, $this->runtime->refresh('acme', maxSteps: 1));
-        $this->assertQualificationBuilding('base');
-
-        $dirty = new PostgresDirtyKeyTracker($this->connection, Schema::DIRTY_KEYS);
-        $channel = Scope::channel('acme');
-        $qualification = Scope::qualification('base');
-        $subject = Scope::subject('ada');
-        $dirty->bump($channel, $qualification);
+        self::assertTrue($this->runtime->worker->processOne()); // Register the work.
         $compliance->withdraw('acme', 'ada', 'p-1');
-        $this->runtime->project();
-
-        // Finish the older scan without applying the subject change already behind its cursor.
-        self::assertSame(1, $this->runtime->refresh('acme', maxSteps: 1));
-        self::assertSame(['ada', 'lin'], $this->runtime->queries->subjects('acme', 'base'));
+        self::assertTrue($this->runtime->worker->processOne()); // Scan Ada before the withdrawal is projected.
+        self::assertSame(['ada'], $this->connection->fetchFirstColumn('SELECT subject_id FROM compliance_eligibility'));
+        self::assertTrue($this->runtime->worker->processOne()); // Invalidate Ada behind the cursor.
+        $this->assertQualificationBuilding('base');
+        $restarted = new Runtime($this->connection, subjectBatchSize: 1);
+        $restarted->worker->drain();
+        self::assertSame(['lin', 'sam'], $restarted->queries->subjects('acme', 'base'));
         self::assertSame(
-            [$qualification => 1, $subject => 1],
-            array_column($dirty->pendingForChannel($channel), 'counter', 'key'),
+            $restarted->reference->subjects('acme', 'base'),
+            $restarted->queries->subjects('acme', 'base'),
         );
-
-        // The next scan starts again at Ada. Her earlier result itself is a candidate for removal.
-        self::assertSame(1, $this->runtime->refresh('acme', maxSteps: 1));
-        self::assertSame(['lin'], $this->runtime->queries->subjects('acme', 'base'));
-        self::assertSame(
-            [$qualification => 1, $subject => 1],
-            array_column($dirty->pendingForChannel($channel), 'counter', 'key'),
-        );
-        $this->runtime->refresh('acme');
-        self::assertSame([], $dirty->pendingForChannel($channel));
     }
 
     public function test_requirements_of_an_existing_qualification_cannot_be_changed(): void
@@ -363,13 +292,13 @@ final class ComplianceFlowTest extends TestCase
 
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
         $restarted->compliance->provide('acme', 'ada', 'p-1', 'passport');
-        self::assertSame(1, $restarted->project());
-        $restarted->refresh('acme');
+        self::assertTrue($restarted->worker->processOne());
+        $restarted->worker->drain();
         self::assertSame(['ada'], $restarted->queries->subjects('acme', 'base'));
 
         $compliance->withdraw('acme', 'ada', 'p-1');
-        self::assertSame(1, $this->runtime->project());
-        $this->runtime->refresh('acme');
+        self::assertTrue($this->runtime->worker->processOne());
+        $this->runtime->worker->drain();
         self::assertSame([], $this->runtime->queries->subjects('acme', 'base'));
     }
 
@@ -381,17 +310,13 @@ final class ComplianceFlowTest extends TestCase
         $compliance->define('other', 'base', new Requirements([['insurance']]));
         $compliance->provide('acme', 'ada', 'proof', 'passport');
         $compliance->provide('other', 'ada', 'proof', 'insurance');
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame(['ada'], $queries->subjects('acme', 'base'));
-        self::assertSame([], $queries->qualifications('other', 'ada'));
+        self::assertSame(['base'], $queries->qualifications('other', 'ada'));
 
-        $this->runtime->refresh('other');
         self::assertSame(['ada'], $queries->subjects('other', 'base'));
         $compliance->withdraw('acme', 'ada', 'proof');
-        $this->runtime->project();
-        self::assertSame(0, $this->runtime->refresh('other'));
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame([], $queries->subjects('acme', 'base'));
         self::assertSame(['ada'], $queries->subjects('other', 'base'));
     }
@@ -401,14 +326,13 @@ final class ComplianceFlowTest extends TestCase
         $compliance = $this->runtime->compliance;
         $compliance->define('acme', 'base', new Requirements([['passport']]));
         $compliance->provide('acme', 'ada', 'p-1', 'passport');
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         self::assertSame(['ada'], $this->runtime->queries->subjects('acme', 'base'));
 
         $this->connection->executeStatement(<<<'SQL'
             CREATE FUNCTION reject_after_source_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
-                IF NEW.key = 'subject:ada' AND NOT EXISTS (
+                IF NEW.tag = 'ada' AND NOT EXISTS (
                     SELECT 1 FROM compliance_evidence
                     WHERE account_id = 'acme' AND subject_id = 'ada' AND evidence_id = 'p-1'
                 ) THEN
@@ -418,25 +342,25 @@ final class ComplianceFlowTest extends TestCase
             END $$
             SQL);
         $this->connection->executeStatement(
-            'CREATE TRIGGER reject_ada BEFORE INSERT ON compliance_dirty_keys
+            'CREATE TRIGGER reject_ada BEFORE INSERT ON cache_refresh_request
              FOR EACH ROW EXECUTE FUNCTION reject_after_source_withdrawal()',
         );
         $compliance->withdraw('acme', 'ada', 'p-1');
-        self::assertSame(1, $this->runtime->project());
+        self::assertTrue($this->runtime->worker->processOne());
         self::assertStringContainsString(
             'Invalidation refused',
             (string) $this->connection->fetchOne('SELECT last_error FROM cache_refresh_request WHERE failures > 0'),
         );
         self::assertSame(['ada'], $this->runtime->reference->subjects('acme', 'base'));
-        self::assertSame(0, $this->runtime->refresh('acme'));
-        $this->connection->executeStatement('DROP TRIGGER reject_ada ON compliance_dirty_keys');
+        self::assertSame(0, $this->runtime->worker->drain());
+        $this->connection->executeStatement('DROP TRIGGER reject_ada ON cache_refresh_request');
         $this->connection->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
         $this->connection->executeStatement('UPDATE async_queue_messages SET available_at = now()');
 
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
-        $restarted->project();
+        $restarted->worker->processOne();
         self::assertSame([], $restarted->reference->subjects('acme', 'base'));
-        $restarted->refresh('acme');
+        $restarted->worker->drain();
         self::assertSame([], $restarted->queries->subjects('acme', 'base'));
     }
 
@@ -445,47 +369,32 @@ final class ComplianceFlowTest extends TestCase
         $compliance = $this->runtime->compliance;
         $compliance->provide('acme', 'ada', 'p-1', 'passport');
         $compliance->provide('acme', 'lin', 'p-1', 'passport');
-        $this->runtime->project();
-        $this->runtime->refresh('acme');
+        $this->runtime->worker->drain();
         $compliance->define('acme', 'base', new Requirements([['passport']]));
-        $this->runtime->project();
-        self::assertSame(1, $this->runtime->refresh('acme', maxSteps: 1));
+        $this->runtime->worker->processOne();
+        self::assertTrue($this->runtime->worker->processOne());
 
         $this->connection->executeStatement(
-            'ALTER TABLE compliance_qualification_refresh ADD CONSTRAINT reject_readiness CHECK (NOT ready)',
+            'ALTER TABLE compliance_qualifications ADD CONSTRAINT reject_readiness CHECK (NOT ready)',
         );
-        try {
-            $this->runtime->refresh('acme', maxSteps: 1);
-            self::fail('The last page must fail when it cannot publish readiness.');
-        } catch (DriverException $exception) {
-            self::assertSame('23514', $exception->getSQLState());
-        }
+        self::assertTrue($this->runtime->worker->processOne());
+        self::assertStringContainsString(
+            'reject_readiness',
+            (string) $this->connection->fetchOne('SELECT last_error FROM cache_refresh_request WHERE failures > 0'),
+        );
         $this->assertQualificationBuilding('base');
         self::assertSame(
             ['ada'],
             $this->connection->fetchFirstColumn('SELECT subject_id FROM compliance_eligibility ORDER BY subject_id'),
         );
-        $this->connection->executeStatement(
-            'ALTER TABLE compliance_qualification_refresh DROP CONSTRAINT reject_readiness',
-        );
+        $this->connection->executeStatement('ALTER TABLE compliance_qualifications DROP CONSTRAINT reject_readiness');
 
+        $this->connection->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
+        $this->connection->executeStatement('UPDATE async_queue_messages SET available_at = now()');
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
-        self::assertSame(1, $restarted->refresh('acme', maxSteps: 1));
+        self::assertTrue($restarted->worker->processOne());
         self::assertSame(['ada', 'lin'], $restarted->queries->subjects('acme', 'base'));
-        self::assertSame(0, $restarted->refresh('acme'));
-    }
-
-    /** @return array<string, MaintenanceResult> */
-    private function runWorker(string $workerId, int $maxStepsPerModel): array
-    {
-        $connection = PostgresConnectionSupport::connection($this->dsn);
-        try {
-            $connection->executeStatement('SET search_path TO ' . $this->schema);
-
-            return new Runtime($connection, subjectBatchSize: 1)->maintain($workerId, $maxStepsPerModel);
-        } finally {
-            $connection->close();
-        }
+        self::assertSame(0, $restarted->worker->drain());
     }
 
     private function assertQualificationBuilding(string $qualification): void

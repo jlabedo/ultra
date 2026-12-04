@@ -7,9 +7,11 @@ namespace ComplianceExample;
 use ComplianceExample\Event\EvidenceProvided;
 use ComplianceExample\Event\EvidenceWithdrawn;
 use ComplianceExample\Event\QualificationDefined;
-use ComplianceExample\Refresh\Scope;
+use ComplianceExample\Refresh\EligibilityRefresh;
+use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\Connection;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
+use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\Projection\Attribute\Projection;
@@ -22,14 +24,18 @@ final class SourceProjection implements UnitOfWork
     public const string NAME = 'compliance_sources';
 
     /** @var array<string, array<string, true>> */
-    private array $invalidations = [];
+    private array $subjects = [];
+
+    /** @var list<array{string, string}> */
+    private array $newQualifications = [];
 
     public function __construct(
         #[Autowire(service: ComplianceSchema::EVIDENCE)]
         private readonly MappedRowSet $evidence,
         #[Autowire(service: ComplianceSchema::QUALIFICATIONS)]
         private readonly MappedRowSet $qualifications,
-        private readonly DirtyKeyTracker $dirty,
+        private readonly Connection $connection,
+        private readonly CacheRefresh $cache,
     ) {}
 
     #[ProjectionHandler]
@@ -37,14 +43,14 @@ final class SourceProjection implements UnitOfWork
     {
         $key = self::evidenceKey($event->account, $event->subject, $event->evidence);
         $this->evidence->withKey($key)->insert()->setColumn('document_type', $event->documentType);
-        $this->invalidations[Scope::channel($event->account)][Scope::subject($event->subject)] = true;
+        $this->subjects[$event->account][$event->subject] = true;
     }
 
     #[ProjectionHandler]
     public function withdrawn(EvidenceWithdrawn $event): void
     {
         $this->evidence->withKey(self::evidenceKey($event->account, $event->subject, $event->evidence))->delete();
-        $this->invalidations[Scope::channel($event->account)][Scope::subject($event->subject)] = true;
+        $this->subjects[$event->account][$event->subject] = true;
     }
 
     #[ProjectionHandler]
@@ -52,28 +58,43 @@ final class SourceProjection implements UnitOfWork
     {
         $key = new MappedKey(['account_id' => $event->account, 'qualification_id' => $event->qualification]);
         $this->qualifications->withKey($key)->insert()->setColumn('requirements', $event->requirements);
-        $this->invalidations[Scope::channel($event->account)][Scope::qualification($event->qualification)] = true;
+        $this->newQualifications[] = [$event->account, $event->qualification];
     }
 
     public function hasPendingChanges(): bool
     {
-        return [] !== $this->invalidations;
+        return [] !== $this->subjects || [] !== $this->newQualifications;
     }
 
     public function flush(): void
     {
-        // CacheRefresh owns the transaction shared by the source rows, marks and checkpoint.
-        foreach ($this->invalidations as $channel => $keys) {
-            foreach (array_keys($keys) as $key) {
-                $this->dirty->bump($channel, $key);
-            }
+        foreach ($this->newQualifications as [$account, $qualification]) {
+            $key = EligibilityRefresh::key($account, $qualification);
+            $this->cache->activate(EligibilityRefresh::id($key), ComplianceSchema::ELIGIBILITY, $key);
         }
-        $this->invalidations = [];
+        if ([] !== $this->subjects) {
+            // The projection's mapped tables have already flushed on this transaction.
+            $qualifications = $this->connection->fetchAllAssociative(
+                'SELECT account_id, qualification_id FROM compliance_qualifications WHERE account_id IN (?)',
+                [array_keys($this->subjects)],
+                [ArrayParameterType::STRING],
+            );
+            $targets = [];
+            foreach ($qualifications as $row) {
+                $key = EligibilityRefresh::key($row['account_id'], $row['qualification_id']);
+                foreach (array_keys($this->subjects[$row['account_id']]) as $subject) {
+                    $targets[] = ['work' => EligibilityRefresh::id($key), 'tag' => (string) $subject];
+                }
+            }
+            $this->cache->invalidate($targets);
+        }
+        $this->clear();
     }
 
     public function clear(): void
     {
-        $this->invalidations = [];
+        $this->newQualifications = [];
+        $this->subjects = [];
     }
 
     private static function evidenceKey(string $account, string $subject, string $evidence): MappedKey

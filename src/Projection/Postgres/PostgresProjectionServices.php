@@ -8,7 +8,9 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\Compiler\ServiceLocatorTagPass;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshWake;
+use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Mapper\UltraNormalizer;
@@ -55,6 +57,10 @@ final class PostgresProjectionServices
             ->register(self::QUEUE, PostgresAsyncQueue::class)
             ->setFactory([$implementation, 'createRefreshQueue'])
             ->setArguments([new Reference(UltraNormalizer::class), $prefix]);
+        $container
+            ->register(CacheRefresh::class, PostgresCacheRefresh::class)
+            ->setFactory([$implementation, 'createCache'])
+            ->setArguments([new Reference(self::QUEUE)]);
         $refresh = new Reference(PostgresProjectionRefresh::class);
         $container
             ->register(PostgresProjectionRefresh::class, PostgresProjectionRefresh::class)
@@ -65,7 +71,20 @@ final class PostgresProjectionServices
                 new Reference(ProjectionCatalog::class),
             ])
             ->setPublic(true);
-        $container->register(PostgresProjectionRefresh::ROUTE, RefreshWorker::class)->setFactory([$refresh, 'worker']);
+        $families = [];
+        foreach ($container->findTaggedServiceIds('ultra.cache_refresh.work') as $id => $tags) {
+            foreach ($tags as $tag) {
+                $family = $tag['family'] ?? null;
+                if (!is_string($family) || '' === $family || isset($families[$family])) {
+                    throw new \LogicException('Each cache refresh handler requires a unique family.');
+                }
+                $families[$family] = new Reference($id);
+            }
+        }
+        $container
+            ->register(PostgresProjectionRefresh::ROUTE, RefreshWorker::class)
+            ->setFactory([$refresh, 'worker'])
+            ->setArguments([$families]);
         $handlers = ServiceLocatorTagPass::register($container, [
             PostgresProjectionRefresh::ROUTE => new Reference(PostgresProjectionRefresh::ROUTE),
         ]);

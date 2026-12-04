@@ -7,19 +7,13 @@ namespace ComplianceExample\Refresh;
 use ComplianceExample\ComplianceSchema;
 use ComplianceExample\ReferenceQueries;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
-use Ultra\Coordination\Attribute\MaterializedView;
-use Ultra\Coordination\Refresh\RefreshHandler;
-use Ultra\Coordination\Refresh\RefreshStep;
-use Ultra\Coordination\Tracking\PendingKey;
-use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRow;
+use Ultra\CacheRefresh\RefreshProgress;
+use Ultra\CacheRefresh\RefreshWork;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 
-#[MaterializedView(ComplianceSchema::ELIGIBILITY)]
-final readonly class EligibilityRefresh implements RefreshHandler
+final readonly class EligibilityRefresh implements RefreshWork
 {
     /** @var \Closure(): MappedRowSet */
     private \Closure $resultRows;
@@ -35,57 +29,45 @@ final readonly class EligibilityRefresh implements RefreshHandler
         ));
     }
 
-    public function prepare(PendingKey $marker): RefreshStep
+    public static function key(string $account, string $qualification): string
     {
-        $account = Scope::account($marker->channel);
-        if (str_starts_with($marker->key, Scope::SUBJECT)) {
-            return $this->subject($account, substr($marker->key, strlen(Scope::SUBJECT)), $marker->counter);
-        }
-        if (str_starts_with($marker->key, Scope::QUALIFICATION)) {
-            $qualification = substr($marker->key, strlen(Scope::QUALIFICATION));
-
-            return $this->qualification($account, $qualification, $marker->counter);
-        }
-
-        throw new \LogicException('Unknown eligibility refresh scope.');
+        return json_encode([$account, $qualification], JSON_THROW_ON_ERROR);
     }
 
-    private function subject(string $account, string $subject, int $counter): RefreshStep
+    public static function id(string $key): string
     {
-        $owner = ['account_id' => $account, 'subject_id' => $subject];
-        [$rows, $persistence] = $this->results();
-        $rows->reconcileForOwner($owner, array_map(
-            static fn(string $qualification): MappedRow => new MappedRow(new MappedKey([
-                ...$owner,
-                'qualification_id' => $qualification,
-            ]), []),
-            $this->reference->qualifications($account, $subject),
-        ));
-
-        return new RefreshStep($persistence->flush(...), $counter);
+        return ComplianceSchema::ELIGIBILITY . ':' . $key;
     }
 
-    private function qualification(string $account, string $qualification, int $counter): RefreshStep
+    public function refreshTags(string $key, array $tags): void
     {
-        $progress = $this->connection->fetchAssociative(
-            'SELECT after_subject, observed_counter FROM compliance_qualification_refresh
-             WHERE account_id = ? AND qualification_id = ?',
-            [$account, $qualification],
-        );
-        // Keep the count from the first page. An invalidation received partway through needs another pass.
-        // Concurrent progress can belong to a newer publication; its revision will fence this step.
-        $observed = min($counter, (int) ($progress['observed_counter'] ?? $counter));
-        $page = $this->reference->page(
-            $account,
-            $qualification,
-            $progress['after_subject'] ?? null,
-            $this->subjectBatchSize->value + 1,
-        );
+        [$account, $qualification] = json_decode($key, true, flags: JSON_THROW_ON_ERROR);
+        $this->apply($account, $qualification, $this->reference->tagged($account, $qualification, $tags));
+    }
+
+    public function refresh(string $key, ?string $cursor): RefreshProgress
+    {
+        [$account, $qualification] = json_decode($key, true, flags: JSON_THROW_ON_ERROR);
+        $page = $this->reference->page($account, $qualification, $cursor, $this->subjectBatchSize->value + 1);
         $finished = count($page) <= $this->subjectBatchSize->value;
         if (!$finished) {
             array_pop($page);
         }
-        [$rows, $persistence] = $this->results();
+        $this->apply($account, $qualification, $page);
+        if ($finished) {
+            $this->connection->executeStatement('UPDATE compliance_qualifications SET ready = true WHERE account_id = ? AND qualification_id = ? AND NOT ready', [
+                $account,
+                $qualification,
+            ]);
+            return new RefreshProgress(null, false);
+        }
+        return new RefreshProgress($page[array_key_last($page)]['subject_id'], true);
+    }
+
+    /** @param list<array{subject_id: string, eligible: bool, materialized: bool}> $page */
+    private function apply(string $account, string $qualification, array $page): void
+    {
+        $rows = ($this->resultRows)();
         foreach ($page as $candidate) {
             if ($candidate['eligible'] === $candidate['materialized']) {
                 continue;
@@ -101,30 +83,6 @@ final readonly class EligibilityRefresh implements RefreshHandler
                 $row->delete();
             }
         }
-        $cursor = $finished ? null : $page[array_key_last($page)]['subject_id'];
-
-        return new RefreshStep(
-            function () use ($account, $qualification, $persistence, $finished, $cursor, $observed): void {
-                $persistence->flush();
-                $this->connection->executeStatement(
-                    'INSERT INTO compliance_qualification_refresh
-                    (account_id, qualification_id, ready, after_subject, observed_counter) VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT (account_id, qualification_id) DO UPDATE SET
-                    ready = compliance_qualification_refresh.ready OR EXCLUDED.ready,
-                    after_subject = EXCLUDED.after_subject, observed_counter = EXCLUDED.observed_counter',
-                    [$account, $qualification, $finished, $cursor, $finished ? null : $observed],
-                    [2 => ParameterType::BOOLEAN, 4 => ParameterType::INTEGER],
-                );
-            },
-            $finished ? $observed : 0,
-        );
-    }
-
-    /** @return array{MappedRowSet, MappedTableUnitOfWork} */
-    private function results(): array
-    {
-        $rows = ($this->resultRows)();
-
-        return [$rows, new MappedTableUnitOfWork([ComplianceSchema::ELIGIBILITY => $rows], $this->adapter)];
+        new MappedTableUnitOfWork([ComplianceSchema::ELIGIBILITY => $rows], $this->adapter)->flush();
     }
 }

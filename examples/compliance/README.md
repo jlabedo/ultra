@@ -23,30 +23,23 @@ Les tests et la démo sans arguments créent puis suppriment leur propre schéma
 
 ## Exécuter les traitements en arrière-plan
 
-Depuis `examples/compliance`, installer le schéma persistant, puis démarrer le worker.
-Les commandes utilisent le même DSN et le même schéma. `ULTRA_COMPLIANCE_SCHEMA`
-permet de choisir le nom du schéma, `compliance` par défaut.
+Depuis `examples/compliance`, installer le schéma, écrire les événements puis
+traiter les messages disponibles. Ces commandes peuvent s’exécuter dans des
+processus distincts avec le même DSN et le même `ULTRA_COMPLIANCE_SCHEMA`
+(`compliance` par défaut).
 
 ```bash
 php bin/console compliance:setup
-php bin/console ultra:read-model:run -v
-```
-
-Dans un autre terminal configuré de la même façon, écrire et lire depuis des processus distincts.
-Attendre que le worker affiche `Progressed` pour la matérialisation avant chaque lecture.
-Après la publication initiale, Ada a l’habilitation `base`. Le retrait du justificatif
-d’assurance déclenche le recalcul. Une lecture après publication retourne une liste vide.
-
-```bash
 php bin/demo.php --write acme
+php bin/console compliance:refresh
 php bin/demo.php --read acme
 php bin/demo.php --withdraw acme
+php bin/console compliance:refresh
 php bin/demo.php --read acme
 ```
 
-`php bin/console ultra:read-model:run --once --max-steps=10 -v` exécute un tour et
-accorde jusqu’à dix étapes à chaque traitement. Le worker découvre les comptes
-depuis les marqueurs en base. Il peut reprendre le travail après un arrêt.
+La première lecture retourne `base`, la seconde une liste vide.
+La commande consomme les réveils disponibles de la file PostgreSQL puis se termine.
 
 ## Assemblage Symfony
 
@@ -55,11 +48,10 @@ Le [kernel Symfony](src/Kernel.php) compile le conteneur avec `UltraBundle`. Le
 d’écriture, de projection et de rafraîchissement. La console, la démo et les tests
 démarrent ce même kernel.
 
-`UltraBundle` charge l’extension fournie par `ultra/coordination`. Celle-ci
-assemble le groupe qui exécute [la projection source](src/SourceProjection.php) et
-le [rafraîchissement des habilitations](src/Refresh/EligibilityRefresh.php),
-déclaré avec `#[MaterializedView]`. La commande `ultra:read-model:run` affiche les
-résultats de `ultra.projections` et de `compliance_eligibility` en mode verbeux.
+La projection source et les habilitations partagent le worker et la file de
+[CacheRefresh](../../docs/cache-refresh/README.md). Le kernel enregistre
+[EligibilityRefresh](src/Refresh/EligibilityRefresh.php) avec le tag de service
+`ultra.cache_refresh.work` et la famille `compliance_eligibility`.
 
 Le [schéma Compliance](src/ComplianceSchema.php) déclare les clés et les index des tables
 de justificatifs, d’exigences et d’habilitations. Cette même définition fournit le DDL
@@ -80,25 +72,21 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
    Le conteneur compile leur unité de travail privée. Chaque lot écrit les lignes de
    référence, enregistre les périmètres invalidés et avance le checkpoint dans une seule
    transaction.
-3. Le tour de rafraîchissement découvre les canaux en attente. La [requête de référence](src/ReferenceQueries.php)
-   calcule les lignes attendues. Le [worker](../../docs/coordination/refresh.md) publie le résultat et acquitte
-   les marqueurs dans sa propre transaction.
+3. Le worker traite un lot du travail identifié par le compte et l’habilitation.
+   Le [handler](src/Refresh/EligibilityRefresh.php) utilise la même
+   [requête de référence](src/ReferenceQueries.php) pour une page ou une liste de sujets.
 
-Le [coordinateur de modèles de lecture](../../docs/coordination/README.md#read-model-maintenance)
-accorde un tour à chaque traitement. La projection consomme les réveils de [CacheRefresh](../../docs/cache-refresh/README.md) et suit les lots d’événements, et le
-rafraîchissement suit les périmètres à recalculer. Chacun utilise son propre registre
-de travail en attente et son propre protocole de publication.
+| Changement | Travail | Recalcul |
+|---|---|---|
+| Définition d’une habilitation | Enregistrer le couple compte et habilitation | Parcourir les sujets par pages. Le dernier lot rend l’habilitation visible. |
+| Ajout ou retrait d’un justificatif | Invalider le tag du sujet sur chaque habilitation du compte | Recalculer les sujets du lot pour cette seule habilitation. |
 
-| Changement | Périmètre invalidé | Recalcul |
-| --- | --- | --- |
-| Fournir ou retirer un justificatif | Compte et sujet | Remplacer toutes les habilitations de ce sujet, y compris par un ensemble vide |
-| Définir une habilitation | Compte et habilitation | Parcourir les sujets par lots et écrire les résultats de cette seule habilitation |
-
-Le recalcul d’un sujet couvre aussi les habilitations en construction. Une modification
-arrivée derrière le curseur d’un scan est donc couverte par le marqueur du sujet. Pour
-chaque scan, le curseur et le compteur d’invalidations de départ sont persistés avec les
-lignes du lot. Le dernier lot acquitte ce compteur et publie l’état prêt. Une invalidation
-ultérieure de l’habilitation déclenche un autre passage depuis le début.
+La projection regroupe les cibles de son lot dans un appel à `invalidate()`.
+Les habilitations en construction reçoivent aussi les invalidations. Un retrait
+derrière le curseur est ainsi corrigé après un redémarrage. CacheRefresh enregistre
+le curseur avec les lignes du lot. Deux workers peuvent traiter des habilitations
+différentes. Les pages et les corrections d’une même habilitation prennent le
+même verrou de travail.
 
 Le sujet est identifié par son compte et son identifiant local. Tout type de document
 peut être référencé par une ou plusieurs habilitations. Un justificatif peut être retiré
@@ -114,5 +102,3 @@ est signalée par `subjects()`. `qualifications()` liste les habilitations prêt
 Une habilitation prête peut avoir du retard sur les dernières écritures pendant leur
 traitement. `$runtime->reference` expose les deux requêtes directement sur les tables de
 référence pour comparer leurs résultats ou lire l’état projeté sans attendre le rafraîchissement.
-
-La progression d’un scan reprend après redémarrage. Pour remplacer la projection source, déployer un nouvel identifiant de projection et ses propres tables. Si les deux versions alimentent des résultats dérivés différents, séparer aussi leurs marqueurs de rafraîchissement et leurs canaux de publication. Basculer les lecteurs après le rattrapage, puis retirer l’ancienne version.

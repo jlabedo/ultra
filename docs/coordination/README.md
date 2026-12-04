@@ -20,11 +20,6 @@ Each implementation discovers its units of work and owns its transaction, progre
 and publication requirements. The model ID identifies the registered maintenance
 implementation, which determines its dirty keys and concurrency scopes.
 
-The [compliance application](../../examples/compliance/README.md#exécuter-les-traitements-en-arrière-plan)
-registers both its source projection and its materialized eligibility query. The
-projection writes the downstream invalidations in its source transaction. This lets
-both models run with their own progress and protection against stale writes.
-
 ### DependencyInjection integration
 
 `ultra/coordination` includes the extension for compiling the maintenance registry.
@@ -34,8 +29,7 @@ Register an autoconfigured
 [`RefreshHandler`](../../src/Coordination/Runtime/Refresh/RefreshHandler.php) with
 [`#[MaterializedView('order_totals')]`](../../src/Coordination/Runtime/Attribute/MaterializedView.php).
 The handler prepares a `RefreshStep` for the supplied `PendingKey`. Coordination
-discovers channels, schedules refresh and handles publication. See
-[EligibilityRefresh](../../examples/compliance/src/Refresh/EligibilityRefresh.php).
+discovers channels, schedules refresh and handles publication.
 
 A view uses the `RefreshWorker` service by default. When declaring several views,
 name a worker service for each with `worker: 'app.order_totals_worker'` and give

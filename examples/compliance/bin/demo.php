@@ -52,24 +52,23 @@ try {
     CliDatabase::selectSchema($connection, $schema);
     $connection->transactional(Schema::install(...));
     $runtime = new Runtime($connection, subjectBatchSize: 1);
-    $workerId = bin2hex(random_bytes(16));
     $compliance = $runtime->compliance;
     provide_initial_evidence($compliance, 'acme');
-    $runtime->maintain($workerId);
+    $runtime->worker->drain();
     printf("Sujets habilités (base) : %s\n", implode(', ', $runtime->queries->subjects('acme', 'base')));
 
     $compliance->define('acme', 'base_v2', new Requirements([['id', 'passport'], ['insurance'], ['rge']]));
-    $runtime->maintain($workerId, maxStepsPerModel: 1);
+    $runtime->worker->processOne();
     $duringBuild = $runtime->queries->qualifications('acme', 'ada');
     printf("Habilitations d’Ada pendant la construction : %s\n", implode(', ', $duringBuild));
-    $runtime->maintain($workerId);
+    $runtime->worker->drain();
     $compliance->provide('acme', 'ada', 'rge', 'rge');
-    $runtime->maintain($workerId);
+    $runtime->worker->drain();
     printf("Après recalcul d’Ada : %s\n", implode(', ', $runtime->queries->qualifications('acme', 'ada')));
 
     $compliance->withdraw('acme', 'ada', 'insurance');
     printf("Avant rafraîchissement : %s\n", implode(', ', $runtime->queries->qualifications('acme', 'ada')));
-    $runtime->maintain($workerId);
+    $runtime->worker->drain();
     printf("Après retrait : %d habilitation(s)\n", count($runtime->queries->qualifications('acme', 'ada')));
 } finally {
     $connection->executeStatement('RESET search_path');

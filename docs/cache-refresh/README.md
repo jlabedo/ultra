@@ -19,6 +19,12 @@ $cache->activate('daily', 'daily-counts', 'all');
 
 Activation records a whole-work invalidation and its wake atomically. It returns true on first registration. Repeated activation of the same identity returns false and preserves progress. The producer may use `works($family)` inside its write transaction to read IDs and keys under compatible routing locks.
 
+With the PostgreSQL projection backend, inject `CacheRefresh` and tag each additional
+`RefreshWork` service with `ultra.cache_refresh.work` and a unique `family` attribute.
+Projection wakes and application wakes use the same queue consumer. The
+[Compliance example](../../examples/compliance/README.md) registers one work per
+account and qualification and routes subject tags to those works.
+
 ## Producer
 
 Submit all affected work/tag pairs in one call inside the transaction that changes the source. Tags are canonical UTF-8 PostgreSQL text values. The family chooses the encoding. Omitting the tag or passing null invalidates the whole work.

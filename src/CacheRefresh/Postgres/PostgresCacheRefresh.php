@@ -11,13 +11,10 @@ use Ultra\CacheRefresh\RefreshTraversal;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh\SynchronousCacheRefresh;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
-use Ultra\Transaction\TransactionMode;
-use Ultra\UnitOfWork\DbalTransactionManager;
 
 final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
 {
     private RefreshWakes $wakes;
-    private DbalTransactionManager $transactions;
 
     public function __construct(
         private Connection $connection,
@@ -25,13 +22,12 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
         string $route = RefreshWorker::class,
     ) {
         $this->wakes = new RefreshWakes($connection, $sender, $route);
-        $this->transactions = new DbalTransactionManager($connection);
     }
 
     /** Registering the same work again preserves its cursor and pending work. */
     public function activate(string $id, string $family, string $key, ?string $signature = null): bool
     {
-        return $this->transactions->transactional(function () use ($id, $family, $key, $signature): bool {
+        return $this->connection->transactional(function () use ($id, $family, $key, $signature): bool {
             $created = $this->connection->executeStatement('INSERT INTO cache_refresh_work (id, family, work_key, signature) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING', [
                 $id,
                 $family,
@@ -50,7 +46,7 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                 throw new \LogicException('The work ID already belongs to a different family or key.');
             }
             return 1 === $created;
-        }, TransactionMode::JoinOrStart);
+        });
     }
 
     /**
@@ -109,13 +105,13 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                 SELECT DISTINCT work, '-infinity'::timestamptz AS available_at FROM signals WHERE CAST(? AS boolean)
             )
             SQL;
-        $this->transactions->transactional(function () use ($sql, $targets, $wake): void {
+        $this->connection->transactional(function () use ($sql, $targets, $wake): void {
             $this->wakes->enqueue(
                 $sql,
                 [json_encode($targets, JSON_THROW_ON_ERROR), $wake ? 'true' : 'false'],
                 checkPhase: true,
             );
-        }, TransactionMode::JoinOrStart);
+        });
     }
 
     /** @param list<string> $works Wake previously recorded work without adding invalidations. */
@@ -124,7 +120,7 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
         if ([] === $works) {
             return;
         }
-        $this->transactions->transactional(function () use ($works): void {
+        $this->connection->transactional(function () use ($works): void {
             $this->wakes->enqueue(
                 <<<'SQL'
                     WITH candidates AS (
@@ -134,7 +130,7 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                     SQL,
                 [json_encode($works, JSON_THROW_ON_ERROR)],
             );
-        }, TransactionMode::JoinOrStart);
+        });
     }
 
     public function refreshPage(string $id, RefreshWork $handler, ?string $signature = null): bool
@@ -149,72 +145,69 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
 
     private function rebuild(string $id, RefreshWork $handler, bool $activate, ?string $signature): bool
     {
-        return $this->transactions->transactional(
-            function () use ($id, $handler, $activate, $signature): bool {
-                // FOR UPDATE excludes both KEY SHARE source writers and NO KEY UPDATE workers.
-                $lock = $activate ? 'FOR UPDATE' : 'FOR NO KEY UPDATE';
-                $work = $this->connection->fetchAssociative("SELECT phase, signature, work_key, encode(cursor, 'hex') AS cursor FROM cache_refresh_work WHERE id = ? "
-                . $lock, [$id]);
-                if (false === $work || $work['signature'] !== $signature) {
-                    throw new \LogicException('Unknown work or incompatible refresh definition.');
-                }
-                if ('live' === $work['phase']) {
-                    return false;
-                }
-                $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
-                if ('read committed' !== $this->connection->fetchOne('SHOW transaction_isolation')) {
-                    throw new \LogicException('Refresh reconstruction requires READ COMMITTED isolation.');
-                }
-                $continuing =
-                    false !== $this->connection->fetchOne('SELECT id FROM cache_refresh_request WHERE work = ? AND continuation', [
-                        $id,
-                    ]);
-                $repeat =
-                    $activate
-                    && $continuing
-                    && false !== $this->connection->fetchOne('SELECT id FROM cache_refresh_request WHERE work = ? AND tag IS NULL AND NOT continuation LIMIT 1', [
-                        $id,
-                    ]);
-                if (!$activate) {
-                    // Consume only the signals observed before loading the page. A new
-                    // whole-work signal during a continuation belongs to the following pass.
-                    $this->connection->executeStatement('DELETE FROM cache_refresh_request WHERE work = ? AND tag IS NULL AND continuation = CAST(? AS boolean)', [
-                        $id,
-                        $continuing ? 'true' : 'false',
-                    ]);
-                }
-                $progress = RefreshTraversal::run($handler, (string) $work['work_key'], $cursor, $activate, $repeat);
-                $cursor = $progress->cursor;
-                if ($activate) {
-                    // All source transactions holding KEY SHARE have now finished.
-                    // A fresh statement sees their requests, including delayed retries.
-                    while (
-                        [] !== ($tags = $this->connection->fetchFirstColumn('SELECT DISTINCT tag FROM cache_refresh_request WHERE work = ? AND tag IS NOT NULL ORDER BY tag LIMIT 100', [
-                            $id,
-                        ]))
-                    ) {
-                        /** @var non-empty-list<string> $tags */
-                        $handler->refreshTags((string) $work['work_key'], $tags);
-                        $this->connection->executeStatement(
-                            'DELETE FROM cache_refresh_request WHERE work = ? AND tag IN (?)',
-                            [$id, $tags],
-                            [ParameterType::STRING, ArrayParameterType::STRING],
-                        );
-                    }
-                    $this->clearRequests($id);
-                } elseif ($progress->more) {
-                    $this->connection->insert('cache_refresh_request', ['work' => $id, 'continuation' => 'true']);
-                    $this->wake([$id]);
-                }
-                $this->connection->executeStatement("UPDATE cache_refresh_work SET cursor = decode(?, 'hex'), phase = ? WHERE id = ?", [
-                    null === $cursor ? null : bin2hex($cursor),
-                    $activate ? 'live' : 'building',
+        return $this->connection->transactional(function () use ($id, $handler, $activate, $signature): bool {
+            // FOR UPDATE excludes both KEY SHARE source writers and NO KEY UPDATE workers.
+            $lock = $activate ? 'FOR UPDATE' : 'FOR NO KEY UPDATE';
+            $work = $this->connection->fetchAssociative("SELECT phase, signature, work_key, encode(cursor, 'hex') AS cursor FROM cache_refresh_work WHERE id = ? "
+            . $lock, [$id]);
+            if (false === $work || $work['signature'] !== $signature) {
+                throw new \LogicException('Unknown work or incompatible refresh definition.');
+            }
+            if ('live' === $work['phase']) {
+                return false;
+            }
+            $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
+            if ('read committed' !== $this->connection->fetchOne('SHOW transaction_isolation')) {
+                throw new \LogicException('Refresh reconstruction requires READ COMMITTED isolation.');
+            }
+            $continuing =
+                false !== $this->connection->fetchOne('SELECT id FROM cache_refresh_request WHERE work = ? AND continuation', [
                     $id,
                 ]);
-                return $progress->more;
-            },
-            TransactionMode::JoinOrStart,
-        );
+            $repeat =
+                $activate
+                && $continuing
+                && false !== $this->connection->fetchOne('SELECT id FROM cache_refresh_request WHERE work = ? AND tag IS NULL AND NOT continuation LIMIT 1', [
+                    $id,
+                ]);
+            if (!$activate) {
+                // Consume only the signals observed before loading the page. A new
+                // whole-work signal during a continuation belongs to the following pass.
+                $this->connection->executeStatement('DELETE FROM cache_refresh_request WHERE work = ? AND tag IS NULL AND continuation = CAST(? AS boolean)', [
+                    $id,
+                    $continuing ? 'true' : 'false',
+                ]);
+            }
+            $progress = RefreshTraversal::run($handler, (string) $work['work_key'], $cursor, $activate, $repeat);
+            $cursor = $progress->cursor;
+            if ($activate) {
+                // All source transactions holding KEY SHARE have now finished.
+                // A fresh statement sees their requests, including delayed retries.
+                while (
+                    [] !== ($tags = $this->connection->fetchFirstColumn('SELECT DISTINCT tag FROM cache_refresh_request WHERE work = ? AND tag IS NOT NULL ORDER BY tag LIMIT 100', [
+                        $id,
+                    ]))
+                ) {
+                    /** @var non-empty-list<string> $tags */
+                    $handler->refreshTags((string) $work['work_key'], $tags);
+                    $this->connection->executeStatement(
+                        'DELETE FROM cache_refresh_request WHERE work = ? AND tag IN (?)',
+                        [$id, $tags],
+                        [ParameterType::STRING, ArrayParameterType::STRING],
+                    );
+                }
+                $this->clearRequests($id);
+            } elseif ($progress->more) {
+                $this->connection->insert('cache_refresh_request', ['work' => $id, 'continuation' => 'true']);
+                $this->wake([$id]);
+            }
+            $this->connection->executeStatement("UPDATE cache_refresh_work SET cursor = decode(?, 'hex'), phase = ? WHERE id = ?", [
+                null === $cursor ? null : bin2hex($cursor),
+                $activate ? 'live' : 'building',
+                $id,
+            ]);
+            return $progress->more;
+        });
     }
 
     private function clearRequests(string $id): void

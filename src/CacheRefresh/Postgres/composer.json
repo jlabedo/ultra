@@ -9,9 +9,7 @@
         "ultra/cache-refresh": "self.version",
         "ultra/message-handling": "self.version",
         "ultra/schema": "self.version",
-        "ultra/time": "self.version",
-        "ultra/transaction": "self.version",
-        "ultra/unit-of-work": "self.version"
+        "ultra/time": "self.version"
     },
     "autoload": {
         "psr-4": {

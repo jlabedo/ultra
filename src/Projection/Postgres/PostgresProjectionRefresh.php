@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Projection_Postgres;
 
+use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
@@ -26,8 +27,12 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
         parent::__construct($postgres, $transactions, $events, $catalog, $family, $batchSize);
     }
 
-    public function worker(): RefreshWorker
+    /** @param array<string, RefreshWork> $families */
+    public function worker(array $families = []): RefreshWorker
     {
-        return $this->postgres->worker([$this->family => $this]);
+        if (isset($families[$this->family])) {
+            throw new \LogicException('The projection refresh family is reserved: ' . $this->family);
+        }
+        return $this->postgres->worker([$this->family => $this] + $families);
     }
 }

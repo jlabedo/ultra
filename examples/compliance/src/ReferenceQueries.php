@@ -69,33 +69,52 @@ final readonly class ReferenceQueries
         if (null !== $after) {
             $params['after'] = $after;
         }
-        $matches = self::SATISFIES_REQUIREMENTS;
+        $candidate = <<<SQL
+            (SELECT DISTINCT subject_id FROM compliance_evidence
+             WHERE account_id = :account{$criteria} ORDER BY subject_id LIMIT :limit)
+            UNION
+            (SELECT subject_id FROM compliance_eligibility
+             WHERE account_id = :account AND qualification_id = :qualification{$criteria}
+             ORDER BY subject_id LIMIT :limit)
+            ORDER BY subject_id LIMIT :limit
+            SQL;
+        return $this->evaluate($candidate, $params, ['limit' => ParameterType::INTEGER]);
+    }
 
-        return $this->connection->fetchAllAssociative(
-            <<<SQL
-                WITH candidate AS (
-                    (SELECT DISTINCT subject_id FROM compliance_evidence
-                     WHERE account_id = :account{$criteria} ORDER BY subject_id LIMIT :limit)
-                    UNION
-                    (SELECT subject_id FROM compliance_eligibility
-                     WHERE account_id = :account AND qualification_id = :qualification{$criteria}
-                     ORDER BY subject_id LIMIT :limit)
-                    ORDER BY subject_id LIMIT :limit
-                )
-                SELECT candidate.subject_id,
-                       ({$matches}) AS eligible,
-                       (existing.subject_id IS NOT NULL) AS materialized
-                FROM candidate
-                JOIN compliance_qualifications AS qualification
-                  ON qualification.account_id = :account AND qualification.qualification_id = :qualification
-                LEFT JOIN compliance_eligibility AS existing
-                  ON existing.account_id = qualification.account_id
-                 AND existing.qualification_id = qualification.qualification_id
-                 AND existing.subject_id = candidate.subject_id
-                ORDER BY candidate.subject_id
-                SQL,
-            $params,
-            ['limit' => ParameterType::INTEGER],
-        );
+    /**
+     * @param non-empty-list<string> $subjects
+     * @return list<array{subject_id: string, eligible: bool, materialized: bool}>
+     */
+    public function tagged(string $account, string $qualification, array $subjects): array
+    {
+        return $this->evaluate('SELECT jsonb_array_elements_text(CAST(:subjects AS jsonb)) AS subject_id', [
+            'account' => $account,
+            'qualification' => $qualification,
+            'subjects' => json_encode($subjects, JSON_THROW_ON_ERROR),
+        ]);
+    }
+
+    /**
+     * @param array<string, string|int> $params
+     * @param array<string, ParameterType> $types
+     * @return list<array{subject_id: string, eligible: bool, materialized: bool}>
+     */
+    private function evaluate(string $candidate, array $params, array $types = []): array
+    {
+        $matches = self::SATISFIES_REQUIREMENTS;
+        return $this->connection->fetchAllAssociative(<<<SQL
+            WITH candidate AS ({$candidate})
+            SELECT candidate.subject_id,
+                   ({$matches}) AS eligible,
+                   (existing.subject_id IS NOT NULL) AS materialized
+            FROM candidate
+            JOIN compliance_qualifications AS qualification
+              ON qualification.account_id = :account AND qualification.qualification_id = :qualification
+            LEFT JOIN compliance_eligibility AS existing
+              ON existing.account_id = qualification.account_id
+             AND existing.qualification_id = qualification.qualification_id
+             AND existing.subject_id = candidate.subject_id
+            ORDER BY candidate.subject_id
+            SQL, $params, $types);
     }
 }

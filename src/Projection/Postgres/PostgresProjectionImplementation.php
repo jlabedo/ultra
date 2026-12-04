@@ -50,6 +50,11 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
         );
     }
 
+    public function createCache(PostgresAsyncQueue $queue): PostgresCacheRefresh
+    {
+        return new PostgresCacheRefresh($this->connection, $queue, PostgresProjectionRefresh::ROUTE);
+    }
+
     public function createRefresh(
         PostgresAsyncQueue $queue,
         EventStore $events,
@@ -57,7 +62,7 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
         int $batchSize = 100,
     ): PostgresProjectionRefresh {
         return new PostgresProjectionRefresh(
-            new PostgresCacheRefresh($this->connection, $queue, PostgresProjectionRefresh::ROUTE),
+            $this->createCache($queue),
             $this->transactions(),
             $events,
             $catalog,

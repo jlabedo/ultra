@@ -3,7 +3,7 @@
 `RefreshWorker` discovers pending work and publishes replacements for bounded parts
 of a materialized result. The application owns the query, the marker keys and the
 rows each key affects. A `RefreshHandler` prepares one replacement for the supplied
-`PendingKey`. For an event-sourced example, see [compliance](../../examples/compliance/README.md).
+`PendingKey`.
 
 ## Declare and record effects
 
@@ -22,8 +22,7 @@ Invalidations produced by a projection during a shared pass are available to the
 dependent view on its turn in that pass.
 
 Use one publication channel for all keys whose results can overlap. Coarse and fine keys
-can share a channel. Compliance uses one per account because its subject and qualification
-refreshes overlap within an account. Channels whose results are independent can publish concurrently.
+can share a channel. Channels whose results are independent can publish concurrently.
 
 ## Prepare and publish a step
 

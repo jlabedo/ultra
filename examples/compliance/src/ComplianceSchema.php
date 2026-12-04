@@ -47,6 +47,7 @@ final class ComplianceSchema
                     new ColumnDefinition('account_id', type: ColumnType::Text),
                     new ColumnDefinition('qualification_id', type: ColumnType::Text),
                     new ColumnDefinition('requirements', type: ColumnType::Jsonb),
+                    new ColumnDefinition('ready', type: ColumnType::Boolean, defaultExpression: 'false'),
                 ],
                 primaryKey: ['account_id', 'qualification_id'],
             ),
@@ -65,7 +66,6 @@ final class ComplianceSchema
                     ]),
                 ],
                 primaryKey: ['account_id', 'subject_id', 'qualification_id'],
-                ownerColumns: ['account_id', 'subject_id'],
             ),
         ]);
     }

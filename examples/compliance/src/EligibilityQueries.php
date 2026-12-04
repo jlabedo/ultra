@@ -16,9 +16,8 @@ final readonly class EligibilityQueries
     public function subjects(string $account, string $qualification): array
     {
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT COALESCE(progress.ready, FALSE) AS ready, eligibility.subject_id
+            'SELECT qualification.ready, eligibility.subject_id
              FROM compliance_qualifications AS qualification
-             LEFT JOIN compliance_qualification_refresh AS progress USING (account_id, qualification_id)
              LEFT JOIN compliance_eligibility AS eligibility USING (account_id, qualification_id)
              WHERE qualification.account_id = ? AND qualification.qualification_id = ?
              ORDER BY eligibility.subject_id',
@@ -39,8 +38,8 @@ final readonly class EligibilityQueries
     {
         return $this->connection->fetchFirstColumn(
             'SELECT eligibility.qualification_id FROM compliance_eligibility AS eligibility
-             JOIN compliance_qualification_refresh AS progress USING (account_id, qualification_id)
-             WHERE eligibility.account_id = ? AND eligibility.subject_id = ? AND progress.ready
+             JOIN compliance_qualifications AS qualification USING (account_id, qualification_id)
+             WHERE eligibility.account_id = ? AND eligibility.subject_id = ? AND qualification.ready
              ORDER BY eligibility.qualification_id',
             [$account, $subject],
         );
