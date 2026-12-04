@@ -58,6 +58,30 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         return null;
     }
 
+    public function handler(string $family): RefreshWork
+    {
+        return $this->families[$family] ?? throw new \LogicException("Unknown refresh family: {$family}");
+    }
+
+    /** @internal Each page owns its transaction, including handler writes and progress. */
+    public function backfillWork(string $id): void
+    {
+        do {
+            $processed = $this->connection->transactional(function () use ($id): bool {
+                $work = $this->connection->fetchAssociative(
+                    "SELECT family, work_key, signature, encode(cursor, 'hex') AS cursor
+                    FROM cache_refresh_work WHERE id = ? AND offline FOR NO KEY UPDATE",
+                    [$id],
+                );
+                if (false === $work || [] === ($rows = $this->batch($id))) {
+                    return false;
+                }
+                $this->applyBatch($id, $work, $rows, $this->checkedHandler($work));
+                return true;
+            });
+        } while ($processed);
+    }
+
     private function processPage(RefreshWake $wake, bool $canContinue): bool
     {
         $work = $this->connection->fetchAssociative(
@@ -76,16 +100,24 @@ final readonly class RefreshWorker implements MessageHandlerInterface
 
         $rows = 'building' === $work['phase'] ? $this->batch($wake->work) : [];
         if ([] !== $rows) {
-            $family = (string) $work['family'];
-            $handler = $this->families[$family] ?? throw new \LogicException("Unknown refresh family: {$family}");
-            if (
-                $handler instanceof SignedRefreshWork
-                && $handler->signature((string) $work['work_key']) !== $work['signature']
-            ) {
-                throw new \LogicException('Worker has an incompatible refresh definition.');
+            $handler = $this->checkedHandler($work);
+            try {
+                $more = $this->connection->transactional(fn(): bool => $this->applyBatch(
+                    $wake->work,
+                    $work,
+                    $rows,
+                    $handler,
+                ));
+            } catch (\Throwable $failure) {
+                $this->connection->executeStatement(
+                    "UPDATE cache_refresh_request SET failures = failures + 1, last_error = ?,
+                     retry_at = clock_timestamp() + interval '1 second' * power(2, least(8, failures))
+                     WHERE id IN (?)",
+                    [str_replace("\0", '', $failure->getMessage()), array_column($rows, 'id')],
+                    [ParameterType::STRING, ArrayParameterType::STRING],
+                );
+                $more = false;
             }
-            $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
-            $more = $this->runBatch($handler, $wake->work, (string) $work['work_key'], $cursor, $rows);
             if ($more && $canContinue) {
                 return true;
             }
@@ -126,60 +158,56 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         );
     }
 
-    /** @param non-empty-list<array{id: int|string, tag: ?string}> $rows */
-    private function runBatch(RefreshWork $handler, string $work, string $key, ?string $cursor, array $rows): bool
+    /** @param array<string,mixed> $work */
+    private function checkedHandler(array $work): RefreshWork
     {
+        $handler = $this->handler((string) $work['family']);
+        if (
+            $handler instanceof SignedRefreshWork
+            && $handler->signature((string) $work['work_key']) !== $work['signature']
+        ) {
+            throw new \LogicException('Worker has an incompatible refresh definition.');
+        }
+        return $handler;
+    }
+
+    /** @param array<string,mixed> $record
+     * @param non-empty-list<array{id: int|string, tag: ?string}> $rows
+     */
+    private function applyBatch(string $work, array $record, array $rows, RefreshWork $handler): bool
+    {
+        $key = (string) $record['work_key'];
+        $cursor = null === $record['cursor'] ? null : pack('H*', (string) $record['cursor']);
         $ids = array_column($rows, 'id');
-        try {
-            // Nested DBAL transaction = savepoint. Keep the work lock on recoverable failure.
-            return $this->connection->transactional(function () use (
-                $handler,
-                $work,
-                $key,
-                $cursor,
-                $rows,
-                $ids,
-            ): bool {
-                if (null !== $rows[0]['tag']) {
-                    $this->connection->executeStatement(
-                        'DELETE FROM cache_refresh_request WHERE id IN (?)',
-                        [$ids],
-                        [ArrayParameterType::STRING],
-                    );
-                    /** @var non-empty-list<string> $tags */
-                    $tags = array_values(array_unique(array_column($rows, 'tag')));
-                    $handler->refreshTags($key, $tags);
-                    return false;
-                }
-                $progress = $handler->refresh($key, $cursor);
-                // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
-                $this->connection->executeStatement(<<<'SQL'
-                    WITH consumed AS (
-                        DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING work
-                    ), advanced AS (
-                        UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
-                        WHERE id = ? RETURNING id
-                    )
-                    INSERT INTO cache_refresh_request (work, continuation)
-                    SELECT id, true FROM advanced
-                    WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
-                    SQL, [
-                    $ids,
-                    null === $progress->cursor ? null : bin2hex($progress->cursor),
-                    $work,
-                    $progress->more,
-                ], [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN]);
-                return $progress->more;
-            });
-        } catch (\Throwable $failure) {
+        if (null !== $rows[0]['tag']) {
             $this->connection->executeStatement(
-                "UPDATE cache_refresh_request SET failures = failures + 1, last_error = ?,
-                 retry_at = clock_timestamp() + interval '1 second' * power(2, least(8, failures))
-                 WHERE id IN (?)",
-                [str_replace("\0", '', $failure->getMessage()), $ids],
-                [ParameterType::STRING, ArrayParameterType::STRING],
+                'DELETE FROM cache_refresh_request WHERE id IN (?)',
+                [$ids],
+                [ArrayParameterType::STRING],
             );
+            /** @var non-empty-list<string> $tags */
+            $tags = array_values(array_unique(array_column($rows, 'tag')));
+            $handler->refreshTags($key, $tags);
             return false;
         }
+        $progress = $handler->refresh($key, $cursor);
+        // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
+        $this->connection->executeStatement(<<<'SQL'
+            WITH consumed AS (
+                DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING work
+            ), advanced AS (
+                UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
+                WHERE id = ? RETURNING id
+            )
+            INSERT INTO cache_refresh_request (work, continuation)
+            SELECT id, true FROM advanced
+            WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
+            SQL, [
+            $ids,
+            null === $progress->cursor ? null : bin2hex($progress->cursor),
+            $work,
+            $progress->more,
+        ], [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN]);
+        return $progress->more;
     }
 }

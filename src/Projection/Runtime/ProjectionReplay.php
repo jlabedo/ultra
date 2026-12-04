@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace Ultra\Projection;
 
+use Ultra\CacheRefresh\OfflineRefreshWork;
 use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\SignedRefreshWork;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
 
 /** @internal */
-final class ProjectionReplay implements SignedRefreshWork
+final class ProjectionReplay implements SignedRefreshWork, OfflineRefreshWork
 {
     public int $processed = 0;
 
@@ -19,10 +20,16 @@ final class ProjectionReplay implements SignedRefreshWork
         private readonly ProjectionCatalog $catalog,
         private readonly ProjectionDefinition $definition,
         private readonly int $batchSize,
+        private readonly string $initialId,
     ) {
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
+    }
+
+    public function initialWorks(): array
+    {
+        return [ProjectionSegments::FULL_RANGE => $this->initialId];
     }
 
     public function signature(string $key): ?string

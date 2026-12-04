@@ -7,6 +7,7 @@ namespace Ultra\Projection\Tests;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
@@ -28,6 +29,30 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
     {
         yield 'partition index' => ['postgres'];
         yield 'hstore' => ['hstore'];
+    }
+
+    public function test_offline_projection_commands_catch_up_after_an_old_writer_commits(): void
+    {
+        $f = $this->fixture('postgres');
+        $f->installRefreshStorage();
+        $model = $f->durableProjection();
+        $container = $this
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
+            ->withService($f->connection, Connection::class)
+            ->withService($f->transactions, TransactionManager::class)
+            ->withService($model)
+            ->withAlias('test.backfill', 'ultra:cache-refresh:backfill')
+            ->withAlias('test.activate', 'ultra:cache-refresh:activate')
+            ->boot();
+        $family = ['family' => 'projection[' . $f->prefix . ']:durable_projection'];
+        $f->store->append([self::courseCreatedEvent('A', 'Before')]);
+        self::assertSame(0, new CommandTester($container->get('test.backfill'))->execute($family));
+        self::assertSame(['apply', 'flush'], array_column($model->rows(), 'action'));
+        self::assertSame(0, $container->get(QueueWorker::class)->drain());
+        $f->store->append([self::courseCreatedEvent('B', 'During deployment')]);
+        self::assertSame(0, new CommandTester($container->get('test.activate'))->execute($family));
+        self::assertSame(1, $container->get(QueueWorker::class)->drain());
+        self::assertSame(['apply', 'flush', 'apply', 'flush'], array_column($model->rows(), 'action'));
     }
 
     public function test_a_mixed_append_applies_live_handlers_and_leaves_only_async_work_for_the_queue(): void
