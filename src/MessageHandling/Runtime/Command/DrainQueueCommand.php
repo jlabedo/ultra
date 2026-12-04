@@ -8,6 +8,7 @@ use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Ultra\MessageHandling\Async\QueueWorker;
 
@@ -22,6 +23,12 @@ final class DrainQueueCommand extends Command
 
     protected function configure(): void
     {
+        $this->addOption(
+            'time-limit',
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Stop reserving deliveries after this many seconds',
+        );
         $this->addArgument('queue', InputArgument::IS_ARRAY, 'Queue names to consume (all by default)');
     }
 
@@ -29,7 +36,12 @@ final class DrainQueueCommand extends Command
     {
         /** @var list<string> $names */
         $names = $input->getArgument('queue');
-        $output->writeln(sprintf('%d deliveries processed.', $this->worker->drain(...$names)));
+        $limit = $input->getOption('time-limit');
+        if (null !== $limit && !is_numeric($limit)) {
+            throw new \InvalidArgumentException('The time limit must be a finite, non-negative number of seconds.');
+        }
+        $count = $this->worker->drainFor(null === $limit ? null : (float) $limit, ...$names);
+        $output->writeln(sprintf('%d deliveries processed.', $count));
 
         return Command::SUCCESS;
     }

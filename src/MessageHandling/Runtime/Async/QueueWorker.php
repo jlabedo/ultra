@@ -31,9 +31,19 @@ final readonly class QueueWorker
 
     public function drain(string ...$queues): int
     {
+        return $this->drainFor(null, ...$queues);
+    }
+
+    /** Check elapsed time before each reservation. An in-flight delivery runs to completion. */
+    public function drainFor(?float $seconds, string ...$queues): int
+    {
+        if (null !== $seconds && (!is_finite($seconds) || $seconds < 0)) {
+            throw new \InvalidArgumentException('The time limit must be a finite, non-negative number of seconds.');
+        }
+        $deadline = null === $seconds ? null : (hrtime(true) / 1e9) + $seconds;
         $names = $this->selection($queues);
         $count = 0;
-        while ($this->deliver($names)) {
+        while ((null === $deadline || (hrtime(true) / 1e9) < $deadline) && $this->deliver($names)) {
             ++$count;
         }
         return $count;
