@@ -31,7 +31,7 @@ use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionRebuilder;
-use Ultra\Projection\ProjectionStateRepository;
+use Ultra\Projection\ProjectionRefresh;
 use Ultra\Transaction\TransactionManager;
 
 final class InMemoryTestBundle implements BundleInterface, ContainerExtension
@@ -145,7 +145,7 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
             ->setArguments([
                 new Reference('.inner'),
                 new Reference(ProjectionCatalog::class),
-                new Reference(ProjectionStateRepository::class),
+                new Reference(ProjectionRefresh::class),
                 new Reference(ProjectionRebuilder::class),
                 new Reference(TransactionManager::class),
                 '%' . self::ACTIVATE_SYNCHRONOUS_PROJECTIONS . '%',

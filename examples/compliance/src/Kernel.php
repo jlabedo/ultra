@@ -31,9 +31,6 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\Bundle\TagNames;
-use Ultra\Projection\Coordination\ProjectionActivatorInterface;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
-use Ultra\Projection\InMemory\InMemoryProjectionActivator;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Transaction\TransactionManager;
@@ -73,7 +70,6 @@ final class Kernel extends BaseKernel
                 EventStore::class => PostgresEventStoreQueryStreams::class,
                 TransactionManager::class => DbalTransactionManager::class,
                 ProjectionImplementationInterface::class => PostgresProjectionImplementation::class,
-                ProjectionActivatorInterface::class => InMemoryProjectionActivator::class,
                 MappedTableAdapter::class => PostgresMappedTableAdapter::class,
             ] as $id => $class) {
                 $container->register($id, $class)->setAutowired(true);
@@ -120,7 +116,6 @@ final class Kernel extends BaseKernel
             ] as $class) {
                 $container->register($class)->setAutowired(true)->setPublic(true);
             }
-            $container->getDefinition(ProjectionCoordinator::class)->setPublic(true);
             $container->setAlias(self::READ_MODEL_COORDINATOR, ReadModelCoordinator::class)->setPublic(true);
             $container->setAlias(UnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class)->setPublic(true);
             $container->register(SetupCommand::class)->setAutowired(true)->addTag('console.command');

@@ -6,15 +6,12 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\ProjectionMode;
-use Ultra\Projection\ProjectionPhase;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\ProjectionState;
 use Ultra\Projection\Tests\Support\ProjectionModeFixture;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 
@@ -34,6 +31,32 @@ final class ManagedActivationTest extends ProjectionTestCase
         }
     }
 
+    #[DataProvider('backends')]
+    public function test_a_new_version_has_its_own_cursor_and_cutover_while_the_old_version_stays_live(string $backend): void
+    {
+        $f = new ProjectionModeFixture($this->fixture($backend), ProjectionMode::Synchronous);
+        $f->rebuilder->activate($f->runtime);
+        $f->store->append([self::courseCreatedEvent('A', 'history')]);
+
+        $table = $f->fixture->prefix . 'model_v2';
+        $db = $f->fixture->connection;
+        if (null !== $db) {
+            $f->fixture->registerReadModel($table);
+            $db->executeStatement('CREATE TABLE ' . $table . ' (position bigserial, course_id text, name text)');
+        }
+        $model = new \Ultra\Projection\Tests\Support\VersionTwoProjection($db, $table);
+        $v2 = new ProjectionRuntime($model, new UltraNormalizer());
+        $f->catalog->add($v2);
+        $f->refresh->activate($v2->projectionId());
+        $f->store->append([self::courseCreatedEvent('A', 'during replay')]);
+        self::assertSame(['history', 'during replay'], $f->projection->names());
+        self::assertSame([], $model->names());
+        self::assertSame(2, $f->rebuilder->activate($v2, batchSize: 1));
+        $f->store->append([self::courseCreatedEvent('A', 'live')]);
+        self::assertSame(['history', 'during replay', 'live'], $model->names());
+        self::assertSame($model->names(), $f->projection->names());
+    }
+
     #[DataProvider('configurations')]
     public function test_history_tail_and_live_appends_are_each_applied_once(string $backend, bool $buffered): void
     {
@@ -43,32 +66,20 @@ final class ManagedActivationTest extends ProjectionTestCase
         $f->fixture->store->append([$history]);
         // Construction must not depend on arrival hints.
         static::assertSame(1, $f->rebuilder->catchUp($f->runtime, batchSize: 1));
-        static::assertSame(ProjectionPhase::Building, $f->states->find('mode_projection')->phase);
+        static::assertSame('building', $f->refresh->phase('mode_projection'));
         $f->store->append([$tail]);
         static::assertSame(['history'], $f->projection->names());
         static::assertSame(1, $f->rebuilder->activate($f->runtime, 1));
-        static::assertSame(ProjectionPhase::Live, $f->states->find('mode_projection')->phase);
-        $checkpoint = $f->fixture->segments->listSegments('mode_projection')[0]->checkpoint->serialize();
+        static::assertSame('live', $f->refresh->phase('mode_projection'));
         $pending = new EventStoreUnitOfWork($f->store);
         $pending->append([self::courseCreatedEvent('c', 'live')]);
         $f->fixture->transactions->transactional($pending->flush(...));
         $pending->clear();
         static::assertSame(['history', 'tail', 'live'], $f->projection->names());
-        static::assertSame(
-            $checkpoint,
-            $f->fixture->segments->listSegments('mode_projection')[0]->checkpoint->serialize(),
-        );
         static::assertSame(0, $f->rebuilder->activate($f->runtime));
         static::assertSame(0, $f->rebuilder->catchUp($f->runtime));
-        static::assertFalse($f->runner->backfillClaimedOnce(
-            $f->runtime,
-            'mode_projection',
-            0,
-            'old-worker',
-        )->claimedSegment);
         static::assertSame(['history', 'tail', 'live'], $f->projection->names());
         static::assertSame([$history->metadata, $tail->metadata, []], $f->projection->receivedMetadata);
-        static::assertSame(1, $f->projection->initialized);
     }
 
     #[DataProvider('configurations')]
@@ -80,16 +91,10 @@ final class ManagedActivationTest extends ProjectionTestCase
         $event = self::courseCreatedEvent('c', 'one', ['labels' => ['created', null, 'course']]);
         $f->store->append([$event, self::courseCreatedEvent('c', 'two')]);
         static::assertSame([], $f->projection->names());
-        $f->runner->ensureInitialized($f->runtime);
-        $one = $f->runner->runClaimedOnce($f->runtime, 'mode_projection', 0, 'worker', 1);
-        static::assertFalse($one->caughtUp);
-        static::assertSame(['one'], $f->projection->names());
-        $two = $f->runner->runClaimedOnce($f->runtime, 'mode_projection', 0, 'worker', 1);
-        static::assertTrue($two->caughtUp);
+        $f->refresh->activate($f->runtime->projectionId());
+        static::assertSame(2, $f->rebuilder->catchUp($f->runtime, batchSize: 1));
         static::assertSame(['one', 'two'], $f->projection->names());
         static::assertSame([$event->metadata, []], $f->projection->receivedMetadata);
-        static::assertSame([], $f->states->all());
-        static::assertSame([], $f->fixture->activity->affected());
     }
 
     public function test_failed_activation_rolls_back_the_tail_and_can_resume_without_duplicates(): void
@@ -97,7 +102,7 @@ final class ManagedActivationTest extends ProjectionTestCase
         $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous, true);
         $f->store->append([self::courseCreatedEvent('c', 'history')]);
         $f->rebuilder->catchUp($f->runtime);
-        $before = $f->fixture->segments->listSegments('mode_projection')[0]->checkpoint->serialize();
+        $before = $f->fixture->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work");
         $f->store->append([self::courseCreatedEvent('c', 'tail')]);
         $f->projection->failAt = 'persistence';
         try {
@@ -106,35 +111,24 @@ final class ManagedActivationTest extends ProjectionTestCase
         } catch (\RuntimeException $e) {
             static::assertSame('Failed persistence.', $e->getMessage());
         }
-        static::assertSame(ProjectionPhase::Building, $f->states->find('mode_projection')->phase);
+        static::assertSame('building', $f->refresh->phase('mode_projection'));
         static::assertSame(['history'], $f->projection->names());
-        static::assertSame($before, $f->fixture->segments->listSegments('mode_projection')[0]->checkpoint->serialize());
+        static::assertSame(
+            $before,
+            $f->fixture->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work"),
+        );
         static::assertSame([], $f->projection->pending);
         $f->projection->failAt = null;
         static::assertSame(1, $f->rebuilder->activate($f->runtime));
         static::assertSame(['history', 'tail'], $f->projection->names());
     }
 
-    public function test_reset_rebuilds_a_new_generation_and_stale_scheduling_claims_cannot_skip_history(): void
-    {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous, true);
-        $f->store->append([self::courseCreatedEvent('c', 'one')]);
-        $f->rebuilder->catchUp($f->runtime);
-        $f->rebuilder->activate($f->runtime);
-        $f->store->append([self::courseCreatedEvent('c', 'two')]);
-        $f->runner->deleteProjection($f->runtime);
-        static::assertSame(2, $f->states->find('mode_projection')->generation);
-        static::assertSame(ProjectionPhase::Building, $f->states->find('mode_projection')->phase);
-        static::assertSame([], $f->projection->names());
-        $f->runner->backfillClaimedOnce($f->runtime, 'mode_projection', 0, 'old-queued-worker');
-        $f->rebuilder->activate($f->runtime);
-        static::assertSame(['one', 'two'], $f->projection->names());
-    }
-
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_activation_catches_up_all_split_segments_and_revokes_outstanding_claims(): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous, true);
-        $f->runner->ensureInitialized($f->runtime);
+        $f->refresh->activate($f->runtime->projectionId());
         $f->runner->splitSegment($f->runtime, 0);
         $left = self::courseIdInBucketRange(0, 127);
         $right = self::courseIdInBucketRange(128, 255);
@@ -152,17 +146,14 @@ final class ManagedActivationTest extends ProjectionTestCase
     {
         $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous);
         $id = $f->runtime->projectionId();
-        $f->fixture->transactions->transactional(function () use ($f, $id): void {
-            $f->states->lockExclusive($id);
-            $f->states->save(new ProjectionState($id, 1, ProjectionPhase::Live, 'previous-definition'));
-        });
-
+        $f->rebuilder->activate($f->runtime);
+        $f->fixture->connection->executeStatement("UPDATE cache_refresh_work SET signature = 'previous-definition'");
         $f->store->append([new Event('unrelated', [], ['courseId' => 'c'])]);
         try {
             $f->store->append([self::courseCreatedEvent('c', 'incompatible')]);
             static::fail('Expected incompatible writer rejection.');
         } catch (\LogicException $e) {
-            static::assertStringContainsString('incompatible managed projection', $e->getMessage());
+            static::assertStringContainsString('incompatible refresh definition', $e->getMessage());
         }
         $events = $f->fixture->store->load(StreamQuery::all())->events;
         static::assertCount(1, $events);
@@ -182,54 +173,8 @@ final class ManagedActivationTest extends ProjectionTestCase
         $f->store->append([self::courseCreatedEvent('c', 'live')]);
         static::assertSame(['building', 'live'], $f->projection->names());
         static::assertSame([], $async->names());
-        $coordinator = new \Ultra\Projection\Coordination\ProjectionCoordinator(
-            $f->catalog,
-            $f->runner,
-            $f->fixture->activity,
-            $f->fixture->leases,
-            $f->fixture->activator,
-        );
-        $coordinator->run('coordinator');
+        $f->refresh->drain();
         static::assertSame(['building', 'live'], $async->names());
-        static::assertSame([], $f->fixture->activity->affected());
         static::assertSame(['building', 'live'], $f->projection->names());
-    }
-
-    public function test_buffered_reset_and_initialization_are_flushed_once_each(): void
-    {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous, true);
-        $projection = new \Ultra\Projection\Tests\Support\BufferedLifecycleProjection(
-            $f->fixture->connection,
-            $f->projection->table,
-        );
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
-        $f->runner->ensureInitialized($runtime);
-        static::assertSame(['initialize'], $projection->names());
-        $f->runner->deleteProjection($runtime);
-        static::assertSame(['initialize', 'reset', 'initialize'], $projection->names());
-        static::assertSame([], $projection->pending);
-    }
-
-    public function test_buffered_initialization_failure_rolls_back_state_and_releases_its_buffer(): void
-    {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Synchronous, true);
-        $projection = new \Ultra\Projection\Tests\Support\BufferedLifecycleProjection(
-            $f->fixture->connection,
-            $f->projection->table,
-        );
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
-        $projection->failAt = 'initialize';
-        try {
-            $f->runner->ensureInitialized($runtime);
-            static::fail('Expected initializer failure.');
-        } catch (\RuntimeException $e) {
-            static::assertSame('Failed initialize.', $e->getMessage());
-        }
-        static::assertNull($f->states->find('mode_projection'));
-        static::assertSame([], $projection->names());
-        static::assertSame([], $projection->pending);
-        $projection->failAt = null;
-        $f->runner->ensureInitialized($runtime);
-        static::assertSame(['initialize'], $projection->names());
     }
 }

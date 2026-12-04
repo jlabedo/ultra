@@ -1,8 +1,7 @@
 # Ultra\Coordination
 
 Coordination provides independently usable primitives for tracking pending work,
-coordinating workers and signaling work availability. Projections use these
-primitives for activity tracking and scheduling. [Materialized query refresh](refresh.md)
+coordinating workers and signaling work availability. [Materialized query refresh](refresh.md)
 uses them with a separate publication protocol for results derived from current state.
 
 ## Read-model maintenance
@@ -48,8 +47,7 @@ that use the default extension list. When assembling the container directly, ins
 `ultra/container` and call `(new CoordinationExtension())->build($container)` before
 compilation. Inject `ReadModelCoordinator` into the application's worker. Symfony
 Console is optional.
-`ProjectionExtension` contributes the projection group when `#[Projection]` services
-are registered. Integrations that supply their own scheduling strategy can register a
+Coordination adapts the projection refresh consumer to a maintenance group when that consumer is present. Integrations that supply their own scheduling strategy can register a
 `ReadModelMaintenance` with the `ultra.read_model_maintenance` tag, a model `id` and
 an optional integer `priority`. Higher priority entries run first.
 
@@ -66,8 +64,7 @@ The command runs one pass per iteration and polls again after a pause when nothi
 advanced. `--once` executes one pass and exits. Use `-v` for model statuses and
 `--worker-id` to supply a worker identifier. `--max-steps` sets the limit per model.
 Each shared pass gives the projection group a turn before the materialized views.
-With projections only, the default uses the native coordinator's cycle and batch
-settings. The projection group uses the native global poll and assignment plan.
+For [asynchronous PostgreSQL projections](../projections/README.md#postgresql-asynchronous-projections), a step consumes one cache refresh wake.
 
 The application owns the query and the mapping from source changes to dirty keys.
 Configure the [refresh publication and tracker](refresh.md) on the same connection
@@ -81,8 +78,7 @@ gives all registered maintenance implementations one turn, with the same limits
 and order as `ultra:read-model:run --once`. Polling picks up work left after that
 pass, including work delayed by contention or a step limit.
 
-The default projection activator sends this wake after reserving the existing
-debounce window. Producers that update a materialized view directly can
+Producers that update a materialized view directly can
 [signal a wake after recording invalidations](refresh.md#declare-and-record-effects).
 
 ## Primitives
@@ -157,8 +153,7 @@ A framework bundle that consumes these should register its tracker and lease
 under **its own private service ids**, not under the `DirtyKeyTracker` /
 `CoordinatorLease` interface ids. Binding the interface id globally would clash
 with any application that wires its own coordination services for an unrelated
-job. (The projection runtime follows this: see
-`ProjectionExtension::DIRTY_KEY_TRACKER_ID` / `COORDINATOR_LEASE_ID`.)
+job.
 
 ## PostgreSQL migrations
 
@@ -175,8 +170,7 @@ ultra:
 ```
 
 Each entry is optional. Use the same unqualified table names when constructing the adapters.
-The [projection configuration](../projections/README.md#storage-and-deployment) already includes its
-own tracker and lease tables.
+Projection storage is configured [separately](../projections/README.md#storage-and-deployment).
 
 ## Guarantee suites
 
@@ -197,6 +191,5 @@ in the context's support fixture, with assertions in the suites.
 The persistence suite's contention cases use a separate worker process and
 connection, and belong to the `slow` group. They observe the competing request
 waiting on a database lock before allowing the first transaction to commit.
-Projection keeps its own composition scenarios for bucket activity, scheduling
-and worker activation. General audit and deletion rules are in
+General audit and deletion rules are in
 [Refactoring tests](../development.md#refactoring-tests).

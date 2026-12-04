@@ -15,13 +15,9 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\Coordination\ProjectionActivatorInterface;
-use Ultra\Projection\Coordination\ProjectionActivity;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionRunner;
-use Ultra\Projection\ProjectionSegmentRepositoryInterface;
+use Ultra\Projection\ProjectionRefresh;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainerFactoryInterface;
 
@@ -70,12 +66,7 @@ abstract class ProjectionFunctionalTestCase extends TestCase
             ->withAlias('test.event_store', EventStore::class)
             ->withAlias('test.normalizer', UltraNormalizer::class)
             ->withAlias('test.projection_catalog', ProjectionCatalog::class)
-            ->withAlias('test.projection_runner', ProjectionRunner::class)
-            ->withAlias('test.projection_coordinator', ProjectionCoordinator::class)
-            ->withAlias('test.projection_segments', ProjectionSegmentRepositoryInterface::class)
-            ->withAlias('test.projection_activity', ProjectionActivity::class)
-            ->withAlias('test.projection_leases', ProjectionExtension::COORDINATOR_LEASE_ID)
-            ->withAlias('test.projection_activator', ProjectionActivatorInterface::class);
+            ->withAlias('test.projection_refresh', ProjectionRefresh::class);
     }
 }
 

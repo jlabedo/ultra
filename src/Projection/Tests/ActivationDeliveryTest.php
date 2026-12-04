@@ -17,8 +17,14 @@ use Ultra\Projection\Tests\Support\RecordingMediator;
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
 #[CoversNamespace('Ultra\\Projection_Postgres')]
+#[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
 final class ActivationDeliveryTest extends ProjectionTestCase
 {
+    protected function setUp(): void
+    {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
+    }
+
     public function test_activation_delivers_a_wakeup_or_a_specific_durable_worker_claim(): void
     {
         $mediator = new RecordingMediator();

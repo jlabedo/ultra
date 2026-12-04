@@ -39,8 +39,14 @@ use Ultra\UnitOfWork\DbalTransactionManager;
 #[CoversNothing]
 #[Group('slow')]
 #[Group('projection-concurrency')]
+#[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
 final class ConcurrentExecutionTest extends PostgresProjectionTestCase
 {
+    protected function setUp(): void
+    {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
+    }
+
     public function test_leader_and_follower_can_process_different_segments_concurrently(): void
     {
         $dsn = $this->postgresDsn();

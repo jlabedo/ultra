@@ -17,7 +17,8 @@ Source code and documentation follow functional contexts. Use the task table to 
 | State mapping, collections or optimistic row expectations | [Stored-state contracts](stored-state/README.md), then [mapping](stored-state/mapping.md) | [StoredState](../src/StoredState) | StateStore, StateStore_Bundle, MappedTable |
 | Set-based invariants, query observations or cooperative locking | [Query guards](stored-state/query-guards.md) | [StoredState](../src/StoredState) | MappedTable |
 | Manual SQL expectations or explicit guards | [Manual queries](stored-state/manual-queries.md) | [StoredState](../src/StoredState) | StateStore |
-| Projection handlers, ordering, claims, checkpoints or scaling | [Projections](projections/README.md) | [Projection](../src/Projection) | Projection, Projection_Postgres |
+| Register or consume an asynchronous PostgreSQL projection | [PostgreSQL asynchronous projections](projections/README.md#postgresql-asynchronous-projections) | [Projection](../src/Projection), [CacheRefresh](../src/CacheRefresh) | Projection_Postgres, CacheRefresh_Postgres |
+| Projection handlers, ordering, checkpoints or live activation | [Projections](projections/README.md) | [Projection](../src/Projection) | Projection, Projection_Postgres |
 | Normalization, custom types or generated normalizers | [Mapping](mapping/README.md) | [Mapper](../src/Mapper) | Mapper, Mapper_Compiler, Mapper_Bundle |
 | Schema comparison, renames or migration generation | [Schema](schema/README.md) | [Schema](../src/Schema) | Schema |
 | Queue-triggered cache invalidation, tagged batches or resumable refresh work | [Cache refresh](cache-refresh/README.md) | [CacheRefresh](../src/CacheRefresh) | CacheRefresh, CacheRefresh_Postgres |

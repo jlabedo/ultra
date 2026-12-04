@@ -16,18 +16,16 @@ use Ultra\Projection\Tests\Support\BuiltinParameterProjection;
 use Ultra\Projection\Tests\Support\ByReferenceMetadataProjection;
 use Ultra\Projection\Tests\Support\DuplicateHandlerProjection;
 use Ultra\Projection\Tests\Support\InvalidFlushProjection;
-use Ultra\Projection\Tests\Support\InvalidInitializerProjection;
 use Ultra\Projection\Tests\Support\InvalidMetadataTypeProjection;
 use Ultra\Projection\Tests\Support\InvalidParameterCountProjection;
-use Ultra\Projection\Tests\Support\InvalidResetterProjection;
 use Ultra\Projection\Tests\Support\MissingEventAttributeProjection;
 use Ultra\Projection\Tests\Support\MissingEventParameterProjection;
 use Ultra\Projection\Tests\Support\NullableMetadataProjection;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
+use Ultra\Projection\Tests\Support\ProjectionWithoutFlush;
 use Ultra\Projection\Tests\Support\RuntimeProjection;
 use Ultra\Projection\Tests\Support\StudentSubscribed;
 use Ultra\Projection\Tests\Support\TestProjectionClass;
-use Ultra\Projection\Tests\Support\TestProjectionClassWithoutInitializer;
 use Ultra\Projection\Tests\Support\VariadicMetadataProjection;
 
 /** @internal */
@@ -65,8 +63,6 @@ final class DefinitionContractTest extends ProjectionTestCase
 
         static::assertSame('test_projection', $definition->projectionId);
         static::assertSame('courseId', $definition->partitionDimension);
-        static::assertSame('initialize', $definition->initializerMethod);
-        static::assertSame('reset', $definition->resetterMethod);
         static::assertSame('flush', $definition->flushMethod);
     }
 
@@ -164,31 +160,23 @@ final class DefinitionContractTest extends ProjectionTestCase
         static::assertSame($definition, $runtime->definition());
     }
 
-    public function test_optional_lifecycle_hooks_are_invoked_when_declared(): void
+    public function test_flush_hook_is_invoked_when_declared(): void
     {
         $projection = new TestProjectionClass();
         $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
 
-        $runtime->initialize();
         $runtime->flush();
         $runtime->flush();
-        $runtime->reset();
 
-        static::assertTrue($projection->initialized);
         static::assertSame(2, $projection->flushes);
-        static::assertTrue($projection->reset);
     }
 
-    public function test_missing_lifecycle_hooks_are_optional(): void
+    public function test_flush_hook_is_optional(): void
     {
-        $runtime = new ProjectionRuntime(new TestProjectionClassWithoutInitializer(), new UltraNormalizer());
-        $runtime->initialize();
+        $runtime = new ProjectionRuntime(new ProjectionWithoutFlush(), new UltraNormalizer());
         $runtime->flush();
-        $runtime->reset();
 
-        static::assertNull($runtime->definition()->initializerMethod);
         static::assertNull($runtime->definition()->flushMethod);
-        static::assertNull($runtime->definition()->resetterMethod);
     }
 
     /**
@@ -259,16 +247,6 @@ final class DefinitionContractTest extends ProjectionTestCase
             \LogicException::class,
             'has no #[Event] attribute',
         ];
-        yield 'initializer parameters' => [
-            InvalidInitializerProjection::class,
-            \LogicException::class,
-            'must have no parameters',
-        ];
         yield 'flush parameters' => [InvalidFlushProjection::class, \LogicException::class, 'must have no parameters'];
-        yield 'resetter parameters' => [
-            InvalidResetterProjection::class,
-            \LogicException::class,
-            'must have no parameters',
-        ];
     }
 }

@@ -27,8 +27,14 @@ use Ultra\Projection\Tests\Support\TrackingProjection;
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
 #[CoversNamespace('Ultra\\Projection_Postgres')]
+#[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
 final class ActivityAcknowledgementTest extends ProjectionTestCase
 {
+    protected function setUp(): void
+    {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
+    }
+
     #[DataProvider('backends')]
     public function test_partial_batches_keep_the_claim_and_activity_until_caught_up(string $backend): void
     {

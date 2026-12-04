@@ -9,6 +9,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\RefreshWake;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\SignedRefreshWork;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
 use Ultra\MessageHandling\MessageContext;
 
@@ -48,7 +49,7 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         $this->connection->transactional(function () use ($wake): void {
             $work = $this->connection->fetchAssociative(
                 <<<'SQL'
-                    SELECT family, work_key, encode(cursor, 'hex') AS cursor,
+                    SELECT family, work_key, phase, signature, encode(cursor, 'hex') AS cursor,
                            current_setting('transaction_isolation') AS isolation
                     FROM cache_refresh_work WHERE id = ? FOR NO KEY UPDATE
                     SQL,
@@ -67,10 +68,16 @@ final readonly class RefreshWorker implements MessageHandlerInterface
             if ('read committed' !== $work['isolation']) {
                 throw new \LogicException('Refresh workers require READ COMMITTED isolation.');
             }
-            $rows = $this->batch($wake->work);
+            $rows = 'building' === $work['phase'] ? $this->batch($wake->work) : [];
             if ([] !== $rows) {
                 $family = (string) $work['family'];
                 $handler = $this->families[$family] ?? throw new \LogicException("Unknown refresh family: {$family}");
+                if (
+                    $handler instanceof SignedRefreshWork
+                    && $handler->signature((string) $work['work_key']) !== $work['signature']
+                ) {
+                    throw new \LogicException('Worker has an incompatible refresh definition.');
+                }
                 $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
                 $this->runBatch($handler, $wake->work, (string) $work['work_key'], $cursor, $rows);
             }

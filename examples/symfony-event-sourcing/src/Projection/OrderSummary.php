@@ -8,7 +8,6 @@ use App\Event\OrderPlaced;
 use App\Event\OrderShipped;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionResetter;
 
 #[Projection(name: 'order_summary', partitionBy: 'order')]
 final readonly class OrderSummary
@@ -27,11 +26,5 @@ final readonly class OrderSummary
     public function shipped(OrderShipped $event): void
     {
         $this->summaries->ship($event->orderId);
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->summaries->reset();
     }
 }

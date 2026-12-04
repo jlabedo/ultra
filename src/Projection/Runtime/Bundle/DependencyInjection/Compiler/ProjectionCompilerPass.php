@@ -123,8 +123,6 @@ final class ProjectionCompilerPass implements CompilerPassInterface
             $projection->projectionId,
             $projection->partitionDimension,
             $projection->mode,
-            $projection->initializerMethod,
-            $projection->resetterMethod,
             $projection->flushMethod,
             $handlers,
             $projection->fingerprint,

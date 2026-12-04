@@ -23,9 +23,4 @@ final readonly class OrderSummaryRepository
     {
         $this->rows->withKey($orderId)->setColumn('status', 'shipped');
     }
-
-    public function reset(): void
-    {
-        $this->rows->reconcileRows([]);
-    }
 }

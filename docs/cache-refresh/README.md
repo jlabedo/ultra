@@ -4,7 +4,7 @@ A work has an ID, a family, a key interpreted by that family and one nullable bi
 
 ## PostgreSQL setup
 
-Install `ultra/cache-refresh-postgres` and apply the [schema](../../src/CacheRefresh/Postgres/schema.sql) once in the application's PostgreSQL schema. Configure the [ordinary async queue](../message-handling/async.md) and its schema. Use the same DBAL connection for the refresh store, the transactional queue sender and the handler's materialized writes. Use the PostgreSQL sender directly so enqueue failures roll back the cache operation.
+Install `ultra/cache-refresh-postgres` and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Configure the [ordinary async queue](../message-handling/async.md) and its schema. Use the same DBAL connection for the refresh store, the transactional queue sender and the handler's materialized writes. Use the PostgreSQL sender directly so enqueue failures roll back the cache operation.
 
 Implement [RefreshWork](../../src/CacheRefresh/Runtime/RefreshWork.php) for each family. Register the worker in the queue worker's handler container under its route (by default `RefreshWorker::class`).
 
@@ -17,7 +17,7 @@ $container->set(RefreshWorker::class, $cache->worker(['daily-counts' => $dailyCo
 $cache->activate('daily', 'daily-counts', 'all');
 ```
 
-Activation records a whole-work invalidation and its wake atomically. Repeated activation of the same identity preserves progress. The producer may use `works($family)` inside its write transaction to read IDs and keys under compatible routing locks.
+Activation records a whole-work invalidation and its wake atomically. It returns true on first registration. Repeated activation of the same identity returns false and preserves progress. The producer may use `works($family)` inside its write transaction to read IDs and keys under compatible routing locks.
 
 ## Producer
 
@@ -42,3 +42,30 @@ Before checking remaining requests, the worker deletes its wake. This waits for 
 A handler exception rolls the batch back to a savepoint. Failed requests retain their diagnostic, failure count and retry deadline. The cache schedules a delayed wake, with exponential delays from one second to a cap of 256 seconds. Failed inputs retry individually. Other eligible scopes can proceed, and fresh invalidations of a failed scope observe its delay. Queue delivery or infrastructure failures follow the queue's retry and dead-letter policy. Replay a quarantined delivery after restoring service.
 
 See the [PostgreSQL guarantee suite](../../src/CacheRefresh/Tests/PostgresCacheRefreshTest.php) for the transaction, concurrency and recovery cases.
+
+
+## Synchronous source changes
+
+`SynchronousCacheRefresh` extends `CacheRefresh` with explicit live activation. Historical catch-up is available in both modes. A work starts in `building`. [SourceChange](../../src/CacheRefresh/Runtime/SourceChange.php) groups a source mutation by work inside the source transaction. Pass the affected work identities, tags, a source-write callback and a live callback. CacheRefresh persists the source first, then invokes the live callback with the work key and records the building invalidations. Capture the source payload in the callback. A read model that rereads source tables must flush those writes before the source callback returns. Concurrent live producers must use updates suitable for the target rows.
+
+```php
+use Ultra\CacheRefresh\SourceChange;
+
+$connection->transactional(fn() => (new SourceChange($cache))->apply(
+    'daily-counts',
+    ['all' => ['id' => 'daily', 'signature' => null, 'tags' => [$tag]]],
+    $insertAction,
+    fn(string $key) => $incrementDailyCount($key, $tag),
+));
+$cache->goLive('daily', $dailyCounts);
+```
+
+| Operation | PostgreSQL work-row lock | Result |
+| --- | --- | --- |
+| Source change | `FOR KEY SHARE` on matching works in ID order | A fresh statement reads the phase. Live writers remain concurrent. |
+| Historical page | `FOR NO KEY UPDATE` on one work | Writes and cursor commit together. Producers can record invalidations during the page. |
+| Cutover | `FOR UPDATE` on one work | Waits for previous source transactions and historical batches. Other works remain available. |
+
+Use READ COMMITTED. An explicit `refreshPage()` commits one historical batch and records a continuation when more pages remain. Cutover finishes the traversal, honors outstanding whole-work invalidations and tagged corrections including delayed retries, retires wake markers and publishes `live` in one transaction. Failure restores the building state, progress and pending requests. Repeated cutover of live work is idempotent. Low-level `invalidate()` on live work raises an error because it lacks the synchronous source payload.
+
+The [in-memory backend](../../src/CacheRefresh/Runtime/InMemoryCacheRefresh.php) keeps pending work and phases in shared process storage. Its worker is driven by `processOne()`. Use the same `InMemoryStorage` and transaction manager for rollback across the source and derived data.

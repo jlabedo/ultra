@@ -15,14 +15,14 @@ use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
+use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if (InstalledVersions::isInstalled('ultra/in-memory-storage')) {
+if (InstalledVersions::isInstalled('ultra/in-memory-storage') || InstalledVersions::isInstalled('ultra/coordination')) {
     throw new LogicException('The PostgreSQL runtime must install without in-memory storage.');
 }
 
@@ -35,7 +35,8 @@ $container
     ->register(ProjectionImplementationInterface::class, PostgresProjectionImplementation::class)
     ->setArguments([$connection]);
 $container->register(TransactionManager::class, DbalTransactionManager::class)->setArguments([$connection]);
-$container->getDefinition(ProjectionCoordinator::class)->setPublic(true);
+$container->getDefinition(ProjectionRebuilder::class)->setPublic(true);
+$container->register(UltraNormalizer::class)->setArgument('$allowRuntimeGeneration', false);
 $container->compile();
 
 $db = DriverManager::getConnection(['driver' => 'pdo_pgsql']);
@@ -44,7 +45,7 @@ $events = $container->get(EventStore::class);
 if (!$events instanceof EventStore || [] !== $events->load(StreamQuery::none())->events) {
     throw new LogicException('The compiled PostgreSQL Event Store must support an empty query.');
 }
-$container->get(ProjectionCoordinator::class);
+$container->get(ProjectionRebuilder::class);
 new PostgresAsyncQueue($db, new MapperAsyncEnvelopeCodec(new UltraNormalizer(__DIR__ . '/normalizer-cache')));
 
 echo "Consumer smoke passed.\n";

@@ -40,18 +40,9 @@ php bin/console ultra:read-model:run -v
 ```
 
 Les commandes passent par `MediatorInterface` et ses handlers de décision.
-Le worker interroge l'activité persistée. L'activateur en mémoire permet à
-l'exemple de laisser le worker traiter la projection dans un processus séparé.
+Le worker consomme les réveils CacheRefresh persistés dans la file PostgreSQL. Chaque livraison applique un lot dans sa propre transaction.
 
-Pour reconstruire la projection depuis les événements, arrêter les workers puis :
-
-```bash
-php bin/console app:orders rebuild
-```
-
-La reconstruction supprime les lignes et checkpoints de cette projection puis
-rejoue l'historique par lots. Elle s'utilise hors ligne, sans commandes ni workers
-concurrents ; elle n'est pas une transaction globale sur tout l'historique.
+Pour déployer une nouvelle version, créer sa table de lecture et lui donner un identifiant distinct. La commande `ultra:projection:register <projection-id>` planifie son rejeu depuis le début. L’ancienne table reste disponible pendant le rattrapage.
 
 ## Parcours et responsabilités
 
@@ -93,8 +84,7 @@ l'event store et du runner de projection.
 Les handlers traitent `OrderPlaced` et `OrderShipped` dans l'ordre de chaque
 commande grâce à `partitionBy: 'order'`. Le moteur flushe les changements dans la
 transaction du checkpoint puis vide le buffer après chaque lot, même si un handler
-échoue. Le resetter prépare une réconciliation vide que le moteur flushe dans la
-transaction du reset.
+échoue.
 Voir le contrat de [persistance propre aux projections](../../docs/projections/README.md#mapped-row-sets-in-symfony)
 et celui de [Mapped Table](../../docs/stored-state/mapped-table.md).
 
@@ -114,7 +104,7 @@ APP_ENV=prod APP_DEBUG=0 php bin/console cache:warmup
 Les tests démarrent le vrai kernel Symfony avec PostgreSQL. Chaque test crée un
 schéma isolé et le supprime à la fin ; le compte doit disposer de ce droit.
 Ils couvrent le travail imbriqué et ses événements en attente, la persistance entre
-kernels, le rattrapage par lots, la reprise sans double application, la reconstruction,
+kernels, le rattrapage par lots, la reprise sans double application,
 les transitions refusées depuis l'état persisté, l'abandon du travail applicatif, le rollback des événements si l'activité échoue,
 et le rollback des lignes si le checkpoint échoue, avec réutilisation du worker.
 Ils échouent si la base est indisponible.

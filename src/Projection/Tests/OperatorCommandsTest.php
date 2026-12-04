@@ -38,7 +38,7 @@ final class OperatorCommandsTest extends PostgresProjectionTestCase
         );
         $f->fixture->store->append([self::courseCreatedEvent('c', 'history')]);
         $tester = new CommandTester(
-            new \Ultra\Projection\Bundle\Command\RebuildProjectionCommand($f->catalog, $f->rebuilder, $f->runner),
+            new \Ultra\Projection\Bundle\Command\RebuildProjectionCommand($f->catalog, $f->rebuilder),
         );
         static::assertSame(0, $tester->execute([
             'projection-id' => 'mode_projection',
@@ -49,17 +49,13 @@ final class OperatorCommandsTest extends PostgresProjectionTestCase
         static::assertSame(['history'], $f->projection->names());
         static::assertSame(0, $tester->execute(['projection-id' => 'mode_projection', '--activate' => true]));
         static::assertStringContainsString('processed 0 events, live', $tester->getDisplay());
-        static::assertSame(0, $tester->execute([
-            'projection-id' => 'mode_projection',
-            '--reset' => true,
-            '--activate' => true,
-        ]));
-        static::assertSame(['history'], $f->projection->names());
-        static::assertSame(2, $f->states->find('mode_projection')->generation);
+        static::assertSame('live', $f->refresh->phase('mode_projection'));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_lists_segments_from_the_projection_segment_repository(): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $repository = new InMemoryProjectionSegmentRepository();
         $repository->ensureInitialized('course_names');
         $repository->splitSegment('course_names', 0);
@@ -79,8 +75,10 @@ final class OperatorCommandsTest extends PostgresProjectionTestCase
         static::assertStringContainsString('worker-1', $output);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_reports_when_a_projection_has_no_segments(): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $tester = new CommandTester(new ListSegmentsCommand(new InMemoryProjectionSegmentRepository()));
 
         static::assertSame(0, $tester->execute(['projection-id' => 'course_names']));
@@ -90,8 +88,10 @@ final class OperatorCommandsTest extends PostgresProjectionTestCase
 
     #[Group('slow')]
     #[CoversNothing]
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_manual_harness_command_creates_schema_runs_backfill_and_leaves_tables_available(): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $dsn = $this->postgresDsn();
         $connection = ProjectionCoordinationHarness::connection($dsn);
         $eventStorePrefix = 'projection_manual_event_' . bin2hex(random_bytes(4)) . '_';
@@ -197,8 +197,10 @@ final class OperatorCommandsTest extends PostgresProjectionTestCase
 
     #[Group('slow')]
     #[CoversNothing]
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_console_backfill_command_spawns_process_workers_until_seeded_events_are_projected(): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $this->withPostgresProjectionCoordinatorRuntime(function (
             Connection $connection,
             EventStore $store,

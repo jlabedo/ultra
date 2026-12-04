@@ -6,10 +6,9 @@ namespace App;
 
 use App\Projection\OrderSummarySchema;
 use Doctrine\DBAL\Connection;
-use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLeaseSchema;
-use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTrackerSchema;
+use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
-use Ultra\Projection_Postgres\PostgresProjectionSegmentSchema;
+use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Schema\PostgresSqlGenerator;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SchemaReconciler;
@@ -30,9 +29,8 @@ final readonly class Schema
             );
             $statements = [
                 ...new PostgresEventStoreQueryStreamsSchema()->createStatements(),
-                ...new PostgresProjectionSegmentSchema()->createStatements(),
-                ...new PostgresDirtyKeyTrackerSchema('projection_dirty_keys')->createStatements(),
-                ...new PostgresCoordinatorLeaseSchema('projection_coordinator_lease')->createStatements(),
+                ...new PostgresCacheRefreshSchema()->createStatements(),
+                ...new PostgresAsyncQueueSchema()->createStatements(),
                 ...new PostgresSqlGenerator()->generate($orderSummary),
             ];
             foreach ($statements as $statement) {

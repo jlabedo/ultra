@@ -14,7 +14,6 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionResetter;
 use Ultra\UnitOfWork\UnitOfWork;
 
 #[Projection(name: self::NAME, partitionBy: 'account')]
@@ -56,13 +55,6 @@ final class SourceProjection implements UnitOfWork
         $this->invalidations[Scope::channel($event->account)][Scope::qualification($event->qualification)] = true;
     }
 
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->evidence->reconcileRows([]);
-        $this->qualifications->reconcileRows([]);
-    }
-
     public function hasPendingChanges(): bool
     {
         return [] !== $this->invalidations;
@@ -70,7 +62,7 @@ final class SourceProjection implements UnitOfWork
 
     public function flush(): void
     {
-        // The ProjectionRunner owns the transaction shared by the source rows, marks and checkpoint.
+        // CacheRefresh owns the transaction shared by the source rows, marks and checkpoint.
         foreach ($this->invalidations as $channel => $keys) {
             foreach (array_keys($keys) as $key) {
                 $this->dirty->bump($channel, $key);

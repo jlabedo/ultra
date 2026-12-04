@@ -25,23 +25,13 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
         $fixture = $this->fixture($backend);
         $eventStore = $fixture->store;
-        $segments = $fixture->segments;
-        $activity = $fixture->activity;
-        $runner = $fixture->runner;
-
+        $refresh = $fixture->refresh(new \Ultra\Projection\ProjectionCatalog($runtime));
         $eventStore->append([
             self::courseCreatedEvent('course-1', 'Math'),
             self::courseCreatedEvent('course-2', 'Science'),
         ]);
 
-        $runner->ensureInitialized($runtime);
-        $firstResult = $runner->backfillClaimedOnce($runtime, 'tracking_projection', 0, 'worker-1', limit: 1);
-        $secondResult = $runner->backfillClaimedOnce($runtime, 'tracking_projection', 0, 'worker-1', limit: 1);
-
-        static::assertSame(1, $firstResult->processedEvents);
-        static::assertFalse($firstResult->caughtUp);
-        static::assertSame(1, $secondResult->processedEvents);
-        static::assertTrue($secondResult->caughtUp);
+        static::assertSame(2, $refresh->rebuild($runtime, 1, false));
         static::assertSame(
             [
                 'course-1' => 'Math',
@@ -49,67 +39,18 @@ final class CheckpointProgressTest extends ProjectionTestCase
             ],
             $projection->names,
         );
-        static::assertSame([], $activity->affected());
-        static::assertNull($segments->listSegments('tracking_projection')[0]->workerId);
     }
 
     #[DataProvider('backends')]
-    public function test_replay_resets_existing_state_and_is_repeatable_from_event_zero(string $backend): void
+    public function test_registering_the_same_version_preserves_its_checkpoint(string $backend): void
     {
-        $projection = new TrackingProjection();
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
+        $runtime = new ProjectionRuntime(new TrackingProjection(), new UltraNormalizer());
         $fixture = $this->fixture($backend);
-        $eventStore = $fixture->store;
-        $segments = $fixture->segments;
-        $runner = $fixture->runner;
-
-        $eventStore->append([
-            self::courseCreatedEvent('course-1', 'Math'),
-            self::courseCreatedEvent('course-2', 'Science'),
-            self::courseCreatedEvent('course-3', 'History'),
-        ]);
-
-        // Prime the projection incrementally so there's existing state +
-        // checkpoint to wipe.
-        $runner->ensureInitialized($runtime);
-        $runner->backfillClaimedOnce($runtime, 'tracking_projection', 0, 'worker-1', limit: 100);
-        static::assertSame(
-            ['course-1' => 'Math', 'course-2' => 'Science', 'course-3' => 'History'],
-            $projection->names,
-        );
-        $resetsBefore = $projection->resets;
-
-        // Replay from event 0.
-        $processed = $runner->replayFromBeginning($runtime, limit: 2);
-
-        static::assertSame(3, $processed);
-        static::assertSame($resetsBefore + 1, $projection->resets, 'replay must reset projection state');
-        static::assertSame(
-            ['course-1' => 'Math', 'course-2' => 'Science', 'course-3' => 'History'],
-            $projection->names,
-        );
-        static::assertSame(3, $runner->replayFromBeginning($runtime, limit: 2));
-        static::assertSame(
-            ['course-1' => 'Math', 'course-2' => 'Science', 'course-3' => 'History'],
-            $projection->names,
-        );
-
-        // Every segment should be caught up (no claims left over).
-        foreach ($segments->listSegments('tracking_projection') as $segment) {
-            static::assertNull($segment->workerId);
-        }
-    }
-
-    #[DataProvider('backends')]
-    public function test_empty_replay_initializes_a_projection_without_processing_events(string $backend): void
-    {
-        $projection = new TrackingProjection();
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
-        $runner = $this->fixture($backend)->runner;
-
-        static::assertSame(0, $runner->replayFromBeginning($runtime));
-        static::assertSame([], $projection->names);
-        static::assertSame(1, $projection->initialized);
+        $refresh = $fixture->refresh(new \Ultra\Projection\ProjectionCatalog($runtime));
+        $fixture->store->append([self::courseCreatedEvent('A', 'first')]);
+        static::assertSame(1, $refresh->rebuild($runtime, 1, false));
+        $refresh->activate($runtime->projectionId());
+        static::assertSame(0, $refresh->rebuild($runtime, 1, false));
     }
 
     #[DataProvider('backends')]
@@ -120,32 +61,20 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
         $fixture->store->append([self::courseCreatedEvent('projection-resume-course', 'First')]);
 
-        $first = $fixture->runner->backfillClaimedOnce($runtime, 'tracking_projection', 0, 'first-worker');
-        static::assertSame(1, $first->processedEvents);
-        static::assertSame(1, $fixture->segments->listSegments('tracking_projection')[0]->checkpoint->gapFloor->value);
+        $catalog = new \Ultra\Projection\ProjectionCatalog($runtime);
+        static::assertSame(1, $fixture->refresh($catalog)->rebuild($runtime, 1, false));
         $fixture->store->append([self::courseCreatedEvent('projection-resume-course', 'Second')]);
-        $restarted = new ProjectionRunner(
-            $fixture->store,
-            $fixture->segments,
-            $fixture->transactions,
-            $fixture->activity,
-        );
-
-        $second = $restarted->runClaimedOnce($runtime, 'tracking_projection', 0, 'second-worker');
-
-        static::assertSame(1, $second->processedEvents);
-        static::assertTrue($second->caughtUp);
+        static::assertSame(1, $fixture->refresh($catalog)->rebuild($runtime, 1, false));
         static::assertSame(['First', 'Second'], $projection->applied);
         static::assertSame(['projection-resume-course' => 'Second'], $projection->names);
         static::assertSame(2, $projection->flushes);
-        $segment = $fixture->segments->listSegments('tracking_projection')[0];
-        static::assertSame(2, $segment->checkpoint->gapFloor->value);
-        static::assertNull($segment->workerId);
     }
 
     #[DataProvider('backends')]
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_a_segment_applies_only_its_partition_range_and_handled_event_types(string $backend): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $fixture = $this->fixture($backend);
         $projection = new TrackingProjection();
         $runtime = new ProjectionRuntime($projection, new UltraNormalizer());

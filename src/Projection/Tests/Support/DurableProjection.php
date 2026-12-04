@@ -8,8 +8,6 @@ use Doctrine\DBAL\Connection;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionInitializer;
-use Ultra\Projection\Attribute\ProjectionResetter;
 
 #[Projection(name: 'durable_projection', partitionBy: 'courseId')]
 final class DurableProjection
@@ -21,17 +19,6 @@ final class DurableProjection
         public readonly string $table,
     ) {}
 
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        $this->connection->executeStatement(
-            'CREATE TABLE '
-            . $this->table
-            . ' (position SERIAL PRIMARY KEY, action TEXT NOT NULL, course_id TEXT, name TEXT)',
-        );
-        $this->record('initialize');
-    }
-
     #[ProjectionHandler]
     public function apply(RunnerCourseCreated $event): void
     {
@@ -42,15 +29,6 @@ final class DurableProjection
     public function flush(): void
     {
         $this->record('flush');
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->connection->executeStatement('DROP TABLE IF EXISTS ' . $this->table);
-        if ('reset' === $this->failAt) {
-            throw new \RuntimeException('Failed reset.');
-        }
     }
 
     /** @return list<array{action: string, course_id: ?string, name: ?string}> */

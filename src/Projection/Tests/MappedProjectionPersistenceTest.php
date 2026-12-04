@@ -28,7 +28,6 @@ use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionResetter;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectionMode;
@@ -54,7 +53,7 @@ use Ultra\UnitOfWork\UnitOfWorkRunner;
 #[CoversNamespace('Ultra\\MappedTable')]
 final class MappedProjectionPersistenceTest extends ProjectionTestCase
 {
-    public function test_compiled_private_tables_follow_the_projection_lifecycle(): void
+    public function test_compiled_private_tables_persist_replayed_events(): void
     {
         $fixture = $this->fixture('postgres');
         $connection = $fixture->connection;
@@ -142,10 +141,6 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             ['app', 'pending'],
             $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application ORDER BY id'),
         );
-        $container->projectionRunner()->deleteProjection($runtime);
-        static::assertSame([], $names());
-        static::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM mapped_projection_details'));
-        $rebuilder->activate($runtime);
         static::assertSame(['history', 'buffered', 'direct', 'retry'], $names());
         static::assertSame(4, (int) $connection->fetchOne('SELECT count(*) FROM mapped_projection_details'));
         static::assertFalse($projectionRows->hasPendingChanges());
@@ -272,16 +267,6 @@ final readonly class CompiledMappedProjection
         $this->courses->withKey($event->courseId)->insert()->setColumn('name', $event->name);
         if ('fail' === $event->name) {
             throw new \RuntimeException('Projection handler failed.');
-        }
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        foreach ($this->connection->fetchFirstColumn('SELECT id FROM mapped_projection_courses') as $courseId) {
-            assert(is_string($courseId), 'The course ID is a PostgreSQL TEXT key.');
-            $this->details->reconcileForOwner(['course_id' => $courseId], []);
-            $this->courses->withKey($courseId)->delete();
         }
     }
 }

@@ -39,7 +39,7 @@ For Postgres integration, start the database defined by [docker-compose.yml](../
 [GitHub Actions](../.github/workflows/checks.yml) runs Mago's formatting, lint and
 analysis checks, plus the default PHPUnit suites and the `slow` group, on pushes
 and pull requests. Test runs use PHP 8.5 and PostgreSQL 18, with the test DSN set
-explicitly; skipped tests fail the job.
+explicitly. CI excludes the retired `projection-legacy` group and fails on every other skip. Run `bin/phpunit --all --group projection-legacy` to list the deferred segment and coordinator scenarios.
 
 ## Benchmarks
 

@@ -16,8 +16,14 @@ use Ultra\Projection\Tests\Support\TrackingProjection;
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
 #[CoversNamespace('Ultra\\Projection_Postgres')]
+#[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
 final class SegmentTopologyTest extends ProjectionTestCase
 {
+    protected function setUp(): void
+    {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
+    }
+
     #[DataProvider('splitStates')]
     public function test_split_creates_unclaimed_children_and_ignores_stale_parent_completion(
         string $backend,

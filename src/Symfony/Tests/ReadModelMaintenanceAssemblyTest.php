@@ -43,7 +43,6 @@ use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\SymfonyBundle\UltraBundle;
@@ -108,7 +107,7 @@ final class ReadModelMaintenanceAssemblyTest extends TestCase
         $builder->register(ProjectionExecutionFilter::class, FirstSourceOnly::class);
         $this->registerReport($builder);
         $builder->setAlias('test.read_model_coordinator', ReadModelCoordinator::class)->setPublic(true);
-        $builder->setAlias('test.projection_activity', ProjectionActivity::class)->setPublic(true);
+        $builder->setAlias('test.refresh', \Ultra\Projection\ProjectionRefresh::class)->setPublic(true);
 
         $container = $this->compile($builder);
         $commands = $container->get('console.command_loader');
@@ -116,9 +115,8 @@ final class ReadModelMaintenanceAssemblyTest extends TestCase
         static::assertTrue($commands->has('ultra:read-model:run'));
         static::assertFalse($commands->has('ultra:projection:run'));
         $reportTracker = $this->markReport($container);
-        $activity = $container->get('test.projection_activity');
-        $activity->bump('first', 0);
-        $activity->bump('second', 0);
+        $refresh = $container->get('test.refresh');
+        $refresh->activate('first');
         $coordinator = $container->get('test.read_model_coordinator');
         static::assertSame(
             [
@@ -128,13 +126,13 @@ final class ReadModelMaintenanceAssemblyTest extends TestCase
             $coordinator->run('worker', 2),
         );
         static::assertSame([], $reportTracker->pending());
-        static::assertSame([], $activity->pendingInSegment('first', 0, 255));
-        static::assertCount(1, $activity->pendingInSegment('second', 0, 255));
+        static::assertSame(0, $refresh->drain());
     }
 
     public function test_one_queued_wake_projects_an_append_and_refreshes_the_dependent_view(): void
     {
         $builder = $this->applicationBuilder();
+        $builder->setAlias('test.coordinator', ReadModelCoordinator::class)->setPublic(true);
         $builder->register(EventStore::class, InMemoryEventStore::class)->setPublic(true);
         $builder->register(ProjectionImplementationInterface::class, InMemoryProjectionImplementation::class);
         $builder->register(ReportUpdated::class)->setAutoconfigured(true);
@@ -162,12 +160,13 @@ final class ReadModelMaintenanceAssemblyTest extends TestCase
             new Event('wake.report.updated', ['account' => 'acme', 'label' => 'ready'], ['account' => 'acme']),
         ]));
 
-        static::assertSame(1, $queue->count());
+        static::assertSame(0, $queue->count());
         static::assertSame([], $results->facts);
         static::assertSame([], $results->view);
         static::assertSame([], $tracker->pending());
 
-        static::assertTrue($worker->processOne());
+        static::assertTrue($container->get('ultra.projection.refresh.consumer')->processOne());
+        $container->get('test.coordinator')->run('worker');
 
         static::assertSame(['acme' => 'ready'], $results->facts);
         static::assertSame(['acme' => 'ready'], $results->view);

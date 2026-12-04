@@ -6,46 +6,25 @@ namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
-use Ultra\Coordination\InMemory\InMemoryCoordinatorLease;
-use Ultra\Coordination\InMemory\InMemoryDirtyKeyTracker;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
-use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLeaseSchema;
-use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTrackerSchema;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
-use Ultra\Projection\Coordination\DefaultProjectionScalingPolicy;
-use Ultra\Projection\Coordination\ProjectionActivity;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
-use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
-use Ultra\Projection\InMemory\InMemoryProjectionActivator;
-use Ultra\Projection\InMemory\InMemoryProjectionSegmentRepository;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionRunner;
-use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\ProjectionSegmentRepositoryInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
-use Ultra\Projection_Postgres\PostgresProjectionSegmentSchema;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\SystemClock;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\NoTransactionManager;
 
 final class ProjectionFixture
 {
     public readonly EventStore $store;
-    public readonly ProjectionSegmentRepositoryInterface $segments;
-    public readonly ProjectionActivity $activity;
-    public readonly DirtyKeyTracker $tracker;
-    public readonly CoordinatorLease $leases;
-    public readonly InMemoryProjectionActivator $activator;
     public readonly TransactionManager $transactions;
-    public readonly ProjectionRunner $runner;
+    private readonly \Ultra\Projection\InMemory\InMemoryProjectionImplementation $memory;
     public readonly ?Connection $connection;
     public readonly string $prefix;
     private readonly ClockInterface $clock;
+    private ?string $previousSearchPath = null;
     /** @var list<object{createStatements(): list<string>, dropStatements(): list<string>}> */
     private array $schemas = [];
     /** @var list<string> */
@@ -55,16 +34,14 @@ final class ProjectionFixture
     {
         $clock ??= new SystemClock();
         $this->clock = $clock;
-        $this->activator = new InMemoryProjectionActivator();
         $this->prefix = 'projection_guarantees_' . bin2hex(random_bytes(4)) . '_';
 
         if ('memory' === $backend) {
             $this->connection = null;
-            $this->store = new InMemoryEventStore();
-            $this->segments = new InMemoryProjectionSegmentRepository($clock);
-            $this->tracker = new InMemoryDirtyKeyTracker();
-            $this->leases = new InMemoryCoordinatorLease($clock);
-            $this->transactions = new NoTransactionManager();
+            $storage = new \Ultra\InMemory\InMemoryStorage();
+            $this->memory = new \Ultra\Projection\InMemory\InMemoryProjectionImplementation($storage);
+            $this->store = new InMemoryEventStore(storage: $storage);
+            $this->transactions = new \Ultra\InMemory\InMemoryTransactionManager($storage);
         } else {
             $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
             if (false === $dsn || '' === $dsn) {
@@ -75,42 +52,35 @@ final class ProjectionFixture
             $eventStoreImplementation = 'hstore' === $backend ? 'hstore' : 'query-streams';
             $this->schemas = [
                 PostgresTestSupport::schemaForImplementation($eventPrefix, $eventStoreImplementation),
-                new PostgresProjectionSegmentSchema($this->prefix),
-                new PostgresDirtyKeyTrackerSchema($this->prefix . 'dirty_keys'),
-                new PostgresCoordinatorLeaseSchema($this->prefix . 'coordinator_lease'),
             ];
             $statements = [];
             foreach ($this->schemas as $schema) {
                 $statements = [...$statements, ...$schema->createStatements()];
             }
             $this->executeSchemaStatements($statements);
-            $implementation = new PostgresProjectionImplementation($this->connection, $this->prefix, $clock);
             $this->store = PostgresTestSupport::storeForImplementation(
                 $this->connection,
                 $eventPrefix,
                 $eventStoreImplementation,
             );
-            $this->segments = $implementation->createSegmentRepository();
-            $this->tracker = $implementation->createDirtyKeyTracker();
-            $this->leases = $implementation->createCoordinatorLease();
             $this->transactions = new \Ultra\UnitOfWork\DbalTransactionManager($this->connection);
         }
-        $this->activity = new ProjectionActivity($this->tracker);
-        $this->runner = new ProjectionRunner($this->store, $this->segments, $this->transactions, $this->activity);
+        if (null !== $this->connection) {
+            $this->installRefreshStorage();
+        }
     }
 
-    public function coordinator(
-        ProjectionRuntime $runtime,
-        ?ProjectionScalingPolicyInterface $scaling = null,
-    ): ProjectionCoordinator {
-        return new ProjectionCoordinator(
-            new ProjectionCatalog($runtime),
-            $this->runner,
-            $this->activity,
-            $this->leases,
-            $this->activator,
-            $scaling ?? new DefaultProjectionScalingPolicy(),
-            clock: $this->clock,
+    public function refresh(ProjectionCatalog $catalog): \Ultra\Projection\ProjectionRefresh
+    {
+        if (null === $this->connection) {
+            return $this->memory->createRefresh($this->store, $catalog, $this->transactions);
+        }
+        $pg = new PostgresProjectionImplementation($this->connection, $this->prefix);
+        return $pg->createRefresh(
+            $pg->createRefreshQueue(new \Ultra\Mapper\UltraNormalizer()),
+            $this->store,
+            $catalog,
+            1,
         );
     }
 
@@ -119,6 +89,11 @@ final class ProjectionFixture
         $table = $this->prefix . 'read_model';
         $this->registerReadModel($table);
 
+        $this->connection->executeStatement(
+            'CREATE TABLE '
+            . $table
+            . ' (position SERIAL PRIMARY KEY, action TEXT NOT NULL, course_id TEXT, name TEXT)',
+        );
         return new DurableProjection(
             $this->connection ?? throw new \LogicException('A durable projection needs Postgres.'),
             $table,
@@ -132,6 +107,11 @@ final class ProjectionFixture
         $this->registerReadModel($courses);
         $this->registerReadModel($index);
 
+        foreach ([$courses, $index] as $table) {
+            $this->connection->executeStatement(
+                'CREATE TABLE ' . $table . " (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (name <> 'rejected'))",
+            );
+        }
         return new BufferedProjection(
             $this->connection ?? throw new \LogicException('A buffered projection needs Postgres.'),
             $courses,
@@ -142,6 +122,24 @@ final class ProjectionFixture
     public function registerReadModel(string $table): void
     {
         $this->readModels[] = $table;
+    }
+
+    /** Isolate the cache and queue's fixed table names while keeping the fixture event store visible. */
+    public function installRefreshStorage(): void
+    {
+        $db = $this->connection ?? throw new \LogicException('PostgreSQL fixture required.');
+        if (null !== $this->previousSearchPath) {
+            return;
+        }
+        $this->previousSearchPath = (string) $db->fetchOne('SHOW search_path');
+        $db->executeStatement('CREATE SCHEMA ' . $this->prefix);
+        $db->executeStatement('SET search_path TO ' . $this->prefix . ', ' . $this->previousSearchPath);
+        foreach ([
+            ...new \Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema()->createStatements(),
+            ...new \Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema()->createStatements(),
+        ] as $statement) {
+            $db->executeStatement($statement);
+        }
     }
 
     public function close(): void
@@ -158,6 +156,10 @@ final class ProjectionFixture
             $statements = [...$statements, ...$schema->dropStatements()];
         }
         $this->executeSchemaStatements($statements);
+        if (null !== $this->previousSearchPath) {
+            $this->connection->executeStatement('SET search_path TO ' . $this->previousSearchPath);
+            $this->connection->executeStatement('DROP SCHEMA ' . $this->prefix . ' CASCADE');
+        }
     }
 
     /** @param list<string> $statements */

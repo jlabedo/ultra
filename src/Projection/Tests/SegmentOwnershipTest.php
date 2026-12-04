@@ -26,8 +26,14 @@ use Ultra\Time\StatickClock;
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
 #[CoversNamespace('Ultra\\Projection_Postgres')]
+#[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
 final class SegmentOwnershipTest extends ProjectionTestCase
 {
+    protected function setUp(): void
+    {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
+    }
+
     #[DataProvider('backends')]
     public function test_only_first_creation_initializes_the_full_bucket_range(string $backend): void
     {

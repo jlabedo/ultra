@@ -11,7 +11,6 @@ use App\Faculty\Event\StudentSubscribedToCourse;
 use App\Faculty\Event\StudentUnsubscribedFromCourse;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionResetter;
 
 #[Projection(name: 'faculty_read_model', partitionBy: 'faculty')]
 final class FacultyReadModelProjection
@@ -86,13 +85,6 @@ final class FacultyReadModelProjection
         }
 
         return $views;
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->state->courses = [];
-        $this->state->students = [];
     }
 
     #[ProjectionHandler]

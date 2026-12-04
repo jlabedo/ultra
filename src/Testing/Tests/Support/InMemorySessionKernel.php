@@ -30,13 +30,9 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\TagNames;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionInitializer;
-use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionMode;
 use Ultra\Projection\ProjectionRebuilder;
-use Ultra\Projection\ProjectionRunner;
-use Ultra\Projection\ProjectionStateRepository;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Testing\InMemory\InMemoryTestBundle;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -140,9 +136,7 @@ final class InMemorySessionKernel extends AbstractKernel
             QueueWorker::class,
             ProjectionCatalog::class,
             ProjectionRebuilder::class,
-            ProjectionRunner::class,
-            ProjectionStateRepository::class,
-            ProjectionActivity::class,
+            \Ultra\Projection\ProjectionRefresh::class,
             DirtyKeyTracker::class,
             CoordinatorLease::class,
             RefreshPublication::class,
@@ -186,19 +180,15 @@ final readonly class SessionSynchronousEvent
 
 final class SessionSynchronousReadModel
 {
-    public int $initializations = 0;
-
     /** @var list<string> */
     public array $applied = [];
 
     /** @return \Closure(): void */
     public function snapshot(): \Closure
     {
-        $initializations = $this->initializations;
         $applied = $this->applied;
 
-        return function () use ($initializations, $applied): void {
-            $this->initializations = $initializations;
+        return function () use ($applied): void {
             $this->applied = $applied;
         };
     }
@@ -223,12 +213,6 @@ final readonly class SessionSynchronousProjection
 
             return $model;
         });
-    }
-
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        ++$this->readModel->initializations;
     }
 
     #[ProjectionHandler]

@@ -11,6 +11,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Exception\ServiceCircularReferenceException;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Coordination\Maintenance\QueueMaintenance;
 use Ultra\Coordination\Maintenance\ReadModelCoordinator;
 use Ultra\Coordination\Maintenance\ReadModelMaintenance;
 use Ultra\Coordination\MessageHandling\MessageHandlingReadModelActivator;
@@ -29,6 +30,19 @@ final class ReadModelMaintenanceCompilerPass implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $models = [];
+        if ($container->has('ultra.projection.refresh.consumer')) {
+            $processOne = new Definition(\Closure::class)->setFactory([
+                \Closure::class,
+                'fromCallable',
+            ])->setArguments([[new Reference('ultra.projection.refresh.consumer'), 'processOne']]);
+            $this->addModel(
+                $container,
+                $models,
+                'ultra.projection.refresh.consumer',
+                ['id' => 'ultra.projections', 'priority' => 100],
+                new Definition(QueueMaintenance::class, [$processOne]),
+            );
+        }
         $this->collectMaintenance($container, $models);
         $this->collectViews($container, $models);
         if ([] === $models) {

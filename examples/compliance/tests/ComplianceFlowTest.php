@@ -223,7 +223,7 @@ final class ComplianceFlowTest extends TestCase
         $this->runtime->compliance->provide('acme', 'ada', 'proof', 'passport');
         $this->runtime->compliance->withdraw('acme', 'ada', 'proof');
 
-        self::assertSame(2, $this->runtime->project());
+        self::assertSame(1, $this->runtime->project());
         self::assertSame(0, (int) $this->connection->fetchOne('SELECT count(*) FROM compliance_evidence'));
         self::assertSame(0, $this->runtime->project());
     }
@@ -363,7 +363,7 @@ final class ComplianceFlowTest extends TestCase
 
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
         $restarted->compliance->provide('acme', 'ada', 'p-1', 'passport');
-        self::assertSame(2, $restarted->project());
+        self::assertSame(1, $restarted->project());
         $restarted->refresh('acme');
         self::assertSame(['ada'], $restarted->queries->subjects('acme', 'base'));
 
@@ -422,15 +422,16 @@ final class ComplianceFlowTest extends TestCase
              FOR EACH ROW EXECUTE FUNCTION reject_after_source_withdrawal()',
         );
         $compliance->withdraw('acme', 'ada', 'p-1');
-        try {
-            $this->runtime->project();
-            self::fail('The source projection must fail when it cannot mark the subject dirty.');
-        } catch (DriverException $exception) {
-            self::assertSame('23514', $exception->getSQLState());
-        }
+        self::assertSame(1, $this->runtime->project());
+        self::assertStringContainsString(
+            'Invalidation refused',
+            (string) $this->connection->fetchOne('SELECT last_error FROM cache_refresh_request WHERE failures > 0'),
+        );
         self::assertSame(['ada'], $this->runtime->reference->subjects('acme', 'base'));
         self::assertSame(0, $this->runtime->refresh('acme'));
         $this->connection->executeStatement('DROP TRIGGER reject_ada ON compliance_dirty_keys');
+        $this->connection->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
+        $this->connection->executeStatement('UPDATE async_queue_messages SET available_at = now()');
 
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
         $restarted->project();

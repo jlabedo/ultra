@@ -98,7 +98,7 @@ exercises this setup with Config and HttpKernel absent.
 ## Synchronous projections
 
 The test bundle activates a synchronous projection just before the first append of an event it
-handles. For buffered writes this happens at flush. The projection initializer runs through the
+handles. For buffered writes this happens at flush. The test bundle uses the
 normal [managed activation](../projections/README.md#managed-reconstruction) path, which replays
 existing history before the new append updates the model in `Live`. Prepare any application-owned
 projection resources before that append. Later appends and kernel reboots reuse the live phase.

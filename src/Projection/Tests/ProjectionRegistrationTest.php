@@ -12,14 +12,12 @@ use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\Event as StoredEvent;
-use Ultra\EventStore\EventStore;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\Projection\Bundle\Command\RebuildProjectionCommand;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Coordination\ProjectionActivatorInterface;
 use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
-use Ultra\Projection\InMemory\InMemoryProjectionActivator;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\MessageHandling\MessageHandlingProjectionActivator;
 use Ultra\Projection\MessageHandling\WakeProjectionCoordinator;
@@ -163,8 +161,10 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         static::assertSame([$metadata], $projection->courseMetadata);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_a_mediator_registered_after_the_extension_receives_projection_wakeups(): void
     {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $mediator = new RecordingMediator();
         $container = $this
             ->projectionUltraLight()
@@ -186,10 +186,12 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
     }
 
     #[DataProvider('applicationConfigurationOrders')]
+    #[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
     public function test_application_activation_and_scaling_are_preserved_when_a_mediator_is_available(
         bool $before,
         bool $aliases,
     ): void {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
         $configuration = new class($aliases) implements ContainerExtension {
             public function __construct(
                 private bool $aliases,
@@ -321,6 +323,9 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
     public function test_the_assembled_event_store_records_activity_when_events_are_appended(string $backend): void
     {
         $fixture = $this->fixture($backend);
+        if (null !== $fixture->connection) {
+            $fixture->installRefreshStorage();
+        }
         $implementation = null === $fixture->connection
             ? new InMemoryProjectionImplementation()
             : new PostgresProjectionImplementation($fixture->connection, $fixture->prefix);
@@ -331,22 +336,12 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             ->boot();
 
         $eventStore = $container->eventStore();
-        $activity = $container->projectionActivity();
-        $activator = $container->projectionActivator();
-
-        static::assertInstanceOf(EventStore::class, $eventStore);
-        static::assertInstanceOf(InMemoryProjectionActivator::class, $activator);
-
         $eventStore->append([
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),
         ]);
 
-        $pending = $activity->pendingInSegment('stub_projection', 0, 255);
-
-        static::assertCount(1, $pending);
-        static::assertSame(1, $pending[0]->counter);
-        static::assertSame(1, $activator->workSignals());
+        static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
     }
 }
 

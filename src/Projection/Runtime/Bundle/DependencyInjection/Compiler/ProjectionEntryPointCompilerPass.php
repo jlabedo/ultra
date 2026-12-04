@@ -6,12 +6,8 @@ namespace Ultra\Projection\Bundle\DependencyInjection\Compiler;
 
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Symfony\Component\DependencyInjection\Reference;
-use Ultra\Coordination\TagNames as CoordinationTagNames;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\Bundle\TagNames;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
-use Ultra\Projection\Coordination\ProjectionMaintenance;
 
 /** @internal */
 final class ProjectionEntryPointCompilerPass implements CompilerPassInterface
@@ -20,18 +16,19 @@ final class ProjectionEntryPointCompilerPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
-        if ([] !== $container->findTaggedServiceIds(TagNames::PROJECTION)) {
-            $container
-                ->register(ProjectionMaintenance::class, ProjectionMaintenance::class)
-                ->setArguments([new Reference(ProjectionCoordinator::class)])
-                ->addTag(CoordinationTagNames::MAINTENANCE, [
-                    'id' => 'ultra.projections',
-                    'priority' => 100,
-                ]);
-
-            return;
-        }
-        if ($container->has(ProjectionImplementationInterface::class)) {
+        $projections = $container->findTaggedServiceIds(TagNames::PROJECTION);
+        if ([] !== $projections || $container->has(ProjectionImplementationInterface::class)) {
+            $class = $container->findDefinition(ProjectionImplementationInterface::class)->getClass();
+            if (
+                null === $class
+                || !class_exists($class)
+                || !is_subclass_of($class, ProjectionImplementationInterface::class)
+            ) {
+                throw new \LogicException('Declare the class of the projection storage implementation.');
+            }
+            // class_exists excludes interfaces before invoking the backend factory.
+            // @mago-expect analysis:possibly-static-access-on-interface
+            $class::registerServices($container);
             return;
         }
 

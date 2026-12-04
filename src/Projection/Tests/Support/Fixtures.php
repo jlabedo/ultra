@@ -19,11 +19,7 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionInitializer;
-use Ultra\Projection\Attribute\ProjectionResetter;
-use Ultra\Projection\Coordination\ProjectionActivatorInterface;
 use Ultra\Projection\Coordination\ProjectionActivity;
-use Ultra\Projection\Coordination\ProjectionScalingPolicyInterface;
 use Ultra\Time\Duration;
 
 #[EventAttribute('student.subscribed')]
@@ -61,22 +57,10 @@ final class TestProjectionClass
 
     public int $subscriptionArgumentCount = 0;
 
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        $this->initialized = true;
-    }
-
     #[ProjectionFlush]
     public function flush(): void
     {
         ++$this->flushes;
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->reset = true;
     }
 
     #[ProjectionHandler]
@@ -95,8 +79,8 @@ final class TestProjectionClass
     }
 }
 
-#[Projection(name: 'no_init_projection', partitionBy: 'courseId')]
-final class TestProjectionClassWithoutInitializer
+#[Projection(name: 'no_flush_projection', partitionBy: 'courseId')]
+final class ProjectionWithoutFlush
 {
     #[ProjectionHandler]
     public function onStudentSubscribed(StudentSubscribed $event): void {}
@@ -183,25 +167,11 @@ final class MissingEventAttributeProjection
     public function onMissingAttribute(EventWithoutAttribute $event): void {}
 }
 
-#[Projection(name: 'invalid_initializer_projection', partitionBy: 'courseId')]
-final class InvalidInitializerProjection
-{
-    #[ProjectionInitializer]
-    public function initialize(string $projectionId): void {}
-}
-
 #[Projection(name: 'invalid_flush_projection', partitionBy: 'courseId')]
 final class InvalidFlushProjection
 {
     #[ProjectionFlush]
     public function flush(string $projectionId): void {}
-}
-
-#[Projection(name: 'invalid_resetter_projection', partitionBy: 'courseId')]
-final class InvalidResetterProjection
-{
-    #[ProjectionResetter]
-    public function reset(string $projectionId): void {}
 }
 
 final class CallbackEventStore implements EventStore
@@ -255,12 +225,6 @@ final class TrackingProjection
 
     public int $resets = 0;
 
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        ++$this->initialized;
-    }
-
     #[ProjectionHandler]
     public function onCourseCreated(RunnerCourseCreated $event): void
     {
@@ -273,26 +237,12 @@ final class TrackingProjection
     {
         ++$this->flushes;
     }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        ++$this->resets;
-        $this->names = [];
-        $this->applied = [];
-    }
 }
 
 #[Projection(name: 'failing_tracking_projection', partitionBy: 'courseId')]
 final class FailingTrackingProjection
 {
     public int $initialized = 0;
-
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        ++$this->initialized;
-    }
 
     #[ProjectionHandler]
     public function onCourseCreated(RunnerCourseCreated $event): void
@@ -456,26 +406,6 @@ final class RecordingMediator implements MediatorInterface
     }
 }
 
-final class ConfiguredProjectionActivator implements ProjectionActivatorInterface
-{
-    public int $workSignals = 0;
-
-    public function signalWorkAvailable(): void
-    {
-        ++$this->workSignals;
-    }
-
-    public function activateWorker(string $projectionId, int $bucketFrom, string $workerId): void {}
-}
-
-final class ConfiguredProjectionScalingPolicy implements ProjectionScalingPolicyInterface
-{
-    public function additionalWorkersRequested(array $affectedBuckets): int
-    {
-        return 3;
-    }
-}
-
 #[EventAttribute('message_handling_projection.course_created')]
 final readonly class MessageHandlingProjectionCourseCreated
 {
@@ -538,15 +468,6 @@ final class ConcurrencyCourseNamesProjection
         private readonly Connection $connection,
         private readonly string $tableName,
     ) {}
-
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        $this->connection->executeStatement(sprintf('CREATE TABLE IF NOT EXISTS %s (
-                course_id TEXT PRIMARY KEY,
-                name      TEXT NOT NULL
-            )', $this->tableName));
-    }
 
     #[ProjectionHandler]
     public function onCourseCreated(ConcurrencyCourseCreated $event): void

@@ -5,16 +5,16 @@
     "license": "MIT",
     "authors": [
         {
-            "name": "Jean de La Bédoyère",
+            "name": "Jean de La B\u00e9doy\u00e8re",
             "email": "1191198+jlabedo@users.noreply.github.com"
         }
     ],
     "require": {
-        "php": ">=8.4",
+        "php": ">=8.5",
         "psr/clock": "^1.0",
         "symfony/dependency-injection": "7.*|8.*",
+        "ultra/cache-refresh": "self.version",
         "ultra/container": "*",
-        "ultra/coordination": "self.version",
         "ultra/event-store": "self.version",
         "ultra/mapper": "self.version",
         "ultra/time": "self.version",
@@ -22,10 +22,8 @@
         "ultra/unit-of-work": "self.version"
     },
     "suggest": {
-        "symfony/console": "Enables the segment listing and projection rebuild commands.",
-        "ultra/in-memory-storage": "Required to use the in-memory projection persistence adapters.",
-        "ultra/message-handling": "Enables mediator-based projection worker activation.",
-        "ultra/message-handling-compiler": "Compiles the optional projection message handlers for Symfony applications."
+        "symfony/console": "Enables the projection rebuild command.",
+        "ultra/in-memory-storage": "Provides the in-memory projection backend."
     },
     "autoload": {
         "psr-4": {

@@ -10,8 +10,6 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionInitializer;
-use Ultra\Projection\Attribute\ProjectionResetter;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -26,7 +24,7 @@ final class BufferedProjection implements UnitOfWork
     public ?string $failAt = null;
 
     public function __construct(
-        private readonly Connection $connection,
+        Connection $connection,
         public readonly string $coursesTable,
         public readonly string $indexTable,
     ) {
@@ -47,18 +45,6 @@ final class BufferedProjection implements UnitOfWork
         ], $adapter);
     }
 
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        foreach ([$this->coursesTable, $this->indexTable] as $table) {
-            $this->connection->executeStatement(
-                'CREATE TABLE ' . $table . " (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (name <> 'rejected'))",
-            );
-        }
-        $this->courses->withKey('init')->insert()->setColumn('name', 'initialized');
-        $this->index->withKey('init')->insert()->setColumn('name', 'initialized');
-    }
-
     #[ProjectionHandler]
     public function apply(RunnerCourseCreated $event): void
     {
@@ -70,14 +56,6 @@ final class BufferedProjection implements UnitOfWork
         $this->failIf('apply');
     }
 
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->courses->reconcileRows([]);
-        $this->index->reconcileRows([]);
-        $this->failIf('reset');
-    }
-
     public function hasPendingChanges(): bool
     {
         return $this->persistence->hasPendingChanges();
@@ -86,7 +64,6 @@ final class BufferedProjection implements UnitOfWork
     public function flush(): void
     {
         $this->persistence->flush();
-        $this->failIf('reset flush');
     }
 
     public function clear(): void

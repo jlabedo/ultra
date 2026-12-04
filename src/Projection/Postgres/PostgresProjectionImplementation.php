@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace Ultra\Projection_Postgres;
 
 use Doctrine\DBAL\Connection;
-use Ultra\Coordination\Lease\CoordinatorLease;
-use Ultra\Coordination\Tracking\DirtyKeyTracker;
-use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLease;
-use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTracker;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
+use Ultra\EventStore\EventStore;
+use Ultra\Mapper\UltraNormalizer;
+use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
+use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
+use Ultra\Projection\ProjectionCatalog;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\SystemClock;
+use Ultra\UnitOfWork\DbalTransactionManager;
 
 final class PostgresProjectionImplementation implements ProjectionImplementationInterface
 {
@@ -23,23 +27,42 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
         private readonly ClockInterface $clock = new SystemClock(),
     ) {}
 
-    public function createStateRepository(): PostgresProjectionStateRepository
+    public static function registerServices(ContainerBuilder $container): void
     {
-        return new PostgresProjectionStateRepository($this->connection, $this->tablePrefix);
+        PostgresProjectionServices::register($container);
     }
 
-    public function createSegmentRepository(): PostgresProjectionSegmentRepository
+    public function transactions(): DbalTransactionManager
     {
-        return new PostgresProjectionSegmentRepository($this->connection, $this->tablePrefix, $this->clock);
+        return new DbalTransactionManager($this->connection);
     }
 
-    public function createDirtyKeyTracker(): DirtyKeyTracker
-    {
-        return new PostgresDirtyKeyTracker($this->connection, $this->tablePrefix . 'dirty_keys');
+    public function createRefreshQueue(
+        UltraNormalizer $normalizer,
+        string $tablePrefix = PostgresAsyncQueue::DEFAULT_TABLE_PREFIX,
+    ): PostgresAsyncQueue {
+        return new PostgresAsyncQueue(
+            $this->connection,
+            new MapperAsyncEnvelopeCodec($normalizer),
+            queueName: 'projection:' . $this->tablePrefix,
+            tablePrefix: $tablePrefix,
+            clock: $this->clock,
+        );
     }
 
-    public function createCoordinatorLease(): CoordinatorLease
-    {
-        return new PostgresCoordinatorLease($this->connection, $this->tablePrefix . 'coordinator_lease', $this->clock);
+    public function createRefresh(
+        PostgresAsyncQueue $queue,
+        EventStore $events,
+        ProjectionCatalog $catalog,
+        int $batchSize = 100,
+    ): PostgresProjectionRefresh {
+        return new PostgresProjectionRefresh(
+            new PostgresCacheRefresh($this->connection, $queue, PostgresProjectionRefresh::ROUTE),
+            $this->transactions(),
+            $events,
+            $catalog,
+            'projection:' . $this->tablePrefix,
+            $batchSize,
+        );
     }
 }

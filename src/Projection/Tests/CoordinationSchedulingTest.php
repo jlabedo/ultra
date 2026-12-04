@@ -43,9 +43,15 @@ use Ultra\Time\StatickClock;
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
 #[CoversNamespace('Ultra\\Projection_Postgres')]
+#[\PHPUnit\Framework\Attributes\Group('projection-legacy')]
 final class CoordinationSchedulingTest extends ProjectionTestCase
 {
-    private const string KEY = ProjectionCoordinator::COORDINATOR_KEY;
+    protected function setUp(): void
+    {
+        self::markTestSkipped('CacheRefresh V1: legacy projection segments and coordinator are unsupported.');
+    }
+
+    private const string KEY = 'projections';
     private const string CLOCK_START = '2024-01-01T00:00:00+00:00';
 
     #[TestWith([false], 'unbounded')]

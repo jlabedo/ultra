@@ -1,5 +1,7 @@
 # Synchronous projections and reconstruction
 
+The original design below used projection-owned segment storage. CacheRefresh now owns the work cursor and phase barrier. Replacement uses a new projection ID and separately migrated storage. See the [current reconstruction contract](../projections/README.md#managed-reconstruction).
+
 ## Decision
 
 Projection declarations select one of two modes through `ProjectionMode`:

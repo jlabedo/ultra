@@ -12,7 +12,8 @@ use Symfony\Component\Console\CommandLoader\CommandLoaderInterface;
 use Ultra\Coordination\Maintenance\MaintenanceResult;
 use Ultra\Coordination\Maintenance\ReadModelCoordinator;
 use Ultra\Coordination\Refresh\RefreshWorker;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
+use Ultra\MessageHandling\Async\QueueWorker;
+use Ultra\Projection_Postgres\PostgresProjectionServices;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** Boots the application and exposes the entry points used by the demo and tests. */
@@ -23,7 +24,7 @@ final readonly class Runtime
     public EligibilityQueries $queries;
     public UnitOfWorkRunner $work;
     public CommandLoaderInterface $commands;
-    private ProjectionCoordinator $projector;
+    private QueueWorker $projector;
     private EligibilityRefresh $eligibility;
     private RefreshWorker $refreshWorker;
     private ReadModelCoordinator $readModels;
@@ -40,7 +41,7 @@ final readonly class Runtime
         $this->queries = $container->get(EligibilityQueries::class);
         $this->work = $container->get(UnitOfWorkRunner::class);
         $this->commands = $container->get('console.command_loader');
-        $this->projector = $container->get(ProjectionCoordinator::class);
+        $this->projector = $container->get(PostgresProjectionServices::CONSUMER);
         $this->eligibility = $container->get(EligibilityRefresh::class);
         $this->refreshWorker = $container->get(RefreshWorker::class);
         $this->readModels = $container->get(Kernel::READ_MODEL_COORDINATOR);
@@ -52,14 +53,10 @@ final readonly class Runtime
         return $this->readModels->run($workerId, $maxStepsPerModel);
     }
 
-    /** Poll for committed projection activity, in batches of up to the given size. */
-    public function project(int $batchSize = 100): int
+    /** Drain available projection wakes and return the number of deliveries. */
+    public function project(): int
     {
-        if ($batchSize < 1) {
-            throw new \InvalidArgumentException('Projection batch size must be positive.');
-        }
-
-        return $this->projector->run(bin2hex(random_bytes(16)), $batchSize)->processedEvents;
+        return $this->projector->drain();
     }
 
     /** Publish at most this many subject replacements or qualification pages. */

@@ -18,9 +18,7 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
-use Ultra\Projection\Coordination\ProjectionCoordinator;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionRunner;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** @internal */
@@ -61,18 +59,14 @@ final class OrderFlowTest extends KernelTestCase
 
         // A new kernel represents another console invocation / projection worker.
         $this->restartKernel();
-        $coordinator = self::getContainer()->get(ProjectionCoordinator::class);
-        self::assertSame(2, $coordinator->run('test-worker', batchSize: 1)->processedEvents);
+        $coordinator = self::getContainer()->get('ultra.projection.refresh.consumer');
+        self::assertSame(1, $coordinator->drain());
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
-        self::assertSame(0, $coordinator->run('test-worker')->processedEvents);
+        self::assertSame(0, $coordinator->drain());
 
         $this->mediator->send(new PlaceOrder('order-2', 'Grace'));
-        self::assertSame(1, $coordinator->run('test-worker')->processedEvents);
-        $expected = $this->rows();
-        $runner = self::getContainer()->get(ProjectionRunner::class);
-        $runtime = self::getContainer()->get(ProjectionCatalog::class)->runtime('order_summary');
-        self::assertSame(3, $runner->replayFromBeginning($runtime, limit: 1));
-        self::assertSame($expected, $this->rows());
+        self::assertSame(1, $coordinator->drain());
+        self::assertCount(2, $this->rows());
     }
 
     public function test_decisions_use_persisted_state_and_reject_invalid_transitions(): void
@@ -125,20 +119,17 @@ final class OrderFlowTest extends KernelTestCase
             self::fail('The duplicate order must fail.');
         } catch (\DomainException) {
             self::assertSame([], self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events);
-            self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM projection_dirty_keys'));
+            self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM cache_refresh_request'));
         }
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        self::assertSame(
-            1,
-            self::getContainer()->get(ProjectionCoordinator::class)->run('test-worker')->processedEvents,
-        );
+        self::assertSame(1, self::getContainer()->get('ultra.projection.refresh.consumer')->drain());
         self::assertCount(1, $this->rows());
     }
 
     public function test_activity_failure_rolls_back_the_event_append(): void
     {
         $this->connection->executeStatement(
-            'ALTER TABLE projection_dirty_keys ADD CONSTRAINT reject_activity CHECK (counter < 0)',
+            'ALTER TABLE cache_refresh_request ADD CONSTRAINT reject_activity CHECK (id < 0)',
         );
         try {
             $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
@@ -147,43 +138,48 @@ final class OrderFlowTest extends KernelTestCase
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM event_store_events'));
             self::assertSame([], self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events);
         }
-        $this->connection->executeStatement('ALTER TABLE projection_dirty_keys DROP CONSTRAINT reject_activity');
+        $this->connection->executeStatement('ALTER TABLE cache_refresh_request DROP CONSTRAINT reject_activity');
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        self::assertSame(
-            1,
-            self::getContainer()->get(ProjectionCoordinator::class)->run('test-worker')->processedEvents,
-        );
+        self::assertSame(1, self::getContainer()->get('ultra.projection.refresh.consumer')->drain());
     }
 
     public function test_checkpoint_failure_rolls_back_flushed_rows_and_same_worker_can_retry(): void
     {
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        $runner = self::getContainer()->get(ProjectionRunner::class);
         $runtime = self::getContainer()->get(ProjectionCatalog::class)->runtime('order_summary');
-        $runner->ensureInitialized($runtime);
-        $before = $runner->listSegments('order_summary')[0]->checkpoint->serialize();
+        $before = $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work");
         $this->connection->executeStatement(<<<'SQL'
             CREATE FUNCTION reject_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
-                IF NEW.checkpoint <> OLD.checkpoint THEN
+                IF NEW.cursor IS DISTINCT FROM OLD.cursor THEN
                     RAISE EXCEPTION 'Checkpoint unavailable';
                 END IF;
                 RETURN NEW;
             END $$
             SQL);
         $this->connection->executeStatement(
-            'CREATE TRIGGER checkpoint_failure BEFORE UPDATE ON projection_segments FOR EACH ROW EXECUTE FUNCTION reject_checkpoint()',
+            'CREATE TRIGGER checkpoint_failure BEFORE UPDATE ON cache_refresh_work FOR EACH ROW EXECUTE FUNCTION reject_checkpoint()',
         );
         try {
-            $runner->backfillClaimedOnce($runtime, 'order_summary', 0, 'test-worker');
+            self::getContainer()
+                ->get(\Ultra\Projection\ProjectionRebuilder::class)
+                ->catchUp($runtime);
             self::fail('The checkpoint write must fail.');
         } catch (DbalException) {
             self::assertSame([], $this->rows());
-            self::assertSame($before, $runner->listSegments('order_summary')[0]->checkpoint->serialize());
+            self::assertSame(
+                $before,
+                $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work"),
+            );
             self::assertFalse(self::getContainer()->get(OrderSummarySchema::ORDER_SUMMARY)->hasPendingChanges());
         }
-        $this->connection->executeStatement('DROP TRIGGER checkpoint_failure ON projection_segments');
-        self::assertSame(1, $runner->backfillClaimedOnce($runtime, 'order_summary', 0, 'test-worker')->processedEvents);
+        $this->connection->executeStatement('DROP TRIGGER checkpoint_failure ON cache_refresh_work');
+        self::assertSame(
+            1,
+            self::getContainer()
+                ->get(\Ultra\Projection\ProjectionRebuilder::class)
+                ->catchUp($runtime),
+        );
         self::assertCount(1, $this->rows());
     }
 

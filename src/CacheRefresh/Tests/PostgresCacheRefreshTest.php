@@ -11,6 +11,7 @@ use Symfony\Component\DependencyInjection\Container;
 use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
+use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\QueueWorker;
@@ -46,8 +47,8 @@ final class PostgresCacheRefreshTest extends TestCase
             $db->executeStatement('SET search_path TO ' . $this->schema);
             $db->executeStatement("SET lock_timeout = '500ms'");
         }
-        $schema = trim(file_get_contents(__DIR__ . '/../Postgres/schema.sql'));
-        foreach (explode(';', rtrim($schema, ';')) as $statement) {
+        $statements = new PostgresCacheRefreshSchema()->createStatements();
+        foreach ($statements as $statement) {
             $this->db->executeStatement($statement);
         }
         foreach (new PostgresAsyncQueueSchema()->createStatements() as $sql) {
@@ -87,7 +88,10 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->counts->afterRead = function (): void {
             $this->counts->afterRead = null;
             $this->peer->transactional(function (): void {
-                self::assertSame([['id' => 'daily', 'work_key' => 'all']], $this->producer->works('counts'));
+                self::assertSame(
+                    [['id' => 'daily', 'work_key' => 'all', 'phase' => 'building', 'signature' => null]],
+                    $this->producer->works('counts'),
+                );
                 $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
                 $this->producer->invalidate([$this->alice(), $this->alice()]);
                 self::assertSame(1, (int) $this->peer->fetchOne('SELECT count(*) FROM cache_refresh_wake'));
@@ -104,6 +108,51 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(2, $this->consumer->drain());
         self::assertNull($this->cursor());
         self::assertSame(1, (int) $this->db->fetchOne("SELECT total FROM daily_total WHERE username = 'Bob'"));
+    }
+
+    public function test_cutover_drains_an_interrupted_scan_and_tags_then_dispatches_in_the_source_transaction(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");
+        $this->cache->activate('daily', 'counts', 'all');
+        self::assertTrue($this->consumer->processOne());
+        $changes = ['all' => ['id' => 'daily', 'signature' => null, 'tags' => [$this->alice()['tag']]]];
+        $updates = new \Ultra\CacheRefresh\SourceChange($this->cache);
+        $append = function () use ($updates, $changes): void {
+            $this->db->transactional(fn() => $updates->apply(
+                'counts',
+                $changes,
+                fn() => $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')"),
+                fn() => $this->counts->refreshTags('all', [$this->alice()['tag']]),
+            ));
+        };
+        $append();
+        self::assertSame(1, $this->aliceCount());
+        $this->cache->goLive('daily', $this->counts);
+        self::assertSame(2, $this->aliceCount());
+        self::assertSame('live', $this->db->fetchOne('SELECT phase FROM cache_refresh_work'));
+        $this->db->beginTransaction();
+        $append();
+        self::assertSame(3, $this->aliceCount());
+        $this->db->rollBack();
+        self::assertSame(2, $this->aliceCount());
+        $append();
+        $this->consumer->drain();
+        self::assertSame(3, $this->aliceCount());
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+        $this->expectException(\LogicException::class);
+        $this->cache->invalidate([$this->alice()]);
+    }
+
+    public function test_cutover_honors_a_new_whole_signal_behind_a_manually_advanced_cursor(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Bob','2026-12-04')");
+        $this->cache->activate('daily', 'counts', 'all');
+        self::assertTrue($this->cache->refreshPage('daily', $this->counts));
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+        $this->cache->invalidate([['work' => 'daily']], wake: false);
+        $this->cache->goLive('daily', $this->counts);
+        self::assertSame(1, $this->aliceCount());
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
     public function test_batched_silent_and_untagged_invalidations_commit_with_the_producer(): void

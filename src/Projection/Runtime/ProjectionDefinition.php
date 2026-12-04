@@ -11,8 +11,6 @@ use Ultra\EventStore\StreamQuery;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionInitializer;
-use Ultra\Projection\Attribute\ProjectionResetter;
 
 final readonly class ProjectionDefinition
 {
@@ -24,8 +22,6 @@ final readonly class ProjectionDefinition
         public string $projectionId,
         public string $partitionDimension,
         public ProjectionMode $mode,
-        public ?string $initializerMethod,
-        public ?string $resetterMethod,
         public ?string $flushMethod,
         private array $handlers,
         public string $fingerprint,
@@ -56,8 +52,6 @@ final readonly class ProjectionDefinition
             projectionId: $attribute->name,
             partitionDimension: $attribute->partitionBy,
             mode: $attribute->mode,
-            initializerMethod: self::resolveInitializerMethod($reflection),
-            resetterMethod: self::resolveResetterMethod($reflection),
             flushMethod: self::resolveFlushMethod($reflection),
             handlers: $handlers,
             fingerprint: hash('sha256', serialize([$attribute->partitionBy, $types])),
@@ -184,27 +178,6 @@ final readonly class ProjectionDefinition
         return $handlers;
     }
 
-    private static function resolveInitializerMethod(\ReflectionClass $reflection): ?string
-    {
-        foreach ($reflection->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
-            if ([] === $method->getAttributes(ProjectionInitializer::class)) {
-                continue;
-            }
-
-            if (0 !== count($method->getParameters())) {
-                throw new \LogicException(sprintf(
-                    '#[ProjectionInitializer] method %s::%s must have no parameters.',
-                    $reflection->getName(),
-                    $method->getName(),
-                ));
-            }
-
-            return $method->getName();
-        }
-
-        return null;
-    }
-
     private static function resolveFlushMethod(\ReflectionClass $reflection): ?string
     {
         foreach ($reflection->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
@@ -215,27 +188,6 @@ final readonly class ProjectionDefinition
             if (0 !== count($method->getParameters())) {
                 throw new \LogicException(sprintf(
                     '#[ProjectionFlush] method %s::%s must have no parameters.',
-                    $reflection->getName(),
-                    $method->getName(),
-                ));
-            }
-
-            return $method->getName();
-        }
-
-        return null;
-    }
-
-    private static function resolveResetterMethod(\ReflectionClass $reflection): ?string
-    {
-        foreach ($reflection->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
-            if ([] === $method->getAttributes(ProjectionResetter::class)) {
-                continue;
-            }
-
-            if (0 !== count($method->getParameters())) {
-                throw new \LogicException(sprintf(
-                    '#[ProjectionResetter] method %s::%s must have no parameters.',
                     $reflection->getName(),
                     $method->getName(),
                 ));

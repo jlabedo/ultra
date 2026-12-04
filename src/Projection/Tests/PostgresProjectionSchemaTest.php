@@ -12,22 +12,25 @@ use Symfony\Component\Console\Application;
 use Symfony\Component\Console\CommandLoader\CommandLoaderInterface;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\Console\Tester\ApplicationTester;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\Filesystem\Filesystem;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
+use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\ProjectionPhase;
-use Ultra\Projection\ProjectionState;
+use Ultra\Projection\Tests\Support\StubProjection;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
+
+require_once __DIR__ . '/Support/Fixtures.php';
 
 final class PostgresProjectionSchemaTest extends TestCase
 {
@@ -47,7 +50,6 @@ final class PostgresProjectionSchemaTest extends TestCase
 
         try {
             $first = $this->generate($directory, 'create-storage');
-            $second = $this->generate($directory, 'rename-storage', tablePrefix: 'Analytics_');
 
             $connection->beginTransaction();
             $connection->executeStatement('CREATE SCHEMA projection_schema_' . $suffix);
@@ -56,36 +58,20 @@ final class PostgresProjectionSchemaTest extends TestCase
             self::assertIsString($creation);
             $connection->executeStatement($creation);
 
+            self::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM cache_refresh_work'));
+            self::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM notifications_messages'));
             $first->set('test.connection', $connection);
+            $register = new CommandTester($first->get('console.command_loader')->get('ultra:projection:register'));
+            self::assertSame(0, $register->execute(['projection-id' => 'stub_projection']));
+            self::assertSame(0, $register->execute(['projection-id' => 'stub_projection']));
+            self::assertSame(1, (int) $connection->fetchOne('SELECT count(*) FROM notifications_messages'));
             $transactions = $first->get('test.transactions');
             self::assertInstanceOf(DbalTransactionManager::class, $transactions);
             self::assertTrue($transactions->isTransactionActive());
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
-            $state = new ProjectionState('report', 1, ProjectionPhase::Building, 'fingerprint');
-            $before->createStateRepository()->save($state);
-            self::assertTrue($before->createSegmentRepository()->ensureInitialized('report'));
-            $before->createDirtyKeyTracker()->bump('projection', 'report');
-            self::assertTrue($before->createCoordinatorLease()->acquire('report', 'worker'));
-
-            $renameSql = file_get_contents($directory . '/migrations/000002-rename-storage/migration.sql');
-            self::assertIsString($renameSql);
-            self::assertStringNotContainsString('DROP TABLE', $renameSql);
-            foreach (['states', 'segments', 'dirty_keys', 'coordinator_lease'] as $table) {
-                self::assertStringContainsString(
-                    sprintf('ALTER TABLE "projection_%s" RENAME TO "analytics_%s"', $table, $table),
-                    $renameSql,
-                );
-            }
-            $connection->executeStatement($renameSql);
-
-            $second->set('test.connection', $connection);
-            $after = $second->get('test.projection_implementation');
-            self::assertInstanceOf(PostgresProjectionImplementation::class, $after);
-            self::assertEquals($state, $after->createStateRepository()->find('report'));
-            self::assertFalse($after->createSegmentRepository()->ensureInitialized('report'));
-            self::assertCount(1, $after->createDirtyKeyTracker()->pendingForChannel('projection'));
-            self::assertTrue($after->createCoordinatorLease()->hasLiveCoordinator('report'));
+            self::assertSame('building', $connection->fetchOne('SELECT phase FROM cache_refresh_work'));
+            self::assertStringNotContainsString('coordinator_lease', $creation);
         } finally {
             if ($connection->isTransactionActive()) {
                 $connection->rollBack();
@@ -103,6 +89,8 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->registerExtension($bundle->getContainerExtension());
         $builder->addCompilerPass(new AddConsoleCommandPass());
         $builder->setParameter('kernel.project_dir', $directory);
+        $builder->register(UltraNormalizer::class, UltraNormalizer::class);
+        $builder->register(StubProjection::class, StubProjection::class)->setAutoconfigured(true);
         $builder->register(EventStore::class, InMemoryEventStore::class);
         $builder->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
         $builder->setAlias('database_connection', 'test.connection');
@@ -116,6 +104,7 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->loadFromExtension('ultra', [
             'schema' => ['migrations_directory' => 'migrations'],
             'projection' => ['postgres' => $postgres],
+            'async_queue' => ['postgres' => ['table_prefix' => 'notifications_']],
         ]);
         $builder->compile();
 

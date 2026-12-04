@@ -10,9 +10,8 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionPhase;
 use Ultra\Projection\ProjectionRebuilder;
-use Ultra\Projection\ProjectionStateRepository;
+use Ultra\Projection\ProjectionRefresh;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
 
@@ -22,7 +21,7 @@ final readonly class SynchronousProjectionEventStore implements EventStore
     public function __construct(
         private EventStore $inner,
         private ProjectionCatalog $catalog,
-        private ProjectionStateRepository $states,
+        private ProjectionRefresh $refresh,
         private ProjectionRebuilder $rebuilder,
         private TransactionManager $transactions,
         private bool $activateSynchronousProjections,
@@ -44,7 +43,7 @@ final readonly class SynchronousProjectionEventStore implements EventStore
             foreach ($this->catalog->enabledDefinitions(synchronousOnly: true) as $definition) {
                 if (
                     !array_any($events, $definition->handles(...))
-                    || ProjectionPhase::Live === $this->states->find($definition->projectionId)?->phase
+                    || 'live' === $this->refresh->phase($definition->projectionId)
                 ) {
                     continue;
                 }

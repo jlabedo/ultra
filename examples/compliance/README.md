@@ -85,7 +85,7 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
    les marqueurs dans sa propre transaction.
 
 Le [coordinateur de modèles de lecture](../../docs/coordination/README.md#read-model-maintenance)
-accorde un tour à chaque traitement. La projection suit les lots d’événements, et le
+accorde un tour à chaque traitement. La projection consomme les réveils de [CacheRefresh](../../docs/cache-refresh/README.md) et suit les lots d’événements, et le
 rafraîchissement suit les périmètres à recalculer. Chacun utilise son propre registre
 de travail en attente et son propre protocole de publication.
 
@@ -115,9 +115,4 @@ Une habilitation prête peut avoir du retard sur les dernières écritures penda
 traitement. `$runtime->reference` expose les deux requêtes directement sur les tables de
 référence pour comparer leurs résultats ou lire l’état projeté sans attendre le rafraîchissement.
 
-La progression d’un scan reprend après redémarrage. Une reconstruction complète
-est une opération hors ligne. Arrêter le worker, vider les résultats,
-les curseurs et les compteurs du rafraîchissement, puis rejouer la projection source
-avec `ProjectionRunner::replayFromBeginning()`. Ce rejeu recrée les marqueurs à
-dépiler après le redémarrage du worker. En fonctionnement normal, le tour de projection
-attend que l’EventStore signale l’activité de nouveaux appends.
+La progression d’un scan reprend après redémarrage. Pour remplacer la projection source, déployer un nouvel identifiant de projection et ses propres tables. Si les deux versions alimentent des résultats dérivés différents, séparer aussi leurs marqueurs de rafraîchissement et leurs canaux de publication. Basculer les lecteurs après le rattrapage, puis retirer l’ancienne version.

@@ -10,7 +10,6 @@ use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
-use Ultra\Projection\Coordination\ProjectionActivityRecorder;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionMode;
 use Ultra\Projection\Tests\Support\ProjectionModeFixture;
@@ -57,7 +56,6 @@ final class SynchronousExecutionTest extends ProjectionTestCase
         static::assertSame(['one', 'two'], $f->projection->names());
         static::assertSame([$event->metadata, []], $f->projection->receivedMetadata);
         static::assertCount(2, $f->fixture->store->load(StreamQuery::all())->events);
-        static::assertSame([], $f->fixture->activity->affected());
         if ($projectionBuffer) {
             static::assertSame([], $f->projection->pending);
         }
@@ -129,21 +127,14 @@ final class SynchronousExecutionTest extends ProjectionTestCase
                 $transactions[] = $fixture->connection->isTransactionActive();
                 $fixture->store->append($events);
             });
-        $store = new ProjectingEventStore(
-            $inner,
-            $f->catalog,
-            new ProjectionActivityRecorder($f->catalog, $fixture->activity, $fixture->leases, $fixture->activator),
-            $fixture->transactions,
-            $f->states,
-        );
-
+        $store = new ProjectingEventStore($inner, $f->refresh);
         $store->append([new Event('unrelated', [], ['courseId' => 'c'])]);
         $store->append([new Event('runner.course.created', [], ['otherId' => 'x'])]);
         $store->append([self::courseCreatedEvent('c', 'recorded')]);
 
         static::assertSame([false, false, true], $transactions);
         static::assertCount(3, $fixture->store->load(StreamQuery::all())->events);
-        static::assertCount(1, $fixture->activity->affected());
+        static::assertSame(1, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
     public function test_an_unmatched_append_conflict_marks_the_outer_transaction_rollback_only(): void
@@ -188,6 +179,7 @@ final class SynchronousExecutionTest extends ProjectionTestCase
             'projection-observer',
         );
         $connection = $f->fixture->connection;
+        $observer->executeStatement('SET search_path TO ' . $f->fixture->prefix . ', public');
         $connection->beginTransaction();
         try {
             $f->store->append([self::courseCreatedEvent('c', 'pending')]);

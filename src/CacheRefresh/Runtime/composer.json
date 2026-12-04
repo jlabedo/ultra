@@ -4,11 +4,15 @@
     "type": "library",
     "license": "MIT",
     "require": {
-        "php": ">=8.5"
+        "php": ">=8.5",
+        "ultra/transaction": "self.version"
     },
     "autoload": {
         "psr-4": {
             "Ultra\\CacheRefresh\\": ""
         }
+    },
+    "suggest": {
+        "ultra/in-memory-storage": "Provides transactional in-memory work storage."
     }
 }

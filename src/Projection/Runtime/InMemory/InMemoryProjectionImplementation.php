@@ -4,42 +4,52 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\InMemory;
 
-use Ultra\Coordination\InMemory\InMemoryCoordinatorLease;
-use Ultra\Coordination\InMemory\InMemoryDirtyKeyTracker;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
+use Ultra\CacheRefresh\InMemoryCacheRefresh;
+use Ultra\EventStore\EventStore;
 use Ultra\InMemory\InMemoryStorage;
+use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Time\ClockInterface;
-use Ultra\Time\SystemClock;
+use Ultra\Projection\ProjectingEventStore;
+use Ultra\Projection\ProjectionCatalog;
+use Ultra\Projection\ProjectionRefresh;
+use Ultra\Transaction\TransactionManager;
 
-final class InMemoryProjectionImplementation implements ProjectionImplementationInterface
+final readonly class InMemoryProjectionImplementation implements ProjectionImplementationInterface
 {
-    private ?InMemoryProjectionStateRepository $states = null;
-    private ?InMemoryProjectionSegmentRepository $segments = null;
-    private ?InMemoryDirtyKeyTracker $tracker = null;
-    private ?InMemoryCoordinatorLease $lease = null;
-
     public function __construct(
-        private readonly ClockInterface $clock = new SystemClock(),
-        private readonly ?InMemoryStorage $storage = null,
+        private InMemoryStorage $storage = new InMemoryStorage(),
     ) {}
 
-    public function createStateRepository(): InMemoryProjectionStateRepository
+    public static function registerServices(ContainerBuilder $container): void
     {
-        return $this->states ??= new InMemoryProjectionStateRepository($this->storage);
+        $refresh = InMemoryProjectionRefresh::class;
+        $container
+            ->register($refresh, $refresh)
+            ->setFactory([new Reference(ProjectionImplementationInterface::class), 'createRefresh'])
+            ->setArguments([
+                new Reference(ProjectingEventStore::class . '.inner'),
+                new Reference(ProjectionCatalog::class),
+                new Reference(TransactionManager::class),
+            ]);
+        $container->setAlias(ProjectionRefresh::class, $refresh);
+        $container->setAlias('ultra.projection.refresh.consumer', $refresh)->setPublic(true);
     }
 
-    public function createSegmentRepository(): InMemoryProjectionSegmentRepository
-    {
-        return $this->segments ??= new InMemoryProjectionSegmentRepository($this->clock, $this->storage);
-    }
-
-    public function createDirtyKeyTracker(): InMemoryDirtyKeyTracker
-    {
-        return $this->tracker ??= new InMemoryDirtyKeyTracker($this->storage, name: self::class);
-    }
-
-    public function createCoordinatorLease(): InMemoryCoordinatorLease
-    {
-        return $this->lease ??= new InMemoryCoordinatorLease($this->clock, $this->storage, name: self::class);
+    public function createRefresh(
+        EventStore $events,
+        ProjectionCatalog $catalog,
+        TransactionManager $transactions,
+    ): InMemoryProjectionRefresh {
+        if (!$transactions instanceof InMemoryTransactionManager) {
+            $transactions = new InMemoryTransactionManager($this->storage, $transactions);
+        }
+        return new InMemoryProjectionRefresh(
+            new InMemoryCacheRefresh($this->storage, $transactions),
+            $transactions,
+            $events,
+            $catalog,
+        );
     }
 }

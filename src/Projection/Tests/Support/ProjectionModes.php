@@ -9,24 +9,16 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\Attribute\ProjectionInitializer;
-use Ultra\Projection\Attribute\ProjectionResetter;
-use Ultra\Projection\Coordination\ProjectionActivityRecorder;
-use Ultra\Projection\InMemory\InMemoryProjectionStateRepository;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionMode;
 use Ultra\Projection\ProjectionRebuilder;
-use Ultra\Projection\ProjectionRunner;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\ProjectionStateRepository;
-use Ultra\Projection_Postgres\PostgresProjectionStateRepository;
 use Ultra\UnitOfWork\UnitOfWork;
 
 abstract class ModeProjection
 {
     public ?string $failAt = null;
-    public int $initialized = 0;
     /** @var list<array{courseId: string, name: string}> */
     public array $stored = [];
     /** @var list<array<array-key, mixed>> */
@@ -36,19 +28,6 @@ abstract class ModeProjection
         public ?Connection $connection = null,
         public string $table = '',
     ) {}
-
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        ++$this->initialized;
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->stored = [];
-        $this->connection?->executeStatement('DELETE FROM ' . $this->table);
-    }
 
     /** @param array<array-key, mixed> $metadata */
     #[ProjectionHandler]
@@ -151,9 +130,8 @@ final readonly class ProjectionModeFixture
     public ModeProjection $projection;
     public ProjectionRuntime $runtime;
     public ProjectionCatalog $catalog;
-    public ProjectionStateRepository $states;
+    public \Ultra\Projection\ProjectionRefresh $refresh;
     public ProjectingEventStore $store;
-    public ProjectionRunner $runner;
     public ProjectionRebuilder $rebuilder;
 
     public function __construct(
@@ -177,36 +155,9 @@ final readonly class ProjectionModeFixture
         $this->projection = new $class($fixture->connection, $table);
         $this->runtime = new ProjectionRuntime($this->projection, new UltraNormalizer());
         $this->catalog = new ProjectionCatalog($this->runtime);
-        $this->states = null === $fixture->connection
-            ? new InMemoryProjectionStateRepository()
-            : new PostgresProjectionStateRepository($fixture->connection, $fixture->prefix);
-        $recorder = new ProjectionActivityRecorder(
-            $this->catalog,
-            $fixture->activity,
-            $fixture->leases,
-            $fixture->activator,
-        );
-        $this->store = new ProjectingEventStore(
-            $fixture->store,
-            $this->catalog,
-            $recorder,
-            $fixture->transactions,
-            $this->states,
-        );
-        $this->runner = new ProjectionRunner(
-            $fixture->store,
-            $fixture->segments,
-            $fixture->transactions,
-            $fixture->activity,
-            $this->states,
-        );
-        $this->rebuilder = new ProjectionRebuilder(
-            $fixture->store,
-            $fixture->segments,
-            $this->states,
-            $fixture->transactions,
-            $this->runner,
-        );
+        $this->refresh = $fixture->refresh($this->catalog);
+        $this->store = new ProjectingEventStore($fixture->store, $this->refresh);
+        $this->rebuilder = new ProjectionRebuilder($this->refresh);
     }
 }
 
@@ -270,24 +221,8 @@ final class MissingAsyncPartitionProjection {}
 #[Projection(name: 'missing_partition', mode: ProjectionMode::Synchronous)]
 final class MissingManagedPartitionProjection {}
 
-#[Projection(name: 'mode_projection', partitionBy: 'courseId', mode: ProjectionMode::Synchronous)]
-final class BufferedLifecycleProjection extends BufferedModeProjection
-{
-    #[ProjectionInitializer]
-    public function initialize(): void
-    {
-        $this->write(['courseId' => 'lifecycle', 'name' => 'initialize']);
-        if ('initialize' === $this->failAt) {
-            throw new \RuntimeException('Failed initialize.');
-        }
-    }
-
-    #[ProjectionResetter]
-    public function reset(): void
-    {
-        $this->write(['courseId' => 'lifecycle', 'name' => 'reset']);
-    }
-}
+#[Projection(name: 'mode_projection_v2', partitionBy: 'courseId', mode: ProjectionMode::Synchronous)]
+final class VersionTwoProjection extends ModeProjection {}
 
 #[Projection(name: 'async_projection', partitionBy: 'courseId')]
 final class AdditionalAsyncModeProjection extends BufferedModeProjection {}

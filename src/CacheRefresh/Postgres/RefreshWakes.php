@@ -36,9 +36,18 @@ final readonly class RefreshWakes
     ) {}
 
     /** @param list<string> $parameters */
-    public function enqueue(string $candidates, array $parameters): void
+    public function enqueue(string $candidates, array $parameters, bool $checkPhase = false): void
     {
-        foreach ($this->connection->fetchAllAssociative($candidates . "\n" . self::CLAIM_WAKE, $parameters) as $row) {
+        $sql = $checkPhase
+            ? $candidates
+            . ', claimed AS ('
+            . self::CLAIM_WAKE
+            . ') SELECT * FROM claimed UNION ALL SELECT NULL, id, NULL FROM rejected'
+            : $candidates . "\n" . self::CLAIM_WAKE;
+        foreach ($this->connection->fetchAllAssociative($sql, $parameters) as $row) {
+            if (null === $row['id']) {
+                throw new \LogicException('A live work requires a synchronous source change.');
+            }
             $at = (string) $row['available_at'];
             $this->sender->enqueue(
                 new AsyncEnvelope(
