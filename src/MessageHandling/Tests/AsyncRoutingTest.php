@@ -104,7 +104,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
         $container->mediator()->send(new EmptyMessage());
         $container->mediator()->send(new EmptyMessage());
         $tester = new CommandTester($container->get('test.drain'));
-        foreach (['bad', '-1', '1e999'] as $limit) {
+        foreach (['bad', '-1', '-0.0000001', '1e20', '1e999'] as $limit) {
             try {
                 $tester->execute(['--time-limit' => $limit]);
                 self::fail('An invalid time limit must be rejected before reservation.');

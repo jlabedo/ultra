@@ -6,6 +6,7 @@ namespace Ultra\MessageHandling\Async;
 
 use Psr\Container\ContainerInterface;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
+use Ultra\Time\Duration;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** Reserves, dispatches and acknowledges a delivery on its originating queue. */
@@ -35,12 +36,12 @@ final readonly class QueueWorker
     }
 
     /** Check elapsed time before each reservation. An in-flight delivery runs to completion. */
-    public function drainFor(?float $seconds, string ...$queues): int
+    public function drainFor(?Duration $budget, string ...$queues): int
     {
-        if (null !== $seconds && (!is_finite($seconds) || $seconds < 0)) {
-            throw new \InvalidArgumentException('The time limit must be a finite, non-negative number of seconds.');
+        if (null !== $budget && $budget->inMicroseconds() < 0) {
+            throw new \InvalidArgumentException('The time limit must be non-negative.');
         }
-        $deadline = null === $seconds ? null : (hrtime(true) / 1e9) + $seconds;
+        $deadline = null === $budget ? null : (hrtime(true) / 1e9) + $budget->inSecondsFloat();
         $names = $this->selection($queues);
         $count = 0;
         while ((null === $deadline || (hrtime(true) / 1e9) < $deadline) && $this->deliver($names)) {
