@@ -157,6 +157,14 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
         }
     }
 
+    public function invalidateInTransaction(array $targets, bool $wake = true): void
+    {
+        if ([] !== $targets && !$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Invalidating in the source transaction requires an active transaction.');
+        }
+        $this->invalidate($targets, $wake);
+    }
+
     /** @param list<string> $works */
     public function wake(array $works): void
     {

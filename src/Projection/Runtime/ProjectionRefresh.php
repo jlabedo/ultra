@@ -178,7 +178,7 @@ readonly class ProjectionRefresh
             ): void {
                 $this->catalog->runtime($id)->applyBatch($matches[$id]);
             });
-            $this->cache->invalidate($targets);
+            $this->cache->invalidateInTransaction($targets);
         }, TransactionMode::JoinOrStart);
     }
 

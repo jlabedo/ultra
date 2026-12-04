@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\Checkpoint;
+use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MessageContext;
@@ -57,6 +59,33 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             ],
             $f->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work ORDER BY family'),
         );
+    }
+
+    public function test_a_failed_wake_rolls_back_the_event_and_its_invalidation(): void
+    {
+        $f = $this->fixture('postgres');
+        $f->installRefreshStorage();
+        $container = $this
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
+            ->withService($f->connection, Connection::class)
+            ->withService($f->transactions, TransactionManager::class)
+            ->withService($f->durableProjection())
+            ->boot();
+        $container->projectionRefresh()->activate('durable_projection');
+        self::assertSame(1, $container->get(QueueWorker::class)->drain());
+        $f->connection->executeStatement('ALTER TABLE async_queue_messages ADD CHECK (false)');
+
+        try {
+            $container->eventStore()->append([self::courseCreatedEvent('A', 'Rolled back')]);
+            self::fail('Wake enqueue must fail.');
+        } catch (DriverException $failure) {
+            self::assertSame('23514', $failure->getSQLState());
+        }
+
+        self::assertSame([], $f->store->load(StreamQuery::all())->events);
+        foreach (['cache_refresh_request', 'cache_refresh_wake', 'async_queue_messages'] as $table) {
+            self::assertSame(0, (int) $f->connection->fetchOne('SELECT count(*) FROM ' . $table));
+        }
     }
 
     #[DataProvider('stores')]

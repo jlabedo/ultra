@@ -35,7 +35,7 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                 $signature,
             ]);
             if (1 === $created) {
-                $this->invalidate([['work' => $id]]);
+                $this->invalidateInTransaction([['work' => $id]]);
             } elseif (
                 false === $this->connection->fetchOne('SELECT id FROM cache_refresh_work WHERE id = ? AND family = ? AND work_key = ?', [
                     $id,
@@ -146,7 +146,7 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                 ]);
                 $targets[] = ['work' => $id];
             }
-            $this->invalidate($targets);
+            $this->invalidateInTransaction($targets);
         });
     }
 
@@ -157,6 +157,17 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
             return;
         }
 
+        $this->connection->transactional(fn() => $this->invalidateInTransaction($targets, $wake));
+    }
+
+    public function invalidateInTransaction(array $targets, bool $wake = true): void
+    {
+        if ([] === $targets) {
+            return;
+        }
+        if (!$this->connection->isTransactionActive()) {
+            throw new \LogicException('Invalidating in the source transaction requires an active transaction.');
+        }
         $sql = <<<'SQL'
             WITH targets AS (
                 SELECT DISTINCT work, tag FROM jsonb_to_recordset(CAST(? AS jsonb)) AS target(work text, tag text)
@@ -173,13 +184,11 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
                 SELECT DISTINCT work, '-infinity'::timestamptz AS available_at FROM signals WHERE CAST(? AS boolean)
             )
             SQL;
-        $this->connection->transactional(function () use ($sql, $targets, $wake): void {
-            $this->wakes->enqueue(
-                $sql,
-                [json_encode($targets, JSON_THROW_ON_ERROR), $wake ? 'true' : 'false'],
-                checkPhase: true,
-            );
-        });
+        $this->wakes->enqueue(
+            $sql,
+            [json_encode($targets, JSON_THROW_ON_ERROR), $wake ? 'true' : 'false'],
+            checkPhase: true,
+        );
     }
 
     /** @param list<string> $works Wake previously recorded work without adding invalidations. */

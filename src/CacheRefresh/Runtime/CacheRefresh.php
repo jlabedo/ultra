@@ -31,6 +31,11 @@ interface CacheRefresh
     /** @param list<array{work: string, tag?: ?string}> $targets */
     public function invalidate(array $targets, bool $wake = true): void;
 
+    /** The caller owns the transaction and must roll it back if invalidation fails.
+     * @param list<array{work: string, tag?: ?string}> $targets
+     */
+    public function invalidateInTransaction(array $targets, bool $wake = true): void;
+
     /** @param list<string> $works */
     public function wake(array $works): void;
 

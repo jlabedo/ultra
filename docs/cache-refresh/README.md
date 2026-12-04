@@ -31,10 +31,10 @@ account and qualification and routes subject tags to those works.
 
 ## Producer
 
-Submit all affected work/tag pairs in one call inside the transaction that changes the source. Tags are canonical UTF-8 PostgreSQL text values. The family chooses the encoding. Omitting the tag or passing null invalidates the whole work.
+Submit all affected work/tag pairs in one call. Use `invalidateInTransaction()` inside the source transaction and let failures roll back that transaction. Use `invalidate()` for a standalone operation or to isolate an invalidation failure with a savepoint inside an existing PostgreSQL transaction. Tags are canonical UTF-8 PostgreSQL text values. The family chooses the encoding. Omitting the tag or passing null invalidates the whole work.
 
 ```php
-$cache->invalidate([
+$cache->invalidateInTransaction([
     ['work' => 'daily', 'tag' => json_encode(['username' => 'Alice', 'day' => '2026-12-03'], JSON_THROW_ON_ERROR)],
 ]);
 ```

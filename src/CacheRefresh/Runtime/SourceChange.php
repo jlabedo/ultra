@@ -70,6 +70,6 @@ final readonly class SourceChange
         foreach ($live as $key) {
             $applyLive($key);
         }
-        $this->cache->invalidate($building);
+        $this->cache->invalidateInTransaction($building);
     }
 }
