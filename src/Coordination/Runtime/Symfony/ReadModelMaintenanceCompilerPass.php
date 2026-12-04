@@ -13,11 +13,15 @@ use Symfony\Component\DependencyInjection\Exception\ServiceCircularReferenceExce
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Coordination\Maintenance\ReadModelCoordinator;
 use Ultra\Coordination\Maintenance\ReadModelMaintenance;
+use Ultra\Coordination\MessageHandling\MessageHandlingReadModelActivator;
+use Ultra\Coordination\MessageHandling\ReadModelMessageHandler;
 use Ultra\Coordination\Refresh\RefreshHandler;
 use Ultra\Coordination\Refresh\RefreshMaintenance;
 use Ultra\Coordination\Refresh\RefreshWorker;
 use Ultra\Coordination\Symfony\Command\ReadModelWorkerCommand;
 use Ultra\Coordination\TagNames;
+use Ultra\MessageHandling\MediatorInterface;
+use Ultra\MessageHandling\TagNames as MessageHandlingTagNames;
 
 /** @internal */
 final class ReadModelMaintenanceCompilerPass implements CompilerPassInterface
@@ -38,6 +42,16 @@ final class ReadModelMaintenanceCompilerPass implements CompilerPassInterface
             $services[$model['declaredId']] = $model['maintenance'];
         }
         $container->register(ReadModelCoordinator::class, ReadModelCoordinator::class)->setArguments([$services]);
+
+        if ($container->has(MediatorInterface::class)) {
+            $container
+                ->register(MessageHandlingReadModelActivator::class, MessageHandlingReadModelActivator::class)
+                ->setArguments([new Reference(MediatorInterface::class)]);
+            $container
+                ->register(ReadModelMessageHandler::class, ReadModelMessageHandler::class)
+                ->setArguments([new Reference(ReadModelCoordinator::class)])
+                ->addTag(MessageHandlingTagNames::HANDLER, ['method' => 'handleWakeReadModelCoordinator']);
+        }
 
         if (class_exists(Command::class)) {
             $container

@@ -13,6 +13,14 @@ new scopes. A coarse key can defer expanding a large cross-product until the ref
 and StateStore writers can participate by recording the same markers transactionally. The
 worker does not derive dependencies from SQL or subscribe to source changes.
 
+To [wake the queue worker](README.md#queue-wake-up), inject
+[`MessageHandlingReadModelActivator`](../../src/Coordination/Runtime/MessageHandling/MessageHandlingReadModelActivator.php)
+and call `signalWorkAvailable()` after recording invalidations. Use the same
+transaction connection for the writes, dirty markers and
+[durable enqueues](../message-handling/async.md#outbox-and-external-effects).
+Invalidations produced by a projection during a shared pass are available to the
+dependent view on its turn in that pass.
+
 Use one publication channel for all keys whose results can overlap. Coarse and fine keys
 can share a channel. Compliance uses one per account because its subject and qualification
 refreshes overlap within an account. Channels whose results are independent can publish concurrently.

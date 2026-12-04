@@ -478,6 +478,12 @@ Use [`ultra:read-model:run`](../coordination/README.md#symfony-worker) to run th
 compiled projections and materialized views from a single Symfony command. The worker
 gives the native projection coordinator one turn for the whole projection group.
 
+When Coordination registers the [shared queue wake](../coordination/README.md#queue-wake-up),
+the default message-handling activator uses it to give the projection group and
+the materialized views a turn. In a Projection-only container assembled without
+the shared registry, `WakeProjectionCoordinator` wakes the projection coordinator.
+`RunProjectionSegment` wakes a worker for a specific claimed segment.
+
 ## In-Memory Implementations
 
 The current adapters include:

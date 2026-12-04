@@ -17,7 +17,9 @@
     "suggest": {
         "symfony/console": "Enables the read-model worker command with the container extension.",
         "ultra/container": "Enables the read-model maintenance extension with Symfony DependencyInjection.",
-        "ultra/in-memory-storage": "Required to use the in-memory coordination adapters."
+        "ultra/in-memory-storage": "Required to use the in-memory coordination adapters.",
+        "ultra/message-handling": "Enables asynchronous read-model wake signals.",
+        "ultra/message-handling-compiler": "Compiles the asynchronous read-model wake handler."
     },
     "autoload": {
         "psr-4": {

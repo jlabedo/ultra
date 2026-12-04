@@ -73,6 +73,18 @@ The application owns the query and the mapping from source changes to dirty keys
 Configure the [refresh publication and tracker](refresh.md) on the same connection
 as the result writes, and record invalidations in the source write transaction.
 
+### Queue wake-up
+
+With `ultra/message-handling`, `ultra/message-handling-compiler` and a configured
+queue, the compiled registry accepts `WakeReadModelCoordinator`. The queue worker
+gives all registered maintenance implementations one turn, with the same limits
+and order as `ultra:read-model:run --once`. Polling picks up work left after that
+pass, including work delayed by contention or a step limit.
+
+The default projection activator sends this wake after reserving the existing
+debounce window. Producers that update a materialized view directly can
+[signal a wake after recording invalidations](refresh.md#declare-and-record-effects).
+
 ## Primitives
 
 ### `Tracking\DirtyKeyTracker`
