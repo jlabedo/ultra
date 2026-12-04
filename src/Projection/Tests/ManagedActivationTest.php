@@ -38,8 +38,10 @@ final class ManagedActivationTest extends ProjectionTestCase
     public function test_history_tail_and_live_appends_are_each_applied_once(string $backend, bool $buffered): void
     {
         $f = new ProjectionModeFixture($this->fixture($backend), ProjectionMode::Synchronous, $buffered);
-        $history = self::courseCreatedEvent('c', 'history', ['correlation_id' => 'history-trace']);
-        $tail = self::courseCreatedEvent('c', 'tail', ['correlation_id' => 'tail-trace']);
+        $history = self::courseCreatedEvent('c', 'history', [
+            'correlation_id' => 'cf32bb0c-bdcd-4a03-9681-4efc6d290c12',
+        ]);
+        $tail = self::courseCreatedEvent('c', 'tail', ['correlation_id' => '88ad5744-eec6-43a8-88c0-d7b0b9883c32']);
         $f->fixture->store->append([$history]);
         // Construction must not depend on arrival hints.
         static::assertSame(1, $f->rebuilder->catchUp($f->runtime, batchSize: 1));

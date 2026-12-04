@@ -19,13 +19,13 @@
         "symfony/console": "7.4.*|8.*",
         "symfony/dependency-injection": "^8.1",
         "symfony/http-kernel": "^8.1",
-        "symfony/type-info": "7.*|8.*"
+        "symfony/type-info": "7.*|8.*",
+        "symfony/uid": "7.*|8.*"
     },
     "require-dev": {
         "doctrine/orm": "^3.5",
         "opis/closure": "^4.0",
-        "symfony/process": "7.*|8.*",
-        "symfony/uid": "7.*|8.*"
+        "symfony/process": "7.*|8.*"
     },
     "replace": {
         "ultra/code-generation": "self.version",

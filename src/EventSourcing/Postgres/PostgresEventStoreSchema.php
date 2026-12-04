@@ -95,7 +95,10 @@ final readonly class PostgresEventStoreSchema
                 new ColumnDefinition('xid', type: SqlType::fromSql('xid8'), defaultExpression: 'pg_current_xact_id()'),
                 new ColumnDefinition('event_type', type: ColumnType::Text),
                 new ColumnDefinition('payload', type: ColumnType::Jsonb),
-                new ColumnDefinition('metadata', type: ColumnType::Jsonb, defaultExpression: "'{}'::jsonb"),
+                new ColumnDefinition('message_id', type: ColumnType::Uuid, nullable: true),
+                new ColumnDefinition('correlation_id', type: ColumnType::Uuid, nullable: true),
+                new ColumnDefinition('causation_id', type: ColumnType::Uuid, nullable: true),
+                new ColumnDefinition('metadata', type: ColumnType::Jsonb, nullable: true),
                 new ColumnDefinition('domain_ids', type: SqlType::fromSql($this->hstore ? 'hstore' : 'jsonb')),
                 new ColumnDefinition(
                     'recorded_at',

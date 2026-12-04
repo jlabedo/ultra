@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling;
 
+use Symfony\Component\Uid\Uuid;
+
 final class MessageContextPropagator implements MessageContextPropagatorInterface
 {
     public function normalizeContext(MessageContext $context): MessageContext
@@ -16,7 +18,7 @@ final class MessageContextPropagator implements MessageContextPropagatorInterfac
             );
         }
 
-        $messageId = $this->generateMessageId();
+        $messageId = Uuid::v4()->toRfc4122();
         $correlationId = $this->stringOrNull($context->get(MessageContextKeys::CORRELATION_ID)) ?? $messageId;
 
         return $context->with(MessageContextKeys::MESSAGE_ID, $messageId)->with(
@@ -29,18 +31,13 @@ final class MessageContextPropagator implements MessageContextPropagatorInterfac
     {
         $parentContext = $this->normalizeContext($parentContext);
 
-        $messageId = $this->generateMessageId();
+        $messageId = Uuid::v4()->toRfc4122();
         $correlationId = $this->stringOrNull($parentContext->get(MessageContextKeys::CORRELATION_ID)) ?? $messageId;
 
         return $parentContext
             ->with(MessageContextKeys::MESSAGE_ID, $messageId)
             ->with(MessageContextKeys::CORRELATION_ID, $correlationId)
             ->with(MessageContextKeys::CAUSATION_ID, $parentContext->get(MessageContextKeys::MESSAGE_ID));
-    }
-
-    private function generateMessageId(): string
-    {
-        return bin2hex(random_bytes(16));
     }
 
     private function stringOrNull(mixed $value): ?string

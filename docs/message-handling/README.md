@@ -9,7 +9,7 @@ Decision logic can be on the message itself or a separate handler. The stateful 
 - [Asynchronous delivery](async.md)
 - [Transactions and units of work](../transactions/README.md)
 
-MessageContext is immutable. Propagated entries contain scalars, null or lists of those values; local entries prefixed with a dot can contain in-process values and are excluded by propagated(). MessageContextPropagator assigns message and correlation IDs; child contexts receive a new message ID, retain correlation and record the parent's message ID as causation.
+MessageContext is immutable. Propagated entries contain scalars, null or lists of those values; local entries prefixed with a dot can contain in-process values and are excluded by propagated(). MessageContextPropagator generates canonical UUIDv4 strings for new message IDs and defaults correlation to the message ID; child contexts receive a new message ID, retain correlation and record the parent's message ID as causation.
 
 See [MediatorInterface](../../src/MessageHandling/Runtime/MediatorInterface.php), [EventBusInterface](../../src/MessageHandling/Runtime/EventBusInterface.php) and [MessageContext](../../src/MessageHandling/Runtime/MessageContext.php).
 
