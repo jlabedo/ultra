@@ -6,6 +6,7 @@ namespace Ultra\Projection\Tests;
 
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\MessageContext;
@@ -21,6 +22,7 @@ use Ultra\Projection\Tests\Support\ModeProjection;
 use Ultra\Projection\Tests\Support\ProjectionModeFixture;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
+use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 
@@ -217,6 +219,81 @@ final class SegmentTopologyTest extends ProjectionTestCase
                 $db->rollBack();
             }
             $peer->close();
+        }
+    }
+
+    #[Group('slow')]
+    #[Group('projection-concurrency')]
+    public function test_append_waiting_for_a_split_routes_only_to_the_committed_child(): void
+    {
+        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Asynchronous);
+        $db = $f->fixture->connection;
+        $id = $f->runtime->projectionId();
+        $f->refresh->activate($id);
+        $prefix = $f->fixture->prefix;
+        $path = $db->fetchOne('SHOW search_path');
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        $event = self::courseCreatedEvent(self::courseIdInBucketRange(128, 255), 'after split');
+        $splitter = (int) $db->fetchOne('SELECT pg_backend_pid()');
+        $worker = null;
+        $db->beginTransaction();
+        try {
+            $f->refresh->split($id, 0, 255);
+            $cluster = new Cluster(timeout: 5.0);
+            $worker = $cluster->spawn(static function () use ($dsn, $path, $prefix, $event): void {
+                require_once __DIR__ . '/Support/Fixtures.php';
+                require_once __DIR__ . '/Support/ProjectionModes.php';
+                $writer = PostgresConnectionSupport::connection($dsn);
+                try {
+                    $writer->executeStatement("SELECT set_config('search_path', ?, false)", [$path]);
+                    $events = PostgresTestSupport::storeForImplementation($writer, $prefix . 'event_', 'query-streams');
+                    $pg = new PostgresProjectionImplementation($writer, $prefix);
+                    $normalizer = new UltraNormalizer();
+                    $runtime = new ProjectionRuntime(
+                        new AsyncModeProjection($writer, $prefix . 'mode_model'),
+                        $normalizer,
+                    );
+                    $refresh = $pg->createRefresh(
+                        $pg->createRefreshQueue($normalizer),
+                        $events,
+                        new ProjectionCatalog($runtime),
+                    );
+                    checkpoint('ready', (int) $writer->fetchOne('SELECT pg_backend_pid()'));
+                    new ProjectingEventStore($events, $refresh)->append([$event]);
+                } finally {
+                    $writer->close();
+                }
+            });
+            $writer = $worker->awaitCheckpoint('ready')->payload;
+            $worker->release('ready');
+            $deadline = microtime(true) + 5.0;
+            do {
+                $blocked =
+                    (int) $db->fetchOne('SELECT count(*) FROM unnest(pg_blocking_pids(?)) AS pid WHERE pid = ?', [
+                        $writer,
+                        $splitter,
+                    ]);
+                if ($blocked || null !== $worker->outcome()) {
+                    break;
+                }
+                usleep(1_000);
+            } while (microtime(true) < $deadline);
+            self::assertSame(1, $blocked, 'Producer must wait for the uncommitted split.');
+            $db->commit();
+            $outcome = $worker->join();
+            self::assertTrue($outcome->isSuccess(), $outcome->exceptionMessage());
+            // Both children have their initial signal. Only the right child receives the append.
+            self::assertSame(
+                ['0-127', '128-255', '128-255'],
+                $db->fetchFirstColumn(
+                    'SELECT w.work_key FROM cache_refresh_request r JOIN cache_refresh_work w ON w.id = r.work ORDER BY w.work_key',
+                ),
+            );
+            self::assertSame(1, $f->rebuilder->catchUp($f->runtime));
+            self::assertSame(['after split'], $f->projection->names());
+        } finally {
+            $worker?->stop();
+            PostgresConnectionSupport::resetSharedConnection($db);
         }
     }
 

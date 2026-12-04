@@ -85,6 +85,14 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
         return $result;
     }
 
+    public function routingWorks(string|array $families): array
+    {
+        if (!$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Routing locks require an active transaction.');
+        }
+        return $this->works($families);
+    }
+
     public function lockRouting(array $families, bool $exclusive = false): void
     {
         // The memory transaction executes on a single thread.

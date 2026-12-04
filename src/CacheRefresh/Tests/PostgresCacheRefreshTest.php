@@ -155,6 +155,21 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
+    public function test_async_routing_reads_family_keys_without_waiting_for_a_work_row_lock(): void
+    {
+        $this->cache->activate('north', 'accounts', 'region/north');
+        $this->cache->activate('south', 'accounts', 'region/south');
+        $this->cache->activate('other', 'counts', 'daily');
+        $this->peer->beginTransaction();
+        try {
+            $this->peer->fetchOne("SELECT id FROM cache_refresh_work WHERE id = 'north' FOR UPDATE");
+            $routes = $this->db->transactional(fn(): array => $this->cache->routingWorks('accounts'));
+            self::assertSame(['north' => 'region/north', 'south' => 'region/south'], array_column($routes, 'work_key', 'id'));
+        } finally {
+            $this->peer->rollBack();
+        }
+    }
+
     public function test_batched_silent_and_untagged_invalidations_commit_with_the_producer(): void
     {
         foreach (['a', 'b'] as $work) {

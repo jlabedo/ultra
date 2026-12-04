@@ -15,6 +15,13 @@ interface CacheRefresh
      */
     public function works(string|array $families, ?array $keys = null): array;
 
+    /** Hold shared family locks and read asynchronous routes in the source transaction.
+     * Use works() for decisions that must synchronize with live cutover.
+     * @param string|list<string> $families
+     * @return list<array{id: string, family: string, work_key: string, phase: string, signature: ?string}>
+     */
+    public function routingWorks(string|array $families): array;
+
     /** Stabilize routing for these families through the caller's transaction.
      * @param list<string> $families
      */

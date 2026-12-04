@@ -80,6 +80,19 @@ final readonly class PostgresCacheRefresh implements SynchronousCacheRefresh
         );
     }
 
+    public function routingWorks(string|array $families): array
+    {
+        $families = (array) $families;
+        $this->lockRouting($families);
+        // Take a fresh READ COMMITTED snapshot after any concurrent layout change commits.
+        /** @var list<array{id: string, family: string, work_key: string, phase: string, signature: ?string}> */
+        return $this->connection->fetchAllAssociative(
+            'SELECT id, family, work_key, phase, signature FROM cache_refresh_work WHERE family IN (?) ORDER BY id',
+            [$families],
+            [ArrayParameterType::STRING],
+        );
+    }
+
     public function lockRouting(array $families, bool $exclusive = false): void
     {
         if (!$this->connection->isTransactionActive()) {

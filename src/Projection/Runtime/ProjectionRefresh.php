@@ -77,7 +77,6 @@ readonly class ProjectionRefresh
             return;
         }
         $this->transactions->transactional(function () use ($id): void {
-            $this->cache->lockRouting([$this->family($id)]);
             $this->ensureSegments([$id]);
         }, TransactionMode::JoinOrStart);
     }
@@ -194,7 +193,6 @@ readonly class ProjectionRefresh
         ksort($buckets, SORT_STRING);
         $targets = [];
         $keys = array_map(strval(...), array_keys($buckets));
-        $this->cache->lockRouting(array_map($this->family(...), $keys));
         $segments = $this->ensureSegments($keys, skipNew: true);
         foreach ($keys as $key) {
             foreach ($segments[$this->family($key)] ?? [] as $segment) {
@@ -227,7 +225,6 @@ readonly class ProjectionRefresh
             do {
                 $more = $this->transactions->transactional(function () use ($id, $replay): bool {
                     $family = $this->family($id);
-                    $this->cache->lockRouting([$family]);
                     $pending = false;
                     foreach ($this->segments->resolve([$family])[$family] as $segment) {
                         $pending = $this->cache->refreshPage($segment['id'], $replay) || $pending;

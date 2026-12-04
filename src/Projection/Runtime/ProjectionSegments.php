@@ -6,7 +6,7 @@ namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\CacheRefresh;
 
-/** @internal All callers hold the routing lock for the projection through commit. */
+/** @internal Layout changes require the exclusive family lock through commit. */
 final readonly class ProjectionSegments
 {
     public const string FULL_RANGE = '0-255';
@@ -34,7 +34,7 @@ final readonly class ProjectionSegments
     public function resolve(array $families): array
     {
         $segments = [];
-        foreach ($this->cache->works($families) as $work) {
+        foreach ($this->cache->routingWorks($families) as $work) {
             $family = $work['family'];
             if (null !== $work['signature'] || 'building' !== $work['phase']) {
                 throw new \LogicException('Writer has an incompatible refresh definition for "' . $family . '".');
