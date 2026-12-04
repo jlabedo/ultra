@@ -206,3 +206,16 @@ generated dispatch does not justify its additional complexity.
 ## Asynchronous projection benchmarks
 
 The [segment benchmark](../../src/Projection/Tests/Benchmark/async.php) targets historical checkouts with the segment coordinator. Select an earlier checkout with its `--checkout` option.
+
+The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php) runs the same inventory workload against either the last Coordination implementation (`b7d7ab1e`) or CacheRefresh. Pass a checkout with its own installed dependencies and a scenario. Add `--trace` to count database calls by phase, including transaction commands. Both use the PostgreSQL queue, a single worker, three initialized projections with one segment each, the query-streams event store and 32-event refresh pages. Each invocation creates and drops its own schema in the test database selected by `ULTRA_TEST_POSTGRES_DSN`.
+
+```sh
+php src/Projection/Tests/Benchmark/queue-comparison.php /path/to/coordination backlog
+php src/Projection/Tests/Benchmark/queue-comparison.php . backlog
+```
+
+- `backlog` appends 512 events in batches of 16, then drains the queue.
+- `sparse` appends 64 individual events and drains after each append.
+- `unmatched` appends 512 events handled by no projection in batches of 16, then drains once.
+
+The mixed scenarios include 25% unmatched events. Each sample checks all three read models outside the timed sections and reports cumulative producer time, drain time (including empty reservations) and delivered message count as JSON. Warm up each scenario and checkout once, then alternate checkout order over repeated samples.
