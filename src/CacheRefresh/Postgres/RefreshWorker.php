@@ -51,17 +51,14 @@ final readonly class RefreshWorker implements MessageHandlerInterface
                 <<<'SQL'
                     SELECT family, work_key, phase, signature, encode(cursor, 'hex') AS cursor,
                            current_setting('transaction_isolation') AS isolation
-                    FROM cache_refresh_work WHERE id = ? FOR NO KEY UPDATE
+                    FROM cache_refresh_work w
+                    JOIN cache_refresh_wake wake ON wake.work = w.id
+                    WHERE w.id = ? AND wake.id = ?
+                    FOR NO KEY UPDATE OF w FOR KEY SHARE OF wake
                     SQL,
-                [$wake->work],
+                [$wake->work, $wake->id],
             );
-            if (
-                false === $work
-                || false === $this->connection->fetchOne('SELECT id FROM cache_refresh_wake WHERE id = ? AND work = ?', [
-                    $wake->id,
-                    $wake->work,
-                ])
-            ) {
+            if (false === $work) {
                 return;
             }
 
@@ -125,27 +122,34 @@ final readonly class RefreshWorker implements MessageHandlerInterface
         try {
             // Nested DBAL transaction = savepoint. Keep the work lock on recoverable failure.
             $this->connection->transactional(function () use ($handler, $work, $key, $cursor, $rows, $ids): void {
-                $this->connection->executeStatement(
-                    'DELETE FROM cache_refresh_request WHERE id IN (?)',
-                    [$ids],
-                    [ArrayParameterType::STRING],
-                );
                 if (null !== $rows[0]['tag']) {
+                    $this->connection->executeStatement(
+                        'DELETE FROM cache_refresh_request WHERE id IN (?)',
+                        [$ids],
+                        [ArrayParameterType::STRING],
+                    );
                     /** @var non-empty-list<string> $tags */
                     $tags = array_values(array_unique(array_column($rows, 'tag')));
                     $handler->refreshTags($key, $tags);
                     return;
                 }
                 $progress = $handler->refresh($key, $cursor);
-                $this->connection->executeStatement("UPDATE cache_refresh_work SET cursor = decode(?, 'hex') WHERE id = ?", [
-                    null === $progress->cursor ? null : bin2hex($progress->cursor),
-                    $work,
-                ]);
-                if ($progress->more) {
-                    $this->connection->executeStatement('INSERT INTO cache_refresh_request (work, continuation) VALUES (?, true)', [
-                        $work,
-                    ]);
-                }
+                // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
+                $this->connection->executeStatement(
+                    <<<'SQL'
+                        WITH consumed AS (
+                            DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING work
+                        ), advanced AS (
+                            UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
+                            WHERE id = ? RETURNING id
+                        )
+                        INSERT INTO cache_refresh_request (work, continuation)
+                        SELECT id, true FROM advanced
+                        WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
+                        SQL,
+                    [$ids, null === $progress->cursor ? null : bin2hex($progress->cursor), $work, $progress->more],
+                    [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN],
+                );
             });
         } catch (\Throwable $failure) {
             $this->connection->executeStatement(

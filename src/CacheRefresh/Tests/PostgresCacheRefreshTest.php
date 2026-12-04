@@ -213,6 +213,25 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_wake'));
     }
 
+    public function test_committing_a_page_keeps_a_whole_work_signal_received_inside_the_handler(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+        $this->cache->activate('daily', 'counts', 'all');
+        $this->counts->afterRead = function (): void {
+            $this->counts->afterRead = null;
+            $this->producer->invalidate([['work' => 'daily']]);
+        };
+
+        self::assertTrue($this->consumer->processOne());
+        self::assertSame(
+            [false, true],
+            $this->db->fetchFirstColumn('SELECT continuation FROM cache_refresh_request ORDER BY id'),
+        );
+        self::assertSame(bin2hex("Alice\0002026-12-03"), $this->cursor());
+        self::assertSame(3, $this->consumer->drain());
+        self::assertSame(1, $this->aliceCount());
+    }
+
     public function test_a_whole_work_invalidation_during_a_pass_starts_another_pass_at_the_retained_cursor(): void
     {
         $handler = new class implements RefreshWork {
