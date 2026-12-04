@@ -128,9 +128,10 @@ final class AcknowledgementReceiver implements AsyncMessageReceiver
         private ?\Throwable $failure,
     ) {}
 
-    public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery
+    /** @param list<string> $queues Empty selects all queues in this store. */
+    public function reserve(Duration $leaseDuration = new Duration(seconds: 30), array $queues = []): ?AsyncDelivery
     {
-        return $this->queue->reserve($leaseDuration);
+        return $this->queue->reserve($leaseDuration, $queues);
     }
 
     public function acknowledge(AsyncDelivery $delivery): void

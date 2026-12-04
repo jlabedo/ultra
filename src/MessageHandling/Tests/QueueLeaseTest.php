@@ -80,15 +80,17 @@ final class QueueLeaseTest extends QueueTestCase
     {
         $f = $this->fixture('postgres');
         $f->queue->enqueue($this->envelope('first'));
-        $f->queue->enqueue($this->envelope('second'));
+        $f->namedQueue('emails')->enqueue($this->envelope('second'));
         $other = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
         try {
             $other->executeStatement("SET lock_timeout = '200ms'");
             $f->connection->beginTransaction();
             $first = $f->queue->reserve();
             static::assertNotNull($first);
-            $second = $f->peer($other)->reserve();
+            $second = $f->peer($other)->reserve(queues: ['default', 'emails']);
             static::assertNotNull($second);
+            static::assertSame('default', $first->queueName);
+            static::assertSame('emails', $second->queueName);
             static::assertNotSame($first->messageId->value, $second->messageId->value);
             $f->connection->commit();
             static::assertNull($f->queue->reserve());

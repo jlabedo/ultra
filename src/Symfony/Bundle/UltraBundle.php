@@ -140,6 +140,7 @@ final class UltraBundle extends AbstractBundle
         $extensionClasses = [
             'Ultra\\Events\\EventsExtension',
             'Ultra\\MessageHandling\\MessageHandlingExtension',
+            'Ultra\\MessageHandling\\QueueExtension',
             'Ultra\\UnitOfWork\\UnitOfWorkExtension',
             MapperExtension::class,
             'Ultra\\EventSourcedState\\EventSourcedStateExtension',

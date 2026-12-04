@@ -71,7 +71,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
         self::assertInstanceOf(DrainQueueCommand::class, $command);
         $tester = new CommandTester($command);
         try {
-            $tester->execute(['queue' => 'unknown']);
+            $tester->execute(['queue' => ['default', 'unknown']]);
             self::fail('An unknown queue must be rejected before reserving a delivery.');
         } catch (\InvalidArgumentException $exception) {
             self::assertSame('Unknown queue "unknown".', $exception->getMessage());

@@ -16,6 +16,8 @@ use Ultra\Time\SystemClock;
  * @phpstan-type QueueState array{
  *     messages: array<array-key, array{
  *         envelope: AsyncEnvelope,
+ *         queue: string,
+ *         policy: AsyncRetryPolicy,
  *         availableAt: DatePoint,
  *         leaseId: null|string,
  *         leasedUntil: null|DatePoint,
@@ -23,7 +25,7 @@ use Ultra\Time\SystemClock;
  *     }>,
  *     idsByKey: array<array-key, AsyncMessageId>,
  *     keysById: array<array-key, array<array-key, bool>>,
- *     deadLetters: array<array-key, DeadLetter<AsyncEnvelope>>
+ *     deadLetters: array<array-key, array{queue: string, policy: AsyncRetryPolicy, letter: DeadLetter<AsyncEnvelope>}>
  * }
  */
 final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, DeadLetterQueue
@@ -35,11 +37,11 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         private readonly ClockInterface $clock = new SystemClock(),
         private readonly AsyncRetryPolicy $retryPolicy = new AsyncRetryPolicy(),
         ?InMemoryStorage $storage = null,
-        string $name = 'default',
+        private readonly string $name = 'default',
     ) {
         /** @var QueueState $values */
         $values = ['messages' => [], 'idsByKey' => [], 'keysById' => [], 'deadLetters' => []];
-        $this->state = $storage?->array(self::class . ':' . $name, $values) ?? new InMemoryArray($values);
+        $this->state = $storage?->array(self::class, $values) ?? new InMemoryArray($values);
     }
 
     public function enqueue(AsyncEnvelope $envelope, ?AsyncEnqueueOptions $options = null): AsyncMessageId
@@ -54,7 +56,11 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         $availableAt =
             $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
 
-        $key = $options->key;
+        $existing = $this->state->values['messages'][$messageId->value] ?? null;
+        if (null !== $existing && $existing['queue'] !== $this->name) {
+            throw new \InvalidArgumentException('Message ID belongs to another queue.');
+        }
+        $key = null === $options->key ? null : serialize([$this->name, $options->key]);
         if (null !== $key) {
             $existingId = $this->state->values['idsByKey'][$key] ?? null;
             if (null !== $existingId) {
@@ -72,17 +78,18 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
             $this->state->values['keysById'][$messageId->value][$key] = true;
         }
 
-        $this->storeMessage($messageId, $envelope, $availableAt);
+        $this->storeMessage($messageId, $envelope, $availableAt, $this->retryPolicy);
 
         return $messageId;
     }
 
-    public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery
+    /** @param list<string> $queues Empty selects all queues in this store. */
+    public function reserve(Duration $leaseDuration = new Duration(seconds: 30), array $queues = []): ?AsyncDelivery
     {
         $now = $this->clock->now();
 
         foreach ($this->state->values['messages'] as $id => $message) {
-            if ($message['availableAt'] > $now) {
+            if ([] !== $queues && !in_array($message['queue'], $queues, true) || $message['availableAt'] > $now) {
                 continue;
             }
 
@@ -91,7 +98,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
             }
 
             $messageId = new AsyncMessageId((string) $id);
-            if ($message['attempts'] >= $this->retryPolicy->maxAttempts) {
+            if ($message['attempts'] >= $message['policy']->maxAttempts) {
                 $this->quarantine(
                     new DeadLetter(
                         $messageId,
@@ -116,7 +123,14 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
                 'leasedUntil' => $leasedUntil,
             ];
 
-            return new AsyncDelivery($messageId, $message['envelope'], $leaseId, $message['attempts'], $leasedUntil);
+            return new AsyncDelivery(
+                $messageId,
+                $message['envelope'],
+                $leaseId,
+                $message['attempts'],
+                $leasedUntil,
+                $message['queue'],
+            );
         }
 
         return null;
@@ -125,7 +139,11 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     public function acknowledge(AsyncDelivery $delivery): void
     {
         $message = $this->state->values['messages'][$delivery->messageId->value] ?? null;
-        if (null === $message || $message['leaseId'] !== $delivery->leaseId) {
+        if (
+            null === $message
+            || $message['queue'] !== $delivery->queueName
+            || $message['leaseId'] !== $delivery->leaseId
+        ) {
             return;
         }
 
@@ -136,12 +154,16 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     public function release(AsyncDelivery $delivery, ?Duration $delay = null, ?\Throwable $reason = null): void
     {
         $message = $this->state->values['messages'][$delivery->messageId->value] ?? null;
-        if (null === $message || $message['leaseId'] !== $delivery->leaseId) {
+        if (
+            null === $message
+            || $message['queue'] !== $delivery->queueName
+            || $message['leaseId'] !== $delivery->leaseId
+        ) {
             return;
         }
 
         $now = $this->clock->now();
-        if ($message['attempts'] >= $this->retryPolicy->maxAttempts) {
+        if ($message['attempts'] >= $message['policy']->maxAttempts) {
             $this->quarantine(
                 new DeadLetter(
                     $delivery->messageId,
@@ -157,7 +179,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         }
 
         if (null !== $reason) {
-            $delay ??= $this->retryPolicy->retryDelay;
+            $delay ??= $message['policy']->retryDelay;
         }
         $this->state->values['messages'][$delivery->messageId->value] = [
             ...$message,
@@ -170,7 +192,11 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     public function renew(AsyncDelivery $delivery, Duration $leaseDuration = new Duration(seconds: 30)): void
     {
         $message = $this->state->values['messages'][$delivery->messageId->value] ?? null;
-        if (null === $message || $message['leaseId'] !== $delivery->leaseId) {
+        if (
+            null === $message
+            || $message['queue'] !== $delivery->queueName
+            || $message['leaseId'] !== $delivery->leaseId
+        ) {
             return;
         }
 
@@ -182,17 +208,17 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
 
     public function isEmpty(): bool
     {
-        return [] === $this->state->values['messages'];
+        return 0 === $this->count();
     }
 
     public function count(): int
     {
-        return count($this->state->values['messages']);
+        return count(array_filter($this->state->values['messages'], fn(array $m) => $m['queue'] === $this->name));
     }
 
     public function countFailed(): int
     {
-        return count($this->state->values['deadLetters']);
+        return count(array_filter($this->state->values['deadLetters'], fn(array $d) => $d['queue'] === $this->name));
     }
 
     /** @return list<DeadLetter<AsyncEnvelope>> */
@@ -204,7 +230,10 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
             );
         }
 
-        $letters = array_values($this->state->values['deadLetters']);
+        $letters = array_column(
+            array_filter($this->state->values['deadLetters'], fn(array $d) => $d['queue'] === $this->name),
+            'letter',
+        );
         usort($letters, static function (DeadLetter $a, DeadLetter $b): int {
             $byFailureTime = $a->failedAt <=> $b->failedAt;
 
@@ -217,26 +246,33 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     /** @return DeadLetter<AsyncEnvelope>|null */
     public function inspectFailed(AsyncMessageId $messageId): ?DeadLetter
     {
-        return $this->state->values['deadLetters'][$messageId->value] ?? null;
+        $entry = $this->state->values['deadLetters'][$messageId->value] ?? null;
+        return null !== $entry && $entry['queue'] === $this->name ? $entry['letter'] : null;
     }
 
     public function replayFailed(AsyncMessageId $messageId): bool
     {
-        $deadLetter = $this->inspectFailed($messageId);
-        if (null === $deadLetter) {
+        $entry = $this->state->values['deadLetters'][$messageId->value] ?? null;
+        if (null === $entry || $entry['queue'] !== $this->name) {
             return false;
         }
 
-        $this->storeMessage($messageId, $deadLetter->envelope, $this->clock->now());
+        $this->storeMessage($messageId, $entry['letter']->envelope, $this->clock->now(), $entry['policy']);
         unset($this->state->values['deadLetters'][$messageId->value]);
 
         return true;
     }
 
-    private function storeMessage(AsyncMessageId $messageId, AsyncEnvelope $envelope, DatePoint $availableAt): void
-    {
+    private function storeMessage(
+        AsyncMessageId $messageId,
+        AsyncEnvelope $envelope,
+        DatePoint $availableAt,
+        AsyncRetryPolicy $policy,
+    ): void {
         $this->state->values['messages'][$messageId->value] = [
             'envelope' => $envelope,
+            'queue' => $this->name,
+            'policy' => $policy,
             'availableAt' => $availableAt,
             'leaseId' => null,
             'leasedUntil' => null,
@@ -248,7 +284,12 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     private function quarantine(DeadLetter $deadLetter): void
     {
         $messageId = $deadLetter->messageId;
-        $this->state->values['deadLetters'][$messageId->value] = $deadLetter;
+        $message = $this->state->values['messages'][$messageId->value];
+        $this->state->values['deadLetters'][$messageId->value] = [
+            'queue' => $message['queue'],
+            'policy' => $message['policy'],
+            'letter' => $deadLetter,
+        ];
         unset($this->state->values['messages'][$messageId->value]);
         $this->removeKeysFor($messageId);
     }

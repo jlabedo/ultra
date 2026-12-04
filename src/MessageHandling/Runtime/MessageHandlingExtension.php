@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling;
 
-use Symfony\Component\Console\Command\Command;
-use Symfony\Component\DependencyInjection\Argument\ServiceLocatorArgument;
-use Symfony\Component\DependencyInjection\Argument\TaggedIteratorArgument;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
@@ -14,7 +11,6 @@ use Ultra\MessageHandling\Attribute\Advice;
 use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
 
 final class MessageHandlingExtension implements ContainerExtension
@@ -52,13 +48,6 @@ final class MessageHandlingExtension implements ContainerExtension
         ): void {
             $definition->addResourceTag(TagNames::SELF_HANDLER, ['method' => $reflector->getName()]);
         });
-
-        if (class_exists(Command::class)) {
-            $container
-                ->register(DrainQueueCommand::class, DrainQueueCommand::class)
-                ->setArguments([new ServiceLocatorArgument(new TaggedIteratorArgument(TagNames::QUEUE_WORKER, 'name'))])
-                ->addTag('console.command');
-        }
 
         $this->ensureRouterDefinition($container, MediatorInterface::class);
         $this->ensureRouterDefinition($container, EventBusInterface::class);

@@ -10,18 +10,40 @@ processing long-running work.
 
 ## Consume a queue
 
-With the MessageHandling extension and Symfony Console, `bin/console ultra:queue:drain`
-consumes the default worker's available deliveries and exits. Pass a worker name to
-select another queue, e.g. `bin/console ultra:queue:drain cache-refresh`. Tag an
-application's `QueueWorker` service with `ultra.queue_worker` and a unique `name`
-to expose it to this command. Each worker uses its own receiver and handler routes.
+Inject `QueueWorker` to consume any registered queue. Both entry points accept an
+optional list of queue names:
+
+```php
+$worker->processOne();                  // At most one delivery across all queues
+$worker->drain('emails', 'cache-refresh'); // All available deliveries on these queues
+```
+
+Each reservation returns the oldest enqueued message that is currently available
+in the selected queues. Omit the filter to select all queues in the receiver's store.
+The order of names in the filter has no effect. A delayed or leased message can be
+passed over and a released message retains its enqueue position. `drain()` exits
+when the receiver finds no eligible message. The compiled worker rejects unknown
+queue names before reserving a delivery.
+
+Use one receiver and one handler registry for all the logical queue names in a
+worker. PostgreSQL senders share the messages table and envelope codec. Named
+in-memory senders and their receiver share an `InMemoryStorage`. Tag a named sender
+with `ultra.message_async_sender` and use its logical queue name for the `channel`.
+A reservation carries its originating queue and lease token through acknowledgement,
+renewal and release. A separate store or codec requires its own deployment of the worker.
+
+UltraBundle loads `QueueExtension` automatically. In a standalone container, install this extension to register the receiver, worker and command. Install `MessageHandlingExtension` when the application also uses compiled message routes.
+
+With Symfony Console, `bin/console ultra:queue:drain` calls the same worker.
+Pass queue names as positional arguments to restrict consumption, for example
+`bin/console ultra:queue:drain default cache-refresh`.
 
 ## Retries and dead letters
 
 `PostgresAsyncQueue` and `InMemoryQueue` use an [`AsyncRetryPolicy`](../../src/MessageHandling/Runtime/Async/AsyncRetryPolicy.php).
 The default allows five delivery attempts, including the first reservation, with immediate retries. Pass a
 policy to the queue constructor to choose the total number of attempts and a fixed delay after a reported
-failure. Share the same policy between workers consuming a given queue. A manual `release()` can specify
+failure. Each enqueue records the sending queue’s policy for that message. A manual `release()` can specify
 its own delay.
 
 ```php
@@ -75,15 +97,15 @@ To include the PostgreSQL queue table and its partial indexes in
 ultra:
     async_queue:
         postgres:
+            connection: database_connection
             table_prefix: async_queue_
 ```
 
 `table_prefix` defaults to `async_queue_`. Use the same unqualified prefix when constructing
-`PostgresAsyncQueue`. The bundle setting controls migration generation. The application wires the
-queue, its codec and its unit-of-work buffers.
+`PostgresAsyncQueue`. This configuration wires the PostgreSQL sender, receiver, mapper codec and migration schema. The sender and receiver participate in the unit of work when it is installed. Standalone containers can install `PostgresQueueStorage` with the connection service ID and table prefix.
 
-Apply the generated migration before starting workers on an existing queue. The migration adds nullable
-failure fields and updates indexes, preserving existing messages and their attempt counts.
+Apply the generated migration before starting workers on an existing queue. The worker uses the generated `enqueue_position` for reservation order and the stored
+`max_attempts` and `retry_delay_us` for retries. Replaying a dead letter gives it a new enqueue position.
 
 Applications must handle duplicate delivery and preserve compatibility with handler routes and encoded
 envelopes referenced by queued messages and dead letters during deployments.

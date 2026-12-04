@@ -20,6 +20,7 @@ use Symfony\Component\Filesystem\Filesystem;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\Tests\Support\StubProjection;
@@ -84,7 +85,12 @@ final class PostgresProjectionSchemaTest extends TestCase
     private function generate(string $directory, string $name, ?string $tablePrefix = null): Container
     {
         $builder = new ContainerBuilder();
-        $bundle = new UltraBundle([new SchemaExtension(), new UnitOfWorkExtension(), new ProjectionExtension()]);
+        $bundle = new UltraBundle([
+            new SchemaExtension(),
+            new UnitOfWorkExtension(),
+            new QueueExtension(),
+            new ProjectionExtension(),
+        ]);
         $bundle->build($builder);
         $builder->registerExtension($bundle->getContainerExtension());
         $builder->addCompilerPass(new AddConsoleCommandPass());

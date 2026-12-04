@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Tests;
 
+use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Console\Command\Command;
@@ -329,8 +330,11 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         $implementation = null === $fixture->connection
             ? new InMemoryProjectionImplementation()
             : new PostgresProjectionImplementation($fixture->connection, $fixture->prefix);
-        $container = $this
-            ->projectionUltraLight($fixture->store, $implementation)
+        $ultra = $this->projectionUltraLight($fixture->store, $implementation);
+        if (null !== $fixture->connection) {
+            $ultra = $ultra->withService($fixture->connection, Connection::class);
+        }
+        $container = $ultra
             ->withService($fixture->transactions, \Ultra\Transaction\TransactionManager::class)
             ->withClass(StubProjection::class)
             ->boot();
@@ -341,7 +345,10 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),
         ]);
 
-        static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
+        $consumer = null === $fixture->connection
+            ? $container->get('ultra.projection.refresh.consumer')
+            : $container->get(\Ultra\MessageHandling\Async\QueueWorker::class);
+        static::assertSame(1, $consumer->drain());
     }
 }
 

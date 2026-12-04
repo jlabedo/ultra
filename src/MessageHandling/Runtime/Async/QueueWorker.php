@@ -8,16 +8,15 @@ use Psr\Container\ContainerInterface;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
-/**
- * Standalone service that drains the async queue by dispatching envelopes
- * to their original handler services.
- */
+/** Reserves, dispatches and acknowledges a delivery on its originating queue. */
 final readonly class QueueWorker
 {
+    /** @param ?list<string> $queueNames Registered names, when known by the application. */
     public function __construct(
         private AsyncMessageReceiver $receiver,
         private ContainerInterface $container,
         private ?UnitOfWorkRunner $unitOfWorkRunner = null,
+        private ?array $queueNames = null,
     ) {}
 
     /**
@@ -25,9 +24,40 @@ final readonly class QueueWorker
      *
      * @return bool true if a delivery was processed, false if queue was empty
      */
-    public function processOne(): bool
+    public function processOne(string ...$queues): bool
     {
-        $delivery = $this->receiver->reserve();
+        return $this->deliver($this->selection($queues));
+    }
+
+    public function drain(string ...$queues): int
+    {
+        $names = $this->selection($queues);
+        $count = 0;
+        while ($this->deliver($names)) {
+            ++$count;
+        }
+        return $count;
+    }
+
+    /** @param array<array-key, string> $queues
+     * @return list<string>
+     */
+    private function selection(array $queues): array
+    {
+        if (null !== $this->queueNames) {
+            foreach ($queues as $name) {
+                if (!in_array($name, $this->queueNames, true)) {
+                    throw new \InvalidArgumentException(sprintf('Unknown queue "%s".', $name));
+                }
+            }
+        }
+        return array_values(array_unique($queues));
+    }
+
+    /** @param list<string> $queues */
+    private function deliver(array $queues): bool
+    {
+        $delivery = $this->receiver->reserve(queues: $queues);
         if (null === $delivery) {
             return false;
         }
@@ -63,20 +93,5 @@ final readonly class QueueWorker
         }
 
         return true;
-    }
-
-    /**
-     * Process all envelopes until the queue is empty.
-     *
-     * @return int the number of envelopes processed
-     */
-    public function drain(): int
-    {
-        $count = 0;
-        while ($this->processOne()) {
-            ++$count;
-        }
-
-        return $count;
     }
 }

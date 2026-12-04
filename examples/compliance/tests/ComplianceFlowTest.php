@@ -162,12 +162,12 @@ final class ComplianceFlowTest extends TestCase
         $this->runtime->compliance->provide('acme', 'ada', 'proof', 'insurance');
 
         $tester = new CommandTester($this->runtime->commands->get('ultra:queue:drain'));
-        $tester->execute([]);
+        $tester->execute(['queue' => ['default']]);
         $tester->assertCommandIsSuccessful();
         self::assertStringContainsString('0 deliveries processed.', $tester->getDisplay());
         self::assertSame([], $this->runtime->queries->qualifications('acme', 'ada'));
 
-        $tester->execute(['queue' => 'cache-refresh']);
+        $tester->execute([]);
         $tester->assertCommandIsSuccessful();
         self::assertSame(['ada'], $this->runtime->queries->subjects('acme', 'base'));
     }

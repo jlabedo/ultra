@@ -26,7 +26,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
         $runtimes = [];
         $definitions = [];
         $owners = [];
-        $providers = [];
+        $providers = array_keys($container->findTaggedServiceIds(TagNames::CONNECTION_PROVIDER));
 
         foreach (array_keys($container->findTaggedServiceIds(TagNames::PROJECTION)) as $serviceId) {
             $projection = $container->findDefinition($serviceId);

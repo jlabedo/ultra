@@ -39,6 +39,11 @@ final readonly class PostgresAsyncQueueSchema
             $name,
             columns: [
                 new ColumnDefinition('id', type: ColumnType::Text),
+                new ColumnDefinition(
+                    'enqueue_position',
+                    type: ColumnType::Int64,
+                    constraints: ['GENERATED ALWAYS AS IDENTITY'],
+                ),
                 new ColumnDefinition('queue_name', type: ColumnType::Text),
                 new ColumnDefinition('body', type: SqlType::fromSql('bytea')),
                 new ColumnDefinition('headers', type: ColumnType::Jsonb, defaultExpression: "'{}'::jsonb"),
@@ -48,6 +53,8 @@ final readonly class PostgresAsyncQueueSchema
                 new ColumnDefinition('lease_id', type: ColumnType::Text, nullable: true),
                 new ColumnDefinition('leased_until', type: ColumnType::TimestampWithTimeZone, nullable: true),
                 new ColumnDefinition('leased_by', type: ColumnType::Text, nullable: true),
+                new ColumnDefinition('max_attempts', type: ColumnType::Int32, nullable: true),
+                new ColumnDefinition('retry_delay_us', type: ColumnType::Int64, nullable: true),
                 new ColumnDefinition('attempts', type: ColumnType::Int32, defaultExpression: '0'),
                 new ColumnDefinition('failed_at', type: ColumnType::TimestampWithTimeZone, nullable: true),
                 new ColumnDefinition('failure_class', type: ColumnType::Text, nullable: true),
@@ -64,6 +71,12 @@ final readonly class PostgresAsyncQueueSchema
                 ),
             ],
             indexes: [
+                new IndexDefinition(
+                    'pending_order',
+                    $name . '_pending_order_idx',
+                    columns: ['enqueue_position'],
+                    predicate: 'failed_at IS NULL',
+                ),
                 new IndexDefinition(
                     'schedule_key',
                     $name . '_schedule_key_idx',

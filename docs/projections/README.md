@@ -50,9 +50,9 @@ bin/console ultra:projection:register <projection-id>
 
 Registration schedules the initial replay. Repeating it preserves the read model and cursor. The command returns after registration commits. Each queue delivery reads one bounded page from the persistent EventStore, applies and flushes it through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A redelivered wake cannot apply a committed batch twice. The full range is fixed for this version.
 
-In Symfony, `ultra.projection.refresh.consumer` is the ordinary queue worker for these deliveries. Call `processOne()` or `drain()`. With the [MessageHandling console command](../message-handling/async.md#consume-a-queue), run `ultra:queue:drain cache-refresh` to drain available deliveries and exit. The same consumer processes historical batches of synchronous projections.
+In Symfony, the shared `QueueWorker` consumes these deliveries. Call `processOne('cache-refresh')` or `drain('cache-refresh')` to select this queue. With the [MessageHandling console command](../message-handling/async.md#consume-a-queue), run `ultra:queue:drain cache-refresh` to drain available deliveries and exit. The same consumer processes historical batches of synchronous projections.
 
-The projection factory builds the queue on its own DBAL connection, using the configured async queue table prefix and a queue name scoped by the projection storage prefix. This prefix identifies the cache work family as well; keep it stable across restarts. Symfony includes the cache and queue schema fragments for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefreshQueue()` and `createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+Configure `ultra.async_queue.postgres` with the same DBAL connection service as the projection. The projection uses the raw sender for the logical queue `cache-refresh` so its wake commits with the invalidation. The projection storage prefix identifies the cache work family; keep it stable across restarts. Symfony includes the cache and queue schema fragments for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefreshQueue()` and `createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
 A newly registered work starts at the beginning of the journal. Existing populated read models with legacy segment checkpoints require an explicit migration or a fresh read model rebuilt from history. Disable the former projection workers before changing ownership.
 
@@ -164,7 +164,7 @@ ultra:
             table_prefix: reporting_
 ```
 
-The prefix identifies the family and queue. Keep it stable. Apply the CacheRefresh and queue schemas before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
+The prefix identifies the cache work family. Keep it stable. Apply the CacheRefresh and queue schemas before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
 
 ## In-memory execution
 

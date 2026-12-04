@@ -10,12 +10,6 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MessageHandling\Async\AsyncHandlerProxy;
-use Ultra\MessageHandling\Async\AsyncMessageReceiver;
-use Ultra\MessageHandling\Async\AsyncMessageSender;
-use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
-use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
-use Ultra\MessageHandling\Async\InMemoryQueue;
-use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\Advice;
 use Ultra\MessageHandling\Attribute\AdvicePhase;
 use Ultra\MessageHandling\Attribute\MultiDispatch;
@@ -24,6 +18,7 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageContextPropagator;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\ProceedResult;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_Compiler\Handler\AdviceCollector;
 use Ultra\MessageHandling_Compiler\Handler\AdviceDefinition;
@@ -36,8 +31,6 @@ use Ultra\MessageHandling_Compiler\Handler\HandlerDescriptorFactory;
 use Ultra\MessageHandling_Compiler\Routing\ContextualRouterDependencyResolver;
 use Ultra\MessageHandling_Compiler\Routing\MessageRouterGenerator;
 use Ultra\MessageHandling_Compiler\Routing\RouterDescriptor;
-use Ultra\UnitOfWork\UnitOfWork;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /**
  * Unified Symfony DI compiler pass that generates compiled router classes for
@@ -72,9 +65,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $this->ensureMessageContextPropagator($container);
-        $this->ensureAsyncQueue($container);
-        $this->ensureAsyncQueueUnitOfWork($container);
-        $asyncSenderChannels = $this->collectAsyncSenderChannels($container);
+        $asyncSenderChannels = QueueExtension::senderChannels($container);
 
         // ── Step 1: Discover router interfaces ────────────────────────────────
         /** @var array<string, array{descriptor: RouterDescriptor, baseName: string, outputDir: string}> $routers */
@@ -737,98 +728,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         }
 
         return $mapping;
-    }
-
-    private function ensureAsyncQueue(ContainerBuilder $container): void
-    {
-        if (!$container->has(InMemoryQueue::class)) {
-            $container->setDefinition(InMemoryQueue::class, new Definition(InMemoryQueue::class));
-        }
-
-        if (!$container->has(AsyncMessageSender::class)) {
-            $container->setAlias(AsyncMessageSender::class, InMemoryQueue::class);
-        }
-
-        if (!$container->has(AsyncMessageReceiver::class)) {
-            $container->setAlias(AsyncMessageReceiver::class, InMemoryQueue::class);
-        }
-
-        if (!$container->has(QueueWorker::class)) {
-            $args = [
-                new Reference(AsyncMessageReceiver::class),
-                new Reference('service_container'),
-            ];
-            if ($container->has(UnitOfWorkRunner::class)) {
-                $args[] = new Reference(UnitOfWorkRunner::class);
-            }
-
-            $workerDef = new Definition(QueueWorker::class, $args);
-            $container->setDefinition(QueueWorker::class, $workerDef);
-        }
-        $container->findDefinition(QueueWorker::class)->addTag(TagNames::QUEUE_WORKER, ['name' => 'default']);
-    }
-
-    private function ensureAsyncQueueUnitOfWork(ContainerBuilder $container): void
-    {
-        if (!$container->has(UnitOfWork::class) || $container->hasDefinition(AsyncQueueUnitOfWork::class)) {
-            return;
-        }
-
-        $definition = new Definition(AsyncQueueUnitOfWork::class, [
-            new Reference(AsyncQueueUnitOfWork::class . '.inner'),
-        ]);
-        $definition
-            ->setDecoratedService(AsyncMessageSender::class)
-            ->addTag(TagNames::ASYNC_SENDER, ['channel' => 'default'])
-            ->addTag('ultra_unit_of_work.unit_of_work', ['priority' => -100]);
-
-        $container->setDefinition(AsyncQueueUnitOfWork::class, $definition);
-
-        if (!$container->hasDefinition(AsyncReceiverUnitOfWork::class)) {
-            $receiverDefinition = new Definition(AsyncReceiverUnitOfWork::class, [
-                new Reference(AsyncReceiverUnitOfWork::class . '.inner'),
-            ]);
-            $receiverDefinition->setDecoratedService(
-                AsyncMessageReceiver::class,
-            )->addTag('ultra_unit_of_work.unit_of_work', ['priority' => -90]);
-
-            $container->setDefinition(AsyncReceiverUnitOfWork::class, $receiverDefinition);
-        }
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function collectAsyncSenderChannels(ContainerBuilder $container): array
-    {
-        $channels = [];
-
-        foreach ($container->findTaggedServiceIds(TagNames::ASYNC_SENDER) as $serviceId => $tags) {
-            foreach ($tags as $tag) {
-                $channel = $tag['channel'] ?? null;
-                if (!is_string($channel) || '' === $channel) {
-                    throw new \LogicException(sprintf(
-                        'Async sender service "%s" must declare a non-empty "channel" tag attribute.',
-                        $serviceId,
-                    ));
-                }
-
-                if (isset($channels[$channel]) && $channels[$channel] !== $serviceId) {
-                    throw new \LogicException(sprintf(
-                        'Async sender channel "%s" is registered by both "%s" and "%s".',
-                        $channel,
-                        $channels[$channel],
-                        $serviceId,
-                    ));
-                }
-
-                $channels[$channel] = $serviceId;
-            }
-        }
-
-        $channels['default'] ??= AsyncMessageSender::class;
-
-        return $channels;
     }
 
     /**

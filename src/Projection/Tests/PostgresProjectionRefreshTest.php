@@ -4,15 +4,16 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Tests;
 
+use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\Checkpoint;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\Tests\Support\ManagedModeProjection;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
-use Ultra\Projection_Postgres\PostgresProjectionServices;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Transaction\TransactionManager;
@@ -35,6 +36,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $sync = new ManagedModeProjection();
         $container = $this
             ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
+            ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($sync)
             ->withService($async)
@@ -45,7 +47,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame(['Shared'], $sync->names());
         self::assertSame([], array_column($async->rows(), 'action'));
 
-        self::assertSame(2, $container->get(PostgresProjectionServices::CONSUMER)->drain());
+        self::assertSame(2, $container->get(QueueWorker::class)->drain());
         self::assertSame(['Shared'], $sync->names());
         self::assertSame(['apply', 'flush'], array_column($async->rows(), 'action'));
         self::assertSame(
@@ -64,6 +66,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $pg = new PostgresProjectionImplementation($db, $f->prefix);
         $container = $this
             ->projectionUltraLight($f->store, $pg)
+            ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
             ->boot();
@@ -115,12 +118,13 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $pg = new PostgresProjectionImplementation($f->connection, $f->prefix);
         $container = $this
             ->projectionUltraLight($f->store, $pg)
+            ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
             ->boot();
         $id = 'durable_projection';
         $container->projectionRefresh()->activate($id);
-        $consumer = $container->get(PostgresProjectionServices::CONSUMER);
+        $consumer = $container->get(QueueWorker::class);
         self::assertSame(1, $consumer->drain());
 
         $peer = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));

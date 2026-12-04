@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_PostgresQueue;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\MessageHandling\Async\AsyncDelivery;
@@ -64,10 +65,10 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     ): void {
         $table = $this->messagesTable();
         $insert = "INSERT INTO {$table} (
-            id, queue_name, body, headers, attributes, schedule_key, available_at, created_at, updated_at
+            id, queue_name, body, headers, attributes, schedule_key, available_at, created_at, updated_at, max_attempts, retry_delay_us
         )";
         $values = '?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), ?,
-            CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ)';
+            CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), ?, ?';
         $parameters = [
             $messageId->value,
             $this->queueName,
@@ -78,6 +79,8 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             $availableAt,
             $now,
             $now,
+            $this->retryPolicy->maxAttempts,
+            $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
         ];
         $types = [
             ParameterType::STRING,
@@ -89,6 +92,8 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             ParameterType::STRING,
             ParameterType::STRING,
             ParameterType::STRING,
+            ParameterType::INTEGER,
+            ParameterType::INTEGER,
         ];
         if (!$replace) {
             $this->connection->executeStatement("{$insert} VALUES ({$values})", $parameters, $types);
@@ -119,12 +124,13 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         $this->connection->executeStatement($sql, $parameters, $types);
     }
 
-    public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery
+    /** @param list<string> $queues Empty selects all queues in this store. */
+    public function reserve(Duration $leaseDuration = new Duration(seconds: 30), array $queues = []): ?AsyncDelivery
     {
         $leaseId = bin2hex(random_bytes(16));
 
         do {
-            $row = $this->leaseNextMessage($leaseId, $leaseDuration);
+            $row = $this->leaseNextMessage($leaseId, $leaseDuration, $queues);
         } while (false !== $row && null !== $row['failed_at']);
 
         if (false === $row) {
@@ -142,9 +148,10 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 $leaseId,
                 (int) $row['attempts'],
                 new DatePoint((string) $row['leased_until']),
+                (string) $row['queue_name'],
             );
         } catch (\Throwable $exception) {
-            $this->releaseLease($messageId, $leaseId, null, $exception);
+            $this->releaseLease($messageId, (string) $row['queue_name'], $leaseId, null, $exception);
 
             throw $exception;
         }
@@ -157,14 +164,14 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 'DELETE FROM %s WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
                 $this->messagesTable(),
             ),
-            [$delivery->messageId->value, $this->queueName, $delivery->leaseId],
+            [$delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
             [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
         );
     }
 
     public function release(AsyncDelivery $delivery, ?Duration $delay = null, ?\Throwable $reason = null): void
     {
-        $this->releaseLease($delivery->messageId, $delivery->leaseId, $delay, $reason);
+        $this->releaseLease($delivery->messageId, $delivery->queueName, $delivery->leaseId, $delay, $reason);
     }
 
     public function renew(AsyncDelivery $delivery, Duration $leaseDuration = new Duration(seconds: 30)): void
@@ -179,7 +186,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                  WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
                 $this->messagesTable(),
             ),
-            [$now->add($leaseDuration), $now, $delivery->messageId->value, $this->queueName, $delivery->leaseId],
+            [$now->add($leaseDuration), $now, $delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
             [
                 ParameterType::STRING,
                 ParameterType::STRING,
@@ -243,7 +250,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         return 1 === (int) $this->connection->executeStatement(
             sprintf(
                 'UPDATE %s
-                 SET failed_at = NULL,
+                 SET enqueue_position = DEFAULT, failed_at = NULL,
                      failure_class = NULL,
                      failure_message = NULL,
                      schedule_key = NULL,
@@ -258,22 +265,23 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         );
     }
 
-    /** @return array<string, mixed>|false */
-    private function leaseNextMessage(string $leaseId, Duration $leaseDuration): array|false
+    /** @param list<string> $queues
+     * @return array<string, mixed>|false */
+    private function leaseNextMessage(string $leaseId, Duration $leaseDuration, array $queues): array|false
     {
+        $filter = [] === $queues ? '' : 'AND queue_name IN (?)';
         // The selected row is locked before either granting a new lease or quarantining an exhausted delivery.
         $now = $this->clock->now();
 
         return $this->connection->fetchAssociative(
             sprintf(
                 "WITH next_message AS (
-                    SELECT id, attempts >= ? AS exhausted
+                    SELECT id, attempts >= COALESCE(max_attempts, ?) AS exhausted
                     FROM %s
-                    WHERE queue_name = ?
-                      AND failed_at IS NULL
+                    WHERE failed_at IS NULL {$filter}
                       AND available_at <= CAST(? AS TIMESTAMPTZ)
                       AND (lease_id IS NULL OR leased_until < CAST(? AS TIMESTAMPTZ))
-                    ORDER BY available_at ASC, id ASC
+                    ORDER BY enqueue_position ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
                 )
@@ -290,7 +298,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                     updated_at = CAST(? AS TIMESTAMPTZ)
                 FROM next_message
                 WHERE q.id = next_message.id
-                RETURNING q.id, q.attempts, q.leased_until, q.failed_at,
+                RETURNING q.id, q.queue_name, q.attempts, q.leased_until, q.failed_at,
                     CASE WHEN NOT next_message.exhausted THEN q.body END AS body,
                     CASE WHEN NOT next_message.exhausted THEN q.headers END AS headers,
                     CASE WHEN NOT next_message.exhausted THEN q.attributes END AS attributes",
@@ -299,7 +307,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             ),
             [
                 $this->retryPolicy->maxAttempts,
-                $this->queueName,
+                ...([] === $queues ? [] : [$queues]),
                 $now,
                 $now,
                 $leaseId,
@@ -310,7 +318,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             ],
             [
                 ParameterType::INTEGER,
-                ParameterType::STRING,
+                ...([] === $queues ? [] : [ArrayParameterType::STRING]),
                 ParameterType::STRING,
                 ParameterType::STRING,
                 ParameterType::STRING,
@@ -324,15 +332,13 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     private function releaseLease(
         AsyncMessageId $messageId,
+        string $queueName,
         string $leaseId,
         ?Duration $delay,
         ?\Throwable $reason,
     ): void {
         $now = $this->clock->now();
-        if (null !== $reason) {
-            $delay ??= $this->retryPolicy->retryDelay;
-        }
-        $availableAt = null !== $delay ? $now->add($delay) : $now;
+        $delayUs = $delay?->inMicroseconds() ?? (null === $reason ? 0 : null);
         $failureClass = null !== $reason ? $this->postgresText($reason::class) : null;
         $failureMessage = null !== $reason
             ? $this->postgresText($reason->getMessage())
@@ -344,27 +350,29 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                  SET lease_id = NULL,
                      leased_until = NULL,
                      leased_by = NULL,
-                     available_at = CAST(? AS TIMESTAMPTZ),
+                     available_at = release.at + COALESCE(CAST(? AS bigint), retry_delay_us, CAST(? AS bigint)) * INTERVAL \'1 microsecond\',
                      updated_at = release.at,
-                     failed_at = CASE WHEN attempts >= release.max_attempts THEN release.at END,
-                     failure_class = CASE WHEN attempts >= release.max_attempts THEN ? END,
-                     failure_message = CASE WHEN attempts >= release.max_attempts THEN ? END
-                 FROM (VALUES (CAST(? AS TIMESTAMPTZ), CAST(? AS INTEGER))) AS release(at, max_attempts)
+                     failed_at = CASE WHEN attempts >= COALESCE(max_attempts, release.fallback_attempts) THEN release.at END,
+                     failure_class = CASE WHEN attempts >= COALESCE(max_attempts, release.fallback_attempts) THEN ? END,
+                     failure_message = CASE WHEN attempts >= COALESCE(max_attempts, release.fallback_attempts) THEN ? END
+                 FROM (VALUES (CAST(? AS TIMESTAMPTZ), CAST(? AS integer))) AS release(at, fallback_attempts)
                  WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
                 $this->messagesTable(),
             ),
             [
-                $availableAt,
+                $delayUs,
+                $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
                 $failureClass,
                 $failureMessage,
                 $now,
                 $this->retryPolicy->maxAttempts,
                 $messageId->value,
-                $this->queueName,
+                $queueName,
                 $leaseId,
             ],
             [
-                ParameterType::STRING,
+                null === $delayUs ? ParameterType::NULL : ParameterType::INTEGER,
+                ParameterType::INTEGER,
                 ParameterType::STRING,
                 ParameterType::STRING,
                 ParameterType::STRING,

@@ -40,11 +40,12 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
     public function createRefreshQueue(
         UltraNormalizer $normalizer,
         string $tablePrefix = PostgresAsyncQueue::DEFAULT_TABLE_PREFIX,
+        string $queueName = 'cache-refresh',
     ): PostgresAsyncQueue {
         return new PostgresAsyncQueue(
             $this->connection,
             new MapperAsyncEnvelopeCodec($normalizer),
-            queueName: 'projection:' . $this->tablePrefix,
+            queueName: $queueName,
             tablePrefix: $tablePrefix,
             clock: $this->clock,
         );

@@ -21,7 +21,7 @@ Activation records a whole-work invalidation and its wake atomically. It returns
 
 With the PostgreSQL projection backend, inject `CacheRefresh` and tag each additional
 `RefreshWork` service with `ultra.cache_refresh.work` and a unique `family` attribute.
-Projection wakes and application wakes use the same queue consumer. The [MessageHandling console command](../message-handling/async.md#consume-a-queue) consumes their deliveries with `bin/console ultra:queue:drain cache-refresh`. The
+Projection wakes and application refresh wakes use the logical PostgreSQL queue `cache-refresh`. Its worker can also consume ordinary messages in the same table. The [MessageHandling console command](../message-handling/async.md#consume-a-queue) consumes their deliveries with `bin/console ultra:queue:drain cache-refresh`. The
 [Compliance example](../../examples/compliance/README.md) registers one work per
 account and qualification and routes subject tags to those works.
 

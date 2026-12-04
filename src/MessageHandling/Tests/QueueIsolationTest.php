@@ -19,12 +19,11 @@ final class QueueIsolationTest extends QueueTestCase
         $f->queue->enqueue($this->envelope('default'), new AsyncEnqueueOptions(key: 'refresh', replace: true));
         $id = $other->enqueue($this->envelope('other'), new AsyncEnqueueOptions(key: 'refresh', replace: true));
         static::assertSame(2, $f->count());
-        $delivery = $other->reserve();
+        $delivery = $f->queue->reserve(queues: ['other']);
         static::assertNotNull($delivery);
         static::assertSame($id->value, $delivery->messageId->value);
         $f->queue->acknowledge($delivery);
-        static::assertSame(2, $f->count());
-        $other->acknowledge($delivery);
+        static::assertSame(1, $f->count());
         $default = $f->queue->reserve();
         static::assertNotNull($default);
         static::assertSame('default', $default->envelope->message->value);

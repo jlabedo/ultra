@@ -230,13 +230,13 @@ final class InMemoryTestSessionTest extends TestCase
 
         $this->reboot();
         self::assertSame($key->values, $this->service(InMemoryRowDatabase::class)->rowByKey('courses', $key));
-        self::assertSame(0, $this->service(QueueWorker::class)->drain());
+        self::assertSame(0, $this->service(QueueWorker::class)->drain('default'));
         $notifier = $this->kernel->getContainer()->get(SessionNotifier::class);
         self::assertSame([], $notifier->recipients);
-        self::assertSame(1, $this->drainNamedQueue());
+        self::assertSame(1, $this->service(QueueWorker::class)->drain('notifications'));
         self::assertSame(['ada'], $notifier->recipients);
         $this->reboot();
-        self::assertSame(0, $this->drainNamedQueue());
+        self::assertSame(0, $this->service(QueueWorker::class)->drain('notifications'));
 
         $this->kernel->shutdown();
         InMemoryTestBundle::startStorage();
@@ -489,14 +489,6 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertInstanceOf($id, $service);
 
         return $service;
-    }
-
-    private function drainNamedQueue(): int
-    {
-        $worker = $this->kernel->getContainer()->get('test.named_worker');
-        self::assertInstanceOf(QueueWorker::class, $worker);
-
-        return $worker->drain();
     }
 
     private function projection(): SessionProjection

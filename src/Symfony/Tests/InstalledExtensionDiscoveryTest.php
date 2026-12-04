@@ -17,6 +17,7 @@ use Ultra\EventSourcedState\EventSourcedStateExtension;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\MessageHandling\MessageHandlingExtension;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\StatefulMessageHandling\StatefulMessageHandlingExtension;
@@ -33,6 +34,7 @@ final class InstalledExtensionDiscoveryTest extends TestCase
     private const array EXTENSIONS = [
         EventsExtension::class,
         MessageHandlingExtension::class,
+        QueueExtension::class,
         UnitOfWorkExtension::class,
         MapperExtension::class,
         EventSourcedStateExtension::class,

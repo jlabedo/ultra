@@ -55,6 +55,9 @@ final class Kernel extends BaseKernel
     public function registerContainerConfiguration(LoaderInterface $loader): void
     {
         $loader->load(static function (ContainerBuilder $container): void {
+            $container->loadFromExtension('ultra', [
+                'async_queue' => ['postgres' => ['connection' => Connection::class]],
+            ]);
             $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
             $container->register(SubjectBatchSize::class)->setSynthetic(true)->setPublic(true);
 

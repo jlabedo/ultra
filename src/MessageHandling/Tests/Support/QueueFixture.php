@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Ultra\InMemory\InMemoryStorage;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\InMemoryQueue;
@@ -19,6 +20,7 @@ final readonly class QueueFixture
 {
     public InMemoryQueue|PostgresAsyncQueue $queue;
     public string $tablePrefix;
+    private InMemoryStorage $storage;
 
     public function __construct(
         public StatickClock $clock,
@@ -27,7 +29,8 @@ final readonly class QueueFixture
     ) {
         $this->tablePrefix = 'message_guarantees_' . bin2hex(random_bytes(4)) . '_';
         if (null === $connection) {
-            $this->queue = new InMemoryQueue($clock, retryPolicy: $this->retryPolicy);
+            $this->storage = new InMemoryStorage();
+            $this->queue = $this->namedQueue('default');
             return;
         }
         foreach (new PostgresAsyncQueueSchema($this->tablePrefix)->createStatements() as $statement) {
@@ -36,10 +39,19 @@ final readonly class QueueFixture
         $this->queue = $this->peer($connection);
     }
 
+    public function namedQueue(string $name, ?AsyncRetryPolicy $policy = null): InMemoryQueue|PostgresAsyncQueue
+    {
+        if (null === $this->connection) {
+            return new InMemoryQueue($this->clock, $policy ?? $this->retryPolicy, $this->storage, $name);
+        }
+        return $this->peer($this->connection, $name, policy: $policy);
+    }
+
     public function peer(
         Connection $connection,
         string $queueName = 'default',
         ?AsyncEnvelopeCodecInterface $codec = null,
+        ?AsyncRetryPolicy $policy = null,
     ): PostgresAsyncQueue {
         return new PostgresAsyncQueue(
             $connection,
@@ -48,7 +60,7 @@ final readonly class QueueFixture
             tablePrefix: $this->tablePrefix,
             clock: $this->clock,
             workerId: 'test-worker',
-            retryPolicy: $this->retryPolicy,
+            retryPolicy: $policy ?? $this->retryPolicy,
         );
     }
 

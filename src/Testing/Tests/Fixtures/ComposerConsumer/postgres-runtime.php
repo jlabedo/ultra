@@ -11,8 +11,10 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
+use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectionRebuilder;
@@ -27,6 +29,8 @@ if (InstalledVersions::isInstalled('ultra/in-memory-storage')) {
 }
 
 $container = new ContainerBuilder();
+new QueueExtension()->build($container);
+new PostgresQueueStorage(Connection::class)->build($container);
 new ProjectionExtension()->build($container);
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
 $connection = new Reference(Connection::class);

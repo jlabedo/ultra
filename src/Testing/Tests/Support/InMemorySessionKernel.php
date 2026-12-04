@@ -116,10 +116,6 @@ final class InMemorySessionKernel extends AbstractKernel
             '$name',
             'notifications',
         )->tag(TagNames::ASYNC_SENDER, ['channel' => 'notifications']);
-        $services
-            ->set('test.named_worker', QueueWorker::class)
-            ->args([service('test.named_queue'), service('service_container')])
-            ->public();
         foreach ([
             ClockInterface::class,
             EventStore::class,

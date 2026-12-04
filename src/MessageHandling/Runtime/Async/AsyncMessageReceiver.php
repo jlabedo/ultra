@@ -8,7 +8,8 @@ use Ultra\Time\Duration;
 
 interface AsyncMessageReceiver
 {
-    public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery;
+    /** @param list<string> $queues Empty selects all queues in this store. */
+    public function reserve(Duration $leaseDuration = new Duration(seconds: 30), array $queues = []): ?AsyncDelivery;
 
     public function acknowledge(AsyncDelivery $delivery): void;
 

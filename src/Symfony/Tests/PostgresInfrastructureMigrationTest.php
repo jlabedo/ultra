@@ -82,14 +82,14 @@ final class PostgresInfrastructureMigrationTest extends TestCase
             $legacy = new TableDefinition(
                 $current->id,
                 $current->name,
-                columns: array_values(array_diff_key(
-                    $current->columnsById(),
-                    array_flip([
-                        'failed_at',
-                        'failure_class',
-                        'failure_message',
-                    ]),
-                )),
+                columns: array_values(array_diff_key($current->columnsById(), array_flip([
+                    'failed_at',
+                    'failure_class',
+                    'failure_message',
+                    'enqueue_position',
+                    'max_attempts',
+                    'retry_delay_us',
+                ]))),
                 indexes: [
                     new IndexDefinition(
                         'schedule_key',

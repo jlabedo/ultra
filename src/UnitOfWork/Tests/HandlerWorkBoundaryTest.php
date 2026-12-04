@@ -15,6 +15,7 @@ use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageHandlingExtension;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\ContainerTestCase;
@@ -43,7 +44,7 @@ final class HandlerWorkBoundaryTest extends ContainerTestCase
             ->withService(new RecordingTransactionManager($log), TransactionManager::class)
             ->withClass(WorkHandlers::class, WorkHooks::class)
             ->withEventClass(BoundaryEvent::class)
-            ->withBundle(new MessageHandlingExtension())
+            ->withBundle(new MessageHandlingExtension(), new QueueExtension())
             ->withAlias('test.mediator', MediatorInterface::class)
             ->withAlias('test.events', EventBusInterface::class)
             ->withAlias('test.worker', QueueWorker::class)

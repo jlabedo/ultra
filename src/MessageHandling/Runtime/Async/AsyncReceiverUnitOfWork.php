@@ -19,9 +19,10 @@ final class AsyncReceiverUnitOfWork implements AsyncMessageReceiver, UnitOfWork
         private readonly AsyncMessageReceiver $inner,
     ) {}
 
-    public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery
+    /** @param list<string> $queues Empty selects all queues in this store. */
+    public function reserve(Duration $leaseDuration = new Duration(seconds: 30), array $queues = []): ?AsyncDelivery
     {
-        return $this->inner->reserve($leaseDuration);
+        return $this->inner->reserve($leaseDuration, $queues);
     }
 
     public function acknowledge(AsyncDelivery $delivery): void
