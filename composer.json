@@ -28,6 +28,8 @@
         "symfony/uid": "7.*|8.*"
     },
     "replace": {
+        "ultra/cache-refresh": "self.version",
+        "ultra/cache-refresh-postgres": "self.version",
         "ultra/code-generation": "self.version",
         "ultra/container": "self.version",
         "ultra/coordination": "self.version",
@@ -63,6 +65,8 @@
     "bin": ["src/Schema/Runtime/bin/ultra-schema"],
     "autoload": {
         "psr-4": {
+            "Ultra\\CacheRefresh\\": "src/CacheRefresh/Runtime/",
+            "Ultra\\CacheRefresh_Postgres\\": "src/CacheRefresh/Postgres/",
             "Ultra\\CodeGeneration\\": "src/CodeGeneration/Runtime/",
             "Ultra\\Container\\": "src/Symfony/Container/",
             "Ultra\\Coordination\\": "src/Coordination/Runtime/",
@@ -102,6 +106,7 @@
     },
     "autoload-dev": {
         "psr-4": {
+            "Ultra\\CacheRefresh\\Tests\\": "src/CacheRefresh/Tests/",
             "Ultra\\CodeGeneration\\Tests\\": "src/CodeGeneration/Tests/",
             "Ultra\\Container\\Tests\\": "src/Symfony/Tests/",
             "Ultra\\Coordination\\Tests\\": "src/Coordination/Tests/",

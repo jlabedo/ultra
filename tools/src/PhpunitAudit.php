@@ -284,6 +284,7 @@ final class PhpunitAudit extends SingleCommandApplication
             'StoredState' => 'Stored state',
             'Mapper' => 'Mapping',
             'Projection' => 'Projections',
+            'CacheRefresh' => 'Cache refresh',
             'Coordination' => 'Coordination',
             'UnitOfWork' => 'Transactions',
             'Schema' => 'Schema',

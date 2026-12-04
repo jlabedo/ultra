@@ -1,0 +1,153 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\CacheRefresh_Postgres;
+
+use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
+use Ultra\CacheRefresh\RefreshWake;
+use Ultra\CacheRefresh\RefreshWork;
+use Ultra\MessageHandling\Handler\MessageHandlerInterface;
+use Ultra\MessageHandling\MessageContext;
+
+final readonly class RefreshWorker implements MessageHandlerInterface
+{
+    /** A second whole-work signal waits for the current traversal to end.
+     * New invalidations of a failed scope respect its outstanding retry.
+     */
+    private const string ELIGIBLE_SCOPE = <<<'SQL'
+        (r.tag IS NOT NULL OR r.continuation OR NOT EXISTS (
+            SELECT 1 FROM cache_refresh_request c WHERE c.work = r.work AND c.continuation
+        )) AND (r.failures > 0 OR NOT EXISTS (
+            SELECT 1 FROM cache_refresh_request f
+            WHERE f.work = r.work AND f.failures > 0 AND f.continuation = r.continuation
+              AND f.tag IS NOT DISTINCT FROM r.tag
+        ))
+        SQL;
+
+    /** @param array<string, RefreshWork> $families */
+    public function __construct(
+        private Connection $connection,
+        private RefreshWakes $wakes,
+        private array $families,
+        private int $batchSize = 100,
+    ) {
+        if ($batchSize < 1) {
+            throw new \InvalidArgumentException('Batch size must be positive.');
+        }
+    }
+
+    public function __invoke(object $message, MessageContext $context): null
+    {
+        if (!$message instanceof RefreshWake) {
+            throw new \InvalidArgumentException('Expected a cache refresh wake.');
+        }
+        $wake = $message;
+        $this->connection->transactional(function () use ($wake): void {
+            $work = $this->connection->fetchAssociative(
+                <<<'SQL'
+                    SELECT family, work_key, encode(cursor, 'hex') AS cursor,
+                           current_setting('transaction_isolation') AS isolation
+                    FROM cache_refresh_work WHERE id = ? FOR NO KEY UPDATE
+                    SQL,
+                [$wake->work],
+            );
+            if (
+                false === $work
+                || false === $this->connection->fetchOne('SELECT id FROM cache_refresh_wake WHERE id = ? AND work = ?', [
+                    $wake->id,
+                    $wake->work,
+                ])
+            ) {
+                return;
+            }
+
+            if ('read committed' !== $work['isolation']) {
+                throw new \LogicException('Refresh workers require READ COMMITTED isolation.');
+            }
+            $rows = $this->batch($wake->work);
+            if ([] !== $rows) {
+                $family = (string) $work['family'];
+                $handler = $this->families[$family] ?? throw new \LogicException("Unknown refresh family: {$family}");
+                $cursor = null === $work['cursor'] ? null : pack('H*', (string) $work['cursor']);
+                $this->runBatch($handler, $wake->work, (string) $work['work_key'], $cursor, $rows);
+            }
+
+            // Wait for producers sharing this wake before taking the next statement's snapshot.
+            $this->connection->executeStatement('DELETE FROM cache_refresh_wake WHERE id = ?', [$wake->id]);
+            $candidates = 'WITH candidates AS (
+                SELECT r.work, min(r.retry_at) AS available_at FROM cache_refresh_request r
+                WHERE r.work = ? AND ' . self::ELIGIBLE_SCOPE . ' GROUP BY r.work
+            )';
+            $this->wakes->enqueue($candidates, [$wake->work]);
+        });
+        return null;
+    }
+
+    /** @return list<array{id: int|string, tag: ?string}> */
+    private function batch(string $work): array
+    {
+        // Oldest eligible request chooses the batch kind. A failing input retries alone.
+        $sql = 'WITH ready AS NOT MATERIALIZED (
+            SELECT r.* FROM cache_refresh_request r WHERE r.work = ? AND r.retry_at <= statement_timestamp()
+              AND ' . self::ELIGIBLE_SCOPE . '
+        ), first AS (SELECT * FROM ready ORDER BY id LIMIT 1)
+        SELECT r.id, r.tag FROM ready r CROSS JOIN first
+        WHERE r.id = first.id OR (
+            first.failures = 0 AND r.failures = 0 AND (r.tag IS NULL) = (first.tag IS NULL)
+            AND r.continuation = first.continuation
+        )
+        ORDER BY r.id LIMIT ?';
+        /** @var list<array{id: int|string, tag: ?string}> */
+        return $this->connection->fetchAllAssociative(
+            $sql,
+            [$work, $this->batchSize],
+            [
+                ParameterType::STRING,
+                ParameterType::INTEGER,
+            ],
+        );
+    }
+
+    /** @param non-empty-list<array{id: int|string, tag: ?string}> $rows */
+    private function runBatch(RefreshWork $handler, string $work, string $key, ?string $cursor, array $rows): void
+    {
+        $ids = array_column($rows, 'id');
+        try {
+            // Nested DBAL transaction = savepoint. Keep the work lock on recoverable failure.
+            $this->connection->transactional(function () use ($handler, $work, $key, $cursor, $rows, $ids): void {
+                $this->connection->executeStatement(
+                    'DELETE FROM cache_refresh_request WHERE id IN (?)',
+                    [$ids],
+                    [ArrayParameterType::STRING],
+                );
+                if (null !== $rows[0]['tag']) {
+                    /** @var non-empty-list<string> $tags */
+                    $tags = array_values(array_unique(array_column($rows, 'tag')));
+                    $handler->refreshTags($key, $tags);
+                    return;
+                }
+                $progress = $handler->refresh($key, $cursor);
+                $this->connection->executeStatement("UPDATE cache_refresh_work SET cursor = decode(?, 'hex') WHERE id = ?", [
+                    null === $progress->cursor ? null : bin2hex($progress->cursor),
+                    $work,
+                ]);
+                if ($progress->more) {
+                    $this->connection->executeStatement('INSERT INTO cache_refresh_request (work, continuation) VALUES (?, true)', [
+                        $work,
+                    ]);
+                }
+            });
+        } catch (\Throwable $failure) {
+            $this->connection->executeStatement(
+                "UPDATE cache_refresh_request SET failures = failures + 1, last_error = ?,
+                 retry_at = clock_timestamp() + interval '1 second' * power(2, least(8, failures))
+                 WHERE id IN (?)",
+                [str_replace("\0", '', $failure->getMessage()), $ids],
+                [ParameterType::STRING, ArrayParameterType::STRING],
+            );
+        }
+    }
+}

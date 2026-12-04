@@ -20,6 +20,7 @@ Source code and documentation follow functional contexts. Use the task table to 
 | Projection handlers, ordering, claims, checkpoints or scaling | [Projections](projections/README.md) | [Projection](../src/Projection) | Projection, Projection_Postgres |
 | Normalization, custom types or generated normalizers | [Mapping](mapping/README.md) | [Mapper](../src/Mapper) | Mapper, Mapper_Compiler, Mapper_Bundle |
 | Schema comparison, renames or migration generation | [Schema](schema/README.md) | [Schema](../src/Schema) | Schema |
+| Queue-triggered cache invalidation, tagged batches or resumable refresh work | [Cache refresh](cache-refresh/README.md) | [CacheRefresh](../src/CacheRefresh) | CacheRefresh, CacheRefresh_Postgres |
 | Materialized query refresh, scoped invalidation or publication conflicts | [Materialized queries](coordination/refresh.md) | [Coordination](../src/Coordination) | Coordination, Coordination_Postgres |
 | Dirty-key tracking, coordinator leases or wake signals | [Coordination](coordination/README.md) | [Coordination](../src/Coordination) | Coordination, Coordination_Postgres |
 | Running projections and materialized query refreshes together, including compiled declarations and worker command | [Read-model maintenance](coordination/README.md#read-model-maintenance), [DependencyInjection integration](coordination/README.md#dependencyinjection-integration) | [Coordination](../src/Coordination), [Projection](../src/Projection) | Coordination, Projection |

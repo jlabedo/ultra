@@ -17,6 +17,15 @@ A state represented by its persisted current values.
 **Read model**:
 Persisted data maintained to answer a set of application queries. A read model can be maintained by applying events or by recalculating it from current source state.
 
+**Invalidation tag**:
+A producer's identifier for source data whose change can make one or more cached results stale.
+
+**Refresh scope**:
+The extent of a requested refresh, which can include the entire cached result. The calculation determines which source data to visit within that scope.
+
+**Refresh cursor**:
+A position from which a refresh calculation can resume, including after a completed pass. The calculation defines its meaning and decides whether to retain it for the next pass.
+
 **Consistency boundary**:
 The information whose concurrent modification must invalidate a decision. It can vary from one decision to another and can include dependencies beyond the states declared in the handler signature.
 
