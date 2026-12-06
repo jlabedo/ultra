@@ -82,6 +82,63 @@ final class PostgresCacheRefreshTest extends TestCase
         }
     }
 
+    public function test_offline_deployment_resumes_committed_pages_and_activates_pending_tags(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");
+        $this->cache->activate('other', 'unrelated', 'key');
+        $this->counts->afterRead = function (): void {
+            $this->counts->afterRead = static fn() => throw new \RuntimeException('interrupted');
+        };
+        try {
+            $this->cache->backfill('counts', $this->worker);
+            self::fail('The failed page must interrupt backfill.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('interrupted', $error->getMessage());
+        }
+        self::assertSame(['Alice'], $this->peer->fetchFirstColumn('SELECT username FROM daily_total'));
+        $this->counts->afterRead = null;
+        $this->cache->backfill('counts', $this->worker);
+        self::assertSame(
+            ['Alice', 'Bob'],
+            $this->db->fetchFirstColumn('SELECT username FROM daily_total ORDER BY username'),
+        );
+        $this->peer->beginTransaction();
+        $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+        $this->producer->invalidate([$this->alice()]);
+        $this->producer->wake(['daily']);
+        try {
+            $this->cache->activateFamily('counts');
+            self::fail('Activation must wait for the source transaction.');
+        } catch (DriverException $error) {
+            self::assertSame('55P03', $error->getSQLState());
+        }
+        $this->peer->commit();
+        self::assertSame(['other'], $this->db->fetchFirstColumn('SELECT work FROM cache_refresh_wake'));
+        self::assertSame(1, (int) $this->db->fetchOne('SELECT count(*) FROM async_queue_messages'));
+        $this->cache->activateFamily('counts');
+        $this->cache->activateFamily('counts');
+        self::assertSame(2, (int) $this->db->fetchOne('SELECT count(*) FROM async_queue_messages'));
+        $unrelated = $this->queue->reserve();
+        self::assertNotNull($unrelated);
+        self::assertSame('other', $unrelated->envelope->message->work);
+        $this->consumer->drain();
+        self::assertSame(2, $this->aliceCount());
+    }
+
+    public function test_new_and_replacement_works_inherit_offline_delivery_until_activation(): void
+    {
+        $this->cache->backfill('counts', $this->worker);
+        $this->cache->activate('second', 'counts', 'another');
+        $this->db->transactional(function (): void {
+            $this->cache->lockRouting(['counts'], true);
+            $this->cache->replace('counts', ['daily'], static fn(): array => ['left' => null, 'right' => null]);
+        });
+        $this->cache->backfill('counts', $this->worker);
+        self::assertNull($this->queue->reserve());
+        $this->cache->activateFamily('counts');
+        self::assertSame(3, $this->consumer->drain());
+    }
+
     public function test_targeted_refresh_interleaves_with_initial_fill_without_moving_its_binary_cursor(): void
     {
         $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");

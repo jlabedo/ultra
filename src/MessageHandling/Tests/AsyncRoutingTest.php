@@ -82,6 +82,46 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
         self::assertSame(['second:payload'], $log->entries);
     }
 
+    public function test_console_time_limit_finishes_the_current_delivery_and_leaves_the_next_queued(): void
+    {
+        $handler = new class {
+            public int $calls = 0;
+
+            #[Handles]
+            #[Asynchronous]
+            public function handle(EmptyMessage $message): void
+            {
+                if (1 === ++$this->calls) {
+                    usleep(100_000);
+                }
+            }
+        };
+        $container = $this
+            ->ultraLight()
+            ->withService($handler)
+            ->withAlias('test.drain', DrainQueueCommand::class)
+            ->boot();
+        $container->mediator()->send(new EmptyMessage());
+        $container->mediator()->send(new EmptyMessage());
+        $tester = new CommandTester($container->get('test.drain'));
+        foreach (['bad', '-1', '-0.0000001', '1e20', '1e999'] as $limit) {
+            try {
+                $tester->execute(['--time-limit' => $limit]);
+                self::fail('An invalid time limit must be rejected before reservation.');
+            } catch (\InvalidArgumentException $exception) {
+                self::assertStringContainsString('time limit', $exception->getMessage());
+            }
+        }
+        $tester->execute(['--time-limit' => '0']);
+        self::assertSame(0, $handler->calls);
+        $tester->execute(['--time-limit' => '0.05', 'queue' => ['default']]);
+        $tester->assertCommandIsSuccessful();
+        self::assertSame(1, $handler->calls);
+        self::assertSame(1, $container->asyncQueue()->count());
+        $tester->execute([]);
+        self::assertSame(2, $handler->calls);
+    }
+
     public function test_sync_and_async_handlers_on_different_messages(): void
     {
         $syncExecuted = false;

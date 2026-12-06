@@ -48,6 +48,8 @@ With `PostgresProjectionImplementation`, each asynchronous projection starts wit
 bin/console ultra:projection:register <projection-id>
 ```
 
+For a staged deployment on a shared queue, use the [offline backfill and activation commands](../cache-refresh/README.md#deploy-a-new-family-offline) with the projection family instead.
+
 Registration schedules the initial replay. Repeating it preserves the read model and cursor. The command returns after registration commits. One queue delivery can process several pages under the [CacheRefresh page budget](../cache-refresh/README.md#worker-and-recovery). Each page reads a bounded batch from the persistent EventStore, applies and flushes it through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A redelivered wake cannot apply a committed batch twice.
 
 In Symfony, the shared `QueueWorker` consumes these deliveries. Call `processOne('cache-refresh')` or `drain('cache-refresh')` to select this queue. With the [MessageHandling console command](../message-handling/async.md#consume-a-queue), run `ultra:queue:drain cache-refresh` to drain available deliveries and exit. The same consumer processes historical batches of synchronous projections.

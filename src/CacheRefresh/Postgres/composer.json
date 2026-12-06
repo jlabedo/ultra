@@ -11,6 +11,9 @@
         "ultra/schema": "self.version",
         "ultra/time": "self.version"
     },
+    "suggest": {
+        "symfony/console": "Provides the offline backfill and activation commands."
+    },
     "autoload": {
         "psr-4": {
             "Ultra\\CacheRefresh_Postgres\\": ""

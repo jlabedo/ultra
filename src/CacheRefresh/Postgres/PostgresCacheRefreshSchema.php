@@ -28,6 +28,7 @@ final class PostgresCacheRefreshSchema
                     new ColumnDefinition('family', type: ColumnType::Text),
                     new ColumnDefinition('work_key', type: ColumnType::Text),
                     new ColumnDefinition('phase', type: ColumnType::Text, defaultExpression: "'building'"),
+                    new ColumnDefinition('offline', type: ColumnType::Boolean, defaultExpression: 'false'),
                     new ColumnDefinition('signature', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('cursor', type: 'bytea', nullable: true),
                 ],

@@ -5,17 +5,22 @@ declare(strict_types=1);
 namespace Ultra\CacheRefresh\Tests;
 
 use Doctrine\DBAL\Connection;
+use Ultra\CacheRefresh\OfflineRefreshWork;
 use Ultra\CacheRefresh\RefreshProgress;
-use Ultra\CacheRefresh\RefreshWork;
 
 /** Materialize one (user, day) per traversal batch, or many exact tags at once. */
-final class DailyCounts implements RefreshWork
+final class DailyCounts implements OfflineRefreshWork
 {
     public ?\Closure $afterRead = null;
 
     public function __construct(
         private readonly Connection $connection,
     ) {}
+
+    public function initialWorks(): array
+    {
+        return ['all' => 'daily'];
+    }
 
     public function refresh(string $key, ?string $cursor): RefreshProgress
     {

@@ -4,6 +4,19 @@ A work has an ID, a family, a key interpreted by that family and one nullable bi
 
 The pair `(family, work_key)` identifies a work. Families choose their key format. An asynchronous producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. Producers that decide between a building invalidation and a live write use `works()` to synchronize with cutover. An optional list of exact work keys narrows that lookup. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. Replacement supports unsigned building works with whole-work signals. Each successor receives a fresh ID, a whole-work invalidation and a wake in the same transaction. Deliveries for retired IDs are harmless.
 
+## Deploy a new family offline
+
+With the PostgreSQL console services installed, run the backfill from the new deployment before enabling its producers. Give the family name. The handler implements `OfflineRefreshWork::initialWorks()` to declare the initial work IDs by key. Projections supply this mapping automatically.
+
+```bash
+bin/console ultra:cache-refresh:backfill projection:orders
+bin/console ultra:cache-refresh:activate projection:orders
+```
+
+Backfill processes history and tagged invalidations directly, committing each page with its cursor. It leaves the shared queue untouched. Interrupt it and rerun it to resume. Producers that already know the family can record invalidations during this time. Backfill is for new offline families and refuses a family already using the queue.
+
+Once the new workers can consume the family and the old writers have finished, activate it. Activation enables queued wakes and requests a final traversal for every work in one transaction. Repeating activation is harmless. A projection catches up from its journal cursor even when the previous deployment did not invalidate it. Other caches must support reconciliation from their source or have producers record every affected tag. Synchronous live cutover remains a separate operation.
+
 ## PostgreSQL setup
 
 Configure the connections used by producers, workers and live activation with `READ COMMITTED`. The application owns this setting. CacheRefresh relies on a fresh snapshot after lock acquisition.

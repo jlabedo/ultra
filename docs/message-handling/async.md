@@ -36,7 +36,11 @@ UltraBundle loads `QueueExtension` automatically. In a standalone container, ins
 
 With Symfony Console, `bin/console ultra:queue:drain` calls the same worker.
 Pass queue names as positional arguments to restrict consumption, for example
-`bin/console ultra:queue:drain default cache-refresh`.
+`bin/console ultra:queue:drain default cache-refresh`. To bound the run, use
+`bin/console ultra:queue:drain --time-limit=30 cache-refresh`. The limit is elapsed
+time in seconds and accepts fractions. The worker checks it before each reservation.
+An in-flight delivery can finish after the deadline. Zero processes no deliveries.
+Omitting the option drains until the selected queues have no eligible delivery.
 
 ## Retries and dead letters
 

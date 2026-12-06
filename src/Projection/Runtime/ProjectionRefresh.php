@@ -54,6 +54,7 @@ readonly class ProjectionRefresh
                 $this->catalog,
                 $definition,
                 $this->batchSize,
+                $this->workId($definition->projectionId),
             );
         }
         return $handlers;
@@ -216,7 +217,13 @@ readonly class ProjectionRefresh
             throw new \LogicException('Only synchronous projections can go live.');
         }
         $this->activate($id);
-        $replay = new ProjectionReplay($this->events, $this->catalog, $runtime->definition(), $batchSize);
+        $replay = new ProjectionReplay(
+            $this->events,
+            $this->catalog,
+            $runtime->definition(),
+            $batchSize,
+            $this->workId($id),
+        );
         $work = $this->workId($id);
         $signature = $runtime->definition()->refreshSignature();
         if ($live) {

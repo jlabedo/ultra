@@ -11,6 +11,7 @@ use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshWake;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
+use Ultra\CacheRefresh_Postgres\RefreshFamilyCommand;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
@@ -76,6 +77,17 @@ final class PostgresProjectionServices
             ->setPublic(true);
         $container->setAlias(ProjectionRefresh::class, PostgresProjectionRefresh::class);
         if (class_exists(Command::class)) {
+            foreach (['backfill', 'activate'] as $operation) {
+                $name = 'ultra:cache-refresh:' . $operation;
+                $container
+                    ->register($name, RefreshFamilyCommand::class)
+                    ->setArguments([
+                        $name,
+                        new Reference(CacheRefresh::class),
+                        new Reference(PostgresProjectionRefresh::ROUTE),
+                    ])
+                    ->addTag('console.command', ['command' => $name]);
+            }
             $container
                 ->register(RegisterProjectionCommand::class, RegisterProjectionCommand::class)
                 ->setArguments([$refresh])
