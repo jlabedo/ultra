@@ -8,16 +8,19 @@ a stream does not require exclusive ownership by a domain entity.
 
 ## Core Model
 
-- **Event** – Neutral event value used for both `append()` input and `load()` output on the write side. It contains `eventType`, `payload`, `domainIds`, `metadata`, and optional `recordedAt`.
+- **Event** – Neutral event value used for both `append()` input and `load()` output on the write side. It contains `eventType`, `payload`, `domainIds`, `metadata`, and `occurredAt`.
 - **StreamQuery** – Immutable branch list for stream queries. Each branch matches domain identifiers with AND semantics and event types with OR semantics. An empty event type list means all event types. Use `all()` for unfiltered reads, `forStream(...)->ofTypes(...)` for one branch, and `anyOf(...)` for OR-composition. `none()` has no branches and matches no events.
 - **Sequence** – Persistence ordering value. Sequence `0` is the beginning position; persisted events use positive sequence numbers.
 - **Checkpoint** – Gap-aware sequence position with a stable `gapFloor` plus explicitly observed `gapSeqNos`.
 - **LoadResult** – Result of `load()`: visible `Event` objects, the base `StreamQuery`, the next `Checkpoint`, `hasMore` for pagination, and `appendCondition()` for optimistic writes.
 - **AppendCondition** – Optimistic-concurrency expectation tied to one exact `StreamQuery` and the checkpoint that was loaded for it.
 
-The in-memory Event Store assigns `recordedAt` at append time using its configured clock.
-It defaults to `SystemClock`. Users of the standalone `ultra/event-store` package can install
-`ultra/in-memory-storage` and `ultra/time` to use this adapter.
+`occurredAt` is the immutable instant when the event occurred. A producer can pass a
+`DateTimeImmutable` to the constructor, including an instant obtained from its application clock.
+Direct construction defaults to the current time. Buffered reads, append and replay preserve
+that instant with microsecond precision. Stream ordering uses `sequence`.
+
+Install `ultra/in-memory-storage` to use the standalone in-memory adapter.
 
 ## Event metadata
 

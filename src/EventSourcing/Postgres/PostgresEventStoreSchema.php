@@ -100,11 +100,7 @@ final readonly class PostgresEventStoreSchema
                 new ColumnDefinition('causation_id', type: ColumnType::Uuid, nullable: true),
                 new ColumnDefinition('metadata', type: ColumnType::Jsonb, nullable: true),
                 new ColumnDefinition('domain_ids', type: SqlType::fromSql($this->hstore ? 'hstore' : 'jsonb')),
-                new ColumnDefinition(
-                    'recorded_at',
-                    type: ColumnType::TimestampWithTimeZone,
-                    defaultExpression: 'statement_timestamp()',
-                ),
+                new ColumnDefinition('occurred_at', type: ColumnType::TimestampWithTimeZone),
             ],
             indexes: $indexes,
             primaryKey: ['sequence'],

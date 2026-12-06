@@ -72,7 +72,7 @@ php bin/phpunit --filter FacultyHttpTest
 ## Clock
 
 Declare `Ultra\Time\ClockInterface` in the test container to control timestamps and timing
-for the Event Store, queues and projections. The adapters resolve the clock from
+for decision event creation, queues and projections. The adapters resolve the clock from
 the current kernel, as in [Coworking's clock configuration](../../examples/coworking/config/services.yaml).
 To advance a single frozen clock across multiple requests, use a service factory that
 returns the clock owned by the current test on each boot.
@@ -148,7 +148,7 @@ Inject `InMemoryStorage` and any runtime dependencies in the adapter's construct
 adapter can delegate event persistence to an Event Store with its own name in the shared storage.
 
 ```php
-$this->events = new InMemoryEventStore($clock, $storage, name: self::class);
+$this->events = new InMemoryEventStore($storage, name: self::class);
 ```
 
 Application-owned state can use `$storage->getOrCreate($id, $factory)`. Use a distinct ID

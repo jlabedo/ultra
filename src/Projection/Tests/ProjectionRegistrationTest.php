@@ -122,7 +122,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
     public function test_invalid_handler_metadata_is_rejected_when_the_container_compiles(): void
     {
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('must declare its second parameter as a non-nullable array passed by value');
+        $this->expectExceptionMessage('must declare its second parameter as a non-nullable array or');
         $this->projectionUltraLight()->withClass(InvalidMetadataTypeProjection::class)->boot();
     }
 

@@ -100,9 +100,12 @@ final class ProjectionRuntime
 
         $deserialized = $this->normalizer->fromScalar($event->payload, $handler->eventClass);
         $method = $handler->method;
-        if ($handler->receivesMetadata) {
+        if (null !== $handler->secondParameterType) {
             // @mago-expect analysis:string-member-selector
-            $this->projection->{$method}($deserialized, $event->metadata);
+            $this->projection->{$method}(
+                $deserialized,
+                Event::class === $handler->secondParameterType ? $event : $event->metadata,
+            );
 
             return;
         }

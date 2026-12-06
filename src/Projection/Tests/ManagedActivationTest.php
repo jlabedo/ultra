@@ -74,13 +74,18 @@ final class ManagedActivationTest extends ProjectionTestCase
         static::assertSame(1, $f->rebuilder->activate($f->runtime, 1));
         static::assertSame('live', $f->refresh->phase('mode_projection'));
         $pending = new EventStoreUnitOfWork($f->store);
-        $pending->append([self::courseCreatedEvent('c', 'live')]);
+        $live = self::courseCreatedEvent('c', 'live');
+        $pending->append([$live]);
         $f->fixture->transactions->transactional($pending->flush(...));
         $pending->clear();
         static::assertSame(['history', 'tail', 'live'], $f->projection->names());
         static::assertSame(0, $f->rebuilder->activate($f->runtime));
         static::assertSame(0, $f->rebuilder->catchUp($f->runtime));
         static::assertSame(['history', 'tail', 'live'], $f->projection->names());
+        static::assertEquals(
+            [$history->occurredAt, $tail->occurredAt, $live->occurredAt],
+            $f->projection->occurrenceTimes,
+        );
         static::assertSame([$history->metadata, $tail->metadata, []], $f->projection->receivedMetadata);
     }
 

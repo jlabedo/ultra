@@ -13,9 +13,12 @@ use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MessageContext;
+use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\SystemClock;
 
 /** @phpstan-import-type Plan from StateBindings */
 final readonly class DecisionAspect
@@ -28,6 +31,7 @@ final readonly class DecisionAspect
         private ?EventBusInterface $eventBus,
         private ?EventStore $eventStore,
         private ?UltraNormalizer $normalizer,
+        private ClockInterface $clock = new SystemClock(),
     ) {}
 
     /**
@@ -81,12 +85,16 @@ final readonly class DecisionAspect
                 continue;
             }
 
+            $occurredAt = $registry->getOccurredAt($effect) ?? $this->clock->now();
             $context = $this->contextPropagator->createChildContext($result->context);
             $domainIds = $registry->getDomainIdentifiers($effect);
             if ([] !== $domainIds) {
-                $storedEvents[] = $this->toStoredEvent($effect, $name, $domainIds, $context);
+                $storedEvents[] = $this->toStoredEvent($effect, $name, $domainIds, $context, $occurredAt);
             }
-            $publications[] = [$effect, $context];
+            $publications[] = [
+                $effect,
+                $context->with(MessageContextKeys::OCCURRED_AT, $occurredAt->format('Y-m-d\TH:i:s.uP')),
+            ];
         }
 
         if ([] !== $storedEvents && null === $this->eventStore) {
@@ -110,8 +118,13 @@ final readonly class DecisionAspect
     }
 
     /** @param non-empty-array<string, string> $domainIds */
-    private function toStoredEvent(object $event, string $name, array $domainIds, MessageContext $context): Event
-    {
+    private function toStoredEvent(
+        object $event,
+        string $name,
+        array $domainIds,
+        MessageContext $context,
+        \DateTimeImmutable $occurredAt,
+    ): Event {
         $normalizer = $this->normalizer ?? throw new \LogicException(
             'Persisting returned events requires a normalizer.',
         );
@@ -128,7 +141,8 @@ final readonly class DecisionAspect
             eventType: $name,
             payload: $payload,
             domainIds: $domainIds,
-            metadata: $context->propagated()->all(),
+            occurredAt: $occurredAt,
+            metadata: $context->without(MessageContextKeys::OCCURRED_AT)->propagated()->all(),
         );
     }
 }

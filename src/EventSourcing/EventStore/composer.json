@@ -14,8 +14,7 @@
         "ultra/unit-of-work": "*"
     },
     "suggest": {
-        "ultra/in-memory-storage": "Required to use InMemoryEventStore.",
-        "ultra/time": "Provides the clock used by InMemoryEventStore."
+        "ultra/in-memory-storage": "Required to use InMemoryEventStore."
     },
     "autoload": {
         "psr-4": {

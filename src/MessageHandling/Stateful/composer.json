@@ -15,7 +15,8 @@
         "ultra/container": "*",
         "ultra/mapper": "*",
         "ultra/message-handling": "*",
-        "ultra/state-store": "*"
+        "ultra/state-store": "*",
+        "ultra/time": "self.version"
     },
     "suggest": {
         "symfony/dependency-injection": "Required to use Ultra\\StatefulMessageHandling\\StatefulMessageHandlingExtension.",

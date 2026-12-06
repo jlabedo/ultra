@@ -7,19 +7,14 @@ namespace Ultra\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\InMemory\InMemoryArray;
 use Ultra\InMemory\InMemoryStorage;
-use Ultra\Time\ClockInterface;
-use Ultra\Time\SystemClock;
 
 final class InMemoryEventStore implements EventStore
 {
     /** @var InMemoryArray<list<Event>> */
     private readonly InMemoryArray $events;
 
-    public function __construct(
-        private readonly ClockInterface $clock = new SystemClock(),
-        ?InMemoryStorage $storage = null,
-        string $name = 'default',
-    ) {
+    public function __construct(?InMemoryStorage $storage = null, string $name = 'default')
+    {
         /** @var list<Event> $events */
         $events = [];
         $this->events = $storage?->array(self::class . ':' . $name, $events) ?? new InMemoryArray($events);
@@ -51,19 +46,8 @@ final class InMemoryEventStore implements EventStore
         }
 
         foreach ($events as $event) {
-            $this->appendOne($event);
+            $this->events->values[] = $event;
         }
-    }
-
-    private function appendOne(Event $event): void
-    {
-        $this->events->values[] = new Event(
-            eventType: $event->eventType,
-            payload: $event->payload,
-            domainIds: $event->domainIds,
-            recordedAt: $this->clock->now(),
-            metadata: $event->metadata,
-        );
     }
 
     private function loadEvents(StreamQuery $query, ?Checkpoint $from, ?Checkpoint $to, int $batchSize): LoadResult

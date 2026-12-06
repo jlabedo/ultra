@@ -16,6 +16,7 @@ final readonly class CompiledEventRegistry implements EventRegistryInterface
      * @param array<array-key, class-string>                $events
      * @param array<class-string, array<string, string>> $domainIdentifiers
      * @param array<class-string, bool>                  $domainIdentifierRequiresScope
+     * @param array<class-string, array{property: string, scope: class-string|null}> $occurrenceTimes
      * @param array<class-string, string>|null $namesByClass
      */
     public function __construct(
@@ -23,6 +24,7 @@ final readonly class CompiledEventRegistry implements EventRegistryInterface
         private array $domainIdentifiers = [],
         private array $domainIdentifierRequiresScope = [],
         ?array $namesByClass = null,
+        private array $occurrenceTimes = [],
     ) {
         $this->namesByClass = $namesByClass ?? self::indexNamesByClass($events);
     }
@@ -49,6 +51,23 @@ final readonly class CompiledEventRegistry implements EventRegistryInterface
     public function getName(string $eventClass): ?string
     {
         return $this->namesByClass[$eventClass] ?? null;
+    }
+
+    public function getOccurredAt(object $event): ?\DateTimeImmutable
+    {
+        $source = $this->occurrenceTimes[$event::class] ?? null;
+        if (null === $source) {
+            return null;
+        }
+
+        $property = $source['property'];
+        // @mago-expect analysis:string-member-selector
+        // @mago-expect analysis:ambiguous-object-property-access
+        $read = static fn() => $event->{$property};
+        /** @var \Closure(): \DateTimeImmutable $reader The compiler validates the declared property type. */
+        $reader = null === $source['scope'] ? $read : \Closure::bind($read, null, $source['scope']);
+
+        return $reader();
     }
 
     public function getDomainIdentifiers(object $event): array

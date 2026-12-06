@@ -116,7 +116,7 @@ final class PostgresEventStoreHStore implements EventStore
                 eventType: (string) $row['event_type'],
                 payload: $payload,
                 domainIds: $domainIds,
-                recordedAt: new \DateTimeImmutable((string) $row['recorded_at']),
+                occurredAt: new \DateTimeImmutable((string) $row['occurred_at']),
                 metadata: EventMetadataColumns::decode($row),
             );
         }
@@ -143,7 +143,7 @@ final class PostgresEventStoreHStore implements EventStore
                         e.payload,
                         e.metadata, e.message_id, e.correlation_id, e.causation_id,
                         hstore_to_json(e.domain_ids) AS domain_ids,
-                        e.recorded_at
+                        e.occurred_at
                  FROM %s e, snap
                  WHERE %s
                  ORDER BY e.sequence ASC
@@ -175,7 +175,7 @@ final class PostgresEventStoreHStore implements EventStore
         $types[] = ParameterType::INTEGER;
 
         $rows = $this->connection
-            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, hstore_to_json(e.domain_ids) AS domain_ids, e.recorded_at
+            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, hstore_to_json(e.domain_ids) AS domain_ids, e.occurred_at
                  FROM %s e
                  WHERE %s
                  ORDER BY e.sequence ASC
@@ -209,8 +209,12 @@ final class PostgresEventStoreHStore implements EventStore
         $params = [];
         foreach ($events as $event) {
             [$domainIdsSql, $domainIdsParams] = $this->hstoreValueExpression($event->domainIds);
-            $placeholders[] = sprintf('(?, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, %s)', $domainIdsSql);
+            $placeholders[] = sprintf(
+                '(?, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, %s)',
+                $domainIdsSql,
+            );
             $params[] = $event->eventType;
+            $params[] = $event->occurredAt->format('Y-m-d H:i:s.uP');
             $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
             array_push($params, ...EventMetadataColumns::encode($event->metadata));
             array_push($params, ...$domainIdsParams);
@@ -218,7 +222,7 @@ final class PostgresEventStoreHStore implements EventStore
 
         $this->connection->executeStatement(
             sprintf(
-                'INSERT INTO %1$s (event_type, payload, message_id, correlation_id, causation_id, metadata, domain_ids) VALUES %2$s',
+                'INSERT INTO %1$s (event_type, occurred_at, payload, message_id, correlation_id, causation_id, metadata, domain_ids) VALUES %2$s',
                 $this->eventsTable(),
                 implode(', ', $placeholders),
             ),

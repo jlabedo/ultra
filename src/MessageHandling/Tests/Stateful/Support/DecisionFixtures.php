@@ -7,6 +7,7 @@ namespace Ultra\StatefulMessageHandling\Tests;
 use Symfony\Component\Uid\Uuid;
 use Ultra\Events\Attribute\DomainIdentifier as DomainIdentifierAttribute;
 use Ultra\Events\Attribute\Event;
+use Ultra\Events\Attribute\OccurredAt;
 use Ultra\EventSourcedState\Attribute\EventSourcedEntity;
 use Ultra\EventSourcedState\Attribute\EventSourcingHandler;
 use Ultra\EventSourcedState\Attribute\MatchTag;
@@ -38,9 +39,13 @@ final class DecisionEventBus implements EventBusInterface
     /** @var list<object> */
     public array $events = [];
 
+    /** @var list<MessageContext> */
+    public array $contexts = [];
+
     public function publish(object $event, array|MessageContext $context = []): void
     {
         $this->events[] = $event;
+        $this->contexts[] = MessageContext::coerce($context);
     }
 }
 
@@ -49,6 +54,8 @@ final readonly class DecisionNotification
 {
     public function __construct(
         public string $text,
+        #[OccurredAt]
+        private \DateTimeImmutable $sentAt = new \DateTimeImmutable(),
     ) {}
 }
 

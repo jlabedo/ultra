@@ -49,7 +49,14 @@ An invalid declared identifier value fails the decision before append or publica
 The aspect buffers returned mapped states through the configured state store, appends the events
 with domain identifiers in a single batch, and then publishes all registered returned events.
 Append and publication each follow return order. The stored metadata and bus delivery share the
-same child context. Synchronous subscribers can read buffered changes in the same unit of work
+same child context. For each event, Ultra takes the occurrence time from
+the DTO property marked `#[Ultra\Events\Attribute\OccurredAt]` when declared,
+or reads the configured `Ultra\Time\ClockInterface` (default `SystemClock`).
+Mark at most one instance property, typed as non-nullable `DateTimeImmutable` or a subclass.
+The registry supports public, protected and private properties.
+Handlers receive it in `MessageContextKeys::OCCURRED_AT` as an ISO 8601 string with
+microseconds and UTC offset. The stored event exposes the same instant in `Event::occurredAt`.
+Synchronous subscribers can read buffered changes in the same unit of work
 before flush and commit.
 
 Append requires an event store and a normalizer. Publication requires an event bus. A missing

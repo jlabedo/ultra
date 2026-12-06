@@ -15,7 +15,7 @@ readonly class Event
         public string $eventType,
         public array $payload,
         public array $domainIds,
-        public ?\DateTimeImmutable $recordedAt = null,
+        public \DateTimeImmutable $occurredAt = new \DateTimeImmutable(),
         public array $metadata = [],
     ) {
         if ([] === $domainIds) {

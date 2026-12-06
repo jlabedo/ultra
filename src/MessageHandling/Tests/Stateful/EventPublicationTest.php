@@ -18,6 +18,8 @@ use Ultra\MessageHandling\ProceedResult;
 use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\StatickClock;
 
 final class EventPublicationTest extends DecisionTestCase
 {
@@ -30,10 +32,12 @@ final class EventPublicationTest extends DecisionTestCase
             ->withClass(DecisionNotification::class)
             ->withService($bus, EventBusInterface::class)
             ->boot();
-        $event = new DecisionNotification('Order paid');
+        $sentAt = new \DateTimeImmutable('2003-02-01T04:05:06.123456Z');
+        $event = new DecisionNotification('Order paid', $sentAt);
 
         static::assertSame($event, $container->get('test.mediator')->send(new InspectDecisionWithoutState($event)));
         static::assertSame([$event], $bus->events);
+        static::assertSame($sentAt->format('Y-m-d\TH:i:s.uP'), $bus->contexts[0]->get(MessageContextKeys::OCCURRED_AT));
     }
 
     public function test_missing_event_store_rejects_persistence_before_publication(): void
@@ -162,8 +166,10 @@ final class EventPublicationTest extends DecisionTestCase
                 return $proceed(context: $context->with('publishedBy', 'inner-advice'));
             }
         };
+        $clock = new StatickClock(new \DateTimeImmutable('2026-03-04T05:06:07.123456-03:00'));
         $container = $this
             ->courseApplication(InspectDecisionCourse::class)
+            ->withService($clock, ClockInterface::class)
             ->withService(new DecisionService(), DecisionService::class)
             ->withService($store, InMemoryEventStore::class)
             ->withService($bus, EventBusInterface::class)
@@ -181,7 +187,12 @@ final class EventPublicationTest extends DecisionTestCase
         foreach ($bus->publications as $index => [$published, $context, $stored]) {
             static::assertSame($events[$index], $published);
             static::assertCount(2, $stored);
-            static::assertSame($context->propagated()->all(), $stored[$index]->metadata);
+            static::assertSame('2026-03-04T05:06:07.123456-03:00', $context->get(MessageContextKeys::OCCURRED_AT));
+            static::assertEquals($clock->now(), $stored[$index]->occurredAt);
+            static::assertSame(
+                $context->without(MessageContextKeys::OCCURRED_AT)->propagated()->all(),
+                $stored[$index]->metadata,
+            );
             static::assertSame('trace', $stored[$index]->metadata['traceId']);
             static::assertSame('inner-advice', $stored[$index]->metadata['publishedBy']);
             static::assertSame('correlation', $stored[$index]->metadata[MessageContextKeys::CORRELATION_ID]);

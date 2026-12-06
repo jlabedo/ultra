@@ -102,6 +102,22 @@ final class EventIdentityTest extends TestCase
         }
     }
 
+    #[DataProvider('invalidOccurrenceDeclarations')]
+    public function test_invalid_occurrence_times_fail_at_compilation(string $class, string $reason): void
+    {
+        $container = new ContainerBuilder();
+        $container->setDefinition($class, new Definition($class)->addResourceTag(EventsExtension::EVENT_TAG));
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage($reason);
+        new EventRegistryCompilerPass()->process($container);
+    }
+
+    public static function invalidOccurrenceDeclarations(): iterable
+    {
+        yield 'two dates' => [Support\AmbiguousOccurrence::class, 'at most one #[OccurredAt]'];
+        yield 'string date' => [Support\InvalidOccurrence::class, 'must be a non-nullable DateTimeImmutable'];
+    }
+
     public function test_an_event_name_cannot_identify_two_different_classes(): void
     {
         $container = new ContainerBuilder();

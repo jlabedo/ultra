@@ -99,8 +99,8 @@ final class InMemoryTestSessionTest extends TestCase
         $this->appendSynchronousEvent('after reboot');
         $events = $this->service(EventStore::class)->load(StreamQuery::all())->events;
         self::assertCount(2, $events);
-        self::assertSame('2026-09-01T09:00:02+00:00', $events[0]->recordedAt?->format(DATE_ATOM));
-        self::assertSame('2026-09-01T09:00:08+00:00', $events[1]->recordedAt?->format(DATE_ATOM));
+        self::assertSame('2026-09-01T09:00:02+00:00', $events[0]->occurredAt->format(DATE_ATOM));
+        self::assertSame('2026-09-01T09:00:08+00:00', $events[1]->occurredAt->format(DATE_ATOM));
     }
 
     public function test_a_reboot_preserves_pending_projection_work_and_then_its_checkpoint(): void
@@ -169,7 +169,7 @@ final class InMemoryTestSessionTest extends TestCase
         InMemoryTestBundle::disableProjections($projectionId);
         $event = new Event('testing.session.event', ['name' => 'stored'], ['course' => 'ddd']);
         $this->service(UnitOfWorkRunner::class)->run(function () use ($event): void {
-            $this->service(EventStore::class)->append([$event, self::synchronousEvent('enabled projection')]);
+            $this->service(EventStore::class)->append([$event, $this->synchronousEvent('enabled projection')]);
         });
         self::assertSame('building', $this->service(ProjectionRefresh::class)->phase($projectionId));
         self::assertSame(['enabled projection'], $this->synchronousProjection()->readModel->applied);
@@ -183,12 +183,12 @@ final class InMemoryTestSessionTest extends TestCase
     public function test_the_first_matching_append_activates_a_synchronous_projection(bool $hasHistory): void
     {
         if ($hasHistory) {
-            $this->service(InMemoryEventStore::class)->append([self::synchronousEvent('history')]);
+            $this->service(InMemoryEventStore::class)->append([$this->synchronousEvent('history')]);
         }
         $readModel = $this->synchronousProjection()->readModel;
 
         $this->service(UnitOfWorkRunner::class)->run(function () use ($readModel): void {
-            $this->service(EventStore::class)->append([self::synchronousEvent('first')]);
+            $this->service(EventStore::class)->append([$this->synchronousEvent('first')]);
             self::assertSame([], $readModel->applied);
         });
 
@@ -261,7 +261,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->kernel = new InMemorySessionKernel('test_rollback', $this->cacheDirectory);
         $this->kernel->boot();
         $store = $this->service(InMemoryEventStore::class);
-        $store->append([self::synchronousEvent('history')]);
+        $store->append([$this->synchronousEvent('history')]);
         $rows = $this->service(InMemoryRowDatabase::class);
         $key = new MappedKey(['id' => 'ddd']);
         $rows->seedRow('courses', 'id', [...$key->values, 'name' => 'existing']);
@@ -279,7 +279,7 @@ final class InMemoryTestSessionTest extends TestCase
                 $queue,
             ): void {
                 $this->service(EventStore::class)->append([
-                    self::synchronousEvent('new'),
+                    $this->synchronousEvent('new'),
                     new Event('testing.session.event', ['name' => 'asynchronous'], ['course' => 'ddd']),
                 ]);
                 $this->service(AsyncMessageSender::class)->enqueue(
@@ -371,7 +371,7 @@ final class InMemoryTestSessionTest extends TestCase
         $model = $this->synchronousProjection()->readModel;
         $append = function (): void {
             $this->service(UnitOfWorkRunner::class)->run(function (): void {
-                $this->service(EventStore::class)->append([self::synchronousEvent('new')]);
+                $this->service(EventStore::class)->append([$this->synchronousEvent('new')]);
                 $this->service(AsyncMessageSender::class)->enqueue(
                     new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
                 );
@@ -510,12 +510,17 @@ final class InMemoryTestSessionTest extends TestCase
     private function appendSynchronousEvent(string $name): void
     {
         $this->service(UnitOfWorkRunner::class)->run(function () use ($name): void {
-            $this->service(EventStore::class)->append([self::synchronousEvent($name)]);
+            $this->service(EventStore::class)->append([$this->synchronousEvent($name)]);
         });
     }
 
-    private static function synchronousEvent(string $name): Event
+    private function synchronousEvent(string $name): Event
     {
-        return new Event('testing.session.synchronous_event', ['name' => $name], ['course' => 'ddd']);
+        return new Event(
+            'testing.session.synchronous_event',
+            ['name' => $name],
+            ['course' => 'ddd'],
+            occurredAt: $this->service(ClockInterface::class)->now(),
+        );
     }
 }

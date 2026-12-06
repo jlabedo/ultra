@@ -35,6 +35,7 @@ final class MessageContextPropagator implements MessageContextPropagatorInterfac
         $correlationId = $this->stringOrNull($parentContext->get(MessageContextKeys::CORRELATION_ID)) ?? $messageId;
 
         return $parentContext
+            ->without(MessageContextKeys::OCCURRED_AT)
             ->with(MessageContextKeys::MESSAGE_ID, $messageId)
             ->with(MessageContextKeys::CORRELATION_ID, $correlationId)
             ->with(MessageContextKeys::CAUSATION_ID, $parentContext->get(MessageContextKeys::MESSAGE_ID));

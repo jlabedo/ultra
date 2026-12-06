@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
@@ -23,17 +24,19 @@ abstract class ModeProjection
     public array $stored = [];
     /** @var list<array<array-key, mixed>> */
     public array $receivedMetadata = [];
+    /** @var list<\DateTimeImmutable> */
+    public array $occurrenceTimes = [];
 
     public function __construct(
         public ?Connection $connection = null,
         public string $table = '',
     ) {}
 
-    /** @param array<array-key, mixed> $metadata */
     #[ProjectionHandler]
-    public function apply(RunnerCourseCreated $event, array $metadata): void
+    public function apply(RunnerCourseCreated $event, Event $envelope): void
     {
-        $this->receivedMetadata[] = $metadata;
+        $this->receivedMetadata[] = $envelope->metadata;
+        $this->occurrenceTimes[] = $envelope->occurredAt;
         $this->write(['courseId' => $event->courseId, 'name' => $event->name]);
         if ('apply' === $this->failAt) {
             throw new \RuntimeException('Failed apply.');

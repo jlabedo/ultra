@@ -15,6 +15,8 @@ Both implementations share the same public contract:
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
 Unbounded reads use one SQL statement with `pg_current_snapshot()` to build a gap-aware checkpoint in sequence space.
 
+Both variants persist the occurrence time supplied by the event in a required `occurred_at timestamptz` column.
+
 Both variants store non-null `message_id`, `correlation_id` and `causation_id` metadata in
 nullable PostgreSQL `uuid` columns. Pass UUID strings for these keys. Reads return the
 canonical lowercase, hyphenated representation. Other metadata stays in JSONB, including

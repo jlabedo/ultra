@@ -8,6 +8,7 @@ use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
 
@@ -29,9 +30,15 @@ final class EventValuePersistenceTest extends StorageTestCase
             'tags' => ['a', 'b'],
         ];
         $payload = ['name' => 'Événement', 'nested' => ['slot' => 1], 'active' => true, 'optional' => null];
+        $updated = new Event(
+            'unregistered.updated',
+            ['slot' => 2],
+            ['course' => $domainIds['course'], 'student' => 's2'],
+        );
+        $occurredAt = new \DateTimeImmutable('2001-02-03T04:05:06.123456+05:30');
         $store->append([
-            self::event('unregistered.created', $domainIds, $payload, $metadata),
-            self::event('unregistered.updated', ['course' => $domainIds['course'], 'student' => 's2'], ['slot' => 2]),
+            new Event('unregistered.created', $payload, $domainIds, occurredAt: $occurredAt, metadata: $metadata),
+            $updated,
         ], $store->load($query)->appendCondition());
 
         $page = $store->load($query);
@@ -42,8 +49,9 @@ final class EventValuePersistenceTest extends StorageTestCase
         static::assertSame(self::sortAssociativeKeys($payload), self::sortAssociativeKeys($events[0]->payload));
         static::assertSame(self::sortAssociativeKeys($metadata), self::sortAssociativeKeys($events[0]->metadata));
         static::assertSame([], $events[1]->metadata);
-        foreach ($events as $event) {
-            static::assertInstanceOf(\DateTimeImmutable::class, $event->recordedAt);
+        foreach ([$events, $store->load($query, to: $page->checkpoint)->events] as $replay) {
+            static::assertEquals($occurredAt, $replay[0]->occurredAt);
+            static::assertEquals($updated->occurredAt, $replay[1]->occurredAt);
         }
         static::assertSame(
             [2],

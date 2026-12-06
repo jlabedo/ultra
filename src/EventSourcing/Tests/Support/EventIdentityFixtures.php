@@ -46,3 +46,17 @@ final class ProtectedIdentifiedEvent
         $this->courseId = $courseId;
     }
 }
+
+final class AmbiguousOccurrence
+{
+    #[\Ultra\Events\Attribute\OccurredAt]
+    public \DateTimeImmutable $first;
+    #[\Ultra\Events\Attribute\OccurredAt]
+    public \DateTimeImmutable $second;
+}
+
+final class InvalidOccurrence
+{
+    #[\Ultra\Events\Attribute\OccurredAt]
+    public string $timestamp;
+}

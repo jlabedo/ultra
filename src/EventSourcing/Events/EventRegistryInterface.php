@@ -8,6 +8,8 @@ interface EventRegistryInterface
 {
     public function getClass(string $eventName): ?string;
 
+    public function getOccurredAt(object $event): ?\DateTimeImmutable;
+
     public function getName(string $eventClass): ?string;
 
     /**

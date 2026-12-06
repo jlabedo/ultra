@@ -239,9 +239,9 @@ final class SessionRecordingEventStore implements EventStore
 
     public int $appends = 0;
 
-    public function __construct(InMemoryStorage $storage, ClockInterface $clock)
+    public function __construct(InMemoryStorage $storage)
     {
-        $this->storage = new InMemoryEventStore($clock, $storage, name: self::class);
+        $this->storage = new InMemoryEventStore($storage, name: self::class);
     }
 
     public function load(

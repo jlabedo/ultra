@@ -220,22 +220,22 @@ final class DefinitionContractTest extends ProjectionTestCase
         yield 'metadata uses the wrong type' => [
             InvalidMetadataTypeProjection::class,
             \LogicException::class,
-            'must declare its second parameter as a non-nullable array passed by value',
+            'must declare its second parameter as a non-nullable array or',
         ];
         yield 'nullable metadata' => [
             NullableMetadataProjection::class,
             \LogicException::class,
-            'must declare its second parameter as a non-nullable array passed by value',
+            'must declare its second parameter as a non-nullable array or',
         ];
         yield 'metadata passed by reference' => [
             ByReferenceMetadataProjection::class,
             \LogicException::class,
-            'must declare its second parameter as a non-nullable array passed by value',
+            'must declare its second parameter as a non-nullable array or',
         ];
         yield 'variadic metadata' => [
             VariadicMetadataProjection::class,
             \LogicException::class,
-            'must declare its second parameter as a non-nullable array passed by value',
+            'must declare its second parameter as a non-nullable array or',
         ];
         yield 'duplicate event handler' => [
             DuplicateHandlerProjection::class,

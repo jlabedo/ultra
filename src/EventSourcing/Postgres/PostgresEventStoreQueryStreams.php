@@ -109,7 +109,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
                 eventType: (string) $row['event_type'],
                 payload: $payload,
                 domainIds: $domainIds,
-                recordedAt: new \DateTimeImmutable((string) $row['recorded_at']),
+                occurredAt: new \DateTimeImmutable((string) $row['occurred_at']),
                 metadata: EventMetadataColumns::decode($row),
             );
         }
@@ -136,7 +136,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
                         e.payload,
                         e.metadata, e.message_id, e.correlation_id, e.causation_id,
                         e.domain_ids,
-                        e.recorded_at
+                        e.occurred_at
                  FROM %s e, snap
                  WHERE %s
                  ORDER BY e.sequence ASC
@@ -168,7 +168,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
         $types[] = ParameterType::INTEGER;
 
         $rows = $this->connection
-            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, e.domain_ids, e.recorded_at
+            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, e.domain_ids, e.occurred_at
                  FROM %s e
                  WHERE %s
                  ORDER BY e.sequence ASC
@@ -197,11 +197,12 @@ final class PostgresEventStoreQueryStreams implements EventStore
         $placeholders = implode(', ', array_fill(
             0,
             count($events),
-            '(?, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ?::jsonb)',
+            '(?, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ?::jsonb)',
         ));
         $params = [];
         foreach ($events as $event) {
             $params[] = $event->eventType;
+            $params[] = $event->occurredAt->format('Y-m-d H:i:s.uP');
             $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
             array_push($params, ...EventMetadataColumns::encode($event->metadata));
             // PHP can turn numeric dimension names into array indexes. The SQL expands a JSON object.
@@ -211,7 +212,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
         // Hash the UTF-8 bytes of each identifier, as BucketHasher does in PHP.
         $this->connection->executeStatement(sprintf(<<<'SQL'
             WITH inserted_events AS (
-                INSERT INTO %s (event_type, payload, message_id, correlation_id, causation_id, metadata, domain_ids)
+                INSERT INTO %s (event_type, occurred_at, payload, message_id, correlation_id, causation_id, metadata, domain_ids)
                 VALUES %s
                 RETURNING sequence, domain_ids
             )

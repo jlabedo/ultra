@@ -79,7 +79,11 @@ metadata, declare a non-nullable, non-variadic second `array` parameter passed b
 `onAccountCredited(AccountCredited $event, array $metadata)`. The projection definition
 validates the signature, including during Symfony container compilation.
 
-The runtime passes the `Event::$metadata` array as received. For live synchronous
+A second parameter typed `Ultra\EventStore\Event` receives the envelope instead.
+For example, `onAccountCredited(AccountCredited $event, Event $envelope)` can read
+`$envelope->occurredAt` during live execution and replay.
+
+For an array parameter, the runtime passes the `Event::$metadata` array as received. For live synchronous
 execution the array comes from the event supplied to `append()`. Workers and managed
 reconstruction receive the array from the event loaded from storage. See the
 [event metadata contract](../event-sourcing/event-store.md#event-metadata) for the default

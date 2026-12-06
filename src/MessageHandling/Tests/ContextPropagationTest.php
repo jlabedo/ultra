@@ -332,9 +332,10 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
     {
         $propagator = new MessageContextPropagator();
         $root = $propagator->normalizeContext(MessageContext::empty());
-        $parent = $root;
+        $parent = $root->with(MessageContextKeys::OCCURRED_AT, '2026-03-04T05:06:07.123456+00:00');
         for ($depth = 0; $depth < 2; ++$depth) {
             $child = $propagator->createChildContext($parent);
+            static::assertFalse($child->has(MessageContextKeys::OCCURRED_AT));
             static::assertNotSame(
                 $parent->get(MessageContextKeys::MESSAGE_ID),
                 $child->get(MessageContextKeys::MESSAGE_ID),

@@ -142,22 +142,25 @@ final readonly class ProjectionDefinition
                 ));
             }
 
-            $metadataParameter = $parameters[1] ?? null;
-            if (null !== $metadataParameter) {
-                $metadataType = $metadataParameter->getType();
+            $secondParameter = $parameters[1] ?? null;
+            $secondParameterType = null;
+            if (null !== $secondParameter) {
+                $secondType = $secondParameter->getType();
                 if (
-                    !$metadataType instanceof \ReflectionNamedType
-                    || 'array' !== $metadataType->getName()
-                    || $metadataType->allowsNull()
-                    || $metadataParameter->isPassedByReference()
-                    || $metadataParameter->isVariadic()
+                    !$secondType instanceof \ReflectionNamedType
+                    || !in_array($secondType->getName(), ['array', Event::class], true)
+                    || $secondType->allowsNull()
+                    || $secondParameter->isPassedByReference()
+                    || $secondParameter->isVariadic()
                 ) {
                     throw new \LogicException(sprintf(
-                        '#[ProjectionHandler] method %s::%s must declare its second parameter as a non-nullable array passed by value and without variadics.',
+                        '#[ProjectionHandler] method %s::%s must declare its second parameter as a non-nullable array or %s passed by value and without variadics.',
                         $reflection->getName(),
                         $method->getName(),
+                        Event::class,
                     ));
                 }
+                $secondParameterType = $secondType->getName();
             }
 
             /** @var class-string $eventClass */
@@ -176,7 +179,7 @@ final readonly class ProjectionDefinition
                 eventType: $eventType,
                 eventClass: $eventClass,
                 method: $method->getName(),
-                receivesMetadata: null !== $metadataParameter,
+                secondParameterType: $secondParameterType,
             );
         }
 
