@@ -12,9 +12,6 @@ final class ProjectionCatalog
     /** @var array<array-key, ProjectionDefinition> */
     private array $definitions = [];
 
-    /** @var list<ProjectionDefinition> Ordered by ID for transaction-scoped activation barriers. */
-    private array $synchronousDefinitions = [];
-
     private ?ProjectionExecutionFilter $filter = null;
 
     public function __construct(ProjectionRuntime ...$runtimes)
@@ -35,7 +32,6 @@ final class ProjectionCatalog
         $catalog->definitions = $definitions;
         $catalog->runtimes = $runtimes;
         $catalog->filter = $filter;
-        $catalog->sortSynchronousDefinitions();
 
         return $catalog;
     }
@@ -46,16 +42,15 @@ final class ProjectionCatalog
         $id = $runtime->projectionId();
         $this->runtimes[$id] = $runtime;
         $this->definitions[$id] = $runtime->definition();
-        $this->sortSynchronousDefinitions();
     }
 
     /**
      * @internal
      * @return list<ProjectionDefinition>
      */
-    public function enabledDefinitions(bool $synchronousOnly = false): array
+    public function enabledDefinitions(): array
     {
-        $definitions = $synchronousOnly ? $this->synchronousDefinitions : $this->definitions();
+        $definitions = $this->definitions();
         if (null === $this->filter) {
             return $definitions;
         }
@@ -126,15 +121,5 @@ final class ProjectionCatalog
                 }
             }
         }
-    }
-
-    private function sortSynchronousDefinitions(): void
-    {
-        $synchronous = array_filter(
-            $this->definitions,
-            static fn(ProjectionDefinition $definition): bool => ProjectionMode::Synchronous === $definition->mode,
-        );
-        ksort($synchronous, SORT_STRING);
-        $this->synchronousDefinitions = array_values($synchronous);
     }
 }

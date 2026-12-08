@@ -13,13 +13,10 @@ use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
-use Ultra\Projection\Bundle\Command\RebuildProjectionCommand;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionEntryPointCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionPersistenceCompilerPass;
 use Ultra\Projection\ProjectingEventStore;
-use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRefresh;
 use Ultra\UnitOfWork\TransactionManagerDefaultsPass;
 
@@ -39,7 +36,6 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectionRefresh::class),
             ])
             ->addTag(ProjectionEntryPointCompilerPass::TAG);
-        $container->register(ProjectionRebuilder::class)->setArguments([new Reference(ProjectionRefresh::class)]);
         $this->registerConsoleCommands($container);
 
         $container->addCompilerPass(new ProjectionEntryPointCompilerPass(), priority: 75);
@@ -58,14 +54,6 @@ final class ProjectionExtension implements ContainerExtension
         $container
             ->register(ProjectionSegmentsCommand::class)
             ->setArguments([new Reference(ProjectionRefresh::class)])
-            ->addTag('console.command')
-            ->addTag(ProjectionEntryPointCompilerPass::TAG);
-        $container
-            ->register(RebuildProjectionCommand::class)
-            ->setArguments([
-                new Reference(ProjectionCatalog::class),
-                new Reference(ProjectionRebuilder::class),
-            ])
             ->addTag('console.command')
             ->addTag(ProjectionEntryPointCompilerPass::TAG);
     }

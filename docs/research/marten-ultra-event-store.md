@@ -33,7 +33,7 @@ Les références U et M renvoient aux sources regroupées à la fin du document.
 | Snapshots d’état | Pas de cache/snapshot intégré au chargeur examiné [U5] | Snapshots et stratégies de lecture d’agrégats [M6] | Gain potentiel sur historiques longs |
 | Projections asynchrones | Partitions, segments, leases, checkpoints et coordination [U6] | Daemon, shards, progression persistée [M7] | Investir dans l’exploitation plutôt que réécrire le moteur |
 | Projections inline | Publication synchrone des événements possible ; pas de lifecycle inline équivalent dans Projection [U7, U6] | Lifecycle inline transactionnel [M8] | Option utile si un read model doit être à jour au commit |
-| Rebuild | Reset et replay/backfill déjà disponibles [U6] | Rebuild, limitation de concurrence, versions de projections [M9] | Le manque porte sur le rebuild en parallèle et la bascule |
+| Rebuild | Relecture dans un nouveau modèle avec son propre checkpoint [U6] | Rebuild, limitation de concurrence, versions de projections [M9] | Le manque porte sur le rebuild en parallèle et la bascule |
 | Métadonnées | JSONB ; contexte, message, corrélation et causalité propagés [U7] | Métadonnées d’événement, headers et contexte [M10] | Déjà présent ; identité persistante/indexation à distinguer |
 | Évolution des payloads | Noms d’événements explicites ; pas de chaîne d’upcasting dédiée identifiée [U8] | Mapping des noms et upcasting [M11] | Extension prioritaire |
 | Multi-tenancy | Identifiant métier possible, sans isolation systématique imposée par EventStore [U1, U3] | Tenancy intégrée et configurations par base [M12] | Pertinent si produit SaaS ; un tag seul n’est pas une barrière d’isolation |
@@ -135,7 +135,7 @@ Le benchmark Ultra existant fournit les variantes HStore/QueryStreams et shared-
 - **U3** : [PostgreSQL](../event-sourcing/postgres.md), [HStore](../../src/EventSourcing/Postgres/PostgresEventStoreHStore.php), [QueryStreams](../../src/EventSourcing/Postgres/PostgresEventStoreQueryStreams.php), [AppendTransactionTest](../../src/EventSourcing/Tests/AppendTransactionTest.php).
 - **U4** : [EventStoreUnitOfWork](../../src/EventSourcing/EventStore/EventStoreUnitOfWork.php), [BufferedEventsTest](../../src/EventSourcing/Tests/BufferedEventsTest.php).
 - **U5** : [états](../event-sourcing/states.md), [EventSourcedStateStore](../../src/EventSourcing/State/EventSourcedStateStore.php), [StateReconstructionTest](../../src/EventSourcing/Tests/StateReconstructionTest.php).
-- **U6** : [contrat Projection](../projections/README.md), [ProjectionRefresh](../../src/Projection/Runtime/ProjectionRefresh.php), [BatchAtomicityTest](../../src/Projection/Tests/BatchAtomicityTest.php), [OperatorCommandsTest](../../src/Projection/Tests/OperatorCommandsTest.php).
+- **U6** : [contrat Projection](../projections/README.md), [ProjectionRefresh](../../src/Projection/Runtime/ProjectionRefresh.php), [BatchAtomicityTest](../../src/Projection/Tests/BatchAtomicityTest.php), [PostgresProjectionRefreshTest](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 - **U7** : [Event](../../src/EventSourcing/EventStore/Event.php), [EventPublicationTest](../../src/MessageHandling/Tests/Stateful/EventPublicationTest.php), [DecisionAspect](../../src/MessageHandling/Stateful/DecisionAspect.php).
 - **U8** : [identité événement](../../src/EventSourcing/Tests/EventIdentityTest.php), [runtime de projection](../../src/Projection/Runtime/ProjectionRuntime.php).
 - **U9** : [livraison async](../message-handling/async.md), [TODO](../../TODO.md).

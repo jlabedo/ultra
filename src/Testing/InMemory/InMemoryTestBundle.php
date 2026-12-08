@@ -19,17 +19,11 @@ use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
-use Ultra\Projection\ProjectingEventStore;
-use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionExecutionFilter;
-use Ultra\Projection\ProjectionRebuilder;
-use Ultra\Projection\ProjectionRefresh;
 use Ultra\Transaction\TransactionManager;
 
 final class InMemoryTestBundle implements BundleInterface, ContainerExtension
 {
-    public const string ACTIVATE_SYNCHRONOUS_PROJECTIONS = 'ultra.testing.in_memory.activate_synchronous_projections';
-
     private static ?InMemoryStorage $storage = null;
 
     public static function startStorage(): InMemoryStorage
@@ -116,23 +110,5 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
         $container->setAlias(ProjectionImplementationInterface::class, InMemoryProjectionImplementation::class);
         $container->setAlias(AsyncMessageSender::class, InMemoryQueue::class);
         $container->setAlias(AsyncMessageReceiver::class, InMemoryQueue::class);
-
-        if (!$container->hasParameter(self::ACTIVATE_SYNCHRONOUS_PROJECTIONS)) {
-            $container->setParameter(self::ACTIVATE_SYNCHRONOUS_PROJECTIONS, true);
-        }
-        $container
-            ->register(SynchronousProjectionEventStore::class, SynchronousProjectionEventStore::class)
-            ->setDecoratedService(
-                ProjectingEventStore::class,
-                invalidBehavior: ContainerBuilder::IGNORE_ON_INVALID_REFERENCE,
-            )
-            ->setArguments([
-                new Reference('.inner'),
-                new Reference(ProjectionCatalog::class),
-                new Reference(ProjectionRefresh::class),
-                new Reference(ProjectionRebuilder::class),
-                new Reference(TransactionManager::class),
-                '%' . self::ACTIVATE_SYNCHRONOUS_PROJECTIONS . '%',
-            ]);
     }
 }

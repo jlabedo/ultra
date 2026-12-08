@@ -2,11 +2,11 @@
 
 A work has an ID, a family, a key interpreted by that family and one nullable binary cursor. One worker executes one batch for a work at a time. Different works can advance independently. Producers resolve the affected works and supply optional text tags. A whole-work invalidation starts a traversal. A tagged invalidation requests a complete recalculation of that scope.
 
-The pair `(family, work_key)` identifies a work. Families choose their key format. An asynchronous producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. Producers that decide between a building invalidation and a live write use `works()` to synchronize with cutover. An optional list of exact work keys narrows that lookup. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. Replacement supports unsigned building works with whole-work signals. Each successor receives a fresh ID and a whole-work invalidation in the same transaction.
+The pair `(family, work_key)` identifies a work. Families choose their key format. A producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. Replacement supports works with whole-work signals. Each successor receives a fresh ID and a whole-work invalidation in the same transaction.
 
 ## PostgreSQL setup
 
-Configure the connections used by producers, workers and live activation with `READ COMMITTED`. The application owns this setting. CacheRefresh relies on a fresh snapshot after lock acquisition.
+Configure the connections used by producers and workers with `READ COMMITTED`. The application owns this setting. CacheRefresh relies on a fresh snapshot after lock acquisition.
 
 Install `ultra/cache-refresh-postgres` and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Use the same DBAL connection for the refresh store and the handler's materialized writes. Use the producer's source connection to record invalidations in its write transaction.
 
@@ -23,7 +23,7 @@ $worker->processOne(); // One eligible batch
 $worker->drain();      // All batches available to this worker
 ```
 
-Activation records a whole-work invalidation. It returns true on first registration. Repeated activation of the same identity returns false and preserves progress. The producer may use `works($family)` inside its write transaction to read IDs and keys under compatible routing locks.
+`activate()` returns true on first registration and records a whole-work invalidation. Repeating registration with the same identity returns false and preserves progress.
 
 The application decides when to run the worker. A daemon can call `processOne()` in a loop and wait between idle checks. A cron job can run `drain()`. With the PostgreSQL projection backend, inject `CacheRefresh` and tag each additional `RefreshWork` service with `ultra.cache_refresh.work` and a unique `family` attribute. The Symfony worker is available as `RefreshWorker::class`, and the console command processes available batches and exits.
 
@@ -62,29 +62,21 @@ A handler exception rolls the batch back to a savepoint. Failed requests retain 
 
 See the [PostgreSQL guarantee suite](../../src/CacheRefresh/Tests/PostgresCacheRefreshTest.php) for the transaction, concurrency and recovery cases.
 
+## Removing live refresh storage
 
-## Synchronous source changes
+Stop old producers and workers before upgrading from a release that supports live writes.
+Retire the old synchronous works and their requests. Recreate those caches with fresh work
+identities and materializations so their workers can rebuild from the source. Preserve existing
+asynchronous work IDs, cursors, and requests. Remove the obsolete columns after retiring
+those works:
 
-`SynchronousCacheRefresh` extends `CacheRefresh` with explicit live activation. Historical catch-up is available in both modes. A work starts in `building`. [SourceChange](../../src/CacheRefresh/Runtime/SourceChange.php) groups a source mutation by work inside the source transaction. Pass the affected work identities, tags, a source-write callback and a live callback. CacheRefresh persists the source first, then invokes the live callback with the work key and records the building invalidations. Capture the source payload in the callback. A read model that rereads source tables must flush those writes before the source callback returns. Concurrent live producers must use updates suitable for the target rows.
-
-```php
-use Ultra\CacheRefresh\SourceChange;
-
-$connection->transactional(fn() => (new SourceChange($cache))->apply(
-    'daily-counts',
-    ['all' => ['id' => 'daily', 'signature' => null, 'tags' => [$tag]]],
-    $insertAction,
-    fn(string $key) => $incrementDailyCount($key, $tag),
-));
-$cache->goLive('daily', $dailyCounts);
+```sql
+ALTER TABLE cache_refresh_work
+    DROP CONSTRAINT cache_refresh_phase,
+    DROP COLUMN phase,
+    DROP COLUMN signature;
 ```
 
-| Operation | PostgreSQL work-row lock | Result |
-| --- | --- | --- |
-| Source change | `FOR KEY SHARE` on matching works in ID order | A fresh statement reads the phase. Live writers remain concurrent. |
-| Historical page | `FOR NO KEY UPDATE` on one work | Writes and cursor commit together. Producers can record invalidations during the page. |
-| Cutover | `FOR UPDATE` on one work | Waits for previous source transactions and historical batches. Other works remain available. |
-
-An explicit `refreshPage()` commits one historical batch and records a continuation when more pages remain. Cutover finishes the traversal, honors outstanding whole-work invalidations and tagged corrections including delayed retries and publishes `live` in one transaction. Failure restores the building state, progress and pending requests. Repeated cutover of live work is idempotent. Low-level `invalidate()` on live work raises an error because it lacks the synchronous source payload.
-
-The [in-memory backend](../../src/CacheRefresh/Runtime/InMemoryCacheRefresh.php) keeps pending work and phases in shared process storage. Its worker is driven by `processOne()`. Use the same `InMemoryStorage` and transaction manager for rollback across the source and derived data.
+Ultra's schema generator cannot reconcile a changed check constraint. Apply this DDL
+through a manual migration. If you use Ultra's migration history, start a new
+[baseline](../schema/README.md#from-a-php-definition) that matches the migrated database and use a separate metadata table if the old history was journaled.

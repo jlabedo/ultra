@@ -112,7 +112,7 @@ So the visible event list can include pending writes, while `Checkpoint` continu
 
 `sequence` is intentionally not part of the write-side `Event` model.
 
-The projection runtime consumes `Ultra\EventStore\Event` through the same EventStore API. CacheRefresh stores one serialized EventStore checkpoint per projection work. Synchronous projections consume the appended batch in the write transaction without advancing a checkpoint; see [projection modes](../projections/README.md#execution-modes).
+The projection runtime consumes `Ultra\EventStore\Event` through the same EventStore API. CacheRefresh stores one serialized EventStore checkpoint per projection work. A matching append records invalidations in the write transaction. See [projection append integration](../projections/README.md#transactional-append-integration).
 
 ## Example
 

@@ -4,21 +4,20 @@ declare(strict_types=1);
 
 namespace Ultra\Projection;
 
-use Ultra\CacheRefresh\SourceChange;
-use Ultra\CacheRefresh\SynchronousCacheRefresh;
+use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
 
-/** Historical replay and live source payloads for a projection family. */
+/** Routes source invalidations and configures projection replay. */
 readonly class ProjectionRefresh
 {
     private ProjectionSegments $segments;
 
     public function __construct(
-        protected SynchronousCacheRefresh $cache,
-        protected TransactionManager $transactions,
+        private CacheRefresh $cache,
+        private TransactionManager $transactions,
         private EventStore $events,
         protected ProjectionCatalog $catalog,
         private string $namespace,
@@ -59,32 +58,20 @@ readonly class ProjectionRefresh
         return $handlers;
     }
 
-    public function phase(string $id): ?string
-    {
-        $family = $this->family($id);
-        return $this->transactions->transactional(function () use ($family): ?string {
-            $this->cache->lockRouting([$family]);
-            return $this->cache->works($family)[0]['phase'] ?? null;
-        }, TransactionMode::JoinOrStart);
-    }
-
-    /** Register history in building phase. */
+    /** Register a projection and schedule its initial replay. */
     public function activate(string $id): void
     {
-        $signature = $this->catalog->definition($id)->refreshSignature();
-        if (null !== $signature) {
-            $this->cache->activate($this->workId($id), $this->family($id), ProjectionSegments::FULL_RANGE, $signature);
-            return;
-        }
+        $this->catalog->definition($id);
         $this->transactions->transactional(function () use ($id): void {
             $this->ensureSegments([$id]);
         }, TransactionMode::JoinOrStart);
     }
 
-    /** @param list<string> $projectionIds
+    /** Newly created works already have a pending request and need no further invalidation.
+     * @param list<string> $projectionIds
      * @return array<array-key,list<array{id:string,from:int,to:int}>>
      */
-    private function ensureSegments(array $projectionIds, bool $skipNew = false): array
+    private function ensureSegments(array $projectionIds): array
     {
         $families = array_map($this->family(...), $projectionIds);
         $segments = $this->segments->resolve($families);
@@ -94,7 +81,7 @@ readonly class ProjectionRefresh
                 continue;
             }
             $created = $this->cache->activate($this->workId($projectionId), $family, ProjectionSegments::FULL_RANGE);
-            if (!$created || !$skipNew) {
+            if (!$created) {
                 $segments[$family] = $this->segments->resolve([$family])[$family];
             }
         }
@@ -113,9 +100,7 @@ readonly class ProjectionRefresh
 
     private function changeSegments(string $id, callable $change): void
     {
-        if (ProjectionMode::Asynchronous !== $this->catalog->definition($id)->mode) {
-            throw new \LogicException('Only asynchronous projections can be partitioned.');
-        }
+        $this->catalog->definition($id);
         $this->transactions->transactional(function () use ($id, $change): void {
             $this->cache->lockRouting([$this->family($id)], true);
             $this->ensureSegments([$id]);
@@ -126,9 +111,6 @@ readonly class ProjectionRefresh
     /** @param list<Event> $events */
     public function append(array $events, callable $persist): void
     {
-        $invalidPartition = false;
-        $matches = [];
-        $changes = [];
         /** @var array<array-key, array<int,true>> $buckets */
         $buckets = [];
         foreach ($this->catalog->enabledDefinitions() as $definition) {
@@ -137,46 +119,19 @@ readonly class ProjectionRefresh
                 if (!$definition->handles($event)) {
                     continue;
                 }
-                if (ProjectionMode::Asynchronous === $definition->mode) {
-                    $bucket = $definition->bucketFor($event);
-                    if (null !== $bucket) {
-                        $buckets[$id][$bucket] = true;
-                    }
-                } else {
-                    $invalidPartition = $invalidPartition || !isset($event->domainIds[$definition->partitionDimension]);
-                    $matches[$id][] = $event;
+                $bucket = $definition->bucketFor($event);
+                if (null !== $bucket) {
+                    $buckets[$id][$bucket] = true;
                 }
             }
-            if (isset($matches[$id])) {
-                $changes[$id] = [
-                    'family' => $this->family($id),
-                    'key' => ProjectionSegments::FULL_RANGE,
-                    'id' => $this->workId($id),
-                    'signature' => $definition->refreshSignature(),
-                    'tags' => [null],
-                ];
-            }
         }
-        if ([] === $changes && [] === $buckets) {
+        if ([] === $buckets) {
             $this->transactions->transactional($persist, TransactionMode::JoinIfActive);
             return;
         }
-        $this->transactions->transactional(function () use (
-            $changes,
-            $persist,
-            $matches,
-            $invalidPartition,
-            $buckets,
-        ): void {
-            if ($invalidPartition) {
-                throw new \InvalidArgumentException('Managed projection events must carry their partition identifier.');
-            }
+        $this->transactions->transactional(function () use ($persist, $buckets): void {
             $targets = $this->routeBuckets($buckets);
-            new SourceChange($this->cache)->applyGrouped($changes, $persist, function (string $id) use (
-                $matches,
-            ): void {
-                $this->catalog->runtime($id)->applyBatch($matches[$id]);
-            });
+            $persist();
             $this->cache->invalidateInTransaction($targets);
         }, TransactionMode::JoinOrStart);
     }
@@ -187,13 +142,10 @@ readonly class ProjectionRefresh
      */
     private function routeBuckets(array $buckets): array
     {
-        if ([] === $buckets) {
-            return [];
-        }
         ksort($buckets, SORT_STRING);
         $targets = [];
         $keys = array_map(strval(...), array_keys($buckets));
-        $segments = $this->ensureSegments($keys, skipNew: true);
+        $segments = $this->ensureSegments($keys);
         foreach ($keys as $key) {
             foreach ($segments[$this->family($key)] ?? [] as $segment) {
                 foreach ($buckets[$key] as $bucket => $_) {
@@ -207,36 +159,5 @@ readonly class ProjectionRefresh
             }
         }
         return $targets;
-    }
-
-    public function rebuild(ProjectionRuntime $runtime, int $batchSize, bool $live): int
-    {
-        $id = $runtime->projectionId();
-        if ($live && ProjectionMode::Synchronous !== $runtime->definition()->mode) {
-            throw new \LogicException('Only synchronous projections can go live.');
-        }
-        $this->activate($id);
-        $replay = new ProjectionReplay($this->events, $this->catalog, $runtime->definition(), $batchSize);
-        $work = $this->workId($id);
-        $signature = $runtime->definition()->refreshSignature();
-        if ($live) {
-            $this->cache->goLive($work, $replay, $signature);
-        } elseif (null === $signature) {
-            do {
-                $more = $this->transactions->transactional(function () use ($id, $replay): bool {
-                    $family = $this->family($id);
-                    $pending = false;
-                    foreach ($this->segments->resolve([$family])[$family] as $segment) {
-                        $pending = $this->cache->refreshPage($segment['id'], $replay) || $pending;
-                    }
-                    return $pending;
-                }, TransactionMode::JoinOrStart);
-            } while ($more);
-        } else {
-            do {
-                $more = $this->cache->refreshPage($work, $replay, $signature);
-            } while ($more);
-        }
-        return $replay->processed;
     }
 }

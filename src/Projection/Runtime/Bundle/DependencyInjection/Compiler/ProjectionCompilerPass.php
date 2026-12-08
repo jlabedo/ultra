@@ -122,10 +122,8 @@ final class ProjectionCompilerPass implements CompilerPassInterface
         return new Definition(ProjectionDefinition::class, [
             $projection->projectionId,
             $projection->partitionDimension,
-            $projection->mode,
             $projection->flushMethod,
             $handlers,
-            $projection->fingerprint,
         ]);
     }
 }

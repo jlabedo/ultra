@@ -18,7 +18,6 @@ use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
-use Ultra\Projection\ProjectionCatalog;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** @internal */
@@ -145,7 +144,6 @@ final class OrderFlowTest extends KernelTestCase
     public function test_checkpoint_failure_rolls_back_flushed_rows_and_same_worker_can_retry(): void
     {
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        $runtime = self::getContainer()->get(ProjectionCatalog::class)->runtime('order_summary');
         $before = $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work");
         $this->connection->executeStatement(<<<'SQL'
             CREATE FUNCTION reject_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -159,26 +157,19 @@ final class OrderFlowTest extends KernelTestCase
         $this->connection->executeStatement(
             'CREATE TRIGGER checkpoint_failure BEFORE UPDATE ON cache_refresh_work FOR EACH ROW EXECUTE FUNCTION reject_checkpoint()',
         );
-        try {
-            self::getContainer()
-                ->get(\Ultra\Projection\ProjectionRebuilder::class)
-                ->catchUp($runtime);
-            self::fail('The checkpoint write must fail.');
-        } catch (DbalException) {
-            self::assertSame([], $this->rows());
-            self::assertSame(
-                $before,
-                $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work"),
-            );
-            self::assertFalse(self::getContainer()->get(OrderSummarySchema::ORDER_SUMMARY)->hasPendingChanges());
-        }
-        $this->connection->executeStatement('DROP TRIGGER checkpoint_failure ON cache_refresh_work');
-        self::assertSame(
-            1,
-            self::getContainer()
-                ->get(\Ultra\Projection\ProjectionRebuilder::class)
-                ->catchUp($runtime),
+        $worker = self::getContainer()->get(RefreshWorker::class);
+        self::assertTrue($worker->processOne());
+        self::assertStringContainsString(
+            'Checkpoint unavailable',
+            $this->connection->fetchOne('SELECT last_error FROM cache_refresh_request'),
         );
+        self::assertSame([], $this->rows());
+        self::assertSame($before, $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work"));
+        self::assertFalse(self::getContainer()->get(OrderSummarySchema::ORDER_SUMMARY)->hasPendingChanges());
+
+        $this->connection->executeStatement('DROP TRIGGER checkpoint_failure ON cache_refresh_work');
+        $this->connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
+        self::assertSame(1, $worker->drain());
         self::assertCount(1, $this->rows());
     }
 

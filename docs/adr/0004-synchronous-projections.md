@@ -1,6 +1,6 @@
 # Synchronous projections and reconstruction
 
-The original design below used projection-owned segment storage. CacheRefresh now owns the work cursor and phase barrier. Replacement uses a new projection ID and separately migrated storage. See the [current reconstruction contract](../projections/README.md#managed-reconstruction).
+Superseded by [asynchronous projection and cache refresh](0005-asynchronous-refresh.md).
 
 ## Decision
 
@@ -9,7 +9,7 @@ Projection declarations select one of two modes through `ProjectionMode`:
 - `Asynchronous` (default): workers apply persisted events and advance segment checkpoints.
 - `Synchronous`: workers first reconstruct history; an explicit atomic activation then makes subsequent appends update the projection in their own transaction.
 
-`ProjectionMode` is fixed for each projection identifier and read model. This lets asynchronous execution use segment storage without reading or locking the managed registry. Deployments introduce a synchronous replacement under a new identifier with its own read model, as described in the [projection contract](../projections/README.md#execution-modes).
+`ProjectionMode` is fixed for each projection identifier and read model. This lets asynchronous execution use segment storage without reading or locking the managed registry. Deployments introduce a synchronous replacement under a new identifier with its own read model, under the original deployment contract.
 
 `partitionBy` is required for asynchronous processing and managed reconstruction. Synchronous execution inherits event-store concurrency guarantees; partition dimensions do not introduce additional ordering or serialization. Concurrent effects must be safe for the projection's own storage model. A replay may choose a different order between independent events.
 
@@ -33,7 +33,7 @@ Writers and worker application transactions hold a shared transaction-scoped bar
 
 Catch-up uses the event store's gap-aware checkpoints and persistent reads, never the pending-event overlay or a naive maximum sequence. Activity and queue messages remain scheduling hints. Reconstruction must be explicitly started for a new projection even when there are no new appends.
 
-Only appends handling a locally declared synchronous projection acquire the shared registration barrier. First registration can proceed alongside unrelated appends. Checking every registered definition on each append required a registry scan even for unrelated events. Writers now check only matching synchronous definitions as part of their phase lookup. Deployment owns compatibility across writers as described in the [projection contract](../projections/README.md#storage-and-deployment). Online replacement while serving an older read-model generation is outside this first design.
+Only appends handling a locally declared synchronous projection acquire the shared registration barrier. First registration can proceed alongside unrelated appends. Checking every registered definition on each append required a registry scan even for unrelated events. Writers now check only matching synchronous definitions as part of their phase lookup. Deployment owns compatibility across writers under this original deployment contract. Online replacement while serving an older read-model generation is outside this first design.
 
 ## Verification and implementation tracking
 

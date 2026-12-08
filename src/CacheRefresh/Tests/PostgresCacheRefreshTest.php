@@ -9,7 +9,6 @@ use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
-use Ultra\CacheRefresh\SignedRefreshWork;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
@@ -89,10 +88,8 @@ final class PostgresCacheRefreshTest extends TestCase
                         'id' => 'daily',
                         'family' => 'counts',
                         'work_key' => 'all',
-                        'phase' => 'building',
-                        'signature' => null,
                     ]],
-                    $this->producer->works('counts'),
+                    $this->producer->routingWorks('counts'),
                 );
                 $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
                 $this->producer->invalidate([$this->alice(), $this->alice()]);
@@ -109,51 +106,6 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(2, $this->worker->drain());
         self::assertNull($this->cursor());
         self::assertSame(1, (int) $this->db->fetchOne("SELECT total FROM daily_total WHERE username = 'Bob'"));
-    }
-
-    public function test_cutover_drains_an_interrupted_scan_and_tags_then_dispatches_in_the_source_transaction(): void
-    {
-        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");
-        $this->cache->activate('daily', 'counts', 'all');
-        self::assertTrue($this->worker->processOne());
-        $changes = ['all' => ['id' => 'daily', 'signature' => null, 'tags' => [$this->alice()['tag']]]];
-        $updates = new \Ultra\CacheRefresh\SourceChange($this->cache);
-        $append = function () use ($updates, $changes): void {
-            $this->db->transactional(fn() => $updates->apply(
-                'counts',
-                $changes,
-                fn() => $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')"),
-                fn() => $this->counts->refreshTags('all', [$this->alice()['tag']]),
-            ));
-        };
-        $append();
-        self::assertSame(1, $this->aliceCount());
-        $this->cache->goLive('daily', $this->counts);
-        self::assertSame(2, $this->aliceCount());
-        self::assertSame('live', $this->db->fetchOne('SELECT phase FROM cache_refresh_work'));
-        $this->db->beginTransaction();
-        $append();
-        self::assertSame(3, $this->aliceCount());
-        $this->db->rollBack();
-        self::assertSame(2, $this->aliceCount());
-        $append();
-        $this->worker->drain();
-        self::assertSame(3, $this->aliceCount());
-        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
-        $this->expectException(\LogicException::class);
-        $this->cache->invalidate([$this->alice()]);
-    }
-
-    public function test_cutover_honors_a_new_whole_signal_behind_a_manually_advanced_cursor(): void
-    {
-        $this->db->executeStatement("INSERT INTO action VALUES ('Bob','2026-12-04')");
-        $this->cache->activate('daily', 'counts', 'all');
-        self::assertTrue($this->cache->refreshPage('daily', $this->counts));
-        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
-        $this->cache->invalidate([['work' => 'daily']]);
-        $this->cache->goLive('daily', $this->counts);
-        self::assertSame(1, $this->aliceCount());
-        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
     public function test_async_routing_reads_family_keys_without_waiting_for_a_work_row_lock(): void
@@ -264,17 +216,10 @@ final class PostgresCacheRefreshTest extends TestCase
 
     public function test_a_restarted_worker_resumes_after_the_last_committed_page(): void
     {
-        $handler = new class($this->db) implements SignedRefreshWork {
-            private int $calls = 0;
-
+        $handler = new class($this->db) implements RefreshWork {
             public function __construct(
                 private Connection $db,
             ) {}
-
-            public function signature(string $key): ?string
-            {
-                return ++$this->calls === 2 ? 'incompatible' : 'v1';
-            }
 
             public function refresh(string $key, ?string $cursor): RefreshProgress
             {
@@ -285,14 +230,9 @@ final class PostgresCacheRefreshTest extends TestCase
 
             public function refreshTags(string $key, array $tags): void {}
         };
-        $this->cache->activate('scan', 'scan', 'all', 'v1');
+        $this->cache->activate('scan', 'scan', 'all');
         $worker = $this->cache->worker(['scan' => $handler]);
-        try {
-            $worker->drain();
-            self::fail('The second page must reject the incompatible handler.');
-        } catch (\LogicException $exception) {
-            self::assertSame('Worker has an incompatible refresh definition.', $exception->getMessage());
-        }
+        self::assertTrue($worker->processOne());
 
         $cursor = fn() => $this->peer->fetchOne("SELECT convert_from(cursor,'UTF8') FROM cache_refresh_work");
         self::assertSame('1', $cursor());

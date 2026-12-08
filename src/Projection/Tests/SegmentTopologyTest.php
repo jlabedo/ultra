@@ -14,30 +14,29 @@ use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
 use Ultra\Projection\InMemory\InMemoryProjectionRefresh;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionMode;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\Tests\Support\AsyncModeProjection;
-use Ultra\Projection\Tests\Support\ModeProjection;
-use Ultra\Projection\Tests\Support\ProjectionModeFixture;
+use Ultra\Projection\Tests\Support\CourseProjection;
+use Ultra\Projection\Tests\Support\CourseProjectionBase;
+use Ultra\Projection\Tests\Support\CourseProjectionFixture;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 
-require_once __DIR__ . '/Support/ProjectionModes.php';
+require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
 final class SegmentTopologyTest extends ProjectionTestCase
 {
     #[DataProvider('backends')]
     public function test_merge_and_resplit_resume_each_subrange_from_its_own_checkpoint(string $backend): void
     {
-        $f = new ProjectionModeFixture($this->fixture($backend), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture($backend));
         $id = $f->runtime->projectionId();
         $left = self::courseIdInBucketRange(0, 63);
         $right = self::courseIdInBucketRange(128, 255);
         $f->store->append([self::courseCreatedEvent($left, 'before')]);
-        self::assertSame(1, $f->rebuilder->catchUp($f->runtime, 1));
+        $f->worker()->drain();
         $f->store->append([self::courseCreatedEvent($left, 'left'), self::courseCreatedEvent($right, 'right')]);
         $command = new CommandTester(new ProjectionSegmentsCommand($f->refresh));
         self::assertSame(0, $command->execute([
@@ -46,7 +45,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
             'from' => '0',
             'to' => '255',
         ]));
-        $worker = $f->refresh instanceof InMemoryProjectionRefresh ? $f->refresh : $f->refresh->worker();
+        $worker = $f->worker();
         self::assertTrue($worker->processOne());
         self::assertCount(2, $f->projection->names());
         self::assertSame(0, $command->execute([
@@ -60,15 +59,15 @@ final class SegmentTopologyTest extends ProjectionTestCase
         $f->refresh->split($id, 0, 255);
         $f->refresh->split($id, 0, 127);
         $f->refresh->merge($id, 64, 255);
-        self::assertSame(3, $f->rebuilder->catchUp($f->runtime, 1));
+        $f->worker()->drain();
         self::assertEqualsCanonicalizing(['before', 'left', 'right', 'left-2', 'right-2'], $f->projection->names());
-        self::assertSame(0, $f->rebuilder->catchUp($f->runtime, 1));
+        self::assertSame(0, $f->worker()->drain());
     }
 
     #[DataProvider('backends')]
     public function test_invalid_merge_leaves_the_layout_and_pending_work_intact(string $backend): void
     {
-        $f = new ProjectionModeFixture($this->fixture($backend), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture($backend));
         $id = $f->runtime->projectionId();
         $f->refresh->split($id, 0, 255);
         try {
@@ -78,7 +77,8 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $f->refresh->merge($id, 0, 255);
         }
         $f->store->append([self::courseCreatedEvent('A', 'after')]);
-        self::assertSame(1, $f->rebuilder->catchUp($f->runtime));
+        $f->worker()->drain();
+        self::assertSame(['after'], $f->projection->names());
     }
 
     #[DataProvider('backends')]
@@ -140,10 +140,10 @@ final class SegmentTopologyTest extends ProjectionTestCase
 
     public function test_producer_signals_only_the_distinct_ranges_touched_by_an_append(): void
     {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture('postgres'));
         $id = $f->runtime->projectionId();
         $f->refresh->split($id, 0, 255);
-        $f->rebuilder->catchUp($f->runtime);
+        $f->worker()->drain();
         $left = self::courseIdInBucketRange(0, 127);
         $right = self::courseIdInBucketRange(128, 255);
         $f->store->append([self::courseCreatedEvent($right, 'one'), self::courseCreatedEvent($right, 'two')]);
@@ -154,17 +154,9 @@ final class SegmentTopologyTest extends ProjectionTestCase
         self::assertSame(['0-127', '128-255'], $db->fetchFirstColumn($pending));
     }
 
-    public function test_synchronous_projection_rejects_split(): void
-    {
-        $f = new ProjectionModeFixture($this->fixture('memory'), ProjectionMode::Synchronous);
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Only asynchronous projections');
-        $f->refresh->split($f->runtime->projectionId(), 0, 255);
-    }
-
     public function test_uncommitted_routing_blocks_split_and_uncommitted_split_blocks_routing(): void
     {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture('postgres'));
         $db = $f->fixture->connection;
         $peer = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
         $id = $f->runtime->projectionId();
@@ -184,7 +176,8 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $db->rollBack();
             $other->split($id, 0, 255);
             $f->store->append([self::courseCreatedEvent('B', 'second')]);
-            self::assertSame(2, $f->rebuilder->catchUp($f->runtime));
+            $f->worker()->drain();
+            self::assertEqualsCanonicalizing(['first', 'second'], $f->projection->names());
         } finally {
             if ($db->isTransactionActive()) {
                 $db->rollBack();
@@ -197,7 +190,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
     #[Group('projection-concurrency')]
     public function test_append_waiting_for_a_split_routes_only_to_the_committed_child(): void
     {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture('postgres'));
         $db = $f->fixture->connection;
         $id = $f->runtime->projectionId();
         $f->refresh->activate($id);
@@ -213,7 +206,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $cluster = new Cluster(timeout: 5.0);
             $worker = $cluster->spawn(static function () use ($dsn, $path, $prefix, $event): void {
                 require_once __DIR__ . '/Support/Fixtures.php';
-                require_once __DIR__ . '/Support/ProjectionModes.php';
+                require_once __DIR__ . '/Support/ProjectionFixtures.php';
                 $writer = PostgresConnectionSupport::connection($dsn);
                 try {
                     $writer->executeStatement("SELECT set_config('search_path', ?, false)", [$path]);
@@ -221,7 +214,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                     $pg = new PostgresProjectionImplementation($writer, $prefix);
                     $normalizer = new UltraNormalizer();
                     $runtime = new ProjectionRuntime(
-                        new AsyncModeProjection($writer, $prefix . 'mode_model'),
+                        new CourseProjection($writer, $prefix . 'course_model'),
                         $normalizer,
                     );
                     $refresh = $pg->createRefresh($events, new ProjectionCatalog($runtime));
@@ -256,7 +249,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                     'SELECT w.work_key FROM cache_refresh_request r JOIN cache_refresh_work w ON w.id = r.work ORDER BY w.work_key',
                 ),
             );
-            self::assertSame(1, $f->rebuilder->catchUp($f->runtime));
+            $f->worker()->drain();
             self::assertSame(['after split'], $f->projection->names());
         } finally {
             $worker?->stop();
@@ -266,7 +259,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
 
     public function test_two_workers_commit_independent_segments_and_merge_waits_for_the_latest_cursors(): void
     {
-        $f = new ProjectionModeFixture($this->fixture('postgres'), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture('postgres'));
         $db = $f->fixture->connection;
         $peer = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
         $id = $f->runtime->projectionId();
@@ -281,10 +274,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                 $f->fixture->prefix . 'event_',
                 'query-streams',
             );
-            $runtime = new ProjectionRuntime(
-                new AsyncModeProjection($peer, $f->projection->table),
-                new UltraNormalizer(),
-            );
+            $runtime = new ProjectionRuntime(new CourseProjection($peer, $f->projection->table), new UltraNormalizer());
             $other = $otherPg->createRefresh($otherStore, new ProjectionCatalog($runtime));
 
             $f->store->append([self::courseCreatedEvent($left, 'left'), self::courseCreatedEvent($right, 'right')]);
@@ -298,7 +288,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $db->commit();
             $other->merge($id, 0, 255);
             $worker->drain();
-            self::assertSame(0, $f->rebuilder->catchUp($f->runtime, 1));
+            self::assertSame(0, $f->worker()->drain());
             self::assertEqualsCanonicalizing(['left', 'right'], $f->projection->names());
         } finally {
             if ($db->isTransactionActive()) {
@@ -311,7 +301,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
     #[DataProvider('postgresStores')]
     public function test_merge_retains_a_late_commit_below_an_already_applied_sequence(string $backend): void
     {
-        $f = new ProjectionModeFixture($this->fixture($backend), ProjectionMode::Asynchronous);
+        $f = new CourseProjectionFixture($this->fixture($backend));
         $db = $f->fixture->connection;
         $peer = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
         $id = $f->runtime->projectionId();
@@ -331,11 +321,12 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $peer->beginTransaction();
             new ProjectingEventStore($otherStore, $other)->append([self::courseCreatedEvent($right, 'late')]);
             $f->store->append([self::courseCreatedEvent($otherRight, 'visible')]);
-            self::assertSame(1, $f->rebuilder->catchUp($f->runtime, 1));
+            $f->worker()->drain();
+            self::assertSame(['visible'], $f->projection->names());
             $peer->commit();
             $f->refresh->merge($id, 0, 255);
             $f->store->append([self::courseCreatedEvent($left, 'other range')]);
-            self::assertSame(2, $f->rebuilder->catchUp($f->runtime, 1));
+            $f->worker()->drain();
             self::assertEqualsCanonicalizing(['late', 'visible', 'other range'], $f->projection->names());
         } finally {
             if ($peer->isTransactionActive()) {
@@ -364,7 +355,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
 }
 
 #[Projection(name: 'orders', partitionBy: 'courseId')]
-final class OrdersProjection extends ModeProjection {}
+final class OrdersProjection extends CourseProjectionBase {}
 
 #[Projection(name: 'orders:0-127_%', partitionBy: 'courseId')]
-final class NestedOrdersProjection extends ModeProjection {}
+final class NestedOrdersProjection extends CourseProjectionBase {}

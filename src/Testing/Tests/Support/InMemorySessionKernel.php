@@ -27,9 +27,6 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\TagNames;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionMode;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Testing\InMemory\InMemoryTestBundle;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -80,9 +77,6 @@ final class InMemorySessionKernel extends AbstractKernel
 
     protected function configureContainer(ContainerConfigurator $container): void
     {
-        if ('test_manual_activation' === $this->getEnvironment()) {
-            $container->parameters()->set(InMemoryTestBundle::ACTIVATE_SYNCHRONOUS_PROJECTIONS, false);
-        }
         $services = $container->services();
         $storage = service(InMemoryStorage::class);
         $services->set(ClockInterface::class, StatickClock::class)->factory([self::class, 'clock']);
@@ -106,10 +100,14 @@ final class InMemorySessionKernel extends AbstractKernel
 
         $services->set(SessionEvent::class)->autoconfigure();
         $services->set(SessionProjection::class)->autoconfigure()->public();
-        $services->set(SessionSynchronousEvent::class)->autoconfigure();
-        $synchronous = $services->set(SessionSynchronousProjection::class)->args([$storage])->autoconfigure()->public();
+        $services->set(SessionTransactionalEvent::class)->autoconfigure();
+        $transactional = $services
+            ->set(SessionTransactionalProjection::class)
+            ->args([$storage])
+            ->autoconfigure()
+            ->public();
         if ('test_postgres_rollback' === $this->getEnvironment()) {
-            $synchronous->arg('$connection', service(Connection::class));
+            $transactional->arg('$connection', service(Connection::class));
         }
         $services->set(SessionNotifier::class)->autoconfigure()->public();
         $services->set('test.named_queue', InMemoryQueue::class)->autowire()->arg(
@@ -127,8 +125,6 @@ final class InMemorySessionKernel extends AbstractKernel
             TransactionManager::class,
             UnitOfWorkRunner::class,
             QueueWorker::class,
-            ProjectionCatalog::class,
-            ProjectionRebuilder::class,
             \Ultra\Projection\ProjectionRefresh::class,
             InMemoryRowDatabase::class,
         ] as $id) {
@@ -160,15 +156,15 @@ final class SessionProjection
     }
 }
 
-#[Event('testing.session.synchronous_event')]
-final readonly class SessionSynchronousEvent
+#[Event('testing.session.transactional_event')]
+final readonly class SessionTransactionalEvent
 {
     public function __construct(
         public string $name,
     ) {}
 }
 
-final class SessionSynchronousReadModel
+final class SessionTransactionalReadModel
 {
     /** @var list<string> */
     public array $applied = [];
@@ -184,12 +180,12 @@ final class SessionSynchronousReadModel
     }
 }
 
-#[Projection(name: self::NAME, partitionBy: 'course', mode: ProjectionMode::Synchronous)]
-final readonly class SessionSynchronousProjection
+#[Projection(name: self::NAME, partitionBy: 'course')]
+final readonly class SessionTransactionalProjection
 {
-    public const string NAME = 'session_synchronous_projection';
+    public const string NAME = 'session_transactional_projection';
 
-    public SessionSynchronousReadModel $readModel;
+    public SessionTransactionalReadModel $readModel;
 
     public function __construct(
         InMemoryStorage $storage,
@@ -197,8 +193,8 @@ final readonly class SessionSynchronousProjection
     ) {
         $this->readModel = $storage->getOrCreate(self::class, static function () use (
             $storage,
-        ): SessionSynchronousReadModel {
-            $model = new SessionSynchronousReadModel();
+        ): SessionTransactionalReadModel {
+            $model = new SessionTransactionalReadModel();
             $storage->transactions()->enlist($model->snapshot(...));
 
             return $model;
@@ -206,7 +202,7 @@ final readonly class SessionSynchronousProjection
     }
 
     #[ProjectionHandler]
-    public function apply(SessionSynchronousEvent $event): void
+    public function apply(SessionTransactionalEvent $event): void
     {
         $this->readModel->applied[] = $event->name;
         $this->connection?->insert('projection_rows', ['name' => $event->name]);

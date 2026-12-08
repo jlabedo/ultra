@@ -24,8 +24,6 @@ use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
-use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRefresh;
 use Ultra\Testing\InMemory\InMemoryTestBundle;
 use Ultra\Testing\InMemory\WithInMemoryTestSession;
@@ -35,7 +33,7 @@ use Ultra\Testing\Tests\Support\SessionNotification;
 use Ultra\Testing\Tests\Support\SessionNotifier;
 use Ultra\Testing\Tests\Support\SessionProjection;
 use Ultra\Testing\Tests\Support\SessionRecordingEventStore;
-use Ultra\Testing\Tests\Support\SessionSynchronousProjection;
+use Ultra\Testing\Tests\Support\SessionTransactionalProjection;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
 use Ultra\Time\StatickClock;
@@ -82,7 +80,7 @@ final class InMemoryTestSessionTest extends TestCase
             new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
             new AsyncEnqueueOptions(delay: Duration::seconds(5)),
         );
-        $this->appendSynchronousEvent('before reboot');
+        $this->appendTransactionalEvent('before reboot');
 
         $this->reboot();
         self::assertSame($storage, $this->service(InMemoryStorage::class));
@@ -96,7 +94,7 @@ final class InMemoryTestSessionTest extends TestCase
 
         $clock->sleep(Duration::seconds(8));
         self::assertNotNull($queue->reserve());
-        $this->appendSynchronousEvent('after reboot');
+        $this->appendTransactionalEvent('after reboot');
         $events = $this->service(EventStore::class)->load(StreamQuery::all())->events;
         self::assertCount(2, $events);
         self::assertSame('2026-09-01T09:00:02+00:00', $events[0]->occurredAt->format(DATE_ATOM));
@@ -125,101 +123,24 @@ final class InMemoryTestSessionTest extends TestCase
         InMemoryTestBundle::startStorage();
         $this->kernel->boot();
         self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
-        self::assertNull($this->service(ProjectionRefresh::class)->phase('session_projection'));
+        self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
     }
 
-    #[TestWith([false], 'before activation')]
-    #[TestWith([true], 'with a live projection')]
-    public function test_a_disabled_synchronous_projection_stays_idle_across_kernel_reboots(bool $live): void
-    {
-        $projectionId = SessionSynchronousProjection::NAME;
-        $catalog = $this->service(ProjectionCatalog::class);
-        if ($live) {
-            $this->service(ProjectionRebuilder::class)->activate($catalog->runtime($projectionId));
-        }
-        InMemoryTestBundle::disableProjections($projectionId);
-        $container = $this->kernel->getContainer();
-        $this->appendSynchronousEvent('first');
-        $this->reboot();
-        self::assertSame($container::class, $this->kernel->getContainer()::class);
-        $this->appendSynchronousEvent('second');
-
-        self::assertSame($live ? 'live' : null, $this->service(ProjectionRefresh::class)->phase($projectionId));
-        self::assertSame(
-            ['first', 'second'],
-            array_map(
-                static fn(Event $event): mixed => $event->payload['name'],
-                $this->service(EventStore::class)->load(StreamQuery::all())->events,
-            ),
-        );
-        self::assertSame([], $this->synchronousProjection()->readModel->applied);
-        $this->kernel->shutdown();
-        InMemoryTestBundle::startStorage();
-        $this->kernel->boot();
-        self::assertSame($container::class, $this->kernel->getContainer()::class);
-        $this->appendSynchronousEvent('enabled in a new test');
-        self::assertSame(['enabled in a new test'], $this->synchronousProjection()->readModel->applied);
-    }
-
-    public function test_a_disabled_asynchronous_projection_ignores_appends_and_queued_work(): void
+    public function test_a_disabled_projection_stays_idle_across_kernel_reboots(): void
     {
         $projectionId = SessionProjection::NAME;
         $this->service(ProjectionRefresh::class)->activate($projectionId);
         InMemoryTestBundle::disableProjections($projectionId);
         $event = new Event('testing.session.event', ['name' => 'stored'], ['course' => 'ddd']);
         $this->service(UnitOfWorkRunner::class)->run(function () use ($event): void {
-            $this->service(EventStore::class)->append([$event, $this->synchronousEvent('enabled projection')]);
+            $this->service(EventStore::class)->append([$event, $this->transactionalEvent('enabled projection')]);
         });
-        self::assertSame('building', $this->service(ProjectionRefresh::class)->phase($projectionId));
-        self::assertSame(['enabled projection'], $this->synchronousProjection()->readModel->applied);
-        self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
+        $this->reboot();
+        self::assertSame(1, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(['enabled projection'], $this->transactionalProjection()->readModel->applied);
         self::assertSame([], $this->projection()->applied);
         self::assertCount(2, $this->service(EventStore::class)->load(StreamQuery::all())->events);
-    }
-
-    #[TestWith([false])]
-    #[TestWith([true])]
-    public function test_the_first_matching_append_activates_a_synchronous_projection(bool $hasHistory): void
-    {
-        if ($hasHistory) {
-            $this->service(InMemoryEventStore::class)->append([$this->synchronousEvent('history')]);
-        }
-        $readModel = $this->synchronousProjection()->readModel;
-
-        $this->service(UnitOfWorkRunner::class)->run(function () use ($readModel): void {
-            $this->service(EventStore::class)->append([$this->synchronousEvent('first')]);
-            self::assertSame([], $readModel->applied);
-        });
-
-        $expected = $hasHistory ? ['history', 'first'] : ['first'];
-        self::assertSame($expected, $readModel->applied);
-        $state = $this->service(ProjectionRefresh::class)->phase(SessionSynchronousProjection::NAME);
-        self::assertSame('live', $state);
-        self::assertSame(0, $this->service(QueueWorker::class)->drain());
-
-        $this->reboot();
-        $this->appendSynchronousEvent('second');
-        self::assertSame([...$expected, 'second'], $this->synchronousProjection()->readModel->applied);
-    }
-
-    public function test_the_test_profile_can_leave_activation_to_the_scenario(): void
-    {
-        $this->kernel->shutdown();
-        $this->kernel = new InMemorySessionKernel('test_manual_activation', $this->cacheDirectory);
-        $this->kernel->boot();
-        $this->appendSynchronousEvent('history');
-        $readModel = $this->synchronousProjection()->readModel;
-        self::assertSame([], $readModel->applied);
-        self::assertSame(
-            'building',
-            $this->service(ProjectionRefresh::class)->phase(SessionSynchronousProjection::NAME),
-        );
-
-        $runtime = $this->service(ProjectionCatalog::class)->runtime(SessionSynchronousProjection::NAME);
-        self::assertSame(1, $this->service(ProjectionRebuilder::class)->activate($runtime));
-        $this->appendSynchronousEvent('live');
-        self::assertSame(['history', 'live'], $readModel->applied);
     }
 
     public function test_optional_storages_are_shared_by_the_kernels_in_one_session(): void
@@ -255,17 +176,17 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
     }
 
-    public function test_a_failed_flush_restores_events_relations_projections_and_outbox_before_retry(): void
+    public function test_a_failed_flush_restores_events_relations_refresh_requests_and_outbox_before_retry(): void
     {
         $this->kernel->shutdown();
         $this->kernel = new InMemorySessionKernel('test_rollback', $this->cacheDirectory);
         $this->kernel->boot();
         $store = $this->service(InMemoryEventStore::class);
-        $store->append([$this->synchronousEvent('history')]);
+        $store->append([$this->transactionalEvent('history')]);
         $rows = $this->service(InMemoryRowDatabase::class);
         $key = new MappedKey(['id' => 'ddd']);
         $rows->seedRow('courses', 'id', [...$key->values, 'name' => 'existing']);
-        $model = $this->synchronousProjection()->readModel;
+        $model = $this->transactionalProjection()->readModel;
         $queue = $this->service(InMemoryQueue::class);
         $queue->enqueue(new AsyncEnvelope(new \stdClass(), MessageContext::empty()));
 
@@ -279,7 +200,7 @@ final class InMemoryTestSessionTest extends TestCase
                 $queue,
             ): void {
                 $this->service(EventStore::class)->append([
-                    $this->synchronousEvent('new'),
+                    $this->transactionalEvent('new'),
                     new Event('testing.session.event', ['name' => 'asynchronous'], ['course' => 'ddd']),
                 ]);
                 $this->service(AsyncMessageSender::class)->enqueue(
@@ -291,9 +212,8 @@ final class InMemoryTestSessionTest extends TestCase
                     self::assertTrue($rows->isTransactionActive());
                     $rows->seedRow('courses', 'id', [...$key->values, 'name' => 'new']);
                     self::assertCount(3, $store->load(StreamQuery::all())->events);
-                    self::assertSame(['history', 'new'], $model->applied);
+                    self::assertSame([], $model->applied);
                     self::assertSame(2, $queue->count());
-                    self::assertSame('building', $this->service(ProjectionRefresh::class)->phase('session_projection'));
                     if (null !== $failure) {
                         throw $failure;
                     }
@@ -312,22 +232,23 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame([['name' => 'history']], array_column($store->load(StreamQuery::all())->events, 'payload'));
         self::assertSame(['name' => 'existing'], $rows->rowByKey('courses', $key, ['name']));
         self::assertSame([], $model->applied);
-        self::assertNull($this->service(ProjectionRefresh::class)->phase(SessionSynchronousProjection::NAME));
-        self::assertNull($this->service(ProjectionRefresh::class)->phase('session_projection'));
+        self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(1, $queue->count());
 
         $this->reboot();
         $flush(null);
         self::assertSame(['name' => 'new'], $rows->rowByKey('courses', $key, ['name']));
-        self::assertSame('live', $this->service(ProjectionRefresh::class)->phase(SessionSynchronousProjection::NAME));
         self::assertFalse($rows->isTransactionActive());
+        self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(['history', 'new'], $model->applied);
+        self::assertSame(['asynchronous'], $this->projection()->applied);
     }
 
-    public function test_a_caught_projection_failure_rolls_back_even_a_queue_first_opened_inside_the_transaction(): void
+    public function test_a_caught_joined_failure_rolls_back_even_a_queue_first_opened_inside_the_transaction(): void
     {
         $storage = $this->service(InMemoryStorage::class);
         $transactions = $this->service(TransactionManager::class);
-        $failure = new \RuntimeException('Projection failed');
+        $failure = new \RuntimeException('Joined transaction failed');
 
         try {
             $transactions->transactional(static function () use ($storage, $transactions, $failure): void {
@@ -368,33 +289,38 @@ final class InMemoryTestSessionTest extends TestCase
         $connection->executeStatement('CREATE TEMP TABLE projection_rows (
                 name TEXT REFERENCES projection_names(name) DEFERRABLE INITIALLY DEFERRED
             )');
-        $model = $this->synchronousProjection()->readModel;
+        $model = $this->transactionalProjection()->readModel;
         $append = function (): void {
             $this->service(UnitOfWorkRunner::class)->run(function (): void {
-                $this->service(EventStore::class)->append([$this->synchronousEvent('new')]);
+                $this->service(EventStore::class)->append([$this->transactionalEvent('new')]);
                 $this->service(AsyncMessageSender::class)->enqueue(
                     new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
                 );
             });
         };
+        $process = fn(): bool => $this->service(ProjectionRefresh::class)->processOne();
         $flushReturnedInsideTransaction = false;
         $write = function () use (
             $applicationOwnsTransaction,
             $append,
+            $process,
             $connection,
             &$flushReturnedInsideTransaction,
         ): void {
             if (!$applicationOwnsTransaction) {
                 $append();
+                $process();
 
                 return;
             }
             $this->service(TransactionManager::class)->transactional(static function () use (
                 $append,
+                $process,
                 $connection,
                 &$flushReturnedInsideTransaction,
             ): void {
                 $append();
+                self::assertTrue($process());
                 $flushReturnedInsideTransaction = $connection->isTransactionActive();
             });
         };
@@ -406,14 +332,22 @@ final class InMemoryTestSessionTest extends TestCase
             self::assertSame($applicationOwnsTransaction, $flushReturnedInsideTransaction);
             self::assertFalse($connection->isTransactionActive());
             self::assertSame([], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
-            self::assertSame([], $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->events);
+            $sourceWrites = $applicationOwnsTransaction ? 0 : 1;
+            self::assertCount(
+                $sourceWrites,
+                $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->events,
+            );
             self::assertSame([], $model->applied);
-            self::assertNull($this->service(ProjectionRefresh::class)->phase(SessionSynchronousProjection::NAME));
-            self::assertSame(0, $this->service(InMemoryQueue::class)->count());
+            self::assertSame($sourceWrites, $this->service(InMemoryQueue::class)->count());
         }
 
         $connection->insert('projection_names', ['name' => 'new']);
-        $write();
+        if ($applicationOwnsTransaction) {
+            $write();
+        } else {
+            self::assertTrue($process());
+        }
+        self::assertFalse($process());
         self::assertSame(['new'], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
         self::assertSame(['new'], $model->applied);
         self::assertCount(1, $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->events);
@@ -499,25 +433,25 @@ final class InMemoryTestSessionTest extends TestCase
         return $projection;
     }
 
-    private function synchronousProjection(): SessionSynchronousProjection
+    private function transactionalProjection(): SessionTransactionalProjection
     {
-        $projection = $this->kernel->getContainer()->get(SessionSynchronousProjection::class);
-        self::assertInstanceOf(SessionSynchronousProjection::class, $projection);
+        $projection = $this->kernel->getContainer()->get(SessionTransactionalProjection::class);
+        self::assertInstanceOf(SessionTransactionalProjection::class, $projection);
 
         return $projection;
     }
 
-    private function appendSynchronousEvent(string $name): void
+    private function appendTransactionalEvent(string $name): void
     {
         $this->service(UnitOfWorkRunner::class)->run(function () use ($name): void {
-            $this->service(EventStore::class)->append([$this->synchronousEvent($name)]);
+            $this->service(EventStore::class)->append([$this->transactionalEvent($name)]);
         });
     }
 
-    private function synchronousEvent(string $name): Event
+    private function transactionalEvent(string $name): Event
     {
         return new Event(
-            'testing.session.synchronous_event',
+            'testing.session.transactional_event',
             ['name' => $name],
             ['course' => 'ddd'],
             occurredAt: $this->service(ClockInterface::class)->now(),

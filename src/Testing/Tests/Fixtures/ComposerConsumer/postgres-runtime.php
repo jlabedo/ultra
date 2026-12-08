@@ -14,7 +14,6 @@ use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
@@ -36,7 +35,6 @@ $container
     ->register(ProjectionImplementationInterface::class, PostgresProjectionImplementation::class)
     ->setArguments([$connection]);
 $container->register(TransactionManager::class, DbalTransactionManager::class)->setArguments([$connection]);
-$container->getDefinition(ProjectionRebuilder::class)->setPublic(true);
 $container->register(UltraNormalizer::class)->setArgument('$allowRuntimeGeneration', false);
 $container->compile();
 
@@ -46,7 +44,6 @@ $events = $container->get(EventStore::class);
 if (!$events instanceof EventStore || [] !== $events->load(StreamQuery::none())->events) {
     throw new LogicException('The compiled PostgreSQL Event Store must support an empty query.');
 }
-$container->get(ProjectionRebuilder::class);
 $container->get(RefreshWorker::class);
 
 echo "Consumer smoke passed.\n";

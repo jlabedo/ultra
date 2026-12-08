@@ -7,6 +7,8 @@ namespace Ultra\Projection\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Projection\InMemory\InMemoryProjectionRefresh;
+use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\TrackingProjection;
@@ -29,7 +31,9 @@ final class CheckpointProgressTest extends ProjectionTestCase
             self::courseCreatedEvent('course-2', 'Science'),
         ]);
 
-        static::assertSame(2, $refresh->rebuild($runtime, 1, false));
+        $refresh->activate($runtime->projectionId());
+        $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
+        static::assertGreaterThan(0, $worker->drain());
         static::assertSame(
             [
                 'course-1' => 'Math',
@@ -46,9 +50,11 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $fixture = $this->fixture($backend);
         $refresh = $fixture->refresh(new \Ultra\Projection\ProjectionCatalog($runtime));
         $fixture->store->append([self::courseCreatedEvent('A', 'first')]);
-        static::assertSame(1, $refresh->rebuild($runtime, 1, false));
         $refresh->activate($runtime->projectionId());
-        static::assertSame(0, $refresh->rebuild($runtime, 1, false));
+        $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
+        static::assertGreaterThan(0, $worker->drain());
+        $refresh->activate($runtime->projectionId());
+        static::assertSame(0, $worker->drain());
     }
 
     #[DataProvider('backends')]
@@ -57,12 +63,18 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $fixture = $this->fixture($backend);
         $projection = new TrackingProjection();
         $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
-        $fixture->store->append([self::courseCreatedEvent('projection-resume-course', 'First')]);
-
         $catalog = new \Ultra\Projection\ProjectionCatalog($runtime);
-        static::assertSame(1, $fixture->refresh($catalog)->rebuild($runtime, 1, false));
-        $fixture->store->append([self::courseCreatedEvent('projection-resume-course', 'Second')]);
-        static::assertSame(1, $fixture->refresh($catalog)->rebuild($runtime, 1, false));
+        $refresh = $fixture->refresh($catalog);
+        $source = new ProjectingEventStore($fixture->store, $refresh);
+        $source->append([self::courseCreatedEvent('projection-resume-course', 'First')]);
+        $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
+        static::assertTrue($worker->processOne());
+
+        $source->append([self::courseCreatedEvent('projection-resume-course', 'Second')]);
+        $restarted = $fixture->refresh($catalog);
+        $worker = $restarted instanceof InMemoryProjectionRefresh ? $restarted : $restarted->worker();
+        static::assertTrue($worker->processOne());
+        static::assertFalse($worker->processOne());
         static::assertSame(['First', 'Second'], $projection->applied);
         static::assertSame(['projection-resume-course' => 'Second'], $projection->names);
         static::assertSame(2, $projection->flushes);

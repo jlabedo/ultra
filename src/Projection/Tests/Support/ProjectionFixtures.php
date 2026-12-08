@@ -8,18 +8,14 @@ use Doctrine\DBAL\Connection;
 use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
-use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Projection\ProjectionMode;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\UnitOfWork\UnitOfWork;
 
-abstract class ModeProjection
+abstract class CourseProjectionBase
 {
-    public ?string $failAt = null;
     /** @var list<array{courseId: string, name: string}> */
     public array $stored = [];
     /** @var list<array<array-key, mixed>> */
@@ -38,17 +34,6 @@ abstract class ModeProjection
         $this->receivedMetadata[] = $envelope->metadata;
         $this->occurrenceTimes[] = $envelope->occurredAt;
         $this->write(['courseId' => $event->courseId, 'name' => $event->name]);
-        if ('apply' === $this->failAt) {
-            throw new \RuntimeException('Failed apply.');
-        }
-    }
-
-    #[ProjectionFlush]
-    public function finish(): void
-    {
-        if ('finish' === $this->failAt) {
-            throw new \RuntimeException('Failed finish.');
-        }
     }
 
     /** @param array{courseId: string, name: string} $row */
@@ -79,7 +64,8 @@ abstract class ModeProjection
     }
 }
 
-abstract class BufferedModeProjection extends ModeProjection implements UnitOfWork
+#[Projection(name: 'course_projection', partitionBy: 'courseId')]
+final class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWork
 {
     /** @var list<array{courseId: string, name: string}> */
     public array $pending = [];
@@ -99,9 +85,6 @@ abstract class BufferedModeProjection extends ModeProjection implements UnitOfWo
     {
         foreach ($this->pending as $row) {
             $this->persist($row);
-            if ('persistence' === $this->failAt) {
-                throw new \RuntimeException('Failed persistence.');
-            }
         }
     }
 
@@ -112,55 +95,39 @@ abstract class BufferedModeProjection extends ModeProjection implements UnitOfWo
     }
 }
 
-#[Projection(name: 'mode_projection', partitionBy: 'courseId', mode: ProjectionMode::Synchronous)]
-final class ManagedModeProjection extends ModeProjection {}
+#[Projection(name: 'course_projection', partitionBy: 'courseId')]
+final class CourseProjection extends CourseProjectionBase {}
 
-#[Projection(name: 'mode_projection', partitionBy: 'courseId', mode: ProjectionMode::Synchronous)]
-final class ManagedBufferedModeProjection extends BufferedModeProjection {}
-
-#[Projection(name: 'earlier_projection', partitionBy: 'courseId', mode: ProjectionMode::Synchronous)]
-final class EarlierManagedModeProjection extends ModeProjection {}
-
-#[Projection(name: 'mode_projection', partitionBy: 'courseId')]
-final class AsyncModeProjection extends ModeProjection {}
-
-#[Projection(name: 'mode_projection', partitionBy: 'courseId')]
-final class AsyncBufferedModeProjection extends BufferedModeProjection {}
-
-/** One composition for every mode, with and without private buffered persistence. */
-final readonly class ProjectionModeFixture
+final readonly class CourseProjectionFixture
 {
-    public ModeProjection $projection;
+    public CourseProjectionBase $projection;
     public ProjectionRuntime $runtime;
     public ProjectionCatalog $catalog;
-    public \Ultra\Projection\ProjectionRefresh $refresh;
+    public \Ultra\Projection\InMemory\InMemoryProjectionRefresh|\Ultra\Projection_Postgres\PostgresProjectionRefresh $refresh;
     public ProjectingEventStore $store;
-    public ProjectionRebuilder $rebuilder;
 
     public function __construct(
         public ProjectionFixture $fixture,
-        ProjectionMode $mode,
-        bool $buffered = false,
     ) {
-        $class = match ($mode) {
-            ProjectionMode::Asynchronous => $buffered ? AsyncBufferedModeProjection::class : AsyncModeProjection::class,
-            ProjectionMode::Synchronous => $buffered
-                ? ManagedBufferedModeProjection::class
-                : ManagedModeProjection::class,
-        };
-        $table = $fixture->prefix . 'mode_model';
+        $table = $fixture->prefix . 'course_model';
         if (null !== $fixture->connection) {
             $fixture->registerReadModel($table);
             $fixture->connection->executeStatement(
                 'CREATE TABLE ' . $table . ' (position BIGSERIAL PRIMARY KEY, course_id TEXT, name TEXT)',
             );
         }
-        $this->projection = new $class($fixture->connection, $table);
+        $this->projection = new CourseProjection($fixture->connection, $table);
         $this->runtime = new ProjectionRuntime($this->projection, new UltraNormalizer());
         $this->catalog = new ProjectionCatalog($this->runtime);
         $this->refresh = $fixture->refresh($this->catalog);
         $this->store = new ProjectingEventStore($fixture->store, $this->refresh);
-        $this->rebuilder = new ProjectionRebuilder($this->refresh);
+    }
+
+    public function worker(): \Ultra\Projection\InMemory\InMemoryProjectionRefresh|\Ultra\CacheRefresh_Postgres\RefreshWorker
+    {
+        return $this->refresh instanceof \Ultra\Projection\InMemory\InMemoryProjectionRefresh
+            ? $this->refresh
+            : $this->refresh->worker();
     }
 }
 
@@ -187,12 +154,7 @@ final class OwnedProjectionRows implements UnitOfWork
     }
 }
 
-#[Projection(
-    name: 'owned_projection',
-    partitionBy: 'courseId',
-    mode: ProjectionMode::Synchronous,
-    unitOfWork: [OwnedProjectionRows::class],
-)]
+#[Projection(name: 'owned_projection', partitionBy: 'courseId', unitOfWork: [OwnedProjectionRows::class])]
 final readonly class OwnedPersistenceProjection
 {
     public function __construct(
@@ -206,12 +168,7 @@ final readonly class OwnedPersistenceProjection
     }
 }
 
-#[Projection(
-    name: 'second_owned_projection',
-    partitionBy: 'courseId',
-    mode: ProjectionMode::Synchronous,
-    unitOfWork: [OwnedProjectionRows::class],
-)]
+#[Projection(name: 'second_owned_projection', partitionBy: 'courseId', unitOfWork: [OwnedProjectionRows::class])]
 final readonly class ConflictingPersistenceProjection
 {
     #[ProjectionHandler]
@@ -219,13 +176,4 @@ final readonly class ConflictingPersistenceProjection
 }
 
 #[Projection(name: 'missing_partition')]
-final class MissingAsyncPartitionProjection {}
-
-#[Projection(name: 'missing_partition', mode: ProjectionMode::Synchronous)]
-final class MissingManagedPartitionProjection {}
-
-#[Projection(name: 'mode_projection_v2', partitionBy: 'courseId', mode: ProjectionMode::Synchronous)]
-final class VersionTwoProjection extends ModeProjection {}
-
-#[Projection(name: 'async_projection', partitionBy: 'courseId')]
-final class AdditionalAsyncModeProjection extends BufferedModeProjection {}
+final class MissingPartitionProjection {}

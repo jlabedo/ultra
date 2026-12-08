@@ -69,7 +69,9 @@ final class PostgresProjectionSchemaTest extends TestCase
             self::assertTrue($transactions->isTransactionActive());
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
-            self::assertSame('building', $connection->fetchOne('SELECT phase FROM cache_refresh_work'));
+            self::assertSame('0-255', $connection->fetchOne('SELECT work_key FROM cache_refresh_work'));
+            self::assertStringNotContainsString('cache_refresh_phase', $creation);
+            self::assertStringNotContainsString('signature', $creation);
             self::assertStringNotContainsString('coordinator_lease', $creation);
         } finally {
             if ($connection->isTransactionActive()) {

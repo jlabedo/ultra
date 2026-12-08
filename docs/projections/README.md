@@ -1,17 +1,15 @@
 # Projection
 
-A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application, persistence participants and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns pending refresh requests, replay exclusion and the transition to live writes. PostgreSQL and in-memory deployments use the same projection runtime.
+A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application, persistence participants and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns pending refresh requests and batch exclusion. PostgreSQL and in-memory deployments use the same projection runtime.
 
-## Execution modes
+## Declaring a projection
 
 ```php
 use Ultra\Projection\Attribute\Projection;
-use Ultra\Projection\ProjectionMode;
 
 #[Projection(
     name: 'account_balance',
     partitionBy: 'accountId',
-    mode: ProjectionMode::Synchronous,
 )]
 final class AccountBalanceProjection
 {
@@ -19,26 +17,9 @@ final class AccountBalanceProjection
 }
 ```
 
-| Mode | Application | History and activation |
-| --- | --- | --- |
-| `Asynchronous` (default) | Workers apply persisted batches | CacheRefresh stores one checkpoint per work |
-| `Synchronous` | Append transactions apply events once the projection is live | Reconstruct in `building`, then explicitly activate |
-
-The execution mode is fixed for a projection identifier and its read model. To replace an
-asynchronous projection with a synchronous one, give the new projection its own identifier
-and read model, then reconstruct and activate it. Changing the mode in place is outside
-the contract and goes undetected by asynchronous execution. Deployments are responsible
-for enforcing this rule.
-
-`partitionBy` is required in both modes. Managed synchronous appends reject
-handled events missing that identifier. Historical events must also carry it
-to participate in partitioned reconstruction.
-
-Synchronous execution inherits the event store's concurrency guarantees. It does
-not serialize writers by projection partition, bucket or checkpoint. Concurrent
-handlers updating the same row must use appropriate atomic operations or storage
-locking. Replay can choose a different order between independent events; reproducible
-read models need commutative effects or a deterministic conflict rule.
+`partitionBy` selects the domain identifier used to route and replay events. The projection
+processes only handled events that carry this identifier. Workers apply persisted events and
+commit the read model and checkpoint together.
 
 ## PostgreSQL asynchronous projections
 
@@ -50,7 +31,7 @@ bin/console ultra:projection:register <projection-id>
 
 Registration records the initial replay request and returns after commit. Repeating it preserves the read model and cursor. Run the [CacheRefresh worker](../cache-refresh/README.md#worker-and-recovery) when the application wants to advance replay. Each batch reads from the persistent EventStore, applies and flushes through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A restarted worker resumes from the committed checkpoint.
 
-In Symfony, run `bin/console ultra:cache-refresh:drain` to process available batches and exit. Pass the family name (for example `projection:orders`) to process only that projection. The same worker processes historical batches of synchronous projections. See [CacheRefresh setup](../cache-refresh/README.md#postgresql-setup) for application scheduling and staged deployment.
+In Symfony, run `bin/console ultra:cache-refresh:drain` to process available batches and exit. Pass the family name (for example `projection:orders`) to process only that projection. See [CacheRefresh setup](../cache-refresh/README.md#postgresql-setup) for application scheduling and staged deployment.
 
 The projection storage prefix identifies the namespace shared by its projection families. Keep it stable across restarts. Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
@@ -63,9 +44,9 @@ bin/console ultra:projection:segments split orders 0 255
 bin/console ultra:projection:segments merge orders 0 255
 ```
 
-Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. These commands apply to asynchronous projections. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their initial requests commit together.
+Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their initial requests commit together.
 
-Each projection has its own CacheRefresh family. With the default namespace, `orders` uses the family `projection:orders` and starts with the work key `0-255`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection. Synchronous projections keep the single work key `0-255`.
+Each projection has its own CacheRefresh family. With the default namespace, `orders` uses the family `projection:orders` and starts with the work key `0-255`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection.
 
 A custom PostgreSQL storage prefix qualifies the namespace. For example, prefix `reporting_` yields `projection[reporting_]:orders`. The prefix inside the brackets is URL-encoded and the projection identifier is used verbatim.
 
@@ -81,11 +62,9 @@ validates the signature, including during Symfony container compilation.
 
 A second parameter typed `Ultra\EventStore\Event` receives the envelope instead.
 For example, `onAccountCredited(AccountCredited $event, Event $envelope)` can read
-`$envelope->occurredAt` during live execution and replay.
+`$envelope->occurredAt` during replay.
 
-For an array parameter, the runtime passes the `Event::$metadata` array as received. For live synchronous
-execution the array comes from the event supplied to `append()`. Workers and managed
-reconstruction receive the array from the event loaded from storage. See the
+Workers pass the `Event::$metadata` array loaded from the EventStore. See the
 [event metadata contract](../event-sourcing/event-store.md#event-metadata) for the default
 value and the responsibilities of direct append callers.
 
@@ -99,15 +78,17 @@ Direct application -> ProjectingEventStore -> persistent EventStore
 Buffered application -> EventStoreUnitOfWork -> ProjectingEventStore -> persistent EventStore
 ```
 
-It groups matching events by projection and preserves their order within each group. Each synchronous event must carry the partition identifier. Unmatched appends take the ordinary event store path. For matching work the decorator opens or joins the source transaction, resolves phases, persists the events, applies the live batches and records building invalidations. Use the same connection for the journal, refresh store and projection writes. An exception marks a joined DBAL transaction rollback-only.
-
-The ordinary application `UnitOfWorkRunner` stays unchanged. No global preparation
-phase or dependency on parent composite participant order is introduced.
+The decorator uses event types and partition identifiers to determine which works to
+invalidate. For matching work it opens or joins the source transaction, resolves the
+affected segments, then persists events and records invalidations. Use the same connection
+for the journal and refresh store. An invalidation failure rolls back the append and marks
+a joined DBAL transaction rollback-only. Appends that require no invalidation use the
+underlying event store’s append path.
 
 ## Projection-owned persistence
 
 [ProjectionRuntime::applyBatch()](../../src/Projection/Runtime/ProjectionRuntime.php)
-shares batch application between append, worker execution and activation. It calls
+applies one batch loaded by a worker. It calls
 `apply()` for each event, the optional `ProjectionFlush` hook, and then the projection's
 persistence participants. Buffers are cleared on both success and failure. All writes
 remain in the enclosing transaction; an outer rollback undoes successful batch writes too.
@@ -120,7 +101,6 @@ service IDs:
 #[Projection(
     name: 'account_balance',
     partitionBy: 'accountId',
-    mode: ProjectionMode::Synchronous,
     unitOfWork: [AccountBalanceRepository::class],
 )]
 ```
@@ -150,31 +130,26 @@ services:
 
 The runtime runs participants in declaration order (attribute entries, service tags,
 then the projection itself if it implements `UnitOfWork`). A runtime processes one batch at a time.
-Live handlers and replay reuse the same services. The application coordinator retains
-its own buffers throughout a synchronous append. Configure the projection's repository with its dedicated
-buffer. Commands can use a separate read interface for the projected data.
+Configure the projection's repository with its dedicated buffer. Commands can use a separate
+read interface for the projected data.
 
-An asynchronous projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
+A projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
 when its deployment serializes writes to the table, including replay and worker takeover.
-The V1 worker serializes historical writes per work. Live producers can write concurrently.
+Workers serialize batches within each work. After a split, workers can process different segments concurrently.
 
 PostgreSQL participants must use the transaction's connection. Symfony checks the built-in PostgreSQL
 adapters' direct connection references. Custom factories and supplied instances must use the same connection.
 The [Symfony event sourcing example](../../examples/symfony-event-sourcing/README.md) exercises a
 repository and a transactional projection buffer.
 
-## Managed reconstruction
+## Rebuilding and replacing projections
 
-A new work starts in `building`. A matching append registers missing work and schedules replay in its transaction. The operator can register it before an append. A caught-up synchronous projection stays in `building` until explicit activation.
+Create new read-model tables through a migration and give the replacement a distinct ID
+(for example `order_summary_v2`). Register it and drain its refresh family. The projection
+versions have independent checkpoints. Keep readers on the old model until the replacement
+catches up before switching traffic.
 
-```bash
-bin/console ultra:projection:rebuild <projection-id> --batch-size=100
-bin/console ultra:projection:rebuild <projection-id> --activate
-```
-
-The first command catches up in bounded transactions. The second catches up, acquires the exclusive CacheRefresh work lock, drains the remaining journal and commits the read model, cursor and `live` phase together. A failed cutover leaves the work eligible for historical replay. Live appends apply the original batch and metadata in the source transaction. To replace a projection, create its new tables through a migration, give the new definition a distinct ID (for example `order_summary_v2`), and register it. The two versions have independent cursors. Keep readers on the old model during replay, then switch them once the new model is ready. Retire the old definition and its storage separately.
-
-### Storage and deployment
+## Storage and deployment
 
 ```yaml
 ultra:
@@ -183,11 +158,16 @@ ultra:
             table_prefix: reporting_
 ```
 
-The prefix identifies the namespace of the projection families. Keep it stable. Apply the CacheRefresh schema before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
+The prefix identifies the namespace of the projection families. Keep it stable. Apply the
+CacheRefresh schema before deploying writers. For upgrades from a release with synchronous
+projections, rebuild their replacements in fresh tables from the journal. The old checkpoint
+only records the history processed before activation. Follow the
+[CacheRefresh migration steps](../cache-refresh/README.md#removing-live-refresh-storage)
+before starting the new workers.
 
 ## In-memory execution
 
-`InMemoryProjectionImplementation` uses the session’s in-memory work store. Call `ultra.projection.refresh.consumer`’s `processOne()` or `drain()` to run scheduled batches. Sharing an `InMemoryStorage` preserves cursor, phase and pending work across container reboots in the same process. See the [test profile](../testing/in-memory.md#synchronous-projections).
+`InMemoryProjectionImplementation` uses the session’s in-memory work store. Call `ultra.projection.refresh.consumer`’s `processOne()` or `drain()` to run scheduled batches. Sharing an `InMemoryStorage` preserves cursors and pending work across container reboots in the same process. See the [test profile](../testing/in-memory.md#running-projection-workers).
 
 ## Partition ordering
 
@@ -205,7 +185,10 @@ generated dispatch does not justify its additional complexity.
 
 ## Guarantee suites
 
-[Managed activation](../../src/Projection/Tests/ManagedActivationTest.php) covers replay, explicit cutover, rollback and independent projection versions. [PostgreSQL concurrency](../../src/Projection/Tests/ActivationConcurrencyTest.php) exercises independent connections and a writer blocked during activation. [Synchronous execution](../../src/Projection/Tests/SynchronousExecutionTest.php) covers source transactions, metadata and private persistence. [Asynchronous replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers late commits and worker restarts. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers replacement, concurrent workers and producer routing.
+[Batch atomicity](../../src/Projection/Tests/BatchAtomicityTest.php) covers private persistence, rollback and retries.
+[PostgreSQL replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers deferred execution,
+late commits and worker restarts. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers
+replacement, concurrent workers and producer routing.
 
 ## Asynchronous projection benchmarks
 

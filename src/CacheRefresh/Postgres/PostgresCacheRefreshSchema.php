@@ -27,12 +27,9 @@ final class PostgresCacheRefreshSchema
                     new ColumnDefinition('id', type: ColumnType::Text),
                     new ColumnDefinition('family', type: ColumnType::Text),
                     new ColumnDefinition('work_key', type: ColumnType::Text),
-                    new ColumnDefinition('phase', type: ColumnType::Text, defaultExpression: "'building'"),
-                    new ColumnDefinition('signature', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('cursor', type: 'bytea', nullable: true),
                 ],
                 primaryKey: ['id'],
-                checks: ['cache_refresh_phase' => "phase IN ('building', 'live')"],
                 indexes: [
                     new IndexDefinition('cache_refresh_identity', columns: ['family', 'work_key'], unique: true),
                 ],

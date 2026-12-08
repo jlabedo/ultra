@@ -5,29 +5,22 @@ declare(strict_types=1);
 namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\RefreshProgress;
-use Ultra\CacheRefresh\SignedRefreshWork;
+use Ultra\CacheRefresh\RefreshWork;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
 
 /** @internal */
-final class ProjectionReplay implements SignedRefreshWork
+final readonly class ProjectionReplay implements RefreshWork
 {
-    public int $processed = 0;
-
     public function __construct(
-        private readonly EventStore $events,
-        private readonly ProjectionCatalog $catalog,
-        private readonly ProjectionDefinition $definition,
-        private readonly int $batchSize,
+        private EventStore $events,
+        private ProjectionCatalog $catalog,
+        private ProjectionDefinition $definition,
+        private int $batchSize,
     ) {
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
-    }
-
-    public function signature(string $key): ?string
-    {
-        return $this->definition->refreshSignature();
     }
 
     public function refresh(string $key, ?string $cursor): RefreshProgress
@@ -51,7 +44,6 @@ final class ProjectionReplay implements SignedRefreshWork
             $more = $more || $page->hasMore;
         }
         $runtime->applyBatch($events);
-        $this->processed += count($events);
         return new RefreshProgress(SegmentCursor::encode([...$parts, ...$visited]), $more || [] !== $parts);
     }
 

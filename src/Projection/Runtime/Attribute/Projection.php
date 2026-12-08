@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Attribute;
 
-use Ultra\Projection\ProjectionMode;
-
 #[\Attribute(\Attribute::TARGET_CLASS)]
 final readonly class Projection
 {
@@ -15,7 +13,6 @@ final readonly class Projection
     public function __construct(
         public string $name,
         public string $partitionBy = '',
-        public ProjectionMode $mode = ProjectionMode::Asynchronous,
         public array $unitOfWork = [],
     ) {
         if ('' === $this->name) {

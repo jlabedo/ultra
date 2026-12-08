@@ -70,7 +70,7 @@ final class ProjectionFixture
         }
     }
 
-    public function refresh(ProjectionCatalog $catalog): \Ultra\Projection\ProjectionRefresh
+    public function refresh(ProjectionCatalog $catalog): \Ultra\Projection\InMemory\InMemoryProjectionRefresh|\Ultra\Projection_Postgres\PostgresProjectionRefresh
     {
         if (null === $this->connection) {
             return $this->memory->createRefresh($this->store, $catalog, $this->transactions);

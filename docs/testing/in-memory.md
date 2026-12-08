@@ -95,22 +95,12 @@ Add the application's definitions and compile the container as usual. Start the 
 using the memory services. The [standalone Composer test](../../src/Testing/Tests/ComposerConsumerTest.php)
 exercises this setup with Config and HttpKernel absent.
 
-## Synchronous projections
+## Running projection workers
 
-The test bundle activates a synchronous projection just before the first append of an event it
-handles. For buffered writes this happens at flush. The test bundle uses the
-normal [managed activation](../projections/README.md#managed-reconstruction) path, which replays
-existing history before the new append updates the model in `Live`. Prepare any application-owned
-projection resources before that append. Later appends and kernel reboots reuse the live phase.
-
-For a scenario that reads preloaded history before sending a write, call
-`ProjectionRebuilder::activate()` after preparing the fixtures. To control the reconstruction
-lifecycle explicitly, set this parameter in the test environment.
-
-```yaml
-parameters:
-    ultra.testing.in_memory.activate_synchronous_projections: false
-```
+Call `processOne()` or `drain()` on `ultra.projection.refresh.consumer` after the source work
+commits. A matching append schedules work. To process preloaded history, first register
+the projection by calling `ProjectionRefresh::activate($projectionId)`. Pending work and
+checkpoints are shared across kernel reboots within the session.
 
 ## Projection isolation
 
@@ -126,11 +116,9 @@ $client->jsonRequest('POST', '/registrations', ['id' => 'one']);
 static::assertResponseIsSuccessful();
 ```
 
-The selection is shared by kernel reboots and resets with the next test session. For disabled
-projections, the test profile skips automatic activation, synchronous execution and recording
-activity for asynchronous scheduling. Workers also skip already queued work for those projections.
-Events are still persisted and enabled projections continue to receive them. Explicit calls to
-the projection runner and rebuilder remain available for scenarios that drive reconstruction themselves.
+The selection is shared by kernel reboots and resets with the next test session. The
+test profile skips scheduling and consuming work for disabled projections. Their events
+are still persisted, and enabled projections continue to receive them.
 
 ## Application wiring
 
@@ -187,8 +175,8 @@ services:
 The bundle decorates the configured [`TransactionManager`](../transactions/README.md#transaction-manager)
 with the [shared-memory transaction manager](../transactions/README.md#shared-in-memory-storage).
 A failed flush, projection batch or database commit restores the data in the shared storage
-to its previous state. Synchronous projection work and the outbox participate in the
-enclosing flush when they use that manager.
+to its previous state. Projection invalidations and the outbox participate in the enclosing flush
+when they use that manager.
 
 Keep the same DBAL transaction manager when application writes or projection handlers still
 use SQL. Those writes must use its connection. To enclose one or more runs in a transaction,

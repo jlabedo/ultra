@@ -14,7 +14,7 @@ use Ultra\Projection\Tests\Support\OwnedProjectionRows;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Testing\PostgresConnectionSupport;
 
-require_once __DIR__ . '/Support/ProjectionModes.php';
+require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
@@ -53,16 +53,17 @@ final class BatchAtomicityTest extends ProjectionTestCase
         $refresh->activate($runtime->projectionId());
         $fixture->store->append([self::courseCreatedEvent('course', 'Math')]);
         $projection->failAt = $stage;
-        try {
-            $refresh->rebuild($runtime, 1, false);
-            static::fail('Expected batch processing to fail.');
-        } catch (\RuntimeException $exception) {
-            static::assertSame('Failed ' . $stage . '.', $exception->getMessage());
-        }
+        $worker = $refresh->worker();
+        static::assertTrue($worker->processOne());
+        static::assertSame(
+            'Failed ' . $stage . '.',
+            $fixture->connection->fetchOne('SELECT last_error FROM cache_refresh_request'),
+        );
         static::assertSame([], array_column($projection->rows(), 'action'));
         static::assertNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
         $projection->failAt = null;
-        static::assertSame(1, $refresh->rebuild($runtime, 1, false));
+        $fixture->connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
+        static::assertTrue($worker->processOne());
         static::assertSame(['apply', 'flush'], array_column($projection->rows(), 'action'));
     }
 
@@ -78,20 +79,18 @@ final class BatchAtomicityTest extends ProjectionTestCase
         $projection->failAt = $stage;
         $id = 'buffered-course';
         $fixture->store->append([self::courseCreatedEvent($id, 'Math')]);
-        try {
-            $refresh->rebuild($runtime, 1, false);
-            static::fail('Expected batch failure.');
-        } catch (\RuntimeException|\Doctrine\DBAL\Exception) {
-            static::assertFalse($projection->hasPendingChanges());
-            static::assertNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
-            foreach ([$projection->coursesTable, $projection->indexTable] as $table) {
-                static::assertSame([], $fixture->connection->fetchAllAssociative('SELECT * FROM ' . $table));
-            }
+        $worker = $refresh->worker();
+        static::assertTrue($worker->processOne());
+        static::assertSame(1, (int) $fixture->connection->fetchOne('SELECT failures FROM cache_refresh_request'));
+        static::assertFalse($projection->hasPendingChanges());
+        static::assertNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
+        foreach ([$projection->coursesTable, $projection->indexTable] as $table) {
+            static::assertSame([], $fixture->connection->fetchAllAssociative('SELECT * FROM ' . $table));
         }
         $projection->failAt = null;
 
-        $result = $refresh->rebuild($runtime, 1, false);
-        static::assertSame(1, $result);
+        $fixture->connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
+        static::assertTrue($worker->processOne());
         static::assertFalse($projection->hasPendingChanges());
         static::assertSame(
             [['id' => $id, 'name' => 'Math']],
@@ -115,7 +114,7 @@ final class BatchAtomicityTest extends ProjectionTestCase
         $observer->executeStatement('SET search_path TO ' . $fixture->prefix);
         $fixture->connection->beginTransaction();
         try {
-            static::assertSame(1, $refresh->rebuild($runtime, 10, false));
+            static::assertTrue($refresh->worker()->processOne());
             static::assertCount(2, $projection->rows());
             static::assertSame(0, (int) $observer->fetchOne('SELECT count(*) FROM ' . $projection->table));
             static::assertNull($observer->fetchOne('SELECT cursor FROM cache_refresh_work'));

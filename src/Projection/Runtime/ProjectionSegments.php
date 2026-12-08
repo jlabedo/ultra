@@ -36,9 +36,6 @@ final readonly class ProjectionSegments
         $segments = [];
         foreach ($this->cache->routingWorks($families) as $work) {
             $family = $work['family'];
-            if (null !== $work['signature'] || 'building' !== $work['phase']) {
-                throw new \LogicException('Writer has an incompatible refresh definition for "' . $family . '".');
-            }
             [$from, $to] = self::range($work['work_key']);
             $segments[$family][] = ['id' => $work['id'], 'from' => $from, 'to' => $to];
         }

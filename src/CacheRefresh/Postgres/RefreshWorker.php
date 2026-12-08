@@ -8,7 +8,6 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\RefreshWork;
-use Ultra\CacheRefresh\SignedRefreshWork;
 
 final readonly class RefreshWorker
 {
@@ -67,17 +66,17 @@ final readonly class RefreshWorker
     private function processBatch(array $families): RefreshBatchOutcome
     {
         $work = $this->connection->fetchAssociative(
-            "SELECT w.id, w.family, w.work_key, w.signature, encode(w.cursor, 'hex') AS cursor
+            "SELECT w.id, w.family, w.work_key, encode(w.cursor, 'hex') AS cursor
             FROM cache_refresh_work w
             JOIN LATERAL (
                 SELECT r.id FROM cache_refresh_request r
                 WHERE r.work = w.id AND r.retry_at <= statement_timestamp() AND "
             . self::ELIGIBLE_SCOPE
-            . "
+            . '
                 ORDER BY r.id LIMIT 1
             ) first ON true
-            WHERE w.family IN (?) AND w.phase = 'building'
-            ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED",
+            WHERE w.family IN (?)
+            ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED',
             [$families],
             [ArrayParameterType::STRING],
         );
@@ -91,7 +90,7 @@ final readonly class RefreshWorker
             // A previous worker may have consumed the selected request before we locked the work.
             return RefreshBatchOutcome::StaleSelection;
         }
-        $handler = $this->checkedHandler($work);
+        $handler = $this->families[$work['family']];
         try {
             $this->connection->transactional(fn() => $this->applyBatch($id, $work, $rows, $handler));
         } catch (\Throwable $failure) {
@@ -129,19 +128,6 @@ final readonly class RefreshWorker
                 ParameterType::INTEGER,
             ],
         );
-    }
-
-    /** @param array<string,mixed> $work */
-    private function checkedHandler(array $work): RefreshWork
-    {
-        $handler = $this->families[$work['family']];
-        if (
-            $handler instanceof SignedRefreshWork
-            && $handler->signature((string) $work['work_key']) !== $work['signature']
-        ) {
-            throw new \LogicException('Worker has an incompatible refresh definition.');
-        }
-        return $handler;
     }
 
     /** @param array<string,mixed> $record

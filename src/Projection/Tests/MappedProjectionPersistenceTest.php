@@ -30,8 +30,6 @@ use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\ProjectionMode;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\RunnerCourseCreated;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
@@ -93,15 +91,13 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             )
             ->withAlias('test.projected_courses', ProjectionTablesSchema::COURSES)
             ->withAlias('test.application_rows', ProjectionTablesSchema::APPLICATION)
-            ->withAlias('test.rebuilder', ProjectionRebuilder::class)
             ->withAlias('test.runner', UnitOfWorkRunner::class)
             ->withAlias('test.direct_store', EventStoreUnitOfWork::class . '.inner')
             ->boot();
         $projectionRows = $container->get('test.projected_courses');
         $applicationRows = $container->get('test.application_rows');
         $runner = $container->get('test.runner');
-        $rebuilder = $container->get('test.rebuilder');
-        $runtime = $container->projectionCatalog()->runtime('compiled_mapped_projection');
+        $worker = $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
         $store = $container->eventStore();
 
         $projectionRows->withKey('probe')->insert()->setColumn('name', 'unflushed');
@@ -113,7 +109,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('a', 'history')]));
         static::assertSame([], $names());
-        $rebuilder->activate($runtime);
+        self::assertSame(1, $worker->drain());
         static::assertSame(['history'], $names());
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('b', 'buffered')]));
@@ -122,20 +118,24 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $directStore->append([self::courseCreatedEvent('c', 'direct')]);
         static::assertTrue($applicationRows->hasPendingChanges());
         static::assertSame(['app'], $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application'));
+        static::assertSame(['history'], $names());
+        $worker->drain();
         static::assertSame(['history', 'buffered', 'direct'], $names());
 
-        try {
-            $directStore->append([self::courseCreatedEvent('d', 'fail')]);
-            static::fail('Expected projection failure.');
-        } catch (\RuntimeException $e) {
-            static::assertSame('Projection handler failed.', $e->getMessage());
-        }
+        $connection->executeStatement(
+            "ALTER TABLE mapped_projection_courses ADD CONSTRAINT reject_retry CHECK (name <> 'retry')",
+        );
+        $directStore->append([self::courseCreatedEvent('d', 'retry')]);
+        static::assertTrue($worker->processOne());
+        static::assertSame(1, (int) $connection->fetchOne('SELECT failures FROM cache_refresh_request'));
         static::assertFalse($projectionRows->hasPendingChanges());
-        static::assertCount(3, $fixture->store->load(StreamQuery::all())->events);
+        static::assertCount(4, $fixture->store->load(StreamQuery::all())->events);
         static::assertSame(['history', 'buffered', 'direct'], $names());
 
         static::assertTrue($applicationRows->hasPendingChanges());
-        $directStore->append([self::courseCreatedEvent('d', 'retry')]);
+        $connection->executeStatement('ALTER TABLE mapped_projection_courses DROP CONSTRAINT reject_retry');
+        $connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
+        static::assertSame(1, $worker->drain());
         $runner->run(static fn() => null);
         static::assertSame(
             ['app', 'pending'],
@@ -232,12 +232,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
     }
 }
 
-#[Projection(
-    name: 'compiled_mapped_projection',
-    partitionBy: 'courseId',
-    mode: ProjectionMode::Synchronous,
-    unitOfWork: ['courses.persistence'],
-)]
+#[Projection(name: 'compiled_mapped_projection', partitionBy: 'courseId', unitOfWork: ['courses.persistence'])]
 #[MapTable(ProjectionTablesSchema::DETAILS, unitOfWork: 'courses.persistence')]
 final readonly class CompiledMappedProjection
 {
@@ -265,9 +260,6 @@ final readonly class CompiledMappedProjection
         );
         $this->details->withKey(['course_id' => $event->courseId, 'id' => 'detail'])->insert();
         $this->courses->withKey($event->courseId)->insert()->setColumn('name', $event->name);
-        if ('fail' === $event->name) {
-            throw new \RuntimeException('Projection handler failed.');
-        }
     }
 }
 

@@ -32,8 +32,8 @@ $bundle->build($container);
 verify($container->hasDefinition(Ultra\Mapper\UltraNormalizer::class), 'Mapper service missing.');
 verify($container->hasDefinition(Ultra\StateStore\StateStore::class), 'StateStore service missing.');
 verify(
-    class_exists(Ultra\Projection\Bundle\Command\RebuildProjectionCommand::class),
-    'Projection rebuild command missing.',
+    class_exists(Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand::class),
+    'Projection segments command missing.',
 );
 verify(class_exists(Ultra\MessageHandling\Command\DrainQueueCommand::class), 'Queue drain command missing.');
 verify(class_exists(Ultra\EventStore_Postgres\PostgresEventStoreHStore::class), 'PostgreSQL event store missing.');

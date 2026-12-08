@@ -21,16 +21,9 @@ final readonly class ProjectionDefinition
     public function __construct(
         public string $projectionId,
         public string $partitionDimension,
-        public ProjectionMode $mode,
         public ?string $flushMethod,
         private array $handlers,
-        public string $fingerprint,
     ) {}
-
-    public function refreshSignature(): ?string
-    {
-        return ProjectionMode::Synchronous === $this->mode ? $this->fingerprint : null;
-    }
 
     public static function fromClass(string $class): self
     {
@@ -50,16 +43,12 @@ final readonly class ProjectionDefinition
 
         $attribute = $attributes[0]->newInstance();
         $handlers = self::resolveHandlers($reflection);
-        $types = array_keys($handlers);
-        sort($types);
 
         return new self(
             projectionId: $attribute->name,
             partitionDimension: $attribute->partitionBy,
-            mode: $attribute->mode,
             flushMethod: self::resolveFlushMethod($reflection),
             handlers: $handlers,
-            fingerprint: hash('sha256', serialize([$attribute->partitionBy, $types])),
         );
     }
 

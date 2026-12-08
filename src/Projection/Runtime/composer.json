@@ -22,7 +22,7 @@
         "ultra/unit-of-work": "self.version"
     },
     "suggest": {
-        "symfony/console": "Enables the projection rebuild command.",
+        "symfony/console": "Enables the projection segment command.",
         "ultra/in-memory-storage": "Provides the in-memory projection backend."
     },
     "autoload": {

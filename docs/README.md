@@ -18,7 +18,7 @@ Source code and documentation follow functional contexts. Use the task table to 
 | Set-based invariants, query observations or cooperative locking | [Query guards](stored-state/query-guards.md) | [StoredState](../src/StoredState) | MappedTable |
 | Manual SQL expectations or explicit guards | [Manual queries](stored-state/manual-queries.md) | [StoredState](../src/StoredState) | StateStore |
 | Register or consume an asynchronous PostgreSQL projection | [PostgreSQL asynchronous projections](projections/README.md#postgresql-asynchronous-projections) | [Projection](../src/Projection), [CacheRefresh](../src/CacheRefresh) | Projection_Postgres, CacheRefresh_Postgres |
-| Projection handlers, ordering, checkpoints or live activation | [Projections](projections/README.md) | [Projection](../src/Projection) | Projection, Projection_Postgres |
+| Projection handlers, ordering, checkpoints or replay | [Projections](projections/README.md) | [Projection](../src/Projection) | Projection, Projection_Postgres |
 | Normalization, custom types or generated normalizers | [Mapping](mapping/README.md) | [Mapper](../src/Mapper) | Mapper, Mapper_Compiler, Mapper_Bundle |
 | Schema comparison, renames or migration generation | [Schema](schema/README.md) | [Schema](../src/Schema) | Schema |
 | Cache invalidation, tagged batches or resumable refresh work | [Cache refresh](cache-refresh/README.md) | [CacheRefresh](../src/CacheRefresh) | CacheRefresh, CacheRefresh_Postgres |

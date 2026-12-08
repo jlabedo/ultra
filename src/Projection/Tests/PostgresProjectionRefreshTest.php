@@ -7,20 +7,26 @@ namespace Ultra\Projection\Tests;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\Checkpoint;
+use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\Event;
+use Ultra\EventStore\EventStore;
+use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
-use Ultra\Projection\ProjectionRebuilder;
-use Ultra\Projection\Tests\Support\ManagedModeProjection;
+use Ultra\Projection\ProjectingEventStore;
+use Ultra\Projection\Tests\Support\CourseProjection;
+use Ultra\Projection\Tests\Support\CourseProjectionFixture;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Transaction\TransactionManager;
 
-require_once __DIR__ . '/Support/ProjectionModes.php';
+require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
 final class PostgresProjectionRefreshTest extends ProjectionTestCase
 {
@@ -52,35 +58,87 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertStringContainsString('0 refresh batches', $drain->getDisplay());
     }
 
-    public function test_a_mixed_append_applies_live_handlers_and_leaves_only_async_work_pending(): void
+    public function test_an_append_schedules_each_matching_projection_for_worker_execution(): void
     {
         $f = $this->fixture('postgres');
         $f->installRefreshStorage();
-        $async = $f->durableProjection();
-        $sync = new ManagedModeProjection();
+        $durable = $f->durableProjection();
+        $model = new CourseProjection();
         $container = $this
             ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
-            ->withService($sync)
-            ->withService($async)
-            ->withAlias('test.rebuild', ProjectionRebuilder::class)
+            ->withService($model)
+            ->withService($durable)
             ->boot();
-        $container->get('test.rebuild')->activate($container->projectionCatalog()->runtime('mode_projection'));
-        $container->eventStore()->append([self::courseCreatedEvent('A', 'Shared')]);
-        self::assertSame(['Shared'], $sync->names());
-        self::assertSame([], array_column($async->rows(), 'action'));
+        $event = self::courseCreatedEvent('A', 'Shared', ['labels' => ['new']]);
+        $container->eventStore()->append([$event]);
+        self::assertSame([], $model->names());
+        self::assertSame([], array_column($durable->rows(), 'action'));
 
-        self::assertSame(1, $container->get(RefreshWorker::class)->drain());
-        self::assertSame(['Shared'], $sync->names());
-        self::assertSame(['apply', 'flush'], array_column($async->rows(), 'action'));
+        $worker = $container->get(RefreshWorker::class);
+        self::assertSame(1, $worker->drain('projection[' . $f->prefix . ']:course_projection'));
+        self::assertSame([], array_column($durable->rows(), 'action'));
+        self::assertSame(['Shared'], $model->names());
+        self::assertSame([$event->metadata], $model->receivedMetadata);
+        self::assertEquals([$event->occurredAt], $model->occurrenceTimes);
+        self::assertSame(1, $worker->drain());
+        self::assertSame(['apply', 'flush'], array_column($durable->rows(), 'action'));
         self::assertSame(
             [
+                ['family' => 'projection[' . $f->prefix . ']:course_projection', 'work_key' => '0-255'],
                 ['family' => 'projection[' . $f->prefix . ']:durable_projection', 'work_key' => '0-255'],
-                ['family' => 'projection[' . $f->prefix . ']:mode_projection', 'work_key' => '0-255'],
             ],
             $f->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work ORDER BY family'),
         );
+    }
+
+    public function test_only_matching_partitioned_events_open_a_transaction_around_the_append(): void
+    {
+        $f = new CourseProjectionFixture($this->fixture('postgres'));
+        $fixture = $f->fixture;
+        $inner = $this->createMock(EventStore::class);
+        $transactions = [];
+        $inner
+            ->expects(self::exactly(3))
+            ->method('append')
+            ->willReturnCallback(static function (array $events) use ($fixture, &$transactions): void {
+                $transactions[] = $fixture->connection->isTransactionActive();
+                $fixture->store->append($events);
+            });
+        $store = new ProjectingEventStore($inner, $f->refresh);
+        $store->append([new Event('unrelated', [], ['courseId' => 'c'])]);
+        $store->append([new Event('runner.course.created', [], ['otherId' => 'x'])]);
+        $store->append([self::courseCreatedEvent('c', 'recorded')]);
+
+        static::assertSame([false, false, true], $transactions);
+        static::assertCount(3, $fixture->store->load(StreamQuery::all())->events);
+        static::assertSame(1, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+    }
+
+    #[TestWith([false], 'unmatched event')]
+    #[TestWith([true], 'matching event')]
+    public function test_an_append_conflict_rolls_back_the_source_transaction_and_any_scheduled_work(bool $matchesProjection): void
+    {
+        $f = new CourseProjectionFixture($this->fixture('postgres'));
+        $event = $matchesProjection
+            ? self::courseCreatedEvent('c', 'conflicting')
+            : new Event('unrelated', [], ['courseId' => 'c']);
+        $query = StreamQuery::forStream(new DomainIdentifier('courseId', 'c'));
+        $condition = $f->store->load($query)->appendCondition();
+        $f->fixture->store->append([$event]);
+        $connection = $f->fixture->connection;
+        $connection->beginTransaction();
+        try {
+            $f->store->append([$event], $condition);
+            static::fail('Expected optimistic conflict.');
+        } catch (ConcurrencyException) {
+            static::assertTrue($connection->isRollbackOnly());
+        } finally {
+            $connection->rollBack();
+        }
+        self::assertCount(1, $f->store->load($query)->events);
+        self::assertFalse($f->worker()->processOne());
     }
 
     public function test_a_failed_invalidation_rolls_back_the_event(): void

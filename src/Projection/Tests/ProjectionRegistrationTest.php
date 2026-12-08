@@ -13,12 +13,11 @@ use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\Projection\Bundle\Command\RebuildProjectionCommand;
+use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionDefinition;
-use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\InvalidMetadataTypeProjection;
 use Ultra\Projection\Tests\Support\OtherStubProjection;
@@ -41,7 +40,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         new ProjectionExtension()->build($container);
         $container->addCompilerPass(new AddConsoleCommandPass(), PassConfig::TYPE_BEFORE_REMOVING);
         $container
-            ->register(RebuildProjectionCommand::class, StandaloneApplicationCommand::class)
+            ->register(ProjectionSegmentsCommand::class, StandaloneApplicationCommand::class)
             ->setArguments(['app:worker'])
             ->addTag('console.command', ['command' => 'app:worker']);
 
@@ -54,7 +53,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
 
     public function test_projection_owned_repositories_are_not_flushed_by_the_parent_composite(): void
     {
-        require_once __DIR__ . '/Support/ProjectionModes.php';
+        require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $container = $this
             ->projectionUltraLight()
             ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
@@ -63,12 +62,10 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
                 \Ultra\Projection\Tests\Support\OwnedPersistenceProjection::class,
             )
             ->withAlias('test.rows', \Ultra\Projection\Tests\Support\OwnedProjectionRows::class)
-            ->withAlias('test.rebuilder', ProjectionRebuilder::class)
             ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
             ->boot();
         $runner = $container->get('test.uow_runner');
         $rows = $container->get('test.rows');
-        $container->get('test.rebuilder')->activate($container->projectionCatalog()->runtime('owned_projection'));
         $flushes = $rows->flushes;
         $store = $container->eventStore();
         static::assertInstanceOf(\Ultra\EventStore\EventStoreUnitOfWork::class, $store);
@@ -76,6 +73,9 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             $store->append([self::courseCreatedEvent('c', 'projected')]);
             static::assertSame([], $rows->stored);
         });
+        static::assertSame([], $rows->stored);
+        static::assertSame($flushes, $rows->flushes);
+        static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
         static::assertSame(['projected'], $rows->stored);
         static::assertSame([], $rows->pending);
         static::assertSame($flushes + 1, $rows->flushes);
@@ -85,28 +85,29 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
 
     public function test_a_projection_implementing_unit_of_work_is_privately_owned(): void
     {
-        require_once __DIR__ . '/Support/ProjectionModes.php';
+        require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $container = $this
             ->projectionUltraLight()
             ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
-            ->withClass(\Ultra\Projection\Tests\Support\ManagedBufferedModeProjection::class)
-            ->withAlias('test.model', \Ultra\Projection\Tests\Support\ManagedBufferedModeProjection::class)
-            ->withAlias('test.rebuilder', ProjectionRebuilder::class)
+            ->withClass(\Ultra\Projection\Tests\Support\BufferedCourseProjection::class)
+            ->withAlias('test.model', \Ultra\Projection\Tests\Support\BufferedCourseProjection::class)
             ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
             ->boot();
         $model = $container->get('test.model');
-        $container->get('test.rebuilder')->activate($container->projectionCatalog()->runtime('mode_projection'));
         $clears = $model->clears;
         $container->get('test.uow_runner')->run(function () use ($container): void {
             $container->eventStore()->append([self::courseCreatedEvent('c', 'projected')]);
         });
+        static::assertSame([], $model->names());
+        static::assertSame($clears, $model->clears);
+        static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
         static::assertSame(['projected'], $model->names());
         static::assertSame($clears + 1, $model->clears);
     }
 
     public function test_two_projections_cannot_own_the_same_persistence_participant(): void
     {
-        require_once __DIR__ . '/Support/ProjectionModes.php';
+        require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('single owner');
         $this
