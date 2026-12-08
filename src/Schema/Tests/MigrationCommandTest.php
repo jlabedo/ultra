@@ -74,12 +74,13 @@ final class MigrationCommandTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_generate_help_describes_arguments_and_destructive_option(): void
+    public function test_generate_help_describes_arguments_and_generation_options(): void
     {
         $help = $this->command('generate', '--help')->mustRun()->getOutput();
 
         self::assertStringContainsString('<schema> <history-directory> <name>', $help);
         self::assertStringContainsString('--allow-destructive', $help);
+        self::assertStringContainsString('--expand-only', $help);
     }
 
     public function test_generates_sql_from_the_last_recorded_definition_and_keeps_rename_identities(): void
@@ -176,7 +177,20 @@ final class MigrationCommandTest extends TestCase
         self::assertSame(1, $refused->run());
         self::assertStringContainsString('Drop column "accounts"."email"', $refused->getErrorOutput());
         self::assertStringContainsString('Drop table "receipt"', $refused->getErrorOutput());
+
+        $expand = $this->command(...[...$arguments, '--expand-only']);
+        self::assertSame(1, $expand->run());
+        self::assertStringContainsString('Drop column "accounts"."email"', $expand->getErrorOutput());
+        self::assertStringNotContainsString('Drop table "receipt"', $expand->getErrorOutput());
+
+        $conflicting = $this->command(...[...$arguments, '--expand-only', '--allow-destructive']);
+        self::assertSame(1, $conflicting->run());
+        self::assertStringContainsString(
+            '--expand-only and --allow-destructive cannot be used together',
+            $conflicting->getErrorOutput(),
+        );
         self::assertSame(['.', '..', '000000-baseline', 'snapshot.lock'], scandir($this->directory . '/migrations'));
+        self::assertSame($baselineSnapshot, $this->read('migrations/snapshot.lock'));
 
         $this->command('generate', '--allow-destructive', 'schema.php', 'migrations', 'drop-obsolete')->mustRun();
         $migration = 'migrations/000001-drop-obsolete';
@@ -185,6 +199,79 @@ final class MigrationCommandTest extends TestCase
         self::assertStringContainsString('ALTER TABLE "accounts" DROP COLUMN "email";', $sql);
         self::assertSame($this->snapshot($baseline)['revision'], $this->metadata($migration)['previous']);
         self::assertSame($baselineSnapshot, $this->read($baseline . '/snapshot.lock'));
+    }
+
+    public function test_expand_only_keeps_the_old_table_in_the_snapshot_until_contract(): void
+    {
+        $this->command('generate', 'schema.php', 'migrations', 'create-tables')->mustRun();
+        $oldTable = $this->snapshot('migrations')['tables'][1];
+        $this->writeDefinition([
+            "'receipt'" => "'receipt_v2'",
+            'receipt_lookup' => 'receipt_v2_lookup',
+            'ON "receipt"' => 'ON "receipt_v2"',
+        ]);
+
+        $this->command('generate', 'schema.php', 'migrations', 'expand', '--expand-only')->mustRun();
+        $sql = $this->read('migrations/000002-expand/migration.sql');
+        self::assertStringContainsString('CREATE TABLE "receipt_v2"', $sql);
+        self::assertStringNotContainsString('DROP ', $sql);
+        $expandedSnapshot = $this->snapshot('migrations');
+        self::assertSame($oldTable, array_column($expandedSnapshot['tables'], null, 'id')['receipt']);
+
+        $unchanged = $this->command('generate', 'schema.php', 'migrations', 'expand-again', '--expand-only')->mustRun();
+        self::assertStringContainsString('No schema changes.', $unchanged->getOutput());
+        self::assertSame($expandedSnapshot, $this->snapshot('migrations'));
+        self::assertDirectoryDoesNotExist($this->directory . '/migrations/000003-expand-again');
+
+        $this->command('generate', 'schema.php', 'migrations', 'contract', '--allow-destructive')->mustRun();
+        self::assertStringContainsString(
+            'DROP TABLE "receipt";',
+            $this->read('migrations/000003-contract/migration.sql'),
+        );
+        self::assertSame(['account', 'receipt_v2'], array_column($this->snapshot('migrations')['tables'], 'id'));
+        $this->command('validate', 'migrations')->mustRun();
+    }
+
+    public function test_expand_only_preserves_functions_and_extension_requirements_until_contract(): void
+    {
+        $this->writeDefinition([
+            ']);' => <<<'PHP_SOURCE'
+                ], requiredExtensions: ['hstore'], functions: [
+                    new \Ultra\Schema\PostgresFunctionDefinition(
+                        'receipt_prefix', 'receipt_prefix', [], 'text', 'sql', "SELECT 'receipt'",
+                    ),
+                ]);
+                PHP_SOURCE,
+        ]);
+        $this->command('generate', 'schema.php', 'migrations', 'initial')->mustRun();
+        $initial = $this->snapshot('migrations');
+
+        $this->writeDefinition([
+            "'account', 'accounts'" => "'account', 'members'",
+            ']);' => "], requiredExtensions: ['pg_trgm']);",
+        ]);
+        $this->command('generate', 'schema.php', 'migrations', 'expand', '--expand-only')->mustRun();
+        $sql = $this->read('migrations/000002-expand/migration.sql');
+        self::assertStringContainsString('CREATE EXTENSION IF NOT EXISTS "pg_trgm"', $sql);
+        self::assertStringNotContainsString('FUNCTION', $sql);
+        $expanded = $this->snapshot('migrations');
+        self::assertSame($initial['functions'], $expanded['functions']);
+        self::assertEqualsCanonicalizing(['hstore', 'pg_trgm'], $expanded['requiredExtensions']);
+
+        $refused = $this->command('generate', 'schema.php', 'migrations', 'contract');
+        self::assertSame(1, $refused->run());
+        self::assertStringContainsString('Drop function "receipt_prefix"()', $refused->getErrorOutput());
+        self::assertSame($expanded, $this->snapshot('migrations'));
+        self::assertDirectoryDoesNotExist($this->directory . '/migrations/000003-contract');
+
+        $this->command('generate', 'schema.php', 'migrations', 'contract', '--allow-destructive')->mustRun();
+        $sql = $this->read('migrations/000003-contract/migration.sql');
+        self::assertStringContainsString('DROP FUNCTION "receipt_prefix"();', $sql);
+        self::assertStringNotContainsString('DROP EXTENSION', $sql);
+        $contracted = $this->snapshot('migrations');
+        self::assertSame([], $contracted['functions']);
+        self::assertSame(['pg_trgm'], $contracted['requiredExtensions']);
+        $this->command('validate', 'migrations')->mustRun();
     }
 
     public function test_refuses_two_migrations_generated_from_the_same_predecessor(): void

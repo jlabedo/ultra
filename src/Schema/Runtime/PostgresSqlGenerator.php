@@ -14,6 +14,7 @@ use Ultra\Schema\Operations\CreatePolicy;
 use Ultra\Schema\Operations\CreateTable;
 use Ultra\Schema\Operations\DropColumn;
 use Ultra\Schema\Operations\DropForeignKey;
+use Ultra\Schema\Operations\DropFunction;
 use Ultra\Schema\Operations\DropIndex;
 use Ultra\Schema\Operations\DropPolicy;
 use Ultra\Schema\Operations\DropTable;
@@ -46,6 +47,11 @@ final class PostgresSqlGenerator
                     $operation->function,
                     $operation->replace,
                 ) . ';',
+                $operation instanceof DropFunction => sprintf(
+                    'DROP FUNCTION %s(%s);',
+                    $this->quoteIdentifier($operation->name),
+                    implode(', ', $operation->argumentTypes),
+                ),
                 $operation instanceof CreatePolicy => $this->createPolicy($operation),
                 $operation instanceof CreateTable => $this->createTable($operation),
                 $operation instanceof DropTable => sprintf(

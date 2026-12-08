@@ -14,7 +14,8 @@ bin/console ultra:schema:generate create-tables
 ```
 
 The command gets its target definition from the compiled container and compares it offline with the
-latest snapshot in `migrations/schema` under the project directory. It accepts `--allow-destructive`.
+latest snapshot in `migrations/schema` under the project directory. It accepts `--allow-destructive`
+or `--expand-only`.
 To use another history directory, set `ultra.schema.migrations_directory` in the bundle configuration.
 Relative paths are resolved from the project directory.
 
@@ -59,9 +60,9 @@ pending deployment. It updates that snapshot and creates a numbered directory su
 separated by hyphens for the migration name. The root snapshot retains stable table, column and index
 identities for renames. Each `migration.lock` records the predecessor and resulting revision in JSON.
 For an existing history in this layout, rename each `migration.json` to `migration.lock`.
-A diff with no operations creates no entry.
+A diff with no operations creates no entry unless it removes an extension requirement.
 
-For table or column drops, the command lists the affected objects and exits before writing an entry.
+For table, column or function drops, the command lists the affected objects and exits before writing an entry.
 Review the target definition and rerun with `--allow-destructive` to generate the SQL if the drops are intended.
 
 Review and commit the migration directory and root snapshot together. If review changes the resulting
@@ -83,6 +84,34 @@ vendor/bin/ultra-schema validate migrations/schema
 
 Both commands check numbering, predecessor revisions, required files and the root snapshot against
 the last entry. Validation works offline and leaves the history files untouched.
+
+### Replace a table in stages
+
+Declare the replacement table with a new identity and SQL name, and remove the old table from the
+definition. Generate the expansion with either interface:
+
+```bash
+bin/console ultra:schema:generate expand-orders --expand-only
+vendor/bin/ultra-schema generate config/schema.php migrations/schema expand-orders --expand-only
+```
+
+`--expand-only` carries forward tables and functions by identity and extension requirements by name
+when they are absent from the target. It keeps the complete definition of each retained table,
+including its constraints and indexes. If the resulting diff is empty, generation writes no migration.
+Column drops on tables that are still declared cause generation to fail. Other changes follow the
+usual reconciliation rules.
+
+Apply the expansion, backfill the replacement table, and switch the application over. Once the old
+table is no longer needed, generate the contract migration:
+
+```bash
+bin/console ultra:schema:generate contract-orders --allow-destructive
+vendor/bin/ultra-schema generate config/schema.php migrations/schema contract-orders --allow-destructive
+```
+
+Review all table, column and function drops in the diff. Generation removes the omitted tables and
+functions from the root snapshot, and applying the migration drops them in PostgreSQL. The two
+options are mutually exclusive.
 
 ### Apply from Symfony
 
@@ -202,12 +231,16 @@ Use `IndexDefinition::predicate` to supply the SQL `WHERE` expression for a part
 
 A `SchemaDefinition` can declare PostgreSQL extension names in `requiredExtensions` and routines in
 `functions`. Schema deduplicates extension requirements and emits `CREATE EXTENSION IF NOT EXISTS` for
-new requirements before creating tables and indexes. Manage extension upgrades and removals explicitly.
+new requirements before creating tables and indexes. Removing a requirement updates the root
+snapshot and leaves the installed extension in place. If that is the only change, the command writes
+a comment-only migration. To uninstall the extension, add an explicit `DROP EXTENSION` to the pending
+SQL after removing its dependencies, then apply the migration. Manage extension upgrades explicitly.
 
 `PostgresFunctionDefinition` records a stable identity, SQL name, ordered named arguments, return type,
 language and body. The generator creates new functions and replaces changed definitions with
-`CREATE OR REPLACE FUNCTION` when their signature is unchanged. Signature changes and removals
-require an explicit migration.
+`CREATE OR REPLACE FUNCTION` when their signature is unchanged. Removing a function generates a
+`DROP FUNCTION` using its SQL name and ordered argument types, with no `CASCADE`. Signature changes
+under the same stable identity require an explicit migration.
 
 ### Row-level security
 
@@ -309,11 +342,11 @@ The tests live together under [src/Schema/Tests](../../src/Schema/Tests), organi
 | Column changes have minimal inspectable payloads; renames preserve stored rows; dependent operations address resolved names; generated SQL applies types, defaults, constraints, indexes and management comments | [ExecutableMigrationTest](../../src/Schema/Tests/ExecutableMigrationTest.php) |
 | Composite keys resolve column IDs to physical names, foreign keys enforce the declared timing and delete action, and named table checks enforce rules across columns | [RelationalConstraintsTest](../../src/Schema/Tests/RelationalConstraintsTest.php) |
 | Static fragments compose at compilation and tagged service methods contribute to the migration target when the Symfony command runs | [SymfonySchemaDiscoveryTest](../../src/Schema/Tests/SymfonySchemaDiscoveryTest.php) |
-| PostgreSQL functions are replaceable at the same signature, with signature changes and removals delegated to explicit migrations | [PostgresFunctionMigrationTest](../../src/Schema/Tests/PostgresFunctionMigrationTest.php) |
+| PostgreSQL functions are replaceable at the same signature, and dropping a function preserves its other overloads. Signature changes require explicit migrations | [PostgresFunctionMigrationTest](../../src/Schema/Tests/PostgresFunctionMigrationTest.php) |
 | Policies can be deployed before activation, enforce reads and writes for application roles, and can be replaced around structural changes. Forced RLS applies to the owner and disabling RLS preserves policies | [PostgresPolicyMigrationTest](../../src/Schema/Tests/PostgresPolicyMigrationTest.php) |
 | Invalid operations fail before a script is returned; caller-provided index SQL retains its clauses and is terminated | [MigrationInspectionTest](../../src/Schema/Tests/MigrationInspectionTest.php) |
-| CLI generation requires approval for table and column drops. A shared revision line makes divergent branches conflict in Git, and offline validation rejects incomplete or divergent histories | [MigrationCommandTest](../../src/Schema/Tests/MigrationCommandTest.php) |
-| Symfony applies SQL and journals it atomically, verifies applied file checksums, and supports adopting the initial migration on an existing database while replaying it on a fresh database | [PostgresMigrationCommandTest](../../src/Schema/Tests/PostgresMigrationCommandTest.php) |
+| CLI generation requires approval for table, column and function drops and can defer table, function and extension requirement removals through expansion. A shared revision line makes divergent branches conflict in Git, and offline validation rejects incomplete or divergent histories | [MigrationCommandTest](../../src/Schema/Tests/MigrationCommandTest.php) |
+| Symfony applies SQL and journals it atomically, verifies applied file checksums, supports adopting the initial migration on an existing database while replaying it on a fresh database, and applies expand and contract migrations around a backfill | [PostgresMigrationCommandTest](../../src/Schema/Tests/PostgresMigrationCommandTest.php) |
 
 Operation payloads are inspectable before execution. SQL cases execute the generated statements against PostgreSQL and inspect data and catalog metadata. Whitespace and the layout of generated SQL are not frozen. The raw-index inspection case checks the supplied statement after surrounding whitespace and statement termination are normalized.
 

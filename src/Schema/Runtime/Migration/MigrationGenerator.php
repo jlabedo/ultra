@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Schema\Migration;
 
 use Ultra\Schema\Operations\DropColumn;
+use Ultra\Schema\Operations\DropFunction;
 use Ultra\Schema\Operations\DropTable;
 use Ultra\Schema\PostgresSqlGenerator;
 use Ultra\Schema\SchemaDefinition;
@@ -30,9 +31,16 @@ final readonly class MigrationGenerator
         return $this->history->append(null, $schema, null, null);
     }
 
-    /** Return the new migration ID, or null when the current and target definitions produce no operations. */
-    public function generate(SchemaDefinition $target, string $name, bool $allowDestructive = false): ?string
-    {
+    /** Return the new migration ID, or null when no migration is needed. */
+    public function generate(
+        SchemaDefinition $target,
+        string $name,
+        bool $allowDestructive = false,
+        bool $expandOnly = false,
+    ): ?string {
+        if ($expandOnly && $allowDestructive) {
+            throw new \InvalidArgumentException('--expand-only and --allow-destructive cannot be used together.');
+        }
         if (!preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $name)) {
             throw new \InvalidArgumentException(
                 'Use lowercase letters and digits separated by hyphens for migration names.',
@@ -40,8 +48,21 @@ final readonly class MigrationGenerator
         }
 
         $head = $this->history->head();
-        $operations = new SchemaReconciler()->reconcile($head->schema ?? new SchemaDefinition([]), $target);
-        if ([] === $operations) {
+        $current = $head->schema ?? new SchemaDefinition([]);
+        if ($expandOnly) {
+            $retainedTables = array_diff_key($current->tablesById(), $target->tablesById());
+            $retainedFunctions = array_diff_key(
+                array_column($current->functions, null, 'id'),
+                array_column($target->functions, null, 'id'),
+            );
+            $target = new SchemaDefinition(
+                [...$target->tables, ...array_values($retainedTables)],
+                array_values(array_unique([...$target->requiredExtensions, ...$current->requiredExtensions])),
+                [...$target->functions, ...array_values($retainedFunctions)],
+            );
+        }
+        $operations = new SchemaReconciler()->reconcile($current, $target);
+        if ([] === $operations && [] === array_diff($current->requiredExtensions, $target->requiredExtensions)) {
             return null;
         }
 
@@ -52,6 +73,12 @@ final readonly class MigrationGenerator
                     $deletions[] = sprintf('  Drop table "%s"', $operation->tableName);
                 } elseif ($operation instanceof DropColumn) {
                     $deletions[] = sprintf('  Drop column "%s"."%s"', $operation->tableName, $operation->columnName);
+                } elseif ($operation instanceof DropFunction) {
+                    $deletions[] = sprintf(
+                        '  Drop function "%s"(%s)',
+                        $operation->name,
+                        implode(', ', $operation->argumentTypes),
+                    );
                 }
             }
             if ([] !== $deletions) {
@@ -62,7 +89,9 @@ final readonly class MigrationGenerator
             }
         }
 
-        $sql = implode("\n", new PostgresSqlGenerator()->generate($operations)) . "\n";
+        $sql = [] === $operations
+            ? "-- Update recorded extension requirements without changing installed extensions.\n"
+            : implode("\n", new PostgresSqlGenerator()->generate($operations)) . "\n";
 
         return $this->history->append($head?->revision, $target, $name, $sql);
     }

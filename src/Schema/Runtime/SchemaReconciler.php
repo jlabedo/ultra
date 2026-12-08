@@ -14,6 +14,7 @@ use Ultra\Schema\Operations\CreatePolicy;
 use Ultra\Schema\Operations\CreateTable;
 use Ultra\Schema\Operations\DropColumn;
 use Ultra\Schema\Operations\DropForeignKey;
+use Ultra\Schema\Operations\DropFunction;
 use Ultra\Schema\Operations\DropIndex;
 use Ultra\Schema\Operations\DropPolicy;
 use Ultra\Schema\Operations\DropTable;
@@ -149,7 +150,7 @@ final class SchemaReconciler
         return [...$operations, ...$securityChanges];
     }
 
-    /** @return list<CreateFunction> */
+    /** @return list<CreateFunction|DropFunction> */
     private function reconcileFunctions(SchemaDefinition $current, SchemaDefinition $target): array
     {
         $previous = array_column($current->functions, null, 'id');
@@ -167,9 +168,8 @@ final class SchemaReconciler
                 $operations[] = new CreateFunction($function, replace: null !== $existing);
             }
         }
-        if ([] !== $previous) {
-            $removed = implode(', ', array_keys($previous));
-            throw new \LogicException(sprintf('Removing functions requires a manual migration: %s.', $removed));
+        foreach ($previous as $removed) {
+            $operations[] = new DropFunction($removed->name, array_values($removed->arguments));
         }
 
         return $operations;

@@ -197,6 +197,46 @@ final class PostgresMigrationCommandTest extends TestCase
         ));
     }
 
+    public function test_applies_expand_and_contract_on_either_side_of_a_backfill(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $generator = new MigrationGenerator($this->directory . '/migrations/schema');
+        $generator->generate(new SchemaDefinition([self::table('orders')]), 'initial-schema');
+        $this->runCommand('migrate');
+        $connection->insert('orders', ['id' => 'order-1']);
+
+        $replacement = new SchemaDefinition([self::table('orders_v2')]);
+        $generator->generate($replacement, 'expand', expandOnly: true);
+        $this->runCommand('migrate');
+        $connection->executeStatement('INSERT INTO orders_v2 (id) SELECT id FROM orders');
+        self::assertSame(['order-1'], $connection->fetchFirstColumn('SELECT id FROM orders'));
+
+        $generator->generate($replacement, 'contract', allowDestructive: true);
+        $this->runCommand('migrate');
+        self::assertNull($connection->fetchOne("SELECT to_regclass('orders')"));
+        self::assertSame(['order-1'], $connection->fetchFirstColumn('SELECT id FROM orders_v2'));
+    }
+
+    public function test_removing_an_extension_requirement_advances_history_and_keeps_the_extension_installed(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $generator = new MigrationGenerator($this->directory . '/migrations/schema');
+        $generator->generate(new SchemaDefinition([], requiredExtensions: ['pg_trgm']), 'require-extension');
+        $this->runCommand('migrate');
+
+        $target = new SchemaDefinition([]);
+        self::assertSame('000002-forget-extension', $generator->generate($target, 'forget-extension'));
+        self::assertNull($generator->generate($target, 'unchanged'));
+        $this->runCommand('validate');
+        self::assertStringContainsString('Applied 000002-forget-extension.', $this->runCommand('migrate'));
+        self::assertSame(
+            'pg_trgm',
+            $connection->fetchOne("SELECT extname FROM pg_extension WHERE extname = 'pg_trgm'"),
+        );
+    }
+
     public function test_preserves_committed_entries_and_retries_a_failed_migration(): void
     {
         $connection = $this->connection;

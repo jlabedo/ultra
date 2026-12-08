@@ -37,11 +37,24 @@ final class GenerateMigrationCommand extends Command
                 'Directory containing the versioned migration history',
             );
         }
-        $this->addArgument(
-            'name',
-            InputArgument::REQUIRED,
-            'Migration name in lowercase letters and digits separated by hyphens',
-        )->addOption('allow-destructive', null, InputOption::VALUE_NONE, 'Allow dropping tables and columns');
+        $this
+            ->addArgument(
+                'name',
+                InputArgument::REQUIRED,
+                'Migration name in lowercase letters and digits separated by hyphens',
+            )
+            ->addOption(
+                'allow-destructive',
+                null,
+                InputOption::VALUE_NONE,
+                'Allow dropping tables, columns and functions',
+            )
+            ->addOption(
+                'expand-only',
+                null,
+                InputOption::VALUE_NONE,
+                'Keep tables, functions and extension requirements missing from the target definition',
+            );
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -70,7 +83,8 @@ final class GenerateMigrationCommand extends Command
         $migration = new MigrationGenerator($history)->generate(
             SchemaDefinition::merge(...$fragments),
             (string) $input->getArgument('name'),
-            true === $input->getOption('allow-destructive'),
+            allowDestructive: true === $input->getOption('allow-destructive'),
+            expandOnly: true === $input->getOption('expand-only'),
         );
 
         $output->writeln(

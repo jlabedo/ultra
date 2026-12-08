@@ -42,11 +42,25 @@ final class PostgresFunctionMigrationTest extends MigrationTestCase
         yield 'changed return type' => [self::schema('SELECT value', returnType: 'bigint')];
     }
 
-    public function test_removing_a_function_requires_a_manual_migration(): void
+    public function test_removing_a_function_preserves_other_overloads(): void
     {
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Removing functions requires a manual migration');
-        new SchemaReconciler()->reconcile(self::schema('SELECT value'), new SchemaDefinition([]));
+        $overload = new PostgresFunctionDefinition(
+            'calculate_bigint',
+            'calculate',
+            ['value' => 'bigint'],
+            'bigint',
+            'sql',
+            'SELECT value + 1',
+        );
+        $previous = new SchemaDefinition([], functions: [...self::schema('SELECT value')->functions, $overload]);
+        $target = new SchemaDefinition([], functions: [$overload]);
+        $reconciler = new SchemaReconciler();
+        $this->execute($reconciler->reconcile(new SchemaDefinition([]), $previous));
+
+        $this->execute($reconciler->reconcile($previous, $target));
+
+        self::assertNull($this->connection->fetchOne("SELECT to_regprocedure('calculate(integer)')"));
+        self::assertSame(3, (int) $this->connection->fetchOne('SELECT calculate(2::bigint)'));
     }
 
     private static function schema(
