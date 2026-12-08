@@ -16,6 +16,8 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
 {
     public const string DEFAULT_TABLE_PREFIX = 'projection_';
 
+    private ?PostgresCacheRefresh $cache = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly string $tablePrefix = self::DEFAULT_TABLE_PREFIX,
@@ -33,7 +35,7 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
 
     public function createCache(): PostgresCacheRefresh
     {
-        return new PostgresCacheRefresh($this->connection);
+        return $this->cache ??= new PostgresCacheRefresh($this->connection);
     }
 
     public function createRefresh(

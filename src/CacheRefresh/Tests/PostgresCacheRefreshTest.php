@@ -8,6 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\RefreshProgress;
+use Ultra\CacheRefresh\RefreshReceipt;
+use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
@@ -74,6 +76,76 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertFalse($worker->processOne('counts'));
         self::assertSame(1, $worker->drain());
         self::assertFalse($worker->processOne());
+    }
+
+    public function test_a_serialized_receipt_waits_for_selected_families_until_the_worker_commits(): void
+    {
+        $this->cache->activate('daily', 'counts', 'daily');
+        $this->cache->activate('other', 'summary', 'other');
+        $worker = $this->cache->worker(['counts' => $this->counts, 'summary' => $this->counts]);
+        $worker->drain();
+
+        $capture = $this->producer->tracking()->capture(fn() => $this->peer->transactional(function (): int {
+            $rows = $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+            $this->producer->invalidateInTransaction([$this->alice(), ['work' => 'other']]);
+
+            return $rows;
+        }), expect: ['counts', 'summary', 'unaffected']);
+        self::assertSame(1, $capture->result);
+        self::assertNotNull($capture->receipt);
+        $receipt = RefreshReceipt::fromString($capture->receipt->toString());
+        $tracking = $this->cache->tracking();
+
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0, only: ['unaffected']));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 1));
+        $this->counts->afterRead = function () use ($receipt): void {
+            self::assertSame(RefreshWaitResult::TimedOut, $this->producer->tracking()->await(
+                $receipt,
+                0,
+                only: ['counts'],
+            ));
+            self::assertFalse($this->peer->fetchOne('SELECT total FROM daily_total'));
+            $this->producer->invalidate([['work' => 'daily']]);
+        };
+        self::assertTrue($worker->processOne('counts'));
+        $this->counts->afterRead = null;
+
+        self::assertSame(1, $this->aliceCount());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0, only: ['counts']));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        self::assertTrue($worker->processOne('summary'));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        self::assertSame(1, $worker->drain('summary'));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+        self::assertTrue($worker->processOne('counts'));
+        $this->expectException(\InvalidArgumentException::class);
+        $tracking->await($receipt, 0, only: ['outside-capture']);
+    }
+
+    public function test_a_receipt_is_unknown_if_the_source_rolls_back(): void
+    {
+        $this->cache->activate('daily', 'counts', 'all');
+        $this->worker->drain();
+
+        $this->peer->beginTransaction();
+        try {
+            $capture = $this->producer->tracking()->capture(
+                fn() => $this->producer->invalidateInTransaction([$this->alice()]),
+                expect: ['counts'],
+            );
+            self::assertNotNull($capture->receipt);
+            self::assertSame(RefreshWaitResult::Unknown, $this->cache->tracking()->await($capture->receipt, 0));
+        } finally {
+            $this->peer->rollBack();
+        }
+        self::assertFalse($this->worker->processOne());
+        self::assertSame(RefreshWaitResult::Unknown, $this->cache->tracking()->await($capture->receipt, 0));
+        self::assertNull(
+            $this->producer
+                ->tracking()
+                ->capture(fn() => $this->producer->invalidate([$this->alice()]), expect: ['other'])
+                ->receipt,
+        );
     }
 
     public function test_targeted_refresh_interleaves_with_initial_fill_without_moving_its_binary_cursor(): void
@@ -147,13 +219,18 @@ final class PostgresCacheRefreshTest extends TestCase
     {
         $this->cache->activate('daily', 'counts', 'all');
         $this->worker->drain();
-        $this->producer->invalidate([$this->alice()]);
+        $capture = $this->producer->tracking()->capture(
+            fn() => $this->producer->invalidate([$this->alice()]),
+            expect: ['counts'],
+        );
+        self::assertNotNull($capture->receipt);
         $this->counts->afterRead = static function (): void {
             throw new \RuntimeException('count failed');
         };
         self::assertTrue($this->worker->processOne());
         self::assertFalse($this->db->fetchOne('SELECT total FROM daily_total'));
         self::assertSame('count failed', $this->db->fetchOne('SELECT last_error FROM cache_refresh_request'));
+        self::assertSame(RefreshWaitResult::TimedOut, $this->producer->tracking()->await($capture->receipt, 0));
         $this->counts->afterRead = null;
         $this->producer->invalidate([['work' => 'daily', 'tag' => '{"username":"Bob","day":"2026-12-04"}']]);
         self::assertTrue($this->worker->processOne());

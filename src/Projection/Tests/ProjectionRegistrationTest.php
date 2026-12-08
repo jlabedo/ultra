@@ -11,6 +11,8 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\CacheRefresh\RefreshTracking;
+use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
@@ -245,18 +247,24 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         $container = $ultra
             ->withService($fixture->transactions, \Ultra\Transaction\TransactionManager::class)
             ->withClass(StubProjection::class)
+            ->withAlias('test.refresh_tracking', RefreshTracking::class)
             ->boot();
 
         $eventStore = $container->eventStore();
-        $eventStore->append([
+        $tracking = $container->get('test.refresh_tracking');
+        $family = $container->projectionRefresh()->family('stub_projection');
+        $capture = $tracking->capture(fn() => $eventStore->append([
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),
-        ]);
+        ]), expect: [$family]);
+        static::assertNotNull($capture->receipt);
+        static::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 0));
 
         $consumer = null === $fixture->connection
             ? $container->get('ultra.projection.refresh.consumer')
             : $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
         static::assertSame(1, $consumer->drain());
+        static::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 0));
     }
 }
 

@@ -8,13 +8,50 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWork;
 
 final readonly class PostgresCacheRefresh implements CacheRefresh
 {
+    private RefreshTracking $tracking;
+
     public function __construct(
         private Connection $connection,
-    ) {}
+    ) {
+        $this->tracking = new RefreshTracking($this->receiptStatus(...), $connection->isTransactionActive(...));
+    }
+
+    public function tracking(): RefreshTracking
+    {
+        return $this->tracking;
+    }
+
+    /** @return ?array{expected: list<string>, pending: list<string>} */
+    private function receiptStatus(string $id): ?array
+    {
+        /** @var array{expected: string, pending: string}|false $row */
+        $row = $this->connection->fetchAssociative(
+            <<<'SQL'
+                SELECT receipt.families AS expected, (
+                    SELECT COALESCE(jsonb_agg(DISTINCT w.family), '[]'::jsonb)
+                    FROM cache_refresh_request r JOIN cache_refresh_work w ON w.id = r.work
+                    WHERE r.receipts IS NOT NULL AND r.receipts @> CAST(? AS jsonb)
+                ) AS pending
+                FROM cache_refresh_receipt receipt WHERE receipt.id = ?
+                SQL,
+            [json_encode([$id], JSON_THROW_ON_ERROR), $id],
+        );
+        if (false === $row) {
+            return null;
+        }
+
+        /** @var list<string> $expected */
+        $expected = json_decode($row['expected'], true, flags: JSON_THROW_ON_ERROR);
+        /** @var list<string> $pending */
+        $pending = json_decode($row['pending'], true, flags: JSON_THROW_ON_ERROR);
+
+        return ['expected' => $expected, 'pending' => $pending];
+    }
 
     /** Registering the same work again preserves its cursor and pending work. */
     public function activate(string $id, string $family, string $key): bool
@@ -98,6 +135,11 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             if ([] === $new) {
                 throw new \LogicException('Replacement requires a successor.');
             }
+            $receipts = $this->connection->fetchOne(<<<'SQL'
+                SELECT jsonb_agg(DISTINCT receipt)
+                FROM cache_refresh_request r CROSS JOIN LATERAL jsonb_array_elements_text(r.receipts) AS receipt
+                WHERE r.work IN (?)
+                SQL, [$ids], [ArrayParameterType::STRING]);
             $this->connection->executeStatement(
                 'DELETE FROM cache_refresh_request WHERE work IN (?)',
                 [$ids],
@@ -117,9 +159,16 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                     (string) $key,
                     null === $cursor ? null : bin2hex($cursor),
                 ]);
-                $targets[] = ['work' => $id];
+                $targets[] = $id;
             }
-            $this->invalidateInTransaction($targets);
+            $this->connection->executeStatement(
+                <<<'SQL'
+                    INSERT INTO cache_refresh_request (work, receipts)
+                    SELECT work, CAST(? AS jsonb) FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS work
+                    ORDER BY work
+                    SQL,
+                [$receipts, json_encode($targets, JSON_THROW_ON_ERROR)],
+            );
         });
     }
 
@@ -141,6 +190,12 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Invalidating in the source transaction requires an active transaction.');
         }
+        $captures = $this->tracking->activeCaptures();
+        if ([] !== $captures) {
+            $this->invalidateTracked($targets, $captures);
+
+            return;
+        }
         $this->connection->executeStatement(
             <<<'SQL'
                 INSERT INTO cache_refresh_request (work, tag)
@@ -149,6 +204,44 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                 SQL,
             [json_encode($targets, JSON_THROW_ON_ERROR)],
         );
+    }
+
+    /**
+     * @param list<array{work: string, tag?: ?string}> $targets
+     * @param array<string, non-empty-list<string>> $captures
+     */
+    private function invalidateTracked(array $targets, array $captures): void
+    {
+        $recorded = $this->connection->fetchFirstColumn(
+            <<<'SQL'
+                WITH targets AS (
+                    SELECT DISTINCT work, tag
+                    FROM jsonb_to_recordset(CAST(? AS jsonb)) AS target(work text, tag text)
+                ), captures AS (
+                    SELECT key AS id, value AS families FROM jsonb_each(CAST(? AS jsonb))
+                ), matched AS (
+                    SELECT DISTINCT w.id AS work, c.id, c.families
+                    FROM targets t JOIN cache_refresh_work w ON w.id = t.work
+                    JOIN captures c ON jsonb_exists(c.families, w.family)
+                ), recorded AS (
+                    INSERT INTO cache_refresh_receipt (id, families)
+                    SELECT DISTINCT id, families FROM matched ORDER BY id
+                    ON CONFLICT (id) DO NOTHING
+                ), inserted AS (
+                    INSERT INTO cache_refresh_request (work, tag, receipts)
+                    SELECT t.work, t.tag, grouped.receipts
+                    FROM targets t LEFT JOIN (
+                        SELECT work, jsonb_agg(id) AS receipts FROM matched GROUP BY work
+                    ) grouped USING (work)
+                    ORDER BY t.work, t.tag
+                )
+                SELECT DISTINCT id FROM matched
+                SQL,
+            [json_encode($targets, JSON_THROW_ON_ERROR), json_encode($captures, JSON_THROW_ON_ERROR)],
+        );
+        foreach ($recorded as $id) {
+            $this->tracking->record((string) $id);
+        }
     }
 
     /** @param array<string, RefreshWork> $families */

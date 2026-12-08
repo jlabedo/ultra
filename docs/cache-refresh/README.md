@@ -50,6 +50,61 @@ $cache->invalidateInTransaction([
 
 One SQL statement appends the distinct pairs. A worker can discover those requests as soon as the source transaction commits.
 
+## Waiting for your own writes
+
+Use `$cache->tracking()` to capture invalidations produced by a synchronous operation.
+With Symfony's projection integration, inject `Ultra\CacheRefresh\RefreshTracking`.
+Choose the families before running the operation. Capture uses the application's existing
+transaction and includes invalidations recorded during the unit-of-work flush. Wrap the
+outer scope that performs the flush, and publish the receipt after the source transaction
+commits. Capture returns the operation's result and a nullable receipt. The receipt is absent
+when the operation records no matching invalidation.
+
+```php
+$execution = $tracking->capture(
+    fn () => $mediator->send(new ShipOrder($orderId)),
+    expect: ['projection:order_summary', 'projection:customer_orders'],
+);
+
+$header = $execution->receipt?->toString();
+```
+
+An HTTP write endpoint can return the token in a `Refresh-Receipt` header. On a subsequent
+request, parse it with `RefreshReceipt::fromString()` and select the family appropriate for
+that endpoint. The token expresses freshness. Apply the usual authorization to the resource
+being read.
+
+```php
+use Ultra\CacheRefresh\RefreshReceipt;
+use Ultra\CacheRefresh\RefreshWaitResult;
+
+$result = $tracking->await(
+    RefreshReceipt::fromString($header),
+    timeoutMilliseconds: 0,
+    only: ['projection:order_summary'],
+);
+
+if (RefreshWaitResult::Reached === $result) {
+    return $summaries->get($orderId);
+}
+```
+
+Omit `only` to wait for every captured family. A family listed in `expect` that received
+no invalidation adds no wait. `only` must select families declared in the receipt. An invalid
+token format or selection raises `InvalidArgumentException`. A syntactically valid token with
+no committed receipt returns `Unknown`. `TimedOut` means selected work is still pending,
+including work deferred for retry. A timeout of zero checks once. Wait outside the source
+transaction and read the view from a connection that can see the worker's commit.
+
+Workers carry receipt associations through traversal continuations and transfer them to
+successor works on replacement. The selected family is ready when its last associated
+request commits its materialized output. Other requests can remain pending in that family.
+PostgreSQL receipts survive process restarts and remain reusable while their rows are retained.
+The in-memory backend shares receipts within the same `InMemoryStorage` session.
+Generate and apply the CacheRefresh schema migration before deploying this version.
+The application can retire old receipts from `cache_refresh_receipt` according to its
+HTTP token retention policy. Retired tokens return `Unknown`.
+
 ## Worker and recovery
 
 The worker selects the oldest eligible request among its configured families, skipping works locked by other workers. An optional family argument restricts `processOne()` and `drain()`. If no configured work is ready and unlocked, `processOne()` returns false and `drain()` exits. Invoke the worker again to pick up later commits, unlocked works and retries whose deadline has passed.

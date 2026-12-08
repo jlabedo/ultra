@@ -37,6 +37,11 @@ The projection storage prefix identifies the namespace shared by its projection 
 
 A newly registered work starts at the beginning of the journal. Existing populated read models with legacy segment checkpoints require an explicit migration or a fresh read model rebuilt from history. Disable the former projection workers before changing ownership.
 
+To return a view that includes a synchronous command's events, use
+[CacheRefresh receipts](../cache-refresh/README.md#waiting-for-your-own-writes).
+Pass the projection's family name, including its storage prefix when configured.
+`ProjectionRefresh::family($projectionId)` resolves that name for the current deployment.
+
 ### Manual split and merge
 
 ```bash

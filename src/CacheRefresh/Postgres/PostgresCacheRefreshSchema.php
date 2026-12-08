@@ -35,10 +35,24 @@ final class PostgresCacheRefreshSchema
                 ],
             ),
             new TableDefinition(
+                'cache_refresh_receipt',
+                columns: [
+                    new ColumnDefinition('id', type: ColumnType::Text),
+                    new ColumnDefinition('families', type: 'jsonb'),
+                    new ColumnDefinition(
+                        'created_at',
+                        type: ColumnType::TimestampWithTimeZone,
+                        defaultExpression: 'now()',
+                    ),
+                ],
+                primaryKey: ['id'],
+            ),
+            new TableDefinition(
                 'cache_refresh_request',
                 columns: [
                     $id,
                     $work,
+                    new ColumnDefinition('receipts', type: 'jsonb', nullable: true),
                     new ColumnDefinition('tag', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('continuation', type: ColumnType::Boolean, defaultExpression: 'false'),
                     new ColumnDefinition('failures', type: ColumnType::Int32, defaultExpression: '0'),
@@ -53,6 +67,12 @@ final class PostgresCacheRefreshSchema
                 foreignKeys: ['cache_refresh_request_work_fk' => $reference],
                 checks: ['cache_refresh_continuation_scope' => 'NOT continuation OR tag IS NULL'],
                 indexes: [
+                    new IndexDefinition(
+                        'cache_refresh_pending_receipts',
+                        columns: ['receipts'],
+                        method: 'gin',
+                        predicate: 'receipts IS NOT NULL',
+                    ),
                     new IndexDefinition('cache_refresh_request_order', columns: ['work', 'id']),
                     new IndexDefinition(
                         'cache_refresh_continuation',

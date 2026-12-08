@@ -14,10 +14,13 @@ use Doctrine\DBAL\Exception as DbalException;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Console\Tester\CommandTester;
+use Ultra\CacheRefresh\RefreshReceipt;
+use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
+use Ultra\Projection_Postgres\PostgresProjectionRefresh;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** @internal */
@@ -89,10 +92,16 @@ final class OrderFlowTest extends KernelTestCase
         }
     }
 
-    public function test_the_shared_console_worker_projects_orders_from_a_new_kernel(): void
+    public function test_the_shared_console_worker_satisfies_a_command_receipt_from_another_kernel(): void
     {
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        $this->mediator->send(new ShipOrder('order-1'));
+        $refresh = self::getContainer()->get(PostgresProjectionRefresh::class);
+        $tracking = $refresh->tracking();
+        $family = $refresh->family('order_summary');
+        $capture = $tracking->capture(fn() => $this->mediator->send(new ShipOrder('order-1')), expect: [$family]);
+        self::assertNotNull($capture->receipt);
+        $token = $capture->receipt->toString();
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 0));
         self::assertSame([], $this->rows());
 
         $this->restartKernel();
@@ -102,6 +111,11 @@ final class OrderFlowTest extends KernelTestCase
         $tester->execute([]);
 
         $tester->assertCommandIsSuccessful();
+        $this->restartKernel();
+        self::assertSame(RefreshWaitResult::Reached, self::getContainer()
+            ->get(PostgresProjectionRefresh::class)
+            ->tracking()
+            ->await(RefreshReceipt::fromString($token), 0));
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
     }
 

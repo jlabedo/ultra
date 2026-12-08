@@ -153,13 +153,16 @@ final readonly class RefreshWorker
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
         $this->connection->executeStatement(<<<'SQL'
             WITH consumed AS (
-                DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING work
+                DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING receipts
             ), advanced AS (
                 UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
                 WHERE id = ? RETURNING id
             )
-            INSERT INTO cache_refresh_request (work, continuation)
-            SELECT id, true FROM advanced
+            INSERT INTO cache_refresh_request (work, continuation, receipts)
+            SELECT id, true, (
+                SELECT jsonb_agg(DISTINCT receipt)
+                FROM consumed CROSS JOIN LATERAL jsonb_array_elements_text(consumed.receipts) AS receipt
+            ) FROM advanced
             WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
             SQL, [
             $ids,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\Transaction\TransactionManager;
@@ -30,13 +31,18 @@ readonly class ProjectionRefresh
         }
     }
 
+    public function tracking(): RefreshTracking
+    {
+        return $this->cache->tracking();
+    }
+
     private function workId(string $id): string
     {
         // Initial work IDs stay stable across changes to the family naming scheme.
         return json_encode([$this->initialWorkNamespace ?? $this->namespace, $id], JSON_THROW_ON_ERROR);
     }
 
-    private function family(string $id): string
+    public function family(string $id): string
     {
         return $this->namespace . ':' . $id;
     }

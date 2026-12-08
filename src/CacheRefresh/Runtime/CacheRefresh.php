@@ -6,6 +6,8 @@ namespace Ultra\CacheRefresh;
 
 interface CacheRefresh
 {
+    public function tracking(): RefreshTracking;
+
     /** Register a work and record its initial refresh request. */
     public function activate(string $id, string $family, string $key): bool;
 

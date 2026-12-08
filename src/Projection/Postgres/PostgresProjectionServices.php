@@ -8,6 +8,7 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
@@ -37,6 +38,9 @@ final class PostgresProjectionServices
         $container
             ->register(CacheRefresh::class, PostgresCacheRefresh::class)
             ->setFactory([$implementation, 'createCache']);
+        $container
+            ->register(RefreshTracking::class, RefreshTracking::class)
+            ->setFactory([new Reference(CacheRefresh::class), 'tracking']);
         $refresh = new Reference(PostgresProjectionRefresh::class);
         $container
             ->register(PostgresProjectionRefresh::class, PostgresProjectionRefresh::class)

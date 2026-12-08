@@ -7,6 +7,7 @@ namespace Ultra\Projection\InMemory;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
+use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\EventStore\EventStore;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
@@ -34,6 +35,9 @@ final readonly class InMemoryProjectionImplementation implements ProjectionImple
                 new Reference(TransactionManager::class),
             ]);
         $container->setAlias(ProjectionRefresh::class, $refresh);
+        $container
+            ->register(RefreshTracking::class, RefreshTracking::class)
+            ->setFactory([new Reference($refresh), 'tracking']);
         $container->setAlias('ultra.projection.refresh.consumer', $refresh)->setPublic(true);
     }
 

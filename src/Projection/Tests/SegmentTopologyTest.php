@@ -8,6 +8,7 @@ use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Console\Tester\CommandTester;
+use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
@@ -37,7 +38,15 @@ final class SegmentTopologyTest extends ProjectionTestCase
         $right = self::courseIdInBucketRange(128, 255);
         $f->store->append([self::courseCreatedEvent($left, 'before')]);
         $f->worker()->drain();
-        $f->store->append([self::courseCreatedEvent($left, 'left'), self::courseCreatedEvent($right, 'right')]);
+        $tracking = $f->refresh->tracking();
+        $capture = $tracking->capture(
+            fn() => $f->store->append([
+                self::courseCreatedEvent($left, 'left'),
+                self::courseCreatedEvent($right, 'right'),
+            ]),
+            expect: [$f->refresh->family($id)],
+        );
+        self::assertNotNull($capture->receipt);
         $command = new CommandTester(new ProjectionSegmentsCommand($f->refresh));
         self::assertSame(0, $command->execute([
             'operation' => 'split',
@@ -48,6 +57,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         $worker = $f->worker();
         self::assertTrue($worker->processOne());
         self::assertCount(2, $f->projection->names());
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 0));
         self::assertSame(0, $command->execute([
             'operation' => 'merge',
             'projection-id' => $id,
@@ -62,6 +72,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         $f->worker()->drain();
         self::assertEqualsCanonicalizing(['before', 'left', 'right', 'left-2', 'right-2'], $f->projection->names());
         self::assertSame(0, $f->worker()->drain());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 0));
     }
 
     #[DataProvider('backends')]
