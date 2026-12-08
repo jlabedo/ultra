@@ -24,7 +24,6 @@ use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Transaction\TransactionManager;
@@ -83,9 +82,6 @@ final class Kernel extends BaseKernel
                     ->setAutoconfigured(true)
                     ->setAutowired(SourceProjection::class === $class);
             }
-            $container->getDefinition(SourceProjection::class)->addTag(TagNames::PERSISTENCE, [
-                'service' => 'compliance.sources.persistence',
-            ]);
             $container
                 ->register(EligibilityRefresh::class)
                 ->setAutowired(true)

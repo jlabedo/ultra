@@ -85,62 +85,38 @@ for the journal and refresh store. An invalidation failure rolls back the append
 a joined DBAL transaction rollback-only. Appends that require no invalidation use the
 underlying event store’s append path.
 
-## Projection-owned persistence
+## Projection persistence
 
-[ProjectionRuntime::applyBatch()](../../src/Projection/Runtime/ProjectionRuntime.php)
-applies one batch loaded by a worker. It calls
-`apply()` for each event, the optional `ProjectionFlush` hook, and then the projection's
-persistence participants. Buffers are cleared on both success and failure. All writes
-remain in the enclosing transaction; an outer rollback undoes successful batch writes too.
+The worker opens a transaction for each batch. [ProjectionRuntime::applyBatch()](../../src/Projection/Runtime/ProjectionRuntime.php)
+applies each event and calls the optional `ProjectionFlush` hook. With Symfony's
+[UnitOfWorkExtension](../transactions/symfony.md), the standard unit-of-work runner wraps
+this work, flushes pending changes and clears the buffers even if a handler or flush fails.
+The worker commits the model and checkpoint together. Run the worker in its own work scope.
+If a scope is already active on the runner, the batch fails without advancing the checkpoint.
 
-A projection can write SQL directly through the transaction's connection. For buffering,
-it can implement `Ultra\UnitOfWork\UnitOfWork` itself, or declare private repository
-service IDs:
+Handlers can write SQL directly through the worker's connection or buffer writes through regular
+unit-of-work services. Symfony collects those services by autoconfiguration and uses the same
+flush priorities as for application work. Projection handlers must avoid appending domain events
+or performing irreversible external effects.
 
-```php
-#[Projection(
-    name: 'account_balance',
-    partitionBy: 'accountId',
-    unitOfWork: [AccountBalanceRepository::class],
-)]
-```
-
-The hook may finalize accumulated operations; repositories perform the actual persistence.
-Symfony removes owned participants from the parent composite collection. A participant
-cannot be shared between projections. Without Symfony, pass participants as the fourth
-argument to `ProjectionRuntime`; a projection implementing `UnitOfWork` is included
-automatically. Do not also put them in the application composite. They must be dedicated
-to projection writes and must not feed work into other independently flushed participants.
-Projection handlers must not append new domain events or perform irreversible external effects.
+Standalone callers can pass a `TransactionalUnitOfWorkRunner` to `ProjectionRuntime` for buffered
+repositories. If the projection itself implements `UnitOfWork`, the runtime can manage it directly.
 
 ### Mapped row sets in Symfony
 
-Compile the projection's buffers into a [named MappedTable coordinator](../stored-state/mapped-table.md#compile-row-sets-from-schema).
-Inject a buffer into a repository by its service ID. The projection receives the repository by constructor
-injection. Register the coordinator as a persistence participant on the projection service.
-
-```yaml
-services:
-    App\Projection\DocumentLibraryProjection:
-        autowire: true
-        autoconfigure: true
-        tags:
-            - { name: ultra.projection.persistence, service: library.persistence }
-```
-
-The runtime runs participants in declaration order (attribute entries, service tags,
-then the projection itself if it implements `UnitOfWork`). A runtime processes one batch at a time.
-Configure the projection's repository with its dedicated buffer. Commands can use a separate
-read interface for the projected data.
+Declare the row set with [`#[MapTable]`](../stored-state/mapped-table.md#compile-row-sets-from-schema)
+and inject it by service ID into the projection or its repository. `MappedTableExtension` enrolls
+the default coordinator in the composite, so it buffers and flushes these row sets as part of the batch.
+Commands can use a separate read interface for projected data.
 
 A projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
 when its deployment serializes writes to the table, including replay and worker takeover.
 Workers serialize batches within each work. After a split, workers can process different segments concurrently.
 
-PostgreSQL participants must use the transaction's connection. Symfony checks the built-in PostgreSQL
-adapters' direct connection references. Custom factories and supplied instances must use the same connection.
-The [Symfony event sourcing example](../../examples/symfony-event-sourcing/README.md) exercises a
-repository and a transactional projection buffer.
+PostgreSQL participants must use the worker's connection. Symfony checks direct connection
+references on the built-in PostgreSQL adapters. Custom factories and supplied instances must
+use the same connection. The [Symfony event sourcing example](../../examples/symfony-event-sourcing/README.md)
+exercises a repository and a transactional projection buffer.
 
 ## Rebuilding and replacing projections
 
@@ -185,7 +161,9 @@ generated dispatch does not justify its additional complexity.
 
 ## Guarantee suites
 
-[Batch atomicity](../../src/Projection/Tests/BatchAtomicityTest.php) covers private persistence, rollback and retries.
+[Batch atomicity](../../src/Projection/Tests/BatchAtomicityTest.php) covers buffered persistence, rollback and retries.
+[Mapped projection persistence](../../src/Projection/Tests/MappedProjectionPersistenceTest.php) covers the standard
+Symfony composite, connection validation, and successful replay after a failed flush.
 [PostgreSQL replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers deferred execution,
 late commits and worker restarts. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers
 replacement, concurrent workers and producer routing.

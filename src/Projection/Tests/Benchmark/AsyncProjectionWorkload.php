@@ -17,6 +17,8 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
+use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 /** Inventory events and read models for an isolated benchmark schema. */
 final class AsyncProjectionWorkload
@@ -71,7 +73,9 @@ final class AsyncProjectionWorkload
         return new ProjectionRuntime(
             new MappedItemStockProjection($rows),
             $normalizer,
-            unitOfWork: [new MappedTableUnitOfWork([$table => $rows], $adapter)],
+            runner: new TransactionalUnitOfWorkRunner(new MappedTableUnitOfWork([
+                $table => $rows,
+            ], $adapter), new DbalTransactionManager($this->connection)),
         );
     }
 

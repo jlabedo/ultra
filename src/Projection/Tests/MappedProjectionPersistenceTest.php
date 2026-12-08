@@ -17,8 +17,6 @@ use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
 use Ultra\MappedTable\Attribute\MapTable;
-use Ultra\MappedTable\InMemoryMappedTableAdapter;
-use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -51,7 +49,7 @@ use Ultra\UnitOfWork\UnitOfWorkRunner;
 #[CoversNamespace('Ultra\\MappedTable')]
 final class MappedProjectionPersistenceTest extends ProjectionTestCase
 {
-    public function test_compiled_private_tables_persist_replayed_events(): void
+    public function test_compiled_mapped_tables_flush_with_the_checkpoint_and_retry_after_failure(): void
     {
         $fixture = $this->fixture('postgres');
         $connection = $fixture->connection;
@@ -100,12 +98,9 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $worker = $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
         $store = $container->eventStore();
 
-        $projectionRows->withKey('probe')->insert()->setColumn('name', 'unflushed');
         $runner->run(static fn() => $applicationRows->withKey('app')->insert());
         static::assertSame(['app'], $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application'));
         static::assertSame([], $names());
-        static::assertTrue($projectionRows->hasPendingChanges());
-        $projectionRows->clear();
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('a', 'history')]));
         static::assertSame([], $names());
@@ -114,9 +109,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('b', 'buffered')]));
         $directStore = $container->get('test.direct_store');
-        $applicationRows->withKey('pending')->insert();
         $directStore->append([self::courseCreatedEvent('c', 'direct')]);
-        static::assertTrue($applicationRows->hasPendingChanges());
         static::assertSame(['app'], $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application'));
         static::assertSame(['history'], $names());
         $worker->drain();
@@ -125,42 +118,25 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $connection->executeStatement(
             "ALTER TABLE mapped_projection_courses ADD CONSTRAINT reject_retry CHECK (name <> 'retry')",
         );
+        $checkpoint = static fn(): string => $connection->fetchOne(
+            "SELECT encode(cursor, 'hex') FROM cache_refresh_work",
+        );
+        $beforeFailure = $checkpoint();
         $directStore->append([self::courseCreatedEvent('d', 'retry')]);
         static::assertTrue($worker->processOne());
         static::assertSame(1, (int) $connection->fetchOne('SELECT failures FROM cache_refresh_request'));
+        static::assertSame($beforeFailure, $checkpoint());
         static::assertFalse($projectionRows->hasPendingChanges());
         static::assertCount(4, $fixture->store->load(StreamQuery::all())->events);
         static::assertSame(['history', 'buffered', 'direct'], $names());
 
-        static::assertTrue($applicationRows->hasPendingChanges());
         $connection->executeStatement('ALTER TABLE mapped_projection_courses DROP CONSTRAINT reject_retry');
         $connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
         static::assertSame(1, $worker->drain());
-        $runner->run(static fn() => null);
-        static::assertSame(
-            ['app', 'pending'],
-            $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application ORDER BY id'),
-        );
         static::assertSame(['history', 'buffered', 'direct', 'retry'], $names());
+        static::assertNotSame($beforeFailure, $checkpoint());
         static::assertSame(4, (int) $connection->fetchOne('SELECT count(*) FROM mapped_projection_details'));
         static::assertFalse($projectionRows->hasPendingChanges());
-    }
-
-    public function test_two_projections_cannot_share_the_same_participant(): void
-    {
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Projection persistence participants must have a single owner.');
-        $this
-            ->projectionUltraLight()
-            ->withExtension(new SchemaExtension())
-            ->withExtension(new MappedTableExtension())
-            ->withService(new InMemoryMappedTableAdapter(new InMemoryRowDatabase()), MappedTableAdapter::class)
-            ->withClass(
-                CompiledMappedProjection::class,
-                ConflictingMappedProjection::class,
-                ProjectionTablesSchema::class,
-            )
-            ->boot();
     }
 
     /** @return iterable<string, array{class-string<EventStore>, ?string, bool}> */
@@ -173,7 +149,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             true,
         ];
         yield 'HStore store on a separate connection' => [PostgresEventStoreHStore::class, EventStore::class, true];
-        yield 'private tables on a separate connection' => [
+        yield 'mapped tables on a separate connection' => [
             PostgresEventStoreQueryStreams::class,
             MappedTableAdapter::class,
             true,
@@ -219,7 +195,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         }
         $container->getDefinition(EventStore::class)->setPublic(true);
         $container->register(ProjectionTablesSchema::class)->setAutoconfigured(true);
-        $container->register(ConflictingMappedProjection::class)->setAutoconfigured(true);
+        $container->register(CompiledMappedProjection::class)->setAutoconfigured(true);
 
         if (null !== $separate || !$shared) {
             $this->expectException(\LogicException::class);
@@ -232,8 +208,8 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
     }
 }
 
-#[Projection(name: 'compiled_mapped_projection', partitionBy: 'courseId', unitOfWork: ['courses.persistence'])]
-#[MapTable(ProjectionTablesSchema::DETAILS, unitOfWork: 'courses.persistence')]
+#[Projection(name: 'compiled_mapped_projection', partitionBy: 'courseId')]
+#[MapTable(ProjectionTablesSchema::DETAILS)]
 final readonly class CompiledMappedProjection
 {
     public function __construct(
@@ -263,9 +239,6 @@ final readonly class CompiledMappedProjection
     }
 }
 
-#[Projection(name: 'conflicting_mapped_projection', partitionBy: 'courseId', unitOfWork: ['courses.persistence'])]
-final class ConflictingMappedProjection {}
-
 final class ProjectionTablesSchema
 {
     public const string COURSES = 'mapped_projection_courses';
@@ -273,7 +246,7 @@ final class ProjectionTablesSchema
     public const string APPLICATION = 'mapped_projection_application';
 
     #[DefineSchema]
-    #[MapTable(self::COURSES, unitOfWork: 'courses.persistence')]
+    #[MapTable(self::COURSES)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

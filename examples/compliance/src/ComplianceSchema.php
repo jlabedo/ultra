@@ -19,8 +19,8 @@ final class ComplianceSchema
     public const string ELIGIBILITY = 'compliance_eligibility';
 
     #[DefineSchema]
-    #[MapTable(self::EVIDENCE, unitOfWork: 'compliance.sources.persistence')]
-    #[MapTable(self::QUALIFICATIONS, unitOfWork: 'compliance.sources.persistence')]
+    #[MapTable(self::EVIDENCE)]
+    #[MapTable(self::QUALIFICATIONS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

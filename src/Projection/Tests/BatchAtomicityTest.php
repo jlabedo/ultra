@@ -10,9 +10,11 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\Projection\Tests\Support\OwnedProjectionRows;
+use Ultra\Projection\Tests\Support\BufferedProjectionRows;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\UnitOfWork\NoTransactionManager;
+use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
@@ -23,9 +25,13 @@ final class BatchAtomicityTest extends ProjectionTestCase
 {
     public function test_reentrant_batch_cannot_flush_or_clear_an_active_participant(): void
     {
-        $rows = new OwnedProjectionRows();
+        $rows = new BufferedProjectionRows();
         $projection = new PausingProjection($rows);
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer(), unitOfWork: [$rows]);
+        $runtime = new ProjectionRuntime(
+            $projection,
+            new UltraNormalizer(),
+            runner: new TransactionalUnitOfWorkRunner($rows, new NoTransactionManager()),
+        );
         $outer = new \Fiber(fn() => $runtime->applyBatch([]));
         $outer->start();
 
@@ -131,7 +137,7 @@ final class BatchAtomicityTest extends ProjectionTestCase
 final readonly class PausingProjection
 {
     public function __construct(
-        private OwnedProjectionRows $rows,
+        private BufferedProjectionRows $rows,
     ) {}
 
     #[ProjectionFlush]

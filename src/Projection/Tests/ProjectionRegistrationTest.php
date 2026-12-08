@@ -51,17 +51,18 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         static::assertSame('app:worker', $commands->get('app:worker')->getName());
     }
 
-    public function test_projection_owned_repositories_are_not_flushed_by_the_parent_composite(): void
+    public function test_two_projections_use_the_same_autoconfigured_unit_of_work(): void
     {
         require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $container = $this
             ->projectionUltraLight()
             ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
             ->withClass(
-                \Ultra\Projection\Tests\Support\OwnedProjectionRows::class,
-                \Ultra\Projection\Tests\Support\OwnedPersistenceProjection::class,
+                \Ultra\Projection\Tests\Support\BufferedProjectionRows::class,
+                \Ultra\Projection\Tests\Support\BufferedRowsProjection::class,
+                \Ultra\Projection\Tests\Support\SecondBufferedRowsProjection::class,
             )
-            ->withAlias('test.rows', \Ultra\Projection\Tests\Support\OwnedProjectionRows::class)
+            ->withAlias('test.rows', \Ultra\Projection\Tests\Support\BufferedProjectionRows::class)
             ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
             ->boot();
         $runner = $container->get('test.uow_runner');
@@ -74,16 +75,27 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             static::assertSame([], $rows->stored);
         });
         static::assertSame([], $rows->stored);
-        static::assertSame($flushes, $rows->flushes);
-        static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
-        static::assertSame(['projected'], $rows->stored);
+        static::assertSame($flushes + 1, $rows->flushes);
+        $worker = $container->get('ultra.projection.refresh.consumer');
+        $runner->run(static function () use ($rows, $worker): void {
+            $rows->pending[] = 'application';
+            try {
+                $worker->drain();
+                self::fail('Expected the active application scope to exclude projection batches.');
+            } catch (\LogicException $exception) {
+                self::assertStringContainsString('another scope is active', $exception->getMessage());
+            }
+            self::assertSame(['application'], $rows->pending);
+            self::assertSame([], $rows->stored);
+        });
+        static::assertSame(['application'], $rows->stored);
+        static::assertSame(2, $worker->drain());
+        static::assertSame(['application', 'projected', 'second:projected'], $rows->stored);
         static::assertSame([], $rows->pending);
-        static::assertSame($flushes + 1, $rows->flushes);
-        $runner->run(static function (): void {});
-        static::assertSame($flushes + 1, $rows->flushes);
+        static::assertSame($flushes + 4, $rows->flushes);
     }
 
-    public function test_a_projection_implementing_unit_of_work_is_privately_owned(): void
+    public function test_a_projection_implementing_unit_of_work_is_flushed_once_per_batch(): void
     {
         require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $container = $this
@@ -99,25 +111,10 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             $container->eventStore()->append([self::courseCreatedEvent('c', 'projected')]);
         });
         static::assertSame([], $model->names());
-        static::assertSame($clears, $model->clears);
+        static::assertSame($clears + 1, $model->clears);
         static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
         static::assertSame(['projected'], $model->names());
-        static::assertSame($clears + 1, $model->clears);
-    }
-
-    public function test_two_projections_cannot_own_the_same_persistence_participant(): void
-    {
-        require_once __DIR__ . '/Support/ProjectionFixtures.php';
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('single owner');
-        $this
-            ->projectionUltraLight()
-            ->withClass(
-                \Ultra\Projection\Tests\Support\OwnedProjectionRows::class,
-                \Ultra\Projection\Tests\Support\OwnedPersistenceProjection::class,
-                \Ultra\Projection\Tests\Support\ConflictingPersistenceProjection::class,
-            )
-            ->boot();
+        static::assertSame($clears + 2, $model->clears);
     }
 
     public function test_invalid_handler_metadata_is_rejected_when_the_container_compiles(): void

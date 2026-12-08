@@ -10,14 +10,13 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionDefinition;
 use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionHandlerDefinition;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 final class ProjectionCompilerPass implements CompilerPassInterface
 {
@@ -25,8 +24,6 @@ final class ProjectionCompilerPass implements CompilerPassInterface
     {
         $runtimes = [];
         $definitions = [];
-        $owners = [];
-        $providers = array_keys($container->findTaggedServiceIds(TagNames::CONNECTION_PROVIDER));
 
         foreach (array_keys($container->findTaggedServiceIds(TagNames::PROJECTION)) as $serviceId) {
             $projection = $container->findDefinition($serviceId);
@@ -34,49 +31,6 @@ final class ProjectionCompilerPass implements CompilerPassInterface
             if (null === $class || !class_exists($class)) {
                 throw new \LogicException('Projection services must declare a class.');
             }
-            $reflection = new \ReflectionClass($class);
-            $attributes = $reflection->getAttributes(Projection::class);
-            if ([] === $attributes) {
-                throw new \LogicException('Projection services must declare #[Projection].');
-            }
-            $attribute = $attributes[0]->newInstance();
-            $participants = $attribute->unitOfWork;
-            foreach ($projection->getTag(TagNames::PERSISTENCE) as $tag) {
-                if (!is_string($tag['service'] ?? null)) {
-                    throw new \LogicException(sprintf('Projection "%s" must name a persistence service.', $serviceId));
-                }
-                $participants[] = $tag['service'];
-            }
-            if (is_a($class, UnitOfWork::class, true)) {
-                $participants[] = $serviceId;
-            }
-            $references = [];
-            foreach (array_unique($participants) as $participant) {
-                $definition = $container->findDefinition($participant);
-                if (!$definition->isShared()) {
-                    throw new \LogicException(sprintf(
-                        'Projection persistence participant "%s" must be shared.',
-                        $participant,
-                    ));
-                }
-                foreach ($definition->getTag(\Ultra\UnitOfWork\TagNames::DBAL_CONNECTION_PROVIDER) as $provider) {
-                    if (!is_array($provider) || !is_string($provider['service'] ?? null)) {
-                        throw new \LogicException(sprintf(
-                            'Participant "%s" must name its DBAL connection provider.',
-                            $participant,
-                        ));
-                    }
-                    $providers[] = $provider['service'];
-                }
-                $identity = spl_object_id($definition);
-                if (isset($owners[$identity]) && $owners[$identity] !== $serviceId) {
-                    throw new \LogicException('Projection persistence participants must have a single owner.');
-                }
-                $owners[$identity] = $serviceId;
-                $definition->clearTag(\Ultra\UnitOfWork\TagNames::UNIT_OF_WORK);
-                $references[] = new Reference($participant);
-            }
-
             $metadata = ProjectionDefinition::fromClass($class);
             $runtimeId = 'ultra.projection.runtime.' . $serviceId;
             $metadataId = 'ultra.projection.definition.' . $serviceId;
@@ -87,14 +41,13 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                     new Reference($serviceId),
                     new Reference(UltraNormalizer::class),
                     new Reference($metadataId),
-                    $references,
+                    new Reference(TransactionalUnitOfWorkRunner::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                 ]);
 
             $definitions[$metadata->projectionId] = new Reference($metadataId);
             $runtimes[$metadata->projectionId] = new ServiceClosureArgument(new Reference($runtimeId));
         }
 
-        $container->setParameter(ProjectionPersistenceCompilerPass::CONNECTION_PROVIDERS, array_unique($providers));
         $container
             ->register(ProjectionCatalog::class, ProjectionCatalog::class)
             ->setFactory([ProjectionCatalog::class, 'fromCompiled'])

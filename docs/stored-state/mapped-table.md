@@ -119,8 +119,9 @@ set of referenced definitions in the container. Manual assembly validates the sa
 the order when creating the unit of work.
 
 With Symfony, `MappedTableExtension` enrolls one application `MappedTableUnitOfWork` in the composite
-registered by `UnitOfWorkExtension`. A named coordinator is flushed by its caller, for example a
-[projection](../projections/README.md#mapped-row-sets-in-symfony). Inject the row sets by their Symfony service IDs to prepare operations. In manual assembly, create
+registered by `UnitOfWorkExtension`. That coordinator also flushes row sets used in
+[projection batches](../projections/README.md#mapped-row-sets-in-symfony). A named coordinator is flushed by
+its caller. Inject row sets by their Symfony service IDs to prepare operations. In manual assembly, create
 the row sets through one adapter and pass them with that adapter to `MappedTableUnitOfWork`. For declared
 dependencies and guards, key the map by row set ID. Each buffer belongs to one coordinator. Distinct
 buffers can map the same physical table in different coordinators. Their pending changes are independent.
@@ -419,7 +420,7 @@ overlay; register fresh expectations for a new decision. An empty flush does not
 The caller opens and completes the transaction on the adapter's resource.
 
 For locally constructed projection row sets, see the
-[projection-owned persistence](../projections/README.md#projection-owned-persistence).
+[projection persistence](../projections/README.md#projection-persistence).
 
 ### Table policy
 
@@ -537,7 +538,7 @@ Pass `singleWriter: true` to `compileRowSet()` when the application serializes a
 With Symfony, pass the option to `#[MapTable]`.
 
 ```php
-#[MapTable('projected_inventory', unitOfWork: 'inventory.persistence', singleWriter: true)]
+#[MapTable('projected_inventory', singleWriter: true)]
 ```
 
 Within each flush phase and table, PostgreSQL groups compatible operations across the entire buffer, regardless

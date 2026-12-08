@@ -131,7 +131,7 @@ final readonly class CourseProjectionFixture
     }
 }
 
-final class OwnedProjectionRows implements UnitOfWork
+final class BufferedProjectionRows implements UnitOfWork
 {
     public array $pending = [];
     public array $stored = [];
@@ -154,11 +154,11 @@ final class OwnedProjectionRows implements UnitOfWork
     }
 }
 
-#[Projection(name: 'owned_projection', partitionBy: 'courseId', unitOfWork: [OwnedProjectionRows::class])]
-final readonly class OwnedPersistenceProjection
+#[Projection(name: 'buffered_rows_projection', partitionBy: 'courseId')]
+final readonly class BufferedRowsProjection
 {
     public function __construct(
-        public OwnedProjectionRows $rows,
+        public BufferedProjectionRows $rows,
     ) {}
 
     #[ProjectionHandler]
@@ -168,11 +168,18 @@ final readonly class OwnedPersistenceProjection
     }
 }
 
-#[Projection(name: 'second_owned_projection', partitionBy: 'courseId', unitOfWork: [OwnedProjectionRows::class])]
-final readonly class ConflictingPersistenceProjection
+#[Projection(name: 'second_buffered_rows_projection', partitionBy: 'courseId')]
+final readonly class SecondBufferedRowsProjection
 {
+    public function __construct(
+        private BufferedProjectionRows $rows,
+    ) {}
+
     #[ProjectionHandler]
-    public function apply(RunnerCourseCreated $event): void {}
+    public function apply(RunnerCourseCreated $event): void
+    {
+        $this->rows->pending[] = 'second:' . $event->name;
+    }
 }
 
 #[Projection(name: 'missing_partition')]

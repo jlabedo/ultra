@@ -15,7 +15,8 @@ When MessageHandlingExtension is installed, the runner's around advice wraps com
 The unit-of-work runner and projections resolve the same `Ultra\Transaction\TransactionManager`
 service. Configuring `ultra.projection.postgres` supplies a DBAL transaction manager for
 the configured projection connection. An application service definition or alias for the
-contract takes precedence.
+contract takes precedence. [Projection batches](../projections/README.md#projection-persistence)
+use the same runner within the worker’s transaction.
 
 For a runnable application using PostgreSQL event sourcing and a Mapped Table projection,
 see the [Symfony event sourcing example](../../examples/symfony-event-sourcing/README.md).

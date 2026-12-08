@@ -69,7 +69,7 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
 2. Le tour de projection traite les événements persistés.
    [SourceProjection](src/SourceProjection.php) est partitionnée par
    compte et reçoit les Mapped Tables des justificatifs et des exigences par injection.
-   Le conteneur compile leur unité de travail privée. Chaque lot écrit les lignes de
+   Le conteneur les inscrit dans le coordinateur MappedTable standard. Chaque lot écrit les lignes de
    référence, enregistre les périmètres invalidés et avance le checkpoint dans une seule
    transaction.
 3. Le worker traite un lot du travail identifié par le compte et l’habilitation.

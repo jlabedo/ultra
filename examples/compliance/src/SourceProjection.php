@@ -10,6 +10,7 @@ use ComplianceExample\Event\QualificationDefined;
 use ComplianceExample\Refresh\EligibilityRefresh;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Symfony\Component\DependencyInjection\Attribute\AsTaggedItem;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\MappedTable\MappedKey;
@@ -19,6 +20,7 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\UnitOfWork\UnitOfWork;
 
 #[Projection(name: self::NAME, partitionBy: 'account')]
+#[AsTaggedItem(priority: -100)]
 final class SourceProjection implements UnitOfWork
 {
     public const string NAME = 'compliance_sources';

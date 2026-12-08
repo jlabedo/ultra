@@ -22,7 +22,7 @@ final class ProjectionCatalog
     }
 
     /**
-     * @internal Uses the metadata and persistence ownership validated at container compilation.
+     * @internal Uses the metadata validated at container compilation.
      * @param array<array-key, ProjectionDefinition> $definitions
      * @param array<array-key, \Closure(): ProjectionRuntime> $runtimes
      */
@@ -38,7 +38,6 @@ final class ProjectionCatalog
 
     public function add(ProjectionRuntime $runtime): void
     {
-        $this->assertExclusivePersistence($runtime);
         $id = $runtime->projectionId();
         $this->runtimes[$id] = $runtime;
         $this->definitions[$id] = $runtime->definition();
@@ -73,7 +72,6 @@ final class ProjectionCatalog
 
         if ($runtime instanceof \Closure) {
             $runtime = $runtime();
-            $this->assertExclusivePersistence($runtime);
             $this->runtimes[$projectionId] = $runtime;
         }
 
@@ -105,21 +103,5 @@ final class ProjectionCatalog
         }
 
         return $runtimes;
-    }
-
-    private function assertExclusivePersistence(ProjectionRuntime $runtime): void
-    {
-        foreach ($this->runtimes as $registered) {
-            if (!$registered instanceof ProjectionRuntime || $registered->projectionId() === $runtime->projectionId()) {
-                continue;
-            }
-            foreach ($registered->persistenceParticipants() as $existing) {
-                foreach ($runtime->persistenceParticipants() as $participant) {
-                    if ($existing === $participant) {
-                        throw new \LogicException('Projection persistence participants must have a single owner.');
-                    }
-                }
-            }
-        }
     }
 }

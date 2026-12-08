@@ -6,6 +6,8 @@ namespace Ultra\Projection;
 
 use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\UnitOfWork\NoTransactionManager;
+use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class ProjectionRuntime
@@ -13,35 +15,22 @@ final class ProjectionRuntime
     private bool $applying = false;
     private readonly ProjectionDefinition $definition;
 
-    /** @var list<UnitOfWork> */
-    private readonly array $participants;
+    private readonly ?TransactionalUnitOfWorkRunner $runner;
 
-    /** @param list<UnitOfWork> $unitOfWork */
     public function __construct(
         private readonly object $projection,
         private readonly UltraNormalizer $normalizer,
         ?ProjectionDefinition $definition = null,
-        array $unitOfWork = [],
+        ?TransactionalUnitOfWorkRunner $runner = null,
     ) {
         $this->definition = $definition ?? ProjectionDefinition::fromProjection($projection);
-        if ($projection instanceof UnitOfWork) {
-            $unitOfWork[] = $projection;
-        }
-
-        $unique = [];
-        foreach ($unitOfWork as $participant) {
-            $unique[spl_object_id($participant)] = $participant;
-        }
-        $this->participants = array_values($unique);
-    }
-
-    /**
-     * @internal Used by the catalog to check exclusive participant ownership.
-     * @return list<UnitOfWork>
-     */
-    public function persistenceParticipants(): array
-    {
-        return $this->participants;
+        $this->runner =
+            $runner
+            ?? (
+                $projection instanceof UnitOfWork
+                    ? new TransactionalUnitOfWorkRunner($projection, new NoTransactionManager())
+                    : null
+            );
     }
 
     /** @param list<Event> $events */
@@ -53,18 +42,16 @@ final class ProjectionRuntime
 
         $this->applying = true;
         try {
-            try {
+            $apply = function () use ($events): void {
                 foreach ($events as $event) {
                     $this->apply($event);
                 }
                 $this->flush();
-                foreach ($this->participants as $participant) {
-                    $participant->flush();
-                }
-            } finally {
-                foreach ($this->participants as $participant) {
-                    $participant->clear();
-                }
+            };
+            if (null === $this->runner) {
+                $apply();
+            } else {
+                $this->runner->runInTransaction($apply);
             }
         } finally {
             $this->applying = false;

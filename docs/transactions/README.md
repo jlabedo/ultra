@@ -38,7 +38,7 @@ participate in the same transaction.
 | Mode | With an active transaction | Without an active transaction |
 | --- | --- | --- |
 | `Own` (default transaction manager mode) | Reject the operation | Open and finalize a transaction |
-| `JoinOrStart` (unit-of-work flush and projection work) | Join the current transaction | Open and finalize a transaction |
+| `JoinOrStart` (application unit-of-work flush) | Join the current transaction | Open and finalize a transaction |
 | `JoinIfActive` (append without projection work) | Join the current transaction | Run the callback directly |
 
 An owned transaction commits on success and rolls back on failure. A failure in joined
@@ -101,7 +101,12 @@ $runner->run(function () use ($mediator, $context): void {
 
 `TransactionalUnitOfWorkRunner` runs the callback first. If the unit of work has pending changes, it then flushes through `TransactionManager` and clears the unit of work after success or failure. If no changes are pending, it skips the transaction and only clears buffered state.
 
-Nested calls join the active runner. A nested exception marks the active run rollback-only before rethrowing; if outer code catches that exception, the outer runner clears the unit of work instead of flushing.
+Workers that already manage their transaction can call `runInTransaction()`. The runner flushes
+inside the caller’s transaction and clears the participants at the end of the scope. It rejects
+an overlapping scope and raises an exception if the work was marked rollback-only, so the caller
+can roll back instead of committing progress.
+
+Nested calls to `run()` join the active runner. A nested exception marks the active run rollback-only before rethrowing; if outer code catches that exception, the outer runner clears the unit of work instead of flushing.
 
 ### Recommended ownership
 

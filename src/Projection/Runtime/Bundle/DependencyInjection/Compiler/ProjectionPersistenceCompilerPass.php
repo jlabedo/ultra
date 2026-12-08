@@ -10,21 +10,19 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
+use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
+use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 /** @internal Checks references once Symfony has resolved autowiring, aliases and decorators. */
 final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
 {
-    public const string CONNECTION_PROVIDERS = 'ultra.projection.compiling.connection_providers';
-
     public function process(ContainerBuilder $container): void
     {
-        /** @var array<int, string> $providers */
-        $providers = $container->getParameter(self::CONNECTION_PROVIDERS);
-        $container->getParameterBag()->remove(self::CONNECTION_PROVIDERS);
         $services = [
             TransactionManager::class => [DbalTransactionManager::class],
             ProjectionImplementationInterface::class => [PostgresProjectionImplementation::class],
@@ -33,8 +31,25 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
                 PostgresEventStoreHStore::class,
             ],
         ];
-        foreach ($providers as $provider) {
+        foreach (array_keys($container->findTaggedServiceIds(TagNames::CONNECTION_PROVIDER)) as $provider) {
             $services[$provider] = [];
+        }
+        if (
+            $container->has(TransactionalUnitOfWorkRunner::class)
+            && [] !== $container->findTaggedServiceIds(TagNames::PROJECTION)
+        ) {
+            foreach (array_keys($container->findTaggedServiceIds(UnitOfWorkTags::UNIT_OF_WORK)) as $id) {
+                $participant = $container->getDefinition($id);
+                foreach ($participant->getTag(UnitOfWorkTags::DBAL_CONNECTION_PROVIDER) as $provider) {
+                    if (!is_string($provider['service'] ?? null)) {
+                        throw new \LogicException(sprintf(
+                            'Participant "%s" must name its DBAL connection provider.',
+                            $id,
+                        ));
+                    }
+                    $services[$provider['service']] = [];
+                }
+            }
         }
 
         $firstConnection = null;

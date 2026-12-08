@@ -69,16 +69,14 @@ et la même connexion DBAL, fournie par DoctrineBundle et configurée dans
 
 [OrderSummary](src/Projection/OrderSummary.php) reçoit son [dépôt](src/Projection/OrderSummaryRepository.php)
 par constructeur. L’attribut `#[MapTable]` sur la définition dans
-[OrderSummarySchema](src/Projection/OrderSummarySchema.php) active le buffer partagé. Le
-[câblage Symfony](config/services.yaml) rattache le coordinateur `order_summary.persistence` à la projection.
-L'adaptateur PostgreSQL utilise la connexion DBAL de
-l'event store et du runner de projection.
+[OrderSummarySchema](src/Projection/OrderSummarySchema.php) active le buffer dans le coordinateur MappedTable standard.
+L’adaptateur PostgreSQL utilise la même connexion DBAL que l’event store et le worker.
 
 Les handlers traitent `OrderPlaced` et `OrderShipped` dans l'ordre de chaque
 commande grâce à `partitionBy: 'order'`. Le moteur flushe les changements dans la
 transaction du checkpoint puis vide le buffer après chaque lot, même si un handler
 échoue.
-Voir le contrat de [persistance propre aux projections](../../docs/projections/README.md#mapped-row-sets-in-symfony)
+Voir le contrat de [persistance des projections](../../docs/projections/README.md#mapped-row-sets-in-symfony)
 et celui de [Mapped Table](../../docs/stored-state/mapped-table.md).
 
 [Schema](src/Schema.php) assemble les DDL fournis par les packages et génère la

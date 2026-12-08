@@ -84,6 +84,31 @@ final class NestedWorkTest extends TestCase
         yield 'caught failure' => [true, true];
     }
 
+    public function test_rollback_only_in_a_caller_transaction_is_reported_and_clears_the_scope(): void
+    {
+        $log = new CallLog();
+        $unitOfWork = new RecordingUnitOfWork($log);
+        $transactions = new RecordingTransactionManager($log);
+        $runner = new TransactionalUnitOfWorkRunner($unitOfWork, $transactions);
+
+        try {
+            $transactions->transactional(fn() => $runner->runInTransaction(static function () use (
+                $runner,
+                $unitOfWork,
+            ): void {
+                $unitOfWork->pending = true;
+                $runner->markRollbackOnly();
+            }));
+            self::fail('Expected the runner to abort the caller transaction.');
+        } catch (\LogicException $exception) {
+            self::assertSame('The unit of work is rollback-only.', $exception->getMessage());
+        }
+
+        static::assertSame(['transaction:begin', 'unit_of_work:clear', 'transaction:rollback'], $log->entries);
+        static::assertFalse($unitOfWork->pending);
+        static::assertFalse($runner->hasActiveTransaction());
+    }
+
     public function test_explicit_rollback_only_applies_to_an_active_run(): void
     {
         $log = new CallLog();

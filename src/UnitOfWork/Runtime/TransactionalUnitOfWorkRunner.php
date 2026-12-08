@@ -36,6 +36,45 @@ final class TransactionalUnitOfWorkRunner implements UnitOfWorkRunner
             }
         }
 
+        return $this->execute($work, function (): void {
+            $this->transactionManager->transactional($this->unitOfWork->flush(...), TransactionMode::JoinOrStart);
+        });
+    }
+
+    /**
+     * Run a separate work scope in a transaction managed and finalized by the caller.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @return T
+     */
+    public function runInTransaction(callable $work): mixed
+    {
+        if ($this->active) {
+            throw new \LogicException('Cannot start a separate unit of work while another scope is active.');
+        }
+
+        return $this->execute(
+            function () use ($work): mixed {
+                $result = $work();
+                if ($this->rollbackOnly) {
+                    throw new \LogicException('The unit of work is rollback-only.');
+                }
+
+                return $result;
+            },
+            $this->unitOfWork->flush(...),
+        );
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $work
+     * @param callable(): void $flush
+     * @return T
+     */
+    private function execute(callable $work, callable $flush): mixed
+    {
         $this->active = true;
         $this->rollbackOnly = false;
 
@@ -44,9 +83,7 @@ final class TransactionalUnitOfWorkRunner implements UnitOfWorkRunner
 
             // @mago-expect analyser:redundant-logical-operation
             if (!$this->rollbackOnly && $this->unitOfWork->hasPendingChanges()) {
-                $this->transactionManager->transactional(function (): void {
-                    $this->unitOfWork->flush();
-                }, TransactionMode::JoinOrStart);
+                $flush();
             }
 
             return $result;
