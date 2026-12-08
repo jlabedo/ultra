@@ -100,7 +100,7 @@ final class ComplianceFlowTest extends TestCase
         self::assertSame(0, $this->runtime->worker->drain());
     }
 
-    public function test_a_restarted_worker_picks_up_both_accounts_from_the_queue(): void
+    public function test_a_restarted_worker_finishes_refreshing_both_accounts(): void
     {
         foreach (['acme', 'other'] as $account) {
             $this->runtime->compliance->define($account, 'base', new Requirements([['insurance']]));
@@ -156,15 +156,14 @@ final class ComplianceFlowTest extends TestCase
         self::assertSame(['lin'], $queries->subjects('acme', 'base'));
     }
 
-    public function test_the_refresh_command_drains_projection_and_eligibility_wakes(): void
+    public function test_the_refresh_command_processes_projection_and_eligibility_batches(): void
     {
         $this->runtime->compliance->define('acme', 'base', new Requirements([['insurance']]));
         $this->runtime->compliance->provide('acme', 'ada', 'proof', 'insurance');
 
-        $tester = new CommandTester($this->runtime->commands->get('ultra:queue:drain'));
-        $tester->execute(['queue' => ['default']]);
+        $tester = new CommandTester($this->runtime->commands->get('ultra:cache-refresh:drain'));
+        $tester->execute(['family' => 'projection:' . \ComplianceExample\SourceProjection::NAME]);
         $tester->assertCommandIsSuccessful();
-        self::assertStringContainsString('0 deliveries processed.', $tester->getDisplay());
         self::assertSame([], $this->runtime->queries->qualifications('acme', 'ada'));
 
         $tester->execute([]);
@@ -360,7 +359,6 @@ final class ComplianceFlowTest extends TestCase
         self::assertSame(0, $this->runtime->worker->drain());
         $this->connection->executeStatement('DROP TRIGGER reject_ada ON cache_refresh_request');
         $this->connection->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
-        $this->connection->executeStatement('UPDATE async_queue_messages SET available_at = now()');
 
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
         $restarted->worker->processOne();
@@ -395,7 +393,6 @@ final class ComplianceFlowTest extends TestCase
         $this->connection->executeStatement('ALTER TABLE compliance_qualifications DROP CONSTRAINT reject_readiness');
 
         $this->connection->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
-        $this->connection->executeStatement('UPDATE async_queue_messages SET available_at = now()');
         $restarted = new Runtime($this->connection, subjectBatchSize: 1);
         self::assertTrue($restarted->worker->processOne());
         self::assertSame(['ada', 'lin'], $restarted->queries->subjects('acme', 'base'));

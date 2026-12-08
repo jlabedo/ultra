@@ -8,11 +8,10 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Console\Tester\CommandTester;
+use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
+use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\StreamQuery;
-use Ultra\Mapper\UltraNormalizer;
-use Ultra\MessageHandling\Async\QueueWorker;
-use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\ProjectionRebuilder;
 use Ultra\Projection\Tests\Support\ManagedModeProjection;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
@@ -31,7 +30,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         yield 'hstore' => ['hstore'];
     }
 
-    public function test_offline_projection_commands_catch_up_after_an_old_writer_commits(): void
+    public function test_a_registered_projection_can_be_refreshed_from_the_console_without_a_queue(): void
     {
         $f = $this->fixture('postgres');
         $f->installRefreshStorage();
@@ -41,21 +40,19 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
-            ->withAlias('test.backfill', 'ultra:cache-refresh:backfill')
-            ->withAlias('test.activate', 'ultra:cache-refresh:activate')
+            ->withAlias('test.drain', DrainRefreshCommand::class)
             ->boot();
         $family = ['family' => 'projection[' . $f->prefix . ']:durable_projection'];
         $f->store->append([self::courseCreatedEvent('A', 'Before')]);
-        self::assertSame(0, new CommandTester($container->get('test.backfill'))->execute($family));
+        $container->projectionRefresh()->activate('durable_projection');
+        $drain = new CommandTester($container->get('test.drain'));
+        self::assertSame(0, $drain->execute($family));
         self::assertSame(['apply', 'flush'], array_column($model->rows(), 'action'));
-        self::assertSame(0, $container->get(QueueWorker::class)->drain());
-        $f->store->append([self::courseCreatedEvent('B', 'During deployment')]);
-        self::assertSame(0, new CommandTester($container->get('test.activate'))->execute($family));
-        self::assertSame(1, $container->get(QueueWorker::class)->drain());
-        self::assertSame(['apply', 'flush', 'apply', 'flush'], array_column($model->rows(), 'action'));
+        self::assertSame(0, $drain->execute($family));
+        self::assertStringContainsString('0 refresh batches', $drain->getDisplay());
     }
 
-    public function test_a_mixed_append_applies_live_handlers_and_leaves_only_async_work_for_the_queue(): void
+    public function test_a_mixed_append_applies_live_handlers_and_leaves_only_async_work_pending(): void
     {
         $f = $this->fixture('postgres');
         $f->installRefreshStorage();
@@ -74,7 +71,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame(['Shared'], $sync->names());
         self::assertSame([], array_column($async->rows(), 'action'));
 
-        self::assertSame(2, $container->get(QueueWorker::class)->drain());
+        self::assertSame(1, $container->get(RefreshWorker::class)->drain());
         self::assertSame(['Shared'], $sync->names());
         self::assertSame(['apply', 'flush'], array_column($async->rows(), 'action'));
         self::assertSame(
@@ -86,7 +83,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         );
     }
 
-    public function test_a_failed_wake_rolls_back_the_event_and_its_invalidation(): void
+    public function test_a_failed_invalidation_rolls_back_the_event(): void
     {
         $f = $this->fixture('postgres');
         $f->installRefreshStorage();
@@ -97,24 +94,22 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             ->withService($f->durableProjection())
             ->boot();
         $container->projectionRefresh()->activate('durable_projection');
-        self::assertSame(1, $container->get(QueueWorker::class)->drain());
-        $f->connection->executeStatement('ALTER TABLE async_queue_messages ADD CHECK (false)');
+        self::assertSame(1, $container->get(RefreshWorker::class)->drain());
+        $f->connection->executeStatement('ALTER TABLE cache_refresh_request ADD CHECK (false)');
 
         try {
             $container->eventStore()->append([self::courseCreatedEvent('A', 'Rolled back')]);
-            self::fail('Wake enqueue must fail.');
+            self::fail('Invalidation must fail.');
         } catch (DriverException $failure) {
             self::assertSame('23514', $failure->getSQLState());
         }
 
         self::assertSame([], $f->store->load(StreamQuery::all())->events);
-        foreach (['cache_refresh_request', 'cache_refresh_wake', 'async_queue_messages'] as $table) {
-            self::assertSame(0, (int) $f->connection->fetchOne('SELECT count(*) FROM ' . $table));
-        }
+        self::assertSame(0, (int) $f->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
     #[DataProvider('stores')]
-    public function test_history_and_appends_resume_once_through_the_queue(string $backend): void
+    public function test_history_and_appends_resume_once_after_the_worker_restarts(string $backend): void
     {
         $f = $this->fixture($backend);
         $f->installRefreshStorage();
@@ -128,18 +123,13 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             ->withService($model)
             ->boot();
         $catalog = $container->projectionCatalog();
-        $queue = $pg->createRefreshQueue(new UltraNormalizer());
-        $refresh = $pg->createRefresh($queue, $f->store, $catalog, batchSize: 1);
+        $refresh = $pg->createRefresh($f->store, $catalog, batchSize: 1);
         $id = 'durable_projection';
 
         $f->store->append([self::courseCreatedEvent('A', 'First'), self::courseCreatedEvent('B', 'Second')]);
         $refresh->activate($id);
         $refresh->activate($id);
-        $delivery = $queue->reserve();
-        self::assertNotNull($delivery);
-        $wake = $delivery->envelope->message;
-        $worker = $refresh->worker(maxPagesPerWake: 1);
-        $worker($wake, MessageContext::empty());
+        self::assertTrue($refresh->worker()->processOne());
         self::assertSame(['apply', 'flush'], array_column($model->rows(), 'action'));
         $cursor = $db->fetchOne("SELECT convert_from(cursor,'UTF8') FROM cache_refresh_work");
         $remaining = $f->store->load(
@@ -147,18 +137,12 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             Checkpoint::deserialize($cursor),
         );
         self::assertSame(['Second'], array_column(array_column($remaining->events, 'payload'), 'name'));
-        // Delivery replay after commit and before acknowledgement cannot apply the batch again.
-        $worker($wake, MessageContext::empty());
-        $queue->acknowledge($delivery);
         $container->eventStore()->append([self::courseCreatedEvent('C', 'Third')]);
         $db->beginTransaction();
         $container->eventStore()->append([self::courseCreatedEvent('D', 'Rolled back')]);
         $db->rollBack();
-        $restarted = $pg->createRefresh($queue, $f->store, $catalog, batchSize: 1)->worker();
-        while (null !== ($next = $queue->reserve())) {
-            $restarted($next->envelope->message, MessageContext::empty());
-            $queue->acknowledge($next);
-        }
+        $restarted = $pg->createRefresh($f->store, $catalog, batchSize: 1)->worker();
+        $restarted->drain();
         self::assertSame(
             ['First', 'Second', 'Third'],
             array_column(array_filter($model->rows(), static fn(array $r): bool => 'apply' === $r['action']), 'name'),
@@ -167,7 +151,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
     }
 
     #[DataProvider('stores')]
-    public function test_a_late_commit_behind_the_checkpoint_wakes_the_projection_and_is_applied_once(string $backend): void
+    public function test_a_late_commit_behind_the_checkpoint_is_discovered_and_applied_once(string $backend): void
     {
         $f = $this->fixture($backend);
         $f->installRefreshStorage();
@@ -181,7 +165,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             ->boot();
         $id = 'durable_projection';
         $container->projectionRefresh()->activate($id);
-        $consumer = $container->get(QueueWorker::class);
+        $consumer = $container->get(RefreshWorker::class);
         self::assertSame(1, $consumer->drain());
 
         $peer = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
@@ -194,11 +178,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
                 'hstore' === $backend ? 'hstore' : 'query-streams',
             );
             $producer = new PostgresProjectionImplementation($peer, $f->prefix);
-            $refresh = $producer->createRefresh(
-                $producer->createRefreshQueue(new UltraNormalizer()),
-                $events,
-                $container->projectionCatalog(),
-            );
+            $refresh = $producer->createRefresh($events, $container->projectionCatalog());
             $peer->beginTransaction();
             new \Ultra\Projection\ProjectingEventStore($events, $refresh)->append([self::courseCreatedEvent(
                 'A',

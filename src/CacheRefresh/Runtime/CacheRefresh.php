@@ -6,6 +6,7 @@ namespace Ultra\CacheRefresh;
 
 interface CacheRefresh
 {
+    /** Register a work and record its initial refresh request. */
     public function activate(string $id, string $family, string $key, ?string $signature = null): bool;
 
     /** Lock routed works until the source transaction ends.
@@ -36,15 +37,12 @@ interface CacheRefresh
     public function replace(string $family, array $ids, callable $plan): void;
 
     /** @param list<array{work: string, tag?: ?string}> $targets */
-    public function invalidate(array $targets, bool $wake = true): void;
+    public function invalidate(array $targets): void;
 
     /** The caller owns the transaction and must roll it back if invalidation fails.
      * @param list<array{work: string, tag?: ?string}> $targets
      */
-    public function invalidateInTransaction(array $targets, bool $wake = true): void;
-
-    /** @param list<string> $works */
-    public function wake(array $works): void;
+    public function invalidateInTransaction(array $targets): void;
 
     /** Run one historical page. True means the work has another page. */
     public function refreshPage(string $id, RefreshWork $handler, ?string $signature = null): bool;

@@ -2,7 +2,5 @@ ultra:
     event_store:
         postgres:
             variant: query-streams
-    async_queue:
-        postgres: {}
     projection:
         postgres: {}

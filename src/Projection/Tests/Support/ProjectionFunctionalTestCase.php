@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Tests\Support;
 
-use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -14,14 +13,11 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperExtension;
-use Ultra\MessageHandling\QueueExtension;
-use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRefresh;
-use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainerFactoryInterface;
 
@@ -44,12 +40,7 @@ abstract class ProjectionFunctionalTestCase extends TestCase
             }
         };
 
-        $ultra = new UltraLight();
-        if ($implementation instanceof PostgresProjectionImplementation) {
-            $ultra = $ultra->withBundle(new QueueExtension(), new PostgresQueueStorage(Connection::class));
-        }
-
-        return $ultra
+        return new UltraLight()
             ->withBuildDir(dirname(__DIR__, 4) . '/var/projection_tests')
             ->withContainerFactory($containerFactory)
             ->withExtension(...$extensionsBefore)

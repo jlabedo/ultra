@@ -14,8 +14,6 @@ use Ultra\Transaction\TransactionManager;
 
 final readonly class PostgresProjectionRefresh extends ProjectionRefresh
 {
-    public const string ROUTE = 'ultra.projection.refresh.handler';
-
     public function __construct(
         private PostgresCacheRefresh $postgres,
         TransactionManager $transactions,
@@ -39,10 +37,8 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
     }
 
     /** @param array<string, RefreshWork> $families */
-    public function worker(
-        array $families = [],
-        int $maxPagesPerWake = RefreshWorker::DEFAULT_PAGES_PER_WAKE,
-    ): RefreshWorker {
+    public function worker(array $families = []): RefreshWorker
+    {
         $handlers = $this->handlers($this->catalog->definitions());
         foreach ($families as $family => $handler) {
             if (isset($handlers[$family])) {
@@ -50,6 +46,6 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
             }
             $handlers[$family] = $handler;
         }
-        return $this->postgres->worker($handlers, maxPagesPerWake: $maxPagesPerWake);
+        return $this->postgres->worker($handlers);
     }
 }

@@ -15,7 +15,7 @@ optional list of queue names:
 
 ```php
 $worker->processOne();                  // At most one delivery across all queues
-$worker->drain('emails', 'cache-refresh'); // All available deliveries on these queues
+$worker->drain('emails', 'notifications'); // All available deliveries on these queues
 ```
 
 Each reservation returns the oldest enqueued message that is currently available
@@ -36,8 +36,8 @@ UltraBundle loads `QueueExtension` automatically. In a standalone container, ins
 
 With Symfony Console, `bin/console ultra:queue:drain` calls the same worker.
 Pass queue names as positional arguments to restrict consumption, for example
-`bin/console ultra:queue:drain default cache-refresh`. To bound the run, use
-`bin/console ultra:queue:drain --time-limit=30 cache-refresh`. The limit is elapsed
+`bin/console ultra:queue:drain default notifications`. To bound the run, use
+`bin/console ultra:queue:drain --time-limit=30 notifications`. The limit is elapsed
 time in seconds and accepts fractions. The worker checks it before each reservation.
 An in-flight delivery can finish after the deadline. Zero processes no deliveries.
 Omitting the option drains until the selected queues have no eligible delivery.

@@ -257,7 +257,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
 
         $consumer = null === $fixture->connection
             ? $container->get('ultra.projection.refresh.consumer')
-            : $container->get(\Ultra\MessageHandling\Async\QueueWorker::class);
+            : $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
         static::assertSame(1, $consumer->drain());
     }
 }

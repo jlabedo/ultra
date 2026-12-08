@@ -7,14 +7,11 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\MessageHandling\QueueExtension;
-use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
-use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
-use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectionRebuilder;
@@ -24,13 +21,13 @@ use Ultra\UnitOfWork\DbalTransactionManager;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if (InstalledVersions::isInstalled('ultra/in-memory-storage')) {
-    throw new LogicException('The PostgreSQL runtime must install without in-memory storage.');
+foreach (['ultra/in-memory-storage', 'ultra/message-handling-postgres-queue'] as $package) {
+    if (InstalledVersions::isInstalled($package)) {
+        throw new LogicException('The PostgreSQL runtime must install without ' . $package . '.');
+    }
 }
 
 $container = new ContainerBuilder();
-new QueueExtension()->build($container);
-new PostgresQueueStorage(Connection::class)->build($container);
 new ProjectionExtension()->build($container);
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
 $connection = new Reference(Connection::class);
@@ -50,6 +47,6 @@ if (!$events instanceof EventStore || [] !== $events->load(StreamQuery::none())-
     throw new LogicException('The compiled PostgreSQL Event Store must support an empty query.');
 }
 $container->get(ProjectionRebuilder::class);
-new PostgresAsyncQueue($db, new MapperAsyncEnvelopeCodec(new UltraNormalizer(__DIR__ . '/normalizer-cache')));
+$container->get(RefreshWorker::class);
 
 echo "Consumer smoke passed.\n";

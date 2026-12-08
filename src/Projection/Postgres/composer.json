@@ -12,13 +12,10 @@
     "require": {
         "doctrine/dbal": "^4.0",
         "php": ">=8.5",
-        "psr/clock": "^1.0",
         "ultra/cache-refresh": "self.version",
         "ultra/cache-refresh-postgres": "self.version",
-        "ultra/message-handling-postgres-queue": "self.version",
         "ultra/projection": "self.version",
-        "ultra/schema": "self.version",
-        "ultra/time": "self.version"
+        "ultra/schema": "self.version"
     },
     "autoload": {
         "psr-4": {

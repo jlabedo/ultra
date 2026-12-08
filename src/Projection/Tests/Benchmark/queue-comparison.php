@@ -68,9 +68,10 @@ $db->executeStatement('CREATE SCHEMA ' . $schema);
 try {
     $db->executeStatement('SET search_path TO ' . $schema . ', public');
     $legacy = class_exists(ProjectionRunner::class);
+    $usesQueue = $legacy || method_exists(PostgresProjectionImplementation::class, 'createRefreshQueue');
     $tables = [
         PostgresTestSupport::schemaForImplementation('bench_event_', 'query-streams'),
-        new PostgresAsyncQueueSchema(),
+        ...($usesQueue ? [new PostgresAsyncQueueSchema()] : []),
         ...(
             $legacy
                 ? [
@@ -129,22 +130,28 @@ try {
         $container->set('benchmark.maintenance', $handler->handleWakeReadModelCoordinator(...));
         $recorder = new ProjectionActivityRecorder($catalog, $activity, $leases, $activator);
         $store = new ProjectingEventStore($events, $catalog, $recorder, $tx, $states);
+        $worker = new QueueWorker($queue, $container);
     } else {
-        $queue = $projection->createRefreshQueue($normalizer);
-        $refresh = $projection->createRefresh($queue, $events, $catalog, batchSize: 32);
+        if ($usesQueue) {
+            $queue = $projection->createRefreshQueue($normalizer);
+            $refresh = $projection->createRefresh($queue, $events, $catalog, batchSize: 32);
+            $container->set(PostgresProjectionRefresh::ROUTE, $refresh->worker());
+            $worker = new QueueWorker($queue, $container);
+        } else {
+            $refresh = $projection->createRefresh($events, $catalog, batchSize: 32);
+            $worker = $refresh->worker();
+        }
         foreach ($workload->runtimes as $runtime) {
             $refresh->activate($runtime->projectionId());
         }
-        $container->set(PostgresProjectionRefresh::ROUTE, $refresh->worker());
         $store = new ProjectingEventStore($events, $refresh);
     }
-    $worker = new QueueWorker($queue, $container);
     $worker->drain();
     $sparse = $scenario === 'sparse';
     $matched = $scenario !== 'unmatched';
     $count = $sparse ? 64 : 512;
     $batches = array_chunk($workload->events($count, $matched), $sparse ? 1 : 16);
-    $appendNs = $drainNs = $messages = 0;
+    $appendNs = $drainNs = $processed = 0;
     $trace?->clear();
     $append = $store->append(...);
     $drain = $worker->drain(...);
@@ -158,14 +165,14 @@ try {
         $appendNs += hrtime(true) - $start;
         if ($sparse) {
             $start = hrtime(true);
-            $messages += $drain();
+            $processed += $drain();
             $drainNs += hrtime(true) - $start;
         }
     }
     if (!$sparse) {
         $workload->assertUntouched();
         $start = hrtime(true);
-        $messages = $drain();
+        $processed = $drain();
         $drainNs = hrtime(true) - $start;
     }
     $workload->assertReadModels($matched ? $count : 0);
@@ -181,7 +188,7 @@ try {
             'scenario' => $scenario,
             'append_ms' => $appendNs / 1e6,
             'drain_ms' => $drainNs / 1e6,
-            'messages' => $messages,
+            $usesQueue ? 'messages' : 'refresh_batches' => $processed,
             ...($trace === null ? [] : ['postgres_calls' => $calls]),
         ], JSON_THROW_ON_ERROR),
         PHP_EOL;

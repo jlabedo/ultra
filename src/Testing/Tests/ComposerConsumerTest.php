@@ -49,7 +49,7 @@ final class ComposerConsumerTest extends TestCase
         ], 'mapped-table.php');
     }
 
-    public function test_postgres_runtime_compiles_without_in_memory_storage(): void
+    public function test_postgres_runtime_compiles_without_in_memory_storage_or_a_queue(): void
     {
         $this->runConsumer([
             'name' => 'ultra-verification/postgres-runtime-consumer',
@@ -58,7 +58,6 @@ final class ComposerConsumerTest extends TestCase
             'prefer-stable' => true,
             'require' => [
                 'ultra/event-store-postgres' => '*',
-                'ultra/message-handling-postgres-queue' => '*',
                 'ultra/projection-postgres' => '*',
             ],
         ], 'postgres-runtime.php');

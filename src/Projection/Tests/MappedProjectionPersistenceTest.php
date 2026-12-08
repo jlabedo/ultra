@@ -26,9 +26,6 @@ use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\MessageHandling\QueueExtension;
-use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
-use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\Bundle\ProjectionExtension;
@@ -181,11 +178,6 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             MappedTableAdapter::class,
             true,
         ];
-        yield 'refresh queue on a separate connection' => [
-            PostgresEventStoreQueryStreams::class,
-            PostgresAsyncQueue::class,
-            true,
-        ];
         yield 'transaction manager on a separate connection' => [
             PostgresEventStoreQueryStreams::class,
             TransactionManager::class,
@@ -202,10 +194,6 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         bool $shared,
     ): void {
         $container = new ContainerBuilder();
-        new QueueExtension()->build($container);
-        new PostgresQueueStorage(
-            PostgresAsyncQueue::class === $separate ? 'test.different_connection' : Connection::class,
-        )->build($container);
         new ProjectionExtension()->build($container);
         new SchemaExtension()->build($container);
         new MappedTableExtension()->build($container);

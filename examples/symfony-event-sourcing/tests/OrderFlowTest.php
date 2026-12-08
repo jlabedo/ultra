@@ -14,9 +14,9 @@ use Doctrine\DBAL\Exception as DbalException;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Console\Tester\CommandTester;
+use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
-use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
@@ -59,7 +59,7 @@ final class OrderFlowTest extends KernelTestCase
 
         // A new kernel represents another console invocation / projection worker.
         $this->restartKernel();
-        $worker = self::getContainer()->get(QueueWorker::class);
+        $worker = self::getContainer()->get(RefreshWorker::class);
         self::assertSame(1, $worker->drain());
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
         self::assertSame(0, $worker->drain());
@@ -98,9 +98,9 @@ final class OrderFlowTest extends KernelTestCase
 
         $this->restartKernel();
         self::assertInstanceOf(Kernel::class, self::$kernel);
-        $command = new Application(self::$kernel)->find('ultra:queue:drain');
+        $command = new Application(self::$kernel)->find('ultra:cache-refresh:drain');
         $tester = new CommandTester($command);
-        $tester->execute(['queue' => ['cache-refresh']]);
+        $tester->execute([]);
 
         $tester->assertCommandIsSuccessful();
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
@@ -121,7 +121,7 @@ final class OrderFlowTest extends KernelTestCase
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM cache_refresh_request'));
         }
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        self::assertSame(1, self::getContainer()->get(QueueWorker::class)->drain());
+        self::assertSame(1, self::getContainer()->get(RefreshWorker::class)->drain());
         self::assertCount(1, $this->rows());
     }
 
@@ -139,7 +139,7 @@ final class OrderFlowTest extends KernelTestCase
         }
         $this->connection->executeStatement('ALTER TABLE cache_refresh_request DROP CONSTRAINT reject_activity');
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        self::assertSame(1, self::getContainer()->get(QueueWorker::class)->drain());
+        self::assertSame(1, self::getContainer()->get(RefreshWorker::class)->drain());
     }
 
     public function test_checkpoint_failure_rolls_back_flushed_rows_and_same_worker_can_retry(): void

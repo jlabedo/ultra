@@ -8,7 +8,6 @@ use App\Projection\OrderSummarySchema;
 use Doctrine\DBAL\Connection;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
-use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Schema\PostgresSqlGenerator;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SchemaReconciler;
@@ -30,7 +29,6 @@ final readonly class Schema
             $statements = [
                 ...new PostgresEventStoreQueryStreamsSchema()->createStatements(),
                 ...new PostgresCacheRefreshSchema()->createStatements(),
-                ...new PostgresAsyncQueueSchema()->createStatements(),
                 ...new PostgresSqlGenerator()->generate($orderSummary),
             ];
             foreach ($statements as $statement) {

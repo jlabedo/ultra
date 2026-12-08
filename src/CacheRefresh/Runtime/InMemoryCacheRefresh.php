@@ -17,9 +17,6 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
     /** @var InMemoryArray<array<array-key,list<?string>>> */
     private InMemoryArray $requests;
     /** @var InMemoryArray<array<array-key,true>> */
-    private InMemoryArray $wakes;
-
-    /** @var InMemoryArray<array<array-key,true>> */
     private InMemoryArray $continuations;
 
     public function __construct(
@@ -35,7 +32,6 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
         $this->works = $storage->array(self::class . '.works', $works);
         $this->requests = $storage->array(self::class . '.requests', $requests);
         $this->continuations = $storage->array(self::class . '.continuations', $pending);
-        $this->wakes = $storage->array(self::class . '.wakes', $pending);
     }
 
     public function activate(string $id, string $family, string $key, ?string $signature = null): bool
@@ -127,12 +123,7 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
                 }
             }
             foreach ($ids as $id) {
-                unset(
-                    $this->works->values[$id],
-                    $this->requests->values[$id],
-                    $this->wakes->values[$id],
-                    $this->continuations->values[$id],
-                );
+                unset($this->works->values[$id], $this->requests->values[$id], $this->continuations->values[$id]);
             }
             foreach ($new as $key => $cursor) {
                 $id = bin2hex(random_bytes(16));
@@ -148,7 +139,7 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
         }, TransactionMode::JoinOrStart);
     }
 
-    public function invalidate(array $targets, bool $wake = true): void
+    public function invalidate(array $targets): void
     {
         foreach ($targets as $target) {
             $id = $target['work'];
@@ -159,30 +150,15 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
         foreach ($targets as $target) {
             $id = $target['work'];
             $this->requests->values[$id][] = $target['tag'] ?? null;
-            if ($wake) {
-                $this->wakes->values[$id] = true;
-            }
         }
     }
 
-    public function invalidateInTransaction(array $targets, bool $wake = true): void
+    public function invalidateInTransaction(array $targets): void
     {
         if ([] !== $targets && !$this->transactions->isTransactionActive()) {
             throw new \LogicException('Invalidating in the source transaction requires an active transaction.');
         }
-        $this->invalidate($targets, $wake);
-    }
-
-    /** @param list<string> $works */
-    public function wake(array $works): void
-    {
-        foreach ($works as $id) {
-            if (!([] !== ($this->requests->values[$id] ?? []) || isset($this->continuations->values[$id]))) {
-                continue;
-            }
-
-            $this->wakes->values[$id] = true;
-        }
+        $this->invalidate($targets);
     }
 
     public function refreshPage(string $id, RefreshWork $handler, ?string $signature = null): bool
@@ -225,13 +201,16 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
                         /** @var non-empty-list<string> $batch */
                         $handler->refreshTags($work['work_key'], $batch);
                     }
-                    unset($this->wakes->values[$id], $this->requests->values[$id], $this->continuations->values[$id]);
+                    unset($this->requests->values[$id], $this->continuations->values[$id]);
                     $work['phase'] = 'live';
                 } elseif ($progress->more) {
                     $this->continuations->values[$id] = true;
-                    $this->wakes->values[$id] = true;
+                    $this->requests->values[$id] ??= [];
                 } else {
                     unset($this->continuations->values[$id]);
+                    if ([] === $this->requests->values[$id]) {
+                        unset($this->requests->values[$id]);
+                    }
                 }
                 $this->works->values[$id] = $work;
                 return $progress->more;
@@ -247,9 +226,10 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
     {
         return $this->transactions->transactional(function () use ($families, $enabled): bool {
             $id = array_find_key(
-                $this->wakes->values,
-                fn(bool $pending, string|int $id): bool => (
-                    isset($families[$this->works->values[$id]['family']])
+                $this->requests->values,
+                fn(array $requests, string|int $id): bool => (
+                    ([] !== $requests || isset($this->continuations->values[$id]))
+                    && isset($families[$this->works->values[$id]['family']])
                     && (null === $enabled || $enabled($this->works->values[$id]['work_key']))
                 ),
             );
@@ -264,7 +244,6 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
             ) {
                 throw new \LogicException('Worker has an incompatible refresh definition.');
             }
-            unset($this->wakes->values[$id]);
             $continuing = isset($this->continuations->values[$id]);
             $requests = $continuing ? [null] : array_splice($this->requests->values[$id], 0, 100);
             unset($this->continuations->values[$id]);
@@ -279,8 +258,10 @@ final readonly class InMemoryCacheRefresh implements SynchronousCacheRefresh
             if ([] !== $tags) {
                 $handler->refreshTags($work['work_key'], $tags);
             }
-            if ([] !== $this->requests->values[$id] || isset($this->continuations->values[$id])) {
-                $this->wakes->values[$id] = true;
+            $remaining = $this->requests->values[$id];
+            unset($this->requests->values[$id]);
+            if ([] !== $remaining || isset($this->continuations->values[$id])) {
+                $this->requests->values[$id] = $remaining;
             }
             return true;
         }, TransactionMode::JoinOrStart);

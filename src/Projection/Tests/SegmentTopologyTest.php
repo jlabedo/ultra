@@ -9,7 +9,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
 use Ultra\Projection\InMemory\InMemoryProjectionRefresh;
@@ -47,21 +46,8 @@ final class SegmentTopologyTest extends ProjectionTestCase
             'from' => '0',
             'to' => '255',
         ]));
-        // Drain any retired wake and stop as soon as one child advanced.
-        if ($f->refresh instanceof InMemoryProjectionRefresh) {
-            self::assertTrue($f->refresh->processOne());
-        } else {
-            $queue = new PostgresProjectionImplementation($f->fixture->connection)->createRefreshQueue(
-                new UltraNormalizer(),
-            );
-            $worker = $f->refresh->worker();
-            while (count($f->projection->names()) < 2) {
-                $delivery = $queue->reserve();
-                self::assertNotNull($delivery);
-                $worker($delivery->envelope->message, MessageContext::empty());
-                $queue->acknowledge($delivery);
-            }
-        }
+        $worker = $f->refresh instanceof InMemoryProjectionRefresh ? $f->refresh : $f->refresh->worker();
+        self::assertTrue($worker->processOne());
         self::assertCount(2, $f->projection->names());
         self::assertSame(0, $command->execute([
             'operation' => 'merge',
@@ -115,14 +101,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         if ($refresh instanceof InMemoryProjectionRefresh) {
             $refresh->drain();
         } else {
-            $queue = new PostgresProjectionImplementation($fixture->connection)->createRefreshQueue(
-                new UltraNormalizer(),
-            );
-            $worker = $refresh->worker();
-            while (null !== ($delivery = $queue->reserve())) {
-                $worker($delivery->envelope->message, MessageContext::empty());
-                $queue->acknowledge($delivery);
-            }
+            $refresh->worker()->drain();
             self::assertEqualsCanonicalizing(
                 [
                     ['family' => 'projection[' . $fixture->prefix . ']:orders', 'work_key' => '0-255'],
@@ -147,18 +126,14 @@ final class SegmentTopologyTest extends ProjectionTestCase
             new ProjectionRuntime($nested, new UltraNormalizer()),
         );
         $postgres = new PostgresProjectionImplementation($fixture->connection);
-        $queue = $postgres->createRefreshQueue(new UltraNormalizer());
-        $refresh = $postgres->createRefresh($queue, $fixture->store, $catalog);
+        $refresh = $postgres->createRefresh($fixture->store, $catalog);
         $fixture->store->append([self::courseCreatedEvent('A', 'history')]);
         $refresh->activate('orders');
         self::assertSame(
             [['family' => 'projection:orders', 'work_key' => '0-255']],
             $fixture->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work'),
         );
-        $delivery = $queue->reserve();
-        self::assertNotNull($delivery);
-        $refresh->worker()($delivery->envelope->message, MessageContext::empty());
-        $queue->acknowledge($delivery);
+        self::assertTrue($refresh->worker()->processOne());
         self::assertSame(['history'], $orders->names());
         self::assertSame([], $nested->names());
     }
@@ -198,11 +173,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $peer->executeStatement('SET search_path TO ' . $db->fetchOne('SHOW search_path'));
             $peer->executeStatement("SET lock_timeout = '100ms'");
             $pg = new PostgresProjectionImplementation($peer, $f->fixture->prefix);
-            $other = $pg->createRefresh(
-                $pg->createRefreshQueue(new UltraNormalizer()),
-                $f->fixture->store,
-                $f->catalog,
-            );
+            $other = $pg->createRefresh($f->fixture->store, $f->catalog);
             $db->beginTransaction();
             $f->store->append([self::courseCreatedEvent('A', 'first')]);
             self::assertLockTimeout(fn() => $other->split($id, 0, 255));
@@ -253,11 +224,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                         new AsyncModeProjection($writer, $prefix . 'mode_model'),
                         $normalizer,
                     );
-                    $refresh = $pg->createRefresh(
-                        $pg->createRefreshQueue($normalizer),
-                        $events,
-                        new ProjectionCatalog($runtime),
-                    );
+                    $refresh = $pg->createRefresh($events, new ProjectionCatalog($runtime));
                     checkpoint('ready', (int) $writer->fetchOne('SELECT pg_backend_pid()'));
                     new ProjectingEventStore($events, $refresh)->append([$event]);
                 } finally {
@@ -308,10 +275,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         try {
             $peer->executeStatement('SET search_path TO ' . $db->fetchOne('SHOW search_path'));
             $peer->executeStatement("SET lock_timeout = '100ms'");
-            $pg = new PostgresProjectionImplementation($db, $f->fixture->prefix);
-            $queue = $pg->createRefreshQueue(new UltraNormalizer());
             $otherPg = new PostgresProjectionImplementation($peer, $f->fixture->prefix);
-            $otherQueue = $otherPg->createRefreshQueue(new UltraNormalizer());
             $otherStore = PostgresTestSupport::storeForImplementation(
                 $peer,
                 $f->fixture->prefix . 'event_',
@@ -321,29 +285,19 @@ final class SegmentTopologyTest extends ProjectionTestCase
                 new AsyncModeProjection($peer, $f->projection->table),
                 new UltraNormalizer(),
             );
-            $other = $otherPg->createRefresh($otherQueue, $otherStore, new ProjectionCatalog($runtime));
+            $other = $otherPg->createRefresh($otherStore, new ProjectionCatalog($runtime));
 
             $f->store->append([self::courseCreatedEvent($left, 'left'), self::courseCreatedEvent($right, 'right')]);
-            $retired = $queue->reserve();
             $f->refresh->split($id, 0, 255);
             $worker = $f->refresh->worker();
-            $worker($retired->envelope->message, MessageContext::empty());
-            $queue->acknowledge($retired);
-            self::assertSame([], $f->projection->names());
-            $first = $queue->reserve();
-            $second = $otherQueue->reserve();
-            self::assertNotNull($first);
-            self::assertNotNull($second);
             $db->beginTransaction();
-            $worker($first->envelope->message, MessageContext::empty());
-            $other->worker()($second->envelope->message, MessageContext::empty());
-            $otherQueue->acknowledge($second);
+            self::assertTrue($worker->processOne());
+            self::assertTrue($other->worker()->processOne());
             self::assertCount(1, $peer->fetchFirstColumn('SELECT name FROM ' . $f->projection->table));
             self::assertLockTimeout(fn() => $other->merge($id, 0, 255));
             $db->commit();
             $other->merge($id, 0, 255);
-            $worker($first->envelope->message, MessageContext::empty());
-            $queue->acknowledge($first);
+            $worker->drain();
             self::assertSame(0, $f->rebuilder->catchUp($f->runtime, 1));
             self::assertEqualsCanonicalizing(['left', 'right'], $f->projection->names());
         } finally {
@@ -372,7 +326,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                 'postgres' === $backend ? 'query-streams' : 'hstore',
             );
             $pg = new PostgresProjectionImplementation($peer, $f->fixture->prefix);
-            $other = $pg->createRefresh($pg->createRefreshQueue(new UltraNormalizer()), $otherStore, $f->catalog);
+            $other = $pg->createRefresh($otherStore, $f->catalog);
             $f->refresh->split($id, 0, 255);
             $peer->beginTransaction();
             new ProjectingEventStore($otherStore, $other)->append([self::courseCreatedEvent($right, 'late')]);

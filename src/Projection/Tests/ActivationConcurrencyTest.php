@@ -314,11 +314,7 @@ final class ActivationConcurrencyTest extends PostgresProjectionTestCase
         $store = PostgresTestSupport::storeForImplementation($connection, $prefix . 'event_', 'query-streams');
         $catalog = new ProjectionCatalog(...$runtimes);
         $connection->executeStatement('SET search_path TO ' . $prefix . ', public');
-        $refresh = $implementation->createRefresh(
-            $implementation->createRefreshQueue(new UltraNormalizer()),
-            $store,
-            $catalog,
-        );
+        $refresh = $implementation->createRefresh($store, $catalog);
         return [new ProjectingEventStore($store, $refresh), new ProjectionRebuilder($refresh)];
     }
 }

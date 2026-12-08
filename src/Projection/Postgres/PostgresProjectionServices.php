@@ -8,14 +8,11 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh\CacheRefresh;
-use Ultra\CacheRefresh\RefreshWake;
+use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
-use Ultra\CacheRefresh_Postgres\RefreshFamilyCommand;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
-use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRefresh;
@@ -27,9 +24,6 @@ final class PostgresProjectionServices
 {
     public static function register(ContainerBuilder $container): void
     {
-        $container
-            ->register('ultra.projection.refresh.message', RefreshWake::class)
-            ->addResourceTag('ultra_mapper.normalizable');
         $implementation = new Reference(ProjectionImplementationInterface::class);
         $container->register(
             PostgresCacheRefreshSchema::class,
@@ -40,18 +34,14 @@ final class PostgresProjectionServices
                 ->register(TransactionManager::class, DbalTransactionManager::class)
                 ->setFactory([$implementation, 'transactions']);
         }
-        $queue = PostgresQueueStorage::sender($container, 'cache-refresh');
-        $container->findDefinition((string) $queue)->addTag(TagNames::CONNECTION_PROVIDER);
         $container
             ->register(CacheRefresh::class, PostgresCacheRefresh::class)
-            ->setFactory([$implementation, 'createCache'])
-            ->setArguments([$queue]);
+            ->setFactory([$implementation, 'createCache']);
         $refresh = new Reference(PostgresProjectionRefresh::class);
         $container
             ->register(PostgresProjectionRefresh::class, PostgresProjectionRefresh::class)
             ->setFactory([$implementation, 'createRefresh'])
             ->setArguments([
-                $queue,
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionCatalog::class),
             ])
@@ -67,27 +57,16 @@ final class PostgresProjectionServices
             }
         }
         $container
-            ->register(PostgresProjectionRefresh::ROUTE, RefreshWorker::class)
+            ->register(RefreshWorker::class, RefreshWorker::class)
             ->setFactory([$refresh, 'worker'])
-            ->setArguments(
-                $container->hasParameter('ultra.cache_refresh.max_pages_per_wake')
-                    ? [$families, '%ultra.cache_refresh.max_pages_per_wake%']
-                    : [$families],
-            )
+            ->setArguments([$families])
             ->setPublic(true);
         $container->setAlias(ProjectionRefresh::class, PostgresProjectionRefresh::class);
         if (class_exists(Command::class)) {
-            foreach (['backfill', 'activate'] as $operation) {
-                $name = 'ultra:cache-refresh:' . $operation;
-                $container
-                    ->register($name, RefreshFamilyCommand::class)
-                    ->setArguments([
-                        $name,
-                        new Reference(CacheRefresh::class),
-                        new Reference(PostgresProjectionRefresh::ROUTE),
-                    ])
-                    ->addTag('console.command', ['command' => $name]);
-            }
+            $container
+                ->register(DrainRefreshCommand::class, DrainRefreshCommand::class)
+                ->setArguments([new Reference(RefreshWorker::class)])
+                ->addTag('console.command');
             $container
                 ->register(RegisterProjectionCommand::class, RegisterProjectionCommand::class)
                 ->setArguments([$refresh])

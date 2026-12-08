@@ -20,7 +20,6 @@ use Symfony\Component\Filesystem\Filesystem;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\MessageHandling\QueueExtension;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\Tests\Support\StubProjection;
@@ -60,12 +59,11 @@ final class PostgresProjectionSchemaTest extends TestCase
             $connection->executeStatement($creation);
 
             self::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM cache_refresh_work'));
-            self::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM notifications_messages'));
             $first->set('test.connection', $connection);
             $register = new CommandTester($first->get('console.command_loader')->get('ultra:projection:register'));
             self::assertSame(0, $register->execute(['projection-id' => 'stub_projection']));
             self::assertSame(0, $register->execute(['projection-id' => 'stub_projection']));
-            self::assertSame(1, (int) $connection->fetchOne('SELECT count(*) FROM notifications_messages'));
+            self::assertSame(1, (int) $connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
             $transactions = $first->get('test.transactions');
             self::assertInstanceOf(DbalTransactionManager::class, $transactions);
             self::assertTrue($transactions->isTransactionActive());
@@ -88,7 +86,6 @@ final class PostgresProjectionSchemaTest extends TestCase
         $bundle = new UltraBundle([
             new SchemaExtension(),
             new UnitOfWorkExtension(),
-            new QueueExtension(),
             new ProjectionExtension(),
         ]);
         $bundle->build($builder);
@@ -110,7 +107,6 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->loadFromExtension('ultra', [
             'schema' => ['migrations_directory' => 'migrations'],
             'projection' => ['postgres' => $postgres],
-            'async_queue' => ['postgres' => ['table_prefix' => 'notifications_']],
         ]);
         $builder->compile();
 

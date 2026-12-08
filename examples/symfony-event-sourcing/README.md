@@ -18,7 +18,7 @@ php bin/console app:orders schema
 php bin/console app:orders place order-1 Ada
 php bin/console app:orders ship order-1
 php bin/console app:orders list
-php bin/console ultra:queue:drain cache-refresh
+php bin/console ultra:cache-refresh:drain
 php bin/console app:orders list
 ```
 
@@ -33,7 +33,7 @@ des processus indépendants : événements, activité et checkpoints sont persis
 Une deuxième création ou expédition du même identifiant est refusée.
 
 Les commandes passent par `MediatorInterface` et ses handlers de décision.
-Le worker consomme les réveils CacheRefresh persistés dans la file PostgreSQL. Chaque livraison applique un lot dans sa propre transaction.
+La commande traite les lots CacheRefresh disponibles, puis se termine. Chaque lot est appliqué dans sa propre transaction.
 
 Pour déployer une nouvelle version, créer sa table de lecture et lui donner un identifiant distinct. La commande `ultra:projection:register <projection-id>` planifie son rejeu depuis le début. L’ancienne table reste disponible pendant le rattrapage.
 

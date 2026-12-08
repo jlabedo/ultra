@@ -31,15 +31,15 @@ processus distincts avec le même DSN et le même `ULTRA_COMPLIANCE_SCHEMA`
 ```bash
 php bin/console compliance:setup
 php bin/demo.php --write acme
-php bin/console ultra:queue:drain cache-refresh
+php bin/console ultra:cache-refresh:drain
 php bin/demo.php --read acme
 php bin/demo.php --withdraw acme
-php bin/console ultra:queue:drain cache-refresh
+php bin/console ultra:cache-refresh:drain
 php bin/demo.php --read acme
 ```
 
 La première lecture retourne `base`, la seconde une liste vide.
-La commande consomme les réveils disponibles de la file PostgreSQL puis se termine.
+La commande traite les lots de rafraîchissement disponibles, puis se termine.
 
 ## Assemblage Symfony
 
@@ -48,7 +48,7 @@ Le [kernel Symfony](src/Kernel.php) compile le conteneur avec `UltraBundle`. Le
 d’écriture, de projection et de rafraîchissement. La console, la démo et les tests
 démarrent ce même kernel.
 
-La projection source et les habilitations partagent le worker et la file de
+La projection source et les habilitations partagent le worker de
 [CacheRefresh](../../docs/cache-refresh/README.md). Le kernel enregistre
 [EligibilityRefresh](src/Refresh/EligibilityRefresh.php) avec le tag de service
 `ultra.cache_refresh.work` et la famille `compliance_eligibility`.

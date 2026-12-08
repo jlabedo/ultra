@@ -1,6 +1,6 @@
 # Projection
 
-A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application, persistence participants and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns scheduling, replay exclusion and the transition to live writes. PostgreSQL and in-memory deployments use the same projection runtime.
+A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application, persistence participants and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns pending refresh requests, replay exclusion and the transition to live writes. PostgreSQL and in-memory deployments use the same projection runtime.
 
 ## Execution modes
 
@@ -48,13 +48,11 @@ With `PostgresProjectionImplementation`, each asynchronous projection starts wit
 bin/console ultra:projection:register <projection-id>
 ```
 
-For a staged deployment on a shared queue, use the [offline backfill and activation commands](../cache-refresh/README.md#deploy-a-new-family-offline) with the projection family instead.
+Registration records the initial replay request and returns after commit. Repeating it preserves the read model and cursor. Run the [CacheRefresh worker](../cache-refresh/README.md#worker-and-recovery) when the application wants to advance replay. Each batch reads from the persistent EventStore, applies and flushes through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A restarted worker resumes from the committed checkpoint.
 
-Registration schedules the initial replay. Repeating it preserves the read model and cursor. The command returns after registration commits. One queue delivery can process several pages under the [CacheRefresh page budget](../cache-refresh/README.md#worker-and-recovery). Each page reads a bounded batch from the persistent EventStore, applies and flushes it through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A redelivered wake cannot apply a committed batch twice.
+In Symfony, run `bin/console ultra:cache-refresh:drain` to process available batches and exit. Pass the family name (for example `projection:orders`) to process only that projection. The same worker processes historical batches of synchronous projections. See [CacheRefresh setup](../cache-refresh/README.md#postgresql-setup) for application scheduling and staged deployment.
 
-In Symfony, the shared `QueueWorker` consumes these deliveries. Call `processOne('cache-refresh')` or `drain('cache-refresh')` to select this queue. With the [MessageHandling console command](../message-handling/async.md#consume-a-queue), run `ultra:queue:drain cache-refresh` to drain available deliveries and exit. The same consumer processes historical batches of synchronous projections.
-
-Configure `ultra.async_queue.postgres` with the same DBAL connection service as the projection. The projection uses the raw sender for the logical queue `cache-refresh` so its wake commits with the invalidation. The projection storage prefix identifies the namespace shared by its projection families; keep it stable across restarts. Symfony includes the cache and queue schema fragments for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefreshQueue()` and `createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+The projection storage prefix identifies the namespace shared by its projection families. Keep it stable across restarts. Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
 A newly registered work starts at the beginning of the journal. Existing populated read models with legacy segment checkpoints require an explicit migration or a fresh read model rebuilt from history. Disable the former projection workers before changing ownership.
 
@@ -65,13 +63,13 @@ bin/console ultra:projection:segments split orders 0 255
 bin/console ultra:projection:segments merge orders 0 255
 ```
 
-Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. These commands apply to asynchronous projections. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their wakes commit together.
+Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. These commands apply to asynchronous projections. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their initial requests commit together.
 
 Each projection has its own CacheRefresh family. With the default namespace, `orders` uses the family `projection:orders` and starts with the work key `0-255`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection. Synchronous projections keep the single work key `0-255`.
 
 A custom PostgreSQL storage prefix qualifies the namespace. For example, prefix `reporting_` yields `projection[reporting_]:orders`. The prefix inside the brackets is URL-encoded and the projection identifier is used verbatim.
 
-Each child inherits the complete checkpoints for its range. A merged work keeps its former ranges and their individual checkpoints inside one cursor. Each batch visits ranges in rotation within its event budget. Adjacent ranges with identical checkpoints can be read together. For existing works, stop producers and workers while moving each work to its projection's family and setting its key to the inclusive range. Preserve the work IDs and cursors so pending wakes still address the same work. Deploy compatible producers and workers before resuming.
+Each child inherits the complete checkpoints for its range. A merged work keeps its former ranges and their individual checkpoints inside one cursor. Each batch visits ranges in rotation within its event budget. Adjacent ranges with identical checkpoints can be read together. For existing works, stop producers and workers while moving each work to its projection's family and setting its key to the inclusive range. Preserve the work IDs and cursors so pending requests still address the same work. Deploy compatible producers and workers before resuming.
 
 ## Projection handlers
 
@@ -101,7 +99,7 @@ Direct application -> ProjectingEventStore -> persistent EventStore
 Buffered application -> EventStoreUnitOfWork -> ProjectingEventStore -> persistent EventStore
 ```
 
-It groups matching events by projection and preserves their order within each group. Each synchronous event must carry the partition identifier. Unmatched appends take the ordinary event store path. For matching work the decorator opens or joins the source transaction, resolves phases, persists the events, applies the live batches and records building invalidations. Use the same connection for the journal, queue and projection writes. An exception marks a joined DBAL transaction rollback-only.
+It groups matching events by projection and preserves their order within each group. Each synchronous event must carry the partition identifier. Unmatched appends take the ordinary event store path. For matching work the decorator opens or joins the source transaction, resolves phases, persists the events, applies the live batches and records building invalidations. Use the same connection for the journal, refresh store and projection writes. An exception marks a joined DBAL transaction rollback-only.
 
 The ordinary application `UnitOfWorkRunner` stays unchanged. No global preparation
 phase or dependency on parent composite participant order is introduced.
@@ -174,7 +172,7 @@ bin/console ultra:projection:rebuild <projection-id> --batch-size=100
 bin/console ultra:projection:rebuild <projection-id> --activate
 ```
 
-The first command catches up in bounded transactions. The second catches up, acquires the exclusive CacheRefresh work lock, drains the remaining journal and commits the read model, cursor and `live` phase together. A failed cutover leaves the work eligible for historical replay. A stale delivery can be acknowledged safely. Live appends apply the original batch and metadata in the source transaction. To replace a projection, create its new tables through a migration, give the new definition a distinct ID (for example `order_summary_v2`), and register it. The two versions have independent cursors. Keep readers on the old model during replay, then switch them once the new model is ready. Retire the old definition and its storage separately.
+The first command catches up in bounded transactions. The second catches up, acquires the exclusive CacheRefresh work lock, drains the remaining journal and commits the read model, cursor and `live` phase together. A failed cutover leaves the work eligible for historical replay. Live appends apply the original batch and metadata in the source transaction. To replace a projection, create its new tables through a migration, give the new definition a distinct ID (for example `order_summary_v2`), and register it. The two versions have independent cursors. Keep readers on the old model during replay, then switch them once the new model is ready. Retire the old definition and its storage separately.
 
 ### Storage and deployment
 
@@ -185,7 +183,7 @@ ultra:
             table_prefix: reporting_
 ```
 
-The prefix identifies the namespace of the projection families. Keep it stable. Apply the CacheRefresh and queue schemas before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
+The prefix identifies the namespace of the projection families. Keep it stable. Apply the CacheRefresh schema before deploying writers. Existing CacheRefresh works acquire the default building phase through the schema migration. For a populated model using the former projection state and segment tables, stop its writers and workers and migrate the checkpoint and phase explicitly or rebuild a fresh model. Before live activation, deploy compatible handlers to every writer and drain older writers. Each matching producer checks the synchronous definition signature under the work lock.
 
 ## In-memory execution
 
@@ -207,21 +205,21 @@ generated dispatch does not justify its additional complexity.
 
 ## Guarantee suites
 
-[Managed activation](../../src/Projection/Tests/ManagedActivationTest.php) covers replay, explicit cutover, rollback and independent projection versions. [PostgreSQL concurrency](../../src/Projection/Tests/ActivationConcurrencyTest.php) exercises independent connections and a writer blocked during activation. [Synchronous execution](../../src/Projection/Tests/SynchronousExecutionTest.php) covers source transactions, metadata and private persistence. [Asynchronous delivery](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers late commits and redelivery. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers replacement, concurrent workers and producer routing.
+[Managed activation](../../src/Projection/Tests/ManagedActivationTest.php) covers replay, explicit cutover, rollback and independent projection versions. [PostgreSQL concurrency](../../src/Projection/Tests/ActivationConcurrencyTest.php) exercises independent connections and a writer blocked during activation. [Synchronous execution](../../src/Projection/Tests/SynchronousExecutionTest.php) covers source transactions, metadata and private persistence. [Asynchronous replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers late commits and worker restarts. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers replacement, concurrent workers and producer routing.
 
 ## Asynchronous projection benchmarks
 
 The [segment benchmark](../../src/Projection/Tests/Benchmark/async.php) targets historical checkouts with the segment coordinator. Select an earlier checkout with its `--checkout` option.
 
-The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php) runs the same inventory workload against either the last Coordination implementation (`b7d7ab1e`) or CacheRefresh. Pass a checkout with its own installed dependencies and a scenario. Add `--trace` to count database calls by phase, including transaction commands. Both use the PostgreSQL queue, a single worker, three initialized projections with one segment each, the query-streams event store and 32-event refresh pages. Each invocation creates and drops its own schema in the test database selected by `ULTRA_TEST_POSTGRES_DSN`.
+The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php) runs the same inventory workload against either the last Coordination implementation (`b7d7ab1e`) or CacheRefresh. Pass a checkout with its own installed dependencies and a scenario. Add `--trace` to count database calls by phase, including transaction commands. Both use a single worker, three initialized projections with one segment each, the query-streams event store and 32-event refresh pages. The runner uses the worker API of the selected checkout. Each invocation creates and drops its own schema in the test database selected by `ULTRA_TEST_POSTGRES_DSN`.
 
 ```sh
 php src/Projection/Tests/Benchmark/queue-comparison.php /path/to/coordination backlog
 php src/Projection/Tests/Benchmark/queue-comparison.php . backlog
 ```
 
-- `backlog` appends 512 events in batches of 16, then drains the queue.
+- `backlog` appends 512 events in batches of 16, then drains available work.
 - `sparse` appends 64 individual events and drains after each append.
 - `unmatched` appends 512 events handled by no projection in batches of 16, then drains once.
 
-The mixed scenarios include 25% unmatched events. Each sample checks all three read models outside the timed sections and reports cumulative producer time, drain time (including empty reservations) and delivered message count as JSON. Warm up each scenario and checkout once, then alternate checkout order over repeated samples.
+The mixed scenarios include 25% unmatched events. Each sample checks all three read models outside the timed sections and reports cumulative producer time, drain time (including idle checks) and the count of messages or refresh batches processed as JSON. Warm up each scenario and checkout once, then alternate checkout order over repeated samples.

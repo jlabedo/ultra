@@ -28,7 +28,6 @@ final class PostgresCacheRefreshSchema
                     new ColumnDefinition('family', type: ColumnType::Text),
                     new ColumnDefinition('work_key', type: ColumnType::Text),
                     new ColumnDefinition('phase', type: ColumnType::Text, defaultExpression: "'building'"),
-                    new ColumnDefinition('offline', type: ColumnType::Boolean, defaultExpression: 'false'),
                     new ColumnDefinition('signature', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('cursor', type: 'bytea', nullable: true),
                 ],
@@ -65,19 +64,6 @@ final class PostgresCacheRefreshSchema
                         predicate: 'continuation',
                     ),
                     new IndexDefinition('cache_refresh_failures', columns: ['work', 'tag'], predicate: 'failures > 0'),
-                ],
-            ),
-            new TableDefinition(
-                'cache_refresh_wake',
-                columns: [
-                    $id,
-                    $work,
-                    new ColumnDefinition('available_at', type: ColumnType::TimestampWithTimeZone),
-                ],
-                primaryKey: ['id'],
-                foreignKeys: ['cache_refresh_wake_work_fk' => $reference],
-                indexes: [
-                    new IndexDefinition('cache_refresh_wake_due', columns: ['work', 'available_at']),
                 ],
             ),
         ]);

@@ -7,12 +7,10 @@
         "php": ">=8.5",
         "doctrine/dbal": "^4.0",
         "ultra/cache-refresh": "self.version",
-        "ultra/message-handling": "self.version",
-        "ultra/schema": "self.version",
-        "ultra/time": "self.version"
+        "ultra/schema": "self.version"
     },
     "suggest": {
-        "symfony/console": "Provides the offline backfill and activation commands."
+        "symfony/console": "Provides the cache refresh drain command."
     },
     "autoload": {
         "psr-4": {

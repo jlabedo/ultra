@@ -76,12 +76,7 @@ final class ProjectionFixture
             return $this->memory->createRefresh($this->store, $catalog, $this->transactions);
         }
         $pg = new PostgresProjectionImplementation($this->connection, $this->prefix);
-        return $pg->createRefresh(
-            $pg->createRefreshQueue(new \Ultra\Mapper\UltraNormalizer()),
-            $this->store,
-            $catalog,
-            1,
-        );
+        return $pg->createRefresh($this->store, $catalog, 1);
     }
 
     public function durableProjection(): DurableProjection
@@ -124,7 +119,7 @@ final class ProjectionFixture
         $this->readModels[] = $table;
     }
 
-    /** Isolate the cache and queue's fixed table names while keeping the fixture event store visible. */
+    /** Isolate the cache's fixed table names while keeping the fixture event store visible. */
     public function installRefreshStorage(): void
     {
         $db = $this->connection ?? throw new \LogicException('PostgreSQL fixture required.');
@@ -134,10 +129,7 @@ final class ProjectionFixture
         $this->previousSearchPath = (string) $db->fetchOne('SHOW search_path');
         $db->executeStatement('CREATE SCHEMA ' . $this->prefix);
         $db->executeStatement('SET search_path TO ' . $this->prefix . ', ' . $this->previousSearchPath);
-        foreach ([
-            ...new \Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema()->createStatements(),
-            ...new \Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema()->createStatements(),
-        ] as $statement) {
+        foreach (new \Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema()->createStatements() as $statement) {
             $db->executeStatement($statement);
         }
     }
