@@ -107,6 +107,12 @@ Generate and apply the CacheRefresh schema migration before deploying this versi
 The application can retire old receipts from `cache_refresh_receipt` according to its
 HTTP token retention policy. Retired tokens return `Unknown`.
 
+## In-memory worker
+
+The in-memory worker opens a batch transaction only after finding eligible work. If the
+queue is empty or the worker's filters exclude all pending work, `processOne()` returns
+false without opening a transaction, including when its transaction manager delegates to DBAL.
+
 ## Worker and recovery
 
 The worker selects the oldest eligible request among its configured families, skipping works locked by other workers. An optional family argument restricts `processOne()` and `drain()`. If no configured work is ready and unlocked, `processOne()` returns false and `drain()` exits. Invoke the worker again to pick up later commits, unlocked works and retries whose deadline has passed.

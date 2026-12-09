@@ -200,22 +200,23 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
     }
 
     /** @param array<string, RefreshWork> $families
-     * @param null|callable(string):bool $enabled Additional filter on eligible work keys.
+     * @param null|callable(string):bool $enabled Read-only filter on eligible work keys, evaluated before opening a batch transaction.
      */
     public function processOne(array $families, ?callable $enabled = null): bool
     {
-        return $this->transactions->transactional(function () use ($families, $enabled): bool {
-            $id = array_find_key(
-                $this->requests->values,
-                fn(array $requests, string|int $id): bool => (
-                    ([] !== $requests || isset($this->continuations->values[$id]))
-                    && isset($families[$this->works->values[$id]['family']])
-                    && (null === $enabled || $enabled($this->works->values[$id]['work_key']))
-                ),
-            );
-            if (null === $id) {
-                return false;
-            }
+        $id = array_find_key(
+            $this->requests->values,
+            fn(array $requests, string|int $id): bool => (
+                ([] !== $requests || isset($this->continuations->values[$id]))
+                && isset($families[$this->works->values[$id]['family']])
+                && (null === $enabled || $enabled($this->works->values[$id]['work_key']))
+            ),
+        );
+        if (null === $id) {
+            return false;
+        }
+
+        return $this->transactions->transactional(function () use ($families, $id): bool {
             $work = $this->works->values[$id];
             $handler = $families[$work['family']];
             $continuing = isset($this->continuations->values[$id]);
