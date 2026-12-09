@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Schema\Migration;
 
+use Ultra\Schema\Operations\DropCheck;
 use Ultra\Schema\Operations\DropColumn;
 use Ultra\Schema\Operations\DropFunction;
 use Ultra\Schema\Operations\DropTable;
@@ -73,6 +74,8 @@ final readonly class MigrationGenerator
                     $deletions[] = sprintf('  Drop table "%s"', $operation->tableName);
                 } elseif ($operation instanceof DropColumn) {
                     $deletions[] = sprintf('  Drop column "%s"."%s"', $operation->tableName, $operation->columnName);
+                } elseif ($operation instanceof DropCheck) {
+                    $deletions[] = sprintf('  Drop check "%s"."%s"', $operation->tableName, $operation->name);
                 } elseif ($operation instanceof DropFunction) {
                     $deletions[] = sprintf(
                         '  Drop function "%s"(%s)',

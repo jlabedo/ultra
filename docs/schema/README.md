@@ -62,7 +62,7 @@ identities for renames. Each `migration.lock` records the predecessor and result
 For an existing history in this layout, rename each `migration.json` to `migration.lock`.
 A diff with no operations creates no entry unless it removes an extension requirement.
 
-For table, column or function drops, the command lists the affected objects and exits before writing an entry.
+The command lists table, column, function and named `CHECK` drops and exits before writing an entry.
 Review the target definition and rerun with `--allow-destructive` to generate the SQL if the drops are intended.
 
 Review and commit the migration directory and root snapshot together. If review changes the resulting
@@ -98,8 +98,8 @@ vendor/bin/ultra-schema generate config/schema.php migrations/schema expand-orde
 `--expand-only` carries forward tables and functions by identity and extension requirements by name
 when they are absent from the target. It keeps the complete definition of each retained table,
 including its constraints and indexes. If the resulting diff is empty, generation writes no migration.
-Column drops on tables that are still declared cause generation to fail. Other changes follow the
-usual reconciliation rules.
+Column and named `CHECK` drops on tables that are still declared cause generation to fail. Other
+changes follow the usual reconciliation rules.
 
 Apply the expansion, backfill the replacement table, and switch the application over. Once the old
 table is no longer needed, generate the contract migration:
@@ -109,9 +109,9 @@ bin/console ultra:schema:generate contract-orders --allow-destructive
 vendor/bin/ultra-schema generate config/schema.php migrations/schema contract-orders --allow-destructive
 ```
 
-Review all table, column and function drops in the diff. Generation removes the omitted tables and
-functions from the root snapshot, and applying the migration drops them in PostgreSQL. The two
-options are mutually exclusive.
+Review all destructive changes in the diff. Generation removes the omitted tables and functions
+from the root snapshot, and applying the migration drops them in PostgreSQL. The two options are
+mutually exclusive.
 
 ### Apply from Symfony
 
@@ -218,8 +218,10 @@ recorded delete action are read as `NoAction`.
 
 Declare named table-level `CHECK` constraints in `TableDefinition::checks`. Values are SQL expressions that
 can refer to multiple columns. Fragments can contribute different check names and must agree on the expression
-for a shared name. PostgreSQL generation emits the checks at table creation. Changes to checks on existing
-tables are rejected during reconciliation.
+for a shared name. PostgreSQL generation emits the checks at table creation. On retained tables,
+the reconciler drops obsolete or replaced checks before changing columns and adds new or replacement
+checks once the target columns and functions are in place. Dropping or replacing a named check on a
+retained table requires `--allow-destructive`. PostgreSQL validates added checks against existing rows.
 
 A `CreateTable` operation generates the table and its declared indexes. The table is created before its indexes,
 including structured and raw SQL indexes. Later index additions use `AddIndex`.
@@ -338,9 +340,9 @@ The tests live together under [src/Schema/Tests](../../src/Schema/Tests), organi
 | Guarantee | Suite |
 | --- | --- |
 | Fragments combine by identity, preserve explicit names and reject conflicting or duplicate definitions | [DefinitionCompositionTest](../../src/Schema/Tests/DefinitionCompositionTest.php) |
-| Comparison preserves index identities and rejects unsupported constraint changes | [SchemaComparisonTest](../../src/Schema/Tests/SchemaComparisonTest.php) |
+| Comparison preserves index identities and rejects unsupported changes to primary keys and inline column constraints | [SchemaComparisonTest](../../src/Schema/Tests/SchemaComparisonTest.php) |
 | Column changes have minimal inspectable payloads; renames preserve stored rows; dependent operations address resolved names; generated SQL applies types, defaults, constraints, indexes and management comments | [ExecutableMigrationTest](../../src/Schema/Tests/ExecutableMigrationTest.php) |
-| Composite keys resolve column IDs to physical names, foreign keys enforce the declared timing and delete action, and named table checks enforce rules across columns | [RelationalConstraintsTest](../../src/Schema/Tests/RelationalConstraintsTest.php) |
+| Composite keys resolve column IDs to physical names, foreign keys enforce the declared timing and delete action, and named table checks can be added and replaced when tables and columns change | [RelationalConstraintsTest](../../src/Schema/Tests/RelationalConstraintsTest.php) |
 | Static fragments compose at compilation and tagged service methods contribute to the migration target when the Symfony command runs | [SymfonySchemaDiscoveryTest](../../src/Schema/Tests/SymfonySchemaDiscoveryTest.php) |
 | PostgreSQL functions are replaceable at the same signature, and dropping a function preserves its other overloads. Signature changes require explicit migrations | [PostgresFunctionMigrationTest](../../src/Schema/Tests/PostgresFunctionMigrationTest.php) |
 | Policies can be deployed before activation, enforce reads and writes for application roles, and can be replaced around structural changes. Forced RLS applies to the owner and disabling RLS preserves policies | [PostgresPolicyMigrationTest](../../src/Schema/Tests/PostgresPolicyMigrationTest.php) |

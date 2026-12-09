@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Schema;
 
+use Ultra\Schema\Operations\AddCheck;
 use Ultra\Schema\Operations\AddColumn;
 use Ultra\Schema\Operations\AddForeignKey;
 use Ultra\Schema\Operations\AddIndex;
@@ -12,6 +13,7 @@ use Ultra\Schema\Operations\CreateExtension;
 use Ultra\Schema\Operations\CreateFunction;
 use Ultra\Schema\Operations\CreatePolicy;
 use Ultra\Schema\Operations\CreateTable;
+use Ultra\Schema\Operations\DropCheck;
 use Ultra\Schema\Operations\DropColumn;
 use Ultra\Schema\Operations\DropForeignKey;
 use Ultra\Schema\Operations\DropFunction;
@@ -64,6 +66,11 @@ final class PostgresSqlGenerator
                     $this->quoteIdentifier($operation->toName),
                 ),
                 $operation instanceof AddColumn => $this->addColumn($operation),
+                $operation instanceof AddCheck => sprintf(
+                    'ALTER TABLE %s ADD %s;',
+                    $this->quoteIdentifier($operation->tableName),
+                    $this->renderCheck($operation->name, $operation->expression),
+                ),
                 $operation instanceof AddForeignKey => sprintf(
                     'ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)%s%s;',
                     $this->quoteIdentifier($operation->tableName),
@@ -90,7 +97,7 @@ final class PostgresSqlGenerator
                     'DROP INDEX %s;',
                     $this->quoteIdentifier($operation->indexName),
                 ),
-                $operation instanceof DropForeignKey => sprintf(
+                $operation instanceof DropForeignKey, $operation instanceof DropCheck => sprintf(
                     'ALTER TABLE %s DROP CONSTRAINT %s;',
                     $this->quoteIdentifier($operation->tableName),
                     $this->quoteIdentifier($operation->name),
@@ -230,10 +237,15 @@ final class PostgresSqlGenerator
             $columnDefinitions[] = sprintf('PRIMARY KEY (%s)', $this->quoteIdentifiers($names));
         }
         foreach ($table->checks as $name => $expression) {
-            $columnDefinitions[] = sprintf('CONSTRAINT %s CHECK (%s)', $this->quoteIdentifier($name), $expression);
+            $columnDefinitions[] = $this->renderCheck($name, $expression);
         }
 
         return sprintf("%s (\n    %s\n)", $createTable, implode(",\n    ", $columnDefinitions));
+    }
+
+    private function renderCheck(string $name, string $expression): string
+    {
+        return sprintf('CONSTRAINT %s CHECK (%s)', $this->quoteIdentifier($name), $expression);
     }
 
     /** @return list<string> */

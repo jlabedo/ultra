@@ -47,7 +47,7 @@ final class GenerateMigrationCommand extends Command
                 'allow-destructive',
                 null,
                 InputOption::VALUE_NONE,
-                'Allow dropping tables, columns and functions',
+                'Allow dropping tables, columns, functions and named check constraints',
             )
             ->addOption(
                 'expand-only',

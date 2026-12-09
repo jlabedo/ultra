@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Schema;
 
+use Ultra\Schema\Operations\AddCheck;
 use Ultra\Schema\Operations\AddColumn;
 use Ultra\Schema\Operations\AddForeignKey;
 use Ultra\Schema\Operations\AddIndex;
@@ -12,6 +13,7 @@ use Ultra\Schema\Operations\CreateExtension;
 use Ultra\Schema\Operations\CreateFunction;
 use Ultra\Schema\Operations\CreatePolicy;
 use Ultra\Schema\Operations\CreateTable;
+use Ultra\Schema\Operations\DropCheck;
 use Ultra\Schema\Operations\DropColumn;
 use Ultra\Schema\Operations\DropForeignKey;
 use Ultra\Schema\Operations\DropFunction;
@@ -71,21 +73,15 @@ final class SchemaReconciler
                     $currentTable->name,
                 ));
             }
-            if (
-                count($currentTable->checks) !== count($targetTable->checks)
-                || [] !== array_diff_assoc($currentTable->checks, $targetTable->checks)
-            ) {
-                throw new \LogicException(sprintf(
-                    'Cannot reconcile changed check constraints for table "%s".',
-                    $currentTable->name,
-                ));
-            }
-
             $resolvedTableName = $currentTable->name;
 
             if ($currentTable->name !== $targetTable->name) {
                 $operations[] = new RenameTable($currentTable->name, $targetTable->name);
                 $resolvedTableName = $targetTable->name;
+            }
+
+            foreach (array_keys(array_diff_assoc($currentTable->checks, $targetTable->checks)) as $name) {
+                $operations[] = new DropCheck($resolvedTableName, $name);
             }
 
             [$indexDrops, $remainingIndexChanges] = $this->reconcileIndexes(
@@ -130,10 +126,15 @@ final class SchemaReconciler
 
         array_push($operations, ...$this->reconcileFunctions($current, $target));
 
-        // Policy expressions may refer to columns on other tables or to schema functions.
+        // Check and policy expressions may refer to schema functions.
         $securityChanges = [];
         foreach ($targetTables as $tableId => $targetTable) {
             $currentTable = $currentTables[$tableId] ?? null;
+            if (null !== $currentTable) {
+                foreach (array_diff_assoc($targetTable->checks, $currentTable->checks) as $name => $expression) {
+                    $operations[] = new AddCheck($targetTable->name, $name, $expression);
+                }
+            }
             foreach ($targetTable->policies as $name => $policy) {
                 if ($policy->equivalentTo($currentTable->policies[$name] ?? null)) {
                     continue;

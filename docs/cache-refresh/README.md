@@ -122,16 +122,13 @@ See the [PostgreSQL guarantee suite](../../src/CacheRefresh/Tests/PostgresCacheR
 Stop old producers and workers before upgrading from a release that supports live writes.
 Retire the old synchronous works and their requests. Recreate those caches with fresh work
 identities and materializations so their workers can rebuild from the source. Preserve existing
-asynchronous work IDs, cursors, and requests. Remove the obsolete columns after retiring
-those works:
+asynchronous work IDs, cursors, and requests. After retiring those works, use the existing Schema
+migration history to generate the storage changes:
 
-```sql
-ALTER TABLE cache_refresh_work
-    DROP CONSTRAINT cache_refresh_phase,
-    DROP COLUMN phase,
-    DROP COLUMN signature;
+```bash
+bin/console ultra:schema:generate remove-live-refresh-storage --allow-destructive
 ```
 
-Ultra's schema generator cannot reconcile a changed check constraint. Apply this DDL
-through a manual migration. If you use Ultra's migration history, start a new
-[baseline](../schema/README.md#from-a-php-definition) that matches the migrated database and use a separate metadata table if the old history was journaled.
+Review the generated SQL, which drops `cache_refresh_phase` before removing `phase`. The diff also
+removes obsolete columns such as `signature` when present in the existing snapshot. See
+[Schema migration generation and application](../schema/README.md#generate-a-migration).

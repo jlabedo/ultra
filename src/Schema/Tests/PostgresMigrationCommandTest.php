@@ -237,6 +237,46 @@ final class PostgresMigrationCommandTest extends TestCase
         );
     }
 
+    public function test_destructive_migration_removes_an_obsolete_check_and_column_without_losing_rows(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $generator = new MigrationGenerator($this->directory . '/migrations/schema');
+        $table = self::table('cache_refresh_work');
+        $legacy = new SchemaDefinition([new TableDefinition(
+            $table->id,
+            columns: [...$table->columns, new ColumnDefinition('phase', type: ColumnType::Text)],
+            primaryKey: $table->primaryKey,
+            checks: ['cache_refresh_phase' => "phase IN ('building', 'live')"],
+        )]);
+        $generator->generate($legacy, 'legacy-schema');
+        $this->runCommand('migrate');
+        $connection->insert('cache_refresh_work', ['id' => 'daily', 'phase' => 'building']);
+
+        $target = new SchemaDefinition([$table]);
+        foreach ([false, true] as $expandOnly) {
+            try {
+                $generator->generate($target, 'remove-phase', expandOnly: $expandOnly);
+                self::fail('Dropping the check and column must require destructive approval.');
+            } catch (\LogicException $exception) {
+                self::assertStringContainsString(
+                    'Drop check "cache_refresh_work"."cache_refresh_phase"',
+                    $exception->getMessage(),
+                );
+                self::assertStringContainsString('Drop column "cache_refresh_work"."phase"', $exception->getMessage());
+            }
+        }
+
+        self::assertSame('000002-remove-phase', $generator->generate($target, 'remove-phase', allowDestructive: true));
+        $this->runCommand('validate');
+        $this->runCommand('migrate');
+        self::assertSame([['id' => 'daily']], $connection->fetchAllAssociative('SELECT * FROM cache_refresh_work'));
+        self::assertFalse($connection->fetchOne(
+            "SELECT conname FROM pg_constraint WHERE conrelid = 'cache_refresh_work'::regclass AND contype = 'c'",
+        ));
+        self::assertNull($generator->generate($target, 'unchanged'));
+    }
+
     public function test_preserves_committed_entries_and_retries_a_failed_migration(): void
     {
         $connection = $this->connection;

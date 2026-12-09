@@ -51,6 +51,38 @@ final class RelationalConstraintsTest extends MigrationTestCase
         }
     }
 
+    public function test_table_checks_can_be_added_and_replaced_when_their_table_and_column_are_renamed(): void
+    {
+        $current = new SchemaDefinition([new TableDefinition(
+            'limits',
+            columns: [new ColumnDefinition('lower', 'lower_bound', ColumnType::Int32)],
+            checks: ['valid"lower' => 'lower_bound > 0'],
+        )]);
+        $target = new SchemaDefinition([new TableDefinition(
+            'limits',
+            'ranges',
+            columns: [new ColumnDefinition('lower', 'minimum', ColumnType::Int32)],
+            checks: ['valid"lower' => 'minimum >= 0', 'maximum' => 'minimum < 10'],
+        )]);
+        $reconciler = new SchemaReconciler();
+        $this->execute($reconciler->reconcile(new SchemaDefinition([]), $current));
+        $db = $this->connection;
+        $db->insert('limits', ['lower_bound' => 1]);
+
+        $this->execute($reconciler->reconcile($current, $target));
+
+        $db->insert('ranges', ['minimum' => 0]);
+        self::assertSame([0, 1], $db->fetchFirstColumn('SELECT minimum FROM ranges ORDER BY minimum'));
+        foreach ([-1, 10] as $invalid) {
+            try {
+                $db->transactional(static fn() => $db->insert('ranges', ['minimum' => $invalid]));
+                self::fail('PostgreSQL must enforce the updated bounds.');
+            } catch (DriverException $exception) {
+                self::assertSame('23514', $exception->getSQLState());
+            }
+        }
+    }
+
     public function test_changing_foreign_key_timing_updates_when_postgres_checks_the_reference(): void
     {
         $parent = new TableDefinition(
