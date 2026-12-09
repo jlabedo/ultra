@@ -923,6 +923,44 @@ final class SqlInspectionTest extends TestCase
         static::assertSame(['a', 'pending', 'b', null, 'c'], array_values($statements[0]->parameters));
     }
 
+    public function test_reconciliation_cleanup_batches_up_to_one_thousand_owners(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE owner_cleanup (owner_id INTEGER, id INTEGER, PRIMARY KEY (owner_id, id))',
+        );
+        $this->connection->executeStatement(
+            'INSERT INTO owner_cleanup SELECT owner_id, 1 FROM generate_series(1, 1002) AS owner_id',
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new MappedRowSetDefinition(
+                'owner_cleanup',
+                ['owner_id', 'id'],
+                ['owner_id', 'id'],
+                ownerColumns: ['owner_id'],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['owner_cleanup' => $rows], $adapter);
+        for ($owner = 1; $owner <= 1001; ++$owner) {
+            $rows->reconcileForOwner(['owner_id' => $owner], []);
+        }
+        $this->trace->clear();
+        $this->connection->transactional($unit->flush(...));
+
+        $deletes = array_filter($this->trace->entries(), static fn(SqlTraceEntry $entry): bool => str_starts_with(
+            $entry->sql ?? '',
+            'DELETE ',
+        ));
+        static::assertSame(
+            [1000, 1],
+            array_values(array_map(static fn(SqlTraceEntry $entry): int => count($entry->parameters), $deletes)),
+        );
+        static::assertSame(
+            [1002],
+            array_map(intval(...), $this->connection->fetchFirstColumn('SELECT owner_id FROM owner_cleanup')),
+        );
+    }
+
     public function test_work_failure_preserves_pending_changes_and_a_later_run_starts_clean(): void
     {
         $error = new \RuntimeException('Decision failed.');

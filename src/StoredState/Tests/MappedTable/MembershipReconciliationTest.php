@@ -8,7 +8,9 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\MappedRowSetDefinition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\ColumnType;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -249,6 +251,70 @@ final class MembershipReconciliationTest extends RowSetTestCase
         static::assertFalse($fixture->stored($twoRemoved));
         static::assertSame(['status' => 'later', 'note' => 'kept'], $fixture->stored($twoLine, ['status', 'note']));
         static::assertSame(['status' => 'outside'], $fixture->stored($outside, ['status']));
+    }
+
+    public function test_postgres_reconciliation_keeps_retained_keys_separate_for_owner_aliases(): void
+    {
+        $fixture = $this->fixture(
+            'postgres',
+            ['owner', 'id'],
+            columnTypes: [
+                'owner' => ColumnType::Int32,
+                'id' => ColumnType::Uuid,
+            ],
+        );
+        $definition = new MappedRowSetDefinition(
+            $fixture->tableName,
+            ['owner', 'id', 'note'],
+            ['owner', 'id'],
+            ownerColumns: ['owner'],
+        );
+        $rows = $fixture->adapter->compileRowSet($definition)();
+        $id = 'abcdef00-0000-0000-0000-000000000001';
+        $alias = '{ABCDEF00000000000000000000000001}';
+        $aliasedOwner = new MappedKey(['owner' => 1, 'id' => $id]);
+        $outside = new MappedKey(['owner' => 2, 'id' => $id]);
+        $retained = new MappedKey(['owner' => 3, 'id' => $id]);
+        $protected = new MappedKey(['owner' => 1, 'id' => 'abcdef00-0000-0000-0000-000000000002']);
+        $fixture->seed([...$aliasedOwner->values, 'note' => 'discarded']);
+        $fixture->seed([...$outside->values, 'note' => 'outside']);
+        $fixture->seed([...$retained->values, 'note' => 'retained']);
+        $fixture->seed([...$protected->values, 'note' => 'protected']);
+
+        // Raw addresses '01' and '1' are separate memberships for the same PostgreSQL owner.
+        $rows->reconcileForOwner(['owner' => '01'], [new MappedRow(['owner' => '01', 'id' => $alias], [])]);
+        $rows->reconcileForOwner(['owner' => '1'], []);
+        $rows->reconcileForOwner(['owner' => '3'], [new MappedRow(['owner' => '3', 'id' => $alias], [])]);
+
+        $connection = $fixture->connection();
+        $table = $connection->quoteSingleIdentifier($fixture->tableName);
+        $connection->beginTransaction();
+        try {
+            $connection->executeStatement('CREATE TEMP TABLE reconciliation_delete_attempts (id UUID)');
+            $connection->executeStatement(<<<'SQL'
+                CREATE FUNCTION pg_temp.record_reconciliation_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    INSERT INTO reconciliation_delete_attempts VALUES (OLD.id);
+                    RETURN NULL;
+                END
+                $$
+                SQL);
+            $connection->executeStatement("CREATE TRIGGER record_delete_attempt BEFORE DELETE ON {$table}
+                FOR EACH ROW WHEN (OLD.note = 'protected') EXECUTE FUNCTION pg_temp.record_reconciliation_delete()");
+
+            $fixture->unit($rows)->flush();
+
+            static::assertSame(['note' => null], $fixture->stored($aliasedOwner, ['note']));
+            static::assertSame(['note' => 'outside'], $fixture->stored($outside, ['note']));
+            static::assertSame(['note' => 'retained'], $fixture->stored($retained, ['note']));
+            static::assertSame(['note' => 'protected'], $fixture->stored($protected, ['note']));
+            static::assertSame(
+                [$protected->value('id')],
+                $connection->fetchFirstColumn('SELECT id FROM reconciliation_delete_attempts'),
+            );
+        } finally {
+            $connection->rollBack();
+        }
     }
 
     public function test_an_invalid_owner_reconciliation_leaves_the_previous_overlay_intact(): void

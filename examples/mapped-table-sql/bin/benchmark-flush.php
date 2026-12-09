@@ -26,7 +26,9 @@ use Ultra\Testing\SqlTraceMiddleware;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
-const OWNER_WORKLOADS = ['reconcile-owners', 'owner-memberships'];
+const OWNER_WORKLOADS = ['reconcile-owners', 'reconcile-retained', 'owner-memberships'];
+
+const RECONCILIATION_OWNER = 'collection';
 
 /** @return array{MappedRowSet, MappedTableUnitOfWork} */
 function create_fixture(Connection $connection, bool $owned): array
@@ -63,7 +65,12 @@ function prepare_fixture(Connection $connection, string $workload, int $size): v
     $owned = in_array($workload, OWNER_WORKLOADS, true);
     $table = $owned ? 'mapped_flush_owned_bench' : 'mapped_flush_bench';
     $connection->executeStatement('TRUNCATE ' . $table);
-    if ($owned) {
+    if ('reconcile-retained' === $workload) {
+        $connection->executeStatement(
+            "INSERT INTO mapped_flush_owned_bench (owner, id, status) SELECT ?, id::text, 'pending' FROM generate_series(1, ?::int) AS items(id)",
+            [RECONCILIATION_OWNER, 2 * $size],
+        );
+    } elseif ($owned) {
         $connection->executeStatement(
             <<<'SQL'
                 INSERT INTO mapped_flush_owned_bench (owner, id, status)
@@ -82,14 +89,18 @@ function prepare_fixture(Connection $connection, string $workload, int $size): v
     $connection->executeStatement('ANALYZE ' . $table);
 }
 
-function sample_flush(
-    Connection $connection,
-    MappedRowSet $rows,
-    MappedTableUnitOfWork $unitOfWork,
-    string $workload,
-    int $size,
-    ?SqlTrace $trace = null,
-): float {
+function buffer_workload(MappedRowSet $rows, MappedTableUnitOfWork $unitOfWork, string $workload, int $size): void
+{
+    if ('reconcile-retained' === $workload) {
+        $owner = ['owner' => RECONCILIATION_OWNER];
+        $rows->reconcileForOwner($owner, array_map(
+            static fn(int $id): MappedRow => new MappedRow([...$owner, 'id' => (string) $id], []),
+            range(1, $size),
+        ));
+
+        return;
+    }
+
     // Padded keys keep the alternating column sets in key order in the flush plan.
     $keyWidth = strlen((string) $size);
     for ($row = 1; $row <= $size; ++$row) {
@@ -135,7 +146,17 @@ function sample_flush(
             'insert-alternating' => $update->insert()->setColumn(0 === ($row % 2) ? 'status' : 'note', 'pending'),
         };
     }
+}
 
+function sample_flush(
+    Connection $connection,
+    MappedRowSet $rows,
+    MappedTableUnitOfWork $unitOfWork,
+    string $workload,
+    int $size,
+    ?SqlTrace $trace = null,
+): float {
+    buffer_workload($rows, $unitOfWork, $workload, $size);
     $connection->beginTransaction();
     try {
         $trace?->clear();
@@ -157,6 +178,7 @@ $workloads = [
     'insert',
     'insert-alternating',
     'reconcile-owners',
+    'reconcile-retained',
     'owner-memberships',
     'guard-locks',
 ];
