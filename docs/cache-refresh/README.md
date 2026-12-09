@@ -100,7 +100,9 @@ Workers carry receipt associations through traversal continuations and transfer 
 successor works on replacement. The selected family is ready when its last associated
 request commits its materialized output. Other requests can remain pending in that family.
 PostgreSQL receipts survive process restarts and remain reusable while their rows are retained.
-The in-memory backend shares receipts within the same `InMemoryStorage` session.
+The [Symfony in-memory integration](../testing/in-memory.md#running-projection-workers) shares
+the backend between projections, application refreshes, and receipt tracking. Receipts persist
+within the same `InMemoryStorage` session.
 Generate and apply the CacheRefresh schema migration before deploying this version.
 The application can retire old receipts from `cache_refresh_receipt` according to its
 HTTP token retention policy. Retired tokens return `Unknown`.

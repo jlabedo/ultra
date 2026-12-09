@@ -6,6 +6,7 @@ namespace Ultra\Projection\InMemory;
 
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\EventStore\EventStore;
@@ -25,20 +26,51 @@ final readonly class InMemoryProjectionImplementation implements ProjectionImple
 
     public static function registerServices(ContainerBuilder $container): void
     {
+        $implementation = new Reference(ProjectionImplementationInterface::class);
+        $transactionsId = 'ultra.projection.in_memory.transactions';
+        $transactions = new Reference($transactionsId);
+        $container
+            ->register($transactionsId, InMemoryTransactionManager::class)
+            ->setFactory([$implementation, 'transactions'])
+            ->setArguments([new Reference(TransactionManager::class)]);
+
+        if (!$container->has(InMemoryCacheRefresh::class)) {
+            $container
+                ->register(InMemoryCacheRefresh::class, InMemoryCacheRefresh::class)
+                ->setFactory([$implementation, 'createCache'])
+                ->setArguments([$transactions]);
+        }
+        if (!$container->has(CacheRefresh::class)) {
+            $container->setAlias(CacheRefresh::class, InMemoryCacheRefresh::class);
+        }
+        $cache = new Reference(CacheRefresh::class);
+        $container->register(RefreshTracking::class, RefreshTracking::class)->setFactory([$cache, 'tracking']);
+
         $refresh = InMemoryProjectionRefresh::class;
         $container
             ->register($refresh, $refresh)
-            ->setFactory([new Reference(ProjectionImplementationInterface::class), 'createRefresh'])
             ->setArguments([
+                $cache,
+                $transactions,
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionCatalog::class),
-                new Reference(TransactionManager::class),
             ]);
         $container->setAlias(ProjectionRefresh::class, $refresh);
-        $container
-            ->register(RefreshTracking::class, RefreshTracking::class)
-            ->setFactory([new Reference($refresh), 'tracking']);
         $container->setAlias('ultra.projection.refresh.consumer', $refresh)->setPublic(true);
+    }
+
+    /** @internal Factory for the Symfony assembly. */
+    public function transactions(TransactionManager $transactions): InMemoryTransactionManager
+    {
+        return $transactions instanceof InMemoryTransactionManager
+            ? $transactions
+            : new InMemoryTransactionManager($this->storage, $transactions);
+    }
+
+    /** @internal Factory for the Symfony assembly. */
+    public function createCache(InMemoryTransactionManager $transactions): InMemoryCacheRefresh
+    {
+        return new InMemoryCacheRefresh($this->storage, $transactions);
     }
 
     public function createRefresh(
@@ -46,14 +78,8 @@ final readonly class InMemoryProjectionImplementation implements ProjectionImple
         ProjectionCatalog $catalog,
         TransactionManager $transactions,
     ): InMemoryProjectionRefresh {
-        if (!$transactions instanceof InMemoryTransactionManager) {
-            $transactions = new InMemoryTransactionManager($this->storage, $transactions);
-        }
-        return new InMemoryProjectionRefresh(
-            new InMemoryCacheRefresh($this->storage, $transactions),
-            $transactions,
-            $events,
-            $catalog,
-        );
+        $transactions = $this->transactions($transactions);
+
+        return new InMemoryProjectionRefresh($this->createCache($transactions), $transactions, $events, $catalog);
     }
 }

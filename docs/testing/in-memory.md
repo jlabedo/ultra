@@ -1,10 +1,9 @@
 # In-memory test sessions
 
 `InMemoryTestBundle` provides defaults for Ultra's Event Store, async sender and receiver,
-projection implementation. The bundle keeps one
-`InMemoryStorage` per active test session. Successive kernels share events, queued messages,
-projection checkpoints. Each container builds the adapters, their
-dependencies, handlers and unit-of-work buffers.
+and projection implementation. The bundle keeps one `InMemoryStorage` per active test session.
+Successive kernels share events, queued messages, refresh requests and receipts, and projection
+checkpoints. Each container builds the adapters, their dependencies, handlers and unit-of-work buffers.
 
 ## Symfony and PHPUnit
 
@@ -101,6 +100,14 @@ Call `processOne()` or `drain()` on `ultra.projection.refresh.consumer` after th
 commits. A matching append schedules work. To process preloaded history, first register
 the projection by calling `ProjectionRefresh::activate($projectionId)`. Pending work and
 checkpoints are shared across kernel reboots within the session.
+
+The memory projection integration registers one shared `InMemoryCacheRefresh` per Symfony
+container. Inject `Ultra\CacheRefresh\CacheRefresh` to schedule application refreshes and
+`Ultra\CacheRefresh\RefreshTracking` to capture and await their
+[receipts](../cache-refresh/README.md#waiting-for-your-own-writes). Producers and projections use
+the same backend, which supplies the tracker. A test worker can inject `InMemoryCacheRefresh` and call
+`processOne($families)` with its application refresh handlers. The projection consumer processes
+its own configured families.
 
 ## Projection isolation
 
@@ -202,6 +209,7 @@ between processes.
 
 The [session guarantee suite](../../src/Testing/Tests/InMemoryTestSessionTest.php) exercises
 successive instances of the same compiled Symfony container, persisted projection work and
-checkpoints, and isolation when a new session begins. It exercises an application-defined
+checkpoints, and isolation when a new session begins. It also checks receipts that cover both projection and
+application work across reboots. It exercises an application-defined
 Event Store, rollback after a failed flush, and rollback when PostgreSQL fails at commit
 with either the runner or the application owning the transaction.

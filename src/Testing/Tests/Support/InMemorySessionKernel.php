@@ -9,6 +9,9 @@ use Symfony\Component\DependencyInjection\Kernel\AbstractKernel;
 use Symfony\Component\DependencyInjection\Kernel\KernelTrait;
 use Symfony\Component\DependencyInjection\Kernel\ServicesBundle;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\InMemoryCacheRefresh;
+use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\Events\Attribute\Event;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
@@ -98,6 +101,11 @@ final class InMemorySessionKernel extends AbstractKernel
             $services->alias(TransactionManager::class, DbalTransactionManager::class);
         }
 
+        if ('test_custom_cache_refresh' === $this->getEnvironment()) {
+            $services->set(InMemoryCacheRefresh::class)->autowire();
+            $services->alias(CacheRefresh::class, InMemoryCacheRefresh::class);
+        }
+
         $services->set(SessionEvent::class)->autoconfigure();
         $services->set(SessionProjection::class)->autoconfigure()->public();
         $services->set(SessionTransactionalEvent::class)->autoconfigure();
@@ -116,6 +124,9 @@ final class InMemorySessionKernel extends AbstractKernel
         )->tag(TagNames::ASYNC_SENDER, ['channel' => 'notifications']);
         foreach ([
             ClockInterface::class,
+            CacheRefresh::class,
+            InMemoryCacheRefresh::class,
+            RefreshTracking::class,
             EventStore::class,
             InMemoryEventStore::class,
             InMemoryQueue::class,

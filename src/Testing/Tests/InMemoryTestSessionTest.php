@@ -10,6 +10,12 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Filesystem\Filesystem;
+use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\InMemoryCacheRefresh;
+use Ultra\CacheRefresh\RefreshProgress;
+use Ultra\CacheRefresh\RefreshTracking;
+use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\CacheRefresh\RefreshWork;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
@@ -125,6 +131,54 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
         self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
+    }
+
+    #[TestWith([false], 'bundle default')]
+    #[TestWith([true], 'explicit application service')]
+    public function test_a_receipt_waits_for_projection_and_application_refreshes_across_reboots(bool $customCache): void
+    {
+        if ($customCache) {
+            $this->kernel->shutdown();
+            $this->kernel = new InMemorySessionKernel('test_custom_cache_refresh', $this->cacheDirectory);
+            $this->kernel->boot();
+        }
+
+        $cache = $this->service(CacheRefresh::class);
+        $tracking = $this->service(RefreshTracking::class);
+        $projectionFamily = $this->service(ProjectionRefresh::class)->family(SessionProjection::NAME);
+        $applicationFamily = 'application:summary';
+        $workId = 'application:workspace';
+        $cache->activate($workId, $applicationFamily, 'workspace');
+        $receipt = $tracking->capture(function () use ($cache, $workId): void {
+            $this->service(TransactionManager::class)->transactional(function () use ($cache, $workId): void {
+                $this->service(UnitOfWorkRunner::class)->run(function (): void {
+                    $this->service(EventStore::class)->append([
+                        new Event('testing.session.event', ['name' => 'projected'], ['course' => 'ddd']),
+                    ]);
+                });
+                $cache->invalidateInTransaction([['work' => $workId]]);
+            });
+        }, expect: [$projectionFamily, $applicationFamily])->receipt;
+        self::assertNotNull($receipt);
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+
+        $this->reboot();
+        $tracking = $this->service(RefreshTracking::class);
+        self::assertSame(1, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(['projected'], $this->projection()->applied);
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0, only: [$projectionFamily]));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+
+        $work = $this->createMock(RefreshWork::class);
+        $work
+            ->expects(self::once())
+            ->method('refresh')
+            ->with('workspace', null)
+            ->willReturn(new RefreshProgress(null, false));
+        $workerCache = $this->service(InMemoryCacheRefresh::class);
+        self::assertSame($this->service(CacheRefresh::class), $workerCache);
+        self::assertTrue($workerCache->processOne([$applicationFamily => $work]));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
     }
 
     public function test_a_disabled_projection_stays_idle_across_kernel_reboots(): void
