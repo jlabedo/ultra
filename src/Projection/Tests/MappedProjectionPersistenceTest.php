@@ -72,7 +72,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $container = $this
             ->projectionUltraLight(
                 $fixture->store,
-                new PostgresProjectionImplementation($connection, $fixture->prefix),
+                new PostgresProjectionImplementation($connection),
                 extensionsBefore: [
                     new SchemaExtension(),
                     new MappedTableExtension(),

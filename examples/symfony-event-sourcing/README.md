@@ -18,7 +18,7 @@ php bin/console app:orders schema
 php bin/console app:orders place order-1 Ada
 php bin/console app:orders ship order-1
 php bin/console app:orders list
-php bin/console ultra:cache-refresh:drain
+php bin/console ultra:cache-refresh:drain order_summary
 php bin/console app:orders list
 ```
 

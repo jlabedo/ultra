@@ -14,13 +14,10 @@ use Ultra\UnitOfWork\DbalTransactionManager;
 
 final class PostgresProjectionImplementation implements ProjectionImplementationInterface
 {
-    public const string DEFAULT_TABLE_PREFIX = 'projection_';
-
     private ?PostgresCacheRefresh $cache = null;
 
     public function __construct(
         private readonly Connection $connection,
-        private readonly string $tablePrefix = self::DEFAULT_TABLE_PREFIX,
     ) {}
 
     public static function registerServices(ContainerBuilder $container): void
@@ -48,7 +45,6 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
             $this->transactions(),
             $events,
             $catalog,
-            $this->tablePrefix,
             $batchSize,
         );
     }

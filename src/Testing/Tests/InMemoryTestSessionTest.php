@@ -145,7 +145,7 @@ final class InMemoryTestSessionTest extends TestCase
 
         $cache = $this->service(CacheRefresh::class);
         $tracking = $this->service(RefreshTracking::class);
-        $projectionFamily = $this->service(ProjectionRefresh::class)->family(SessionProjection::NAME);
+        $projectionFamily = SessionProjection::NAME;
         $applicationFamily = 'application:summary';
         $workId = 'application:workspace';
         $cache->activate($workId, $applicationFamily, 'workspace');

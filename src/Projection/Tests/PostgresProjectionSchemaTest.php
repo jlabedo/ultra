@@ -34,7 +34,7 @@ require_once __DIR__ . '/Support/Fixtures.php';
 
 final class PostgresProjectionSchemaTest extends TestCase
 {
-    public function test_symfony_generates_and_renames_the_tables_used_by_postgres_projections(): void
+    public function test_symfony_generates_refresh_tables_and_drains_a_projection_by_name(): void
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
@@ -70,6 +70,10 @@ final class PostgresProjectionSchemaTest extends TestCase
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
             self::assertSame('0-255', $connection->fetchOne('SELECT work_key FROM cache_refresh_work'));
+            self::assertSame('stub_projection', $connection->fetchOne('SELECT family FROM cache_refresh_work'));
+            $drain = new CommandTester($first->get('console.command_loader')->get('ultra:cache-refresh:drain'));
+            self::assertSame(0, $drain->execute(['family' => 'stub_projection']));
+            self::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
             self::assertStringNotContainsString('cache_refresh_phase', $creation);
             self::assertStringNotContainsString('signature', $creation);
             self::assertStringNotContainsString('coordinator_lease', $creation);
@@ -82,7 +86,7 @@ final class PostgresProjectionSchemaTest extends TestCase
         }
     }
 
-    private function generate(string $directory, string $name, ?string $tablePrefix = null): Container
+    private function generate(string $directory, string $name): Container
     {
         $builder = new ContainerBuilder();
         $bundle = new UltraBundle([
@@ -102,13 +106,9 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->setAlias('test.projection_implementation', ProjectionImplementationInterface::class)->setPublic(true);
         $builder->setAlias('test.transactions', TransactionManager::class)->setPublic(true);
 
-        $postgres = [];
-        if (null !== $tablePrefix) {
-            $postgres = ['connection' => 'test.connection', 'table_prefix' => $tablePrefix];
-        }
         $builder->loadFromExtension('ultra', [
             'schema' => ['migrations_directory' => 'migrations'],
-            'projection' => ['postgres' => $postgres],
+            'projection' => ['postgres' => []],
         ]);
         $builder->compile();
 

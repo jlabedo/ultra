@@ -18,7 +18,7 @@ final readonly class InMemoryProjectionRefresh extends ProjectionRefresh
         EventStore $events,
         ProjectionCatalog $catalog,
     ) {
-        parent::__construct($memory, $transactions, $events, $catalog, 'projection');
+        parent::__construct($memory, $transactions, $events, $catalog);
     }
 
     public function processOne(): bool

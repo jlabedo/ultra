@@ -31,16 +31,15 @@ bin/console ultra:projection:register <projection-id>
 
 Registration records the initial replay request and returns after commit. Repeating it preserves the read model and cursor. Run the [CacheRefresh worker](../cache-refresh/README.md#worker-and-recovery) when the application wants to advance replay. Each batch reads from the persistent EventStore, applies and flushes through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A restarted worker resumes from the committed checkpoint.
 
-In Symfony, run `bin/console ultra:cache-refresh:drain` to process available batches and exit. Pass the family name (for example `projection:orders`) to process only that projection. See [CacheRefresh setup](../cache-refresh/README.md#postgresql-setup) for application scheduling and staged deployment.
+In Symfony, run `bin/console ultra:cache-refresh:drain` to process available batches and exit. To process a single projection, pass the name declared in its `#[Projection]` attribute, for example `bin/console ultra:cache-refresh:drain orders`. See [CacheRefresh setup](../cache-refresh/README.md#postgresql-setup) for application scheduling and staged deployment.
 
-The projection storage prefix identifies the namespace shared by its projection families. Keep it stable across restarts. Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
 A newly registered work starts at the beginning of the journal. Existing populated read models with legacy segment checkpoints require an explicit migration or a fresh read model rebuilt from history. Disable the former projection workers before changing ownership.
 
 To return a view that includes a synchronous command's events, use
 [CacheRefresh receipts](../cache-refresh/README.md#waiting-for-your-own-writes).
-Pass the projection's family name, including its storage prefix when configured.
-`ProjectionRefresh::family($projectionId)` resolves that name for the current deployment.
+Pass the name declared in the projection's `#[Projection]` attribute.
 
 ### Manual split and merge
 
@@ -51,9 +50,7 @@ bin/console ultra:projection:segments merge orders 0 255
 
 Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their initial requests commit together.
 
-Each projection has its own CacheRefresh family. With the default namespace, `orders` uses the family `projection:orders` and starts with the work key `0-255`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection.
-
-A custom PostgreSQL storage prefix qualifies the namespace. For example, prefix `reporting_` yields `projection[reporting_]:orders`. The prefix inside the brackets is URL-encoded and the projection identifier is used verbatim.
+Each projection uses its declared name as its CacheRefresh family. The projection `orders` starts with work key `0-255` in family `orders`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection.
 
 Each child inherits the complete checkpoints for its range. A merged work keeps its former ranges and their individual checkpoints inside one cursor. Each batch visits ranges in rotation within its event budget. Adjacent ranges with identical checkpoints can be read together. For existing works, stop producers and workers while moving each work to its projection's family and setting its key to the inclusive range. Preserve the work IDs and cursors so pending requests still address the same work. Deploy compatible producers and workers before resuming.
 
@@ -132,15 +129,9 @@ catches up before switching traffic.
 
 ## Storage and deployment
 
-```yaml
-ultra:
-    projection:
-        postgres:
-            table_prefix: reporting_
-```
-
-The prefix identifies the namespace of the projection families. Keep it stable. Apply the
-CacheRefresh schema before deploying writers. For upgrades from a release with synchronous
+Choose projection names that are unique among all projections and application CacheRefresh
+families sharing the same refresh storage. Apply the CacheRefresh schema before deploying
+writers. For upgrades from a release with synchronous
 projections, rebuild their replacements in fresh tables from the journal. The old checkpoint
 only records the history processed before activation. Follow the
 [CacheRefresh migration steps](../cache-refresh/README.md#removing-live-refresh-storage)

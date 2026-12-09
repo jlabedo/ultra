@@ -42,13 +42,13 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f->installRefreshStorage();
         $model = $f->durableProjection();
         $container = $this
-            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
             ->withAlias('test.drain', DrainRefreshCommand::class)
             ->boot();
-        $family = ['family' => 'projection[' . $f->prefix . ']:durable_projection'];
+        $family = ['family' => 'durable_projection'];
         $f->store->append([self::courseCreatedEvent('A', 'Before')]);
         $container->projectionRefresh()->activate('durable_projection');
         $drain = new CommandTester($container->get('test.drain'));
@@ -65,7 +65,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $durable = $f->durableProjection();
         $model = new CourseProjection();
         $container = $this
-            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
@@ -77,7 +77,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame([], array_column($durable->rows(), 'action'));
 
         $worker = $container->get(RefreshWorker::class);
-        self::assertSame(1, $worker->drain('projection[' . $f->prefix . ']:course_projection'));
+        self::assertSame(1, $worker->drain('course_projection'));
         self::assertSame([], array_column($durable->rows(), 'action'));
         self::assertSame(['Shared'], $model->names());
         self::assertSame([$event->metadata], $model->receivedMetadata);
@@ -86,8 +86,8 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame(['apply', 'flush'], array_column($durable->rows(), 'action'));
         self::assertSame(
             [
-                ['family' => 'projection[' . $f->prefix . ']:course_projection', 'work_key' => '0-255'],
-                ['family' => 'projection[' . $f->prefix . ']:durable_projection', 'work_key' => '0-255'],
+                ['family' => 'course_projection', 'work_key' => '0-255'],
+                ['family' => 'durable_projection', 'work_key' => '0-255'],
             ],
             $f->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work ORDER BY family'),
         );
@@ -146,7 +146,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f = $this->fixture('postgres');
         $f->installRefreshStorage();
         $container = $this
-            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection, $f->prefix))
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($f->durableProjection())
@@ -173,7 +173,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f->installRefreshStorage();
         $db = $f->connection;
         $model = $f->durableProjection();
-        $pg = new PostgresProjectionImplementation($db, $f->prefix);
+        $pg = new PostgresProjectionImplementation($db);
         $container = $this
             ->projectionUltraLight($f->store, $pg)
             ->withService($f->connection, Connection::class)
@@ -214,7 +214,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f = $this->fixture($backend);
         $f->installRefreshStorage();
         $model = $f->durableProjection();
-        $pg = new PostgresProjectionImplementation($f->connection, $f->prefix);
+        $pg = new PostgresProjectionImplementation($f->connection);
         $container = $this
             ->projectionUltraLight($f->store, $pg)
             ->withService($f->connection, Connection::class)
@@ -235,7 +235,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
                 $f->prefix . 'event_',
                 'hstore' === $backend ? 'hstore' : 'query-streams',
             );
-            $producer = new PostgresProjectionImplementation($peer, $f->prefix);
+            $producer = new PostgresProjectionImplementation($peer);
             $refresh = $producer->createRefresh($events, $container->projectionCatalog());
             $peer->beginTransaction();
             new \Ultra\Projection\ProjectingEventStore($events, $refresh)->append([self::courseCreatedEvent(

@@ -15,7 +15,6 @@ use Ultra\UnitOfWork\DbalTransactionManager;
 /** @internal */
 final class PostgresProjectionConfiguration
 {
-    private const string PREFIX = '.ultra.projection.postgres.table_prefix';
     private const string IMPLEMENTATION = 'ultra.projection.postgres.implementation';
     private const string TRANSACTION_MANAGER = 'ultra.projection.postgres.transaction_manager';
 
@@ -29,25 +28,20 @@ final class PostgresProjectionConfiguration
             ->arrayNode('postgres')
             ->children();
         $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
-        $postgres->scalarNode('table_prefix')->defaultValue(PostgresProjectionImplementation::DEFAULT_TABLE_PREFIX);
     }
 
     /** @param array<array-key, mixed> $config */
     public static function load(array $config, ContainerBuilder $container): void
     {
         $connection = $config['connection'] ?? null;
-        $prefix = $config['table_prefix'] ?? null;
-        if (!is_string($connection) || !is_string($prefix)) {
+        if (!is_string($connection)) {
             throw new \InvalidArgumentException('Invalid PostgreSQL projection configuration.');
         }
-
-        $container->setParameter(self::PREFIX, $prefix);
-        $prefix = '%' . self::PREFIX . '%';
 
         $container
             ->register(self::IMPLEMENTATION, PostgresProjectionImplementation::class)
             ->setAutowired(true)
-            ->setArguments([new Reference($connection), $prefix]);
+            ->setArguments([new Reference($connection)]);
         $container->setAlias(ProjectionImplementationInterface::class, self::IMPLEMENTATION);
         $container
             ->register(self::TRANSACTION_MANAGER, DbalTransactionManager::class)

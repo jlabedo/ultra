@@ -63,7 +63,7 @@ when the operation records no matching invalidation.
 ```php
 $execution = $tracking->capture(
     fn () => $mediator->send(new ShipOrder($orderId)),
-    expect: ['projection:order_summary', 'projection:customer_orders'],
+    expect: ['order_summary', 'customer_orders'],
 );
 
 $header = $execution->receipt?->toString();
@@ -81,7 +81,7 @@ use Ultra\CacheRefresh\RefreshWaitResult;
 $result = $tracking->await(
     RefreshReceipt::fromString($header),
     timeoutMilliseconds: 0,
-    only: ['projection:order_summary'],
+    only: ['order_summary'],
 );
 
 if (RefreshWaitResult::Reached === $result) {

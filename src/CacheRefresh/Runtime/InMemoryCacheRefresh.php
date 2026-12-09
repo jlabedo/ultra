@@ -199,7 +199,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         $this->invalidate($targets);
     }
 
-    /** @param array<string, RefreshWork> $families
+    /** @param array<array-key, RefreshWork> $families
      * @param null|callable(string):bool $enabled Read-only filter on eligible work keys, evaluated before opening a batch transaction.
      */
     public function processOne(array $families, ?callable $enabled = null): bool

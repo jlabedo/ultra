@@ -19,24 +19,12 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
         TransactionManager $transactions,
         EventStore $events,
         ProjectionCatalog $catalog,
-        string $tablePrefix,
         int $batchSize = 100,
     ) {
-        $namespace = PostgresProjectionImplementation::DEFAULT_TABLE_PREFIX === $tablePrefix
-            ? 'projection'
-            : 'projection[' . rawurlencode($tablePrefix) . ']';
-        parent::__construct(
-            $postgres,
-            $transactions,
-            $events,
-            $catalog,
-            $namespace,
-            $batchSize,
-            'projection:' . $tablePrefix,
-        );
+        parent::__construct($postgres, $transactions, $events, $catalog, $batchSize);
     }
 
-    /** @param array<string, RefreshWork> $families */
+    /** @param array<array-key, RefreshWork> $families */
     public function worker(array $families = []): RefreshWorker
     {
         $handlers = $this->handlers($this->catalog->definitions());

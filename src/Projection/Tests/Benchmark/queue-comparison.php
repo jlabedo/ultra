@@ -91,7 +91,9 @@ try {
     $normalizer = new UltraNormalizer();
     $workload = new AsyncProjectionWorkload($db, $normalizer, 'mapped');
     $catalog = new ProjectionCatalog(...$workload->runtimes);
-    $projection = new PostgresProjectionImplementation($db, 'bench_proj_');
+    $projection = $usesQueue
+        ? new PostgresProjectionImplementation($db, 'bench_proj_')
+        : new PostgresProjectionImplementation($db);
     $container = new Container();
     if ($legacy) {
         $queue = new PostgresAsyncQueue($db, new MapperAsyncEnvelopeCodec($normalizer));

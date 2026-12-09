@@ -75,7 +75,7 @@ final class ProjectionFixture
         if (null === $this->connection) {
             return $this->memory->createRefresh($this->store, $catalog, $this->transactions);
         }
-        $pg = new PostgresProjectionImplementation($this->connection, $this->prefix);
+        $pg = new PostgresProjectionImplementation($this->connection);
         return $pg->createRefresh($this->store, $catalog, 1);
     }
 

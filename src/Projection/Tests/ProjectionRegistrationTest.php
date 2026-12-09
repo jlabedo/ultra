@@ -239,7 +239,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         }
         $implementation = null === $fixture->connection
             ? new InMemoryProjectionImplementation()
-            : new PostgresProjectionImplementation($fixture->connection, $fixture->prefix);
+            : new PostgresProjectionImplementation($fixture->connection);
         $ultra = $this->projectionUltraLight($fixture->store, $implementation);
         if (null !== $fixture->connection) {
             $ultra = $ultra->withService($fixture->connection, Connection::class);
@@ -252,7 +252,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
 
         $eventStore = $container->eventStore();
         $tracking = $container->get('test.refresh_tracking');
-        $family = $container->projectionRefresh()->family('stub_projection');
+        $family = 'stub_projection';
         $capture = $tracking->capture(fn() => $eventStore->append([
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),
             new StoredEvent(eventType: 'projection.stubbed', payload: [], domainIds: ['id' => 'stub-1']),

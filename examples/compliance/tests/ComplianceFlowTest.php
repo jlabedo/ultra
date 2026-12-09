@@ -162,7 +162,7 @@ final class ComplianceFlowTest extends TestCase
         $this->runtime->compliance->provide('acme', 'ada', 'proof', 'insurance');
 
         $tester = new CommandTester($this->runtime->commands->get('ultra:cache-refresh:drain'));
-        $tester->execute(['family' => 'projection:' . \ComplianceExample\SourceProjection::NAME]);
+        $tester->execute(['family' => \ComplianceExample\SourceProjection::NAME]);
         $tester->assertCommandIsSuccessful();
         self::assertSame([], $this->runtime->queries->qualifications('acme', 'ada'));
 

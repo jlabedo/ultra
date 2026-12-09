@@ -24,7 +24,7 @@ final readonly class RefreshWorker
         ))
         SQL;
 
-    /** @param array<string, RefreshWork> $families */
+    /** @param array<array-key, RefreshWork> $families */
     public function __construct(
         private Connection $connection,
         private array $families,

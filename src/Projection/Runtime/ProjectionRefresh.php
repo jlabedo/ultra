@@ -21,9 +21,7 @@ readonly class ProjectionRefresh
         private TransactionManager $transactions,
         private EventStore $events,
         protected ProjectionCatalog $catalog,
-        private string $namespace,
         private int $batchSize = 100,
-        private ?string $initialWorkNamespace = null,
     ) {
         $this->segments = new ProjectionSegments($cache);
         if ($batchSize < 1) {
@@ -36,25 +34,14 @@ readonly class ProjectionRefresh
         return $this->cache->tracking();
     }
 
-    private function workId(string $id): string
-    {
-        // Initial work IDs stay stable across changes to the family naming scheme.
-        return json_encode([$this->initialWorkNamespace ?? $this->namespace, $id], JSON_THROW_ON_ERROR);
-    }
-
-    public function family(string $id): string
-    {
-        return $this->namespace . ':' . $id;
-    }
-
     /** @param list<ProjectionDefinition> $definitions
-     * @return array<string, ProjectionReplay>
+     * @return array<array-key, ProjectionReplay>
      */
     protected function handlers(array $definitions): array
     {
         $handlers = [];
         foreach ($definitions as $definition) {
-            $handlers[$this->family($definition->projectionId)] = new ProjectionReplay(
+            $handlers[$definition->projectionId] = new ProjectionReplay(
                 $this->events,
                 $this->catalog,
                 $definition,
@@ -79,14 +66,13 @@ readonly class ProjectionRefresh
      */
     private function ensureSegments(array $projectionIds): array
     {
-        $families = array_map($this->family(...), $projectionIds);
-        $segments = $this->segments->resolve($families);
-        foreach ($projectionIds as $projectionId) {
-            $family = $this->family($projectionId);
+        $segments = $this->segments->resolve($projectionIds);
+        foreach ($projectionIds as $family) {
             if (isset($segments[$family])) {
                 continue;
             }
-            $created = $this->cache->activate($this->workId($projectionId), $family, ProjectionSegments::FULL_RANGE);
+            $workId = json_encode(['projection', $family], JSON_THROW_ON_ERROR);
+            $created = $this->cache->activate($workId, $family, ProjectionSegments::FULL_RANGE);
             if (!$created) {
                 $segments[$family] = $this->segments->resolve([$family])[$family];
             }
@@ -96,19 +82,19 @@ readonly class ProjectionRefresh
 
     public function split(string $id, int $from, int $to): void
     {
-        $this->changeSegments($id, fn() => $this->segments->split($this->family($id), $from, $to));
+        $this->changeSegments($id, fn() => $this->segments->split($id, $from, $to));
     }
 
     public function merge(string $id, int $from, int $to): void
     {
-        $this->changeSegments($id, fn() => $this->segments->merge($this->family($id), $from, $to));
+        $this->changeSegments($id, fn() => $this->segments->merge($id, $from, $to));
     }
 
     private function changeSegments(string $id, callable $change): void
     {
         $this->catalog->definition($id);
         $this->transactions->transactional(function () use ($id, $change): void {
-            $this->cache->lockRouting([$this->family($id)], true);
+            $this->cache->lockRouting([$id], true);
             $this->ensureSegments([$id]);
             $change();
         }, TransactionMode::JoinOrStart);
@@ -153,7 +139,7 @@ readonly class ProjectionRefresh
         $keys = array_map(strval(...), array_keys($buckets));
         $segments = $this->ensureSegments($keys);
         foreach ($keys as $key) {
-            foreach ($segments[$this->family($key)] ?? [] as $segment) {
+            foreach ($segments[$key] ?? [] as $segment) {
                 foreach ($buckets[$key] as $bucket => $_) {
                     if ($bucket < $segment['from'] || $bucket > $segment['to']) {
                         continue;

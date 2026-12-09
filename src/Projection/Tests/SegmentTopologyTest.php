@@ -39,13 +39,10 @@ final class SegmentTopologyTest extends ProjectionTestCase
         $f->store->append([self::courseCreatedEvent($left, 'before')]);
         $f->worker()->drain();
         $tracking = $f->refresh->tracking();
-        $capture = $tracking->capture(
-            fn() => $f->store->append([
-                self::courseCreatedEvent($left, 'left'),
-                self::courseCreatedEvent($right, 'right'),
-            ]),
-            expect: [$f->refresh->family($id)],
-        );
+        $capture = $tracking->capture(fn() => $f->store->append([
+            self::courseCreatedEvent($left, 'left'),
+            self::courseCreatedEvent($right, 'right'),
+        ]), expect: [$id]);
         self::assertNotNull($capture->receipt);
         $command = new CommandTester(new ProjectionSegmentsCommand($f->refresh));
         self::assertSame(0, $command->execute([
@@ -115,10 +112,10 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $refresh->worker()->drain();
             self::assertEqualsCanonicalizing(
                 [
-                    ['family' => 'projection[' . $fixture->prefix . ']:orders', 'work_key' => '0-255'],
-                    ['family' => 'projection[' . $fixture->prefix . ']:' . $nestedId, 'work_key' => '0-63'],
-                    ['family' => 'projection[' . $fixture->prefix . ']:' . $nestedId, 'work_key' => '64-127'],
-                    ['family' => 'projection[' . $fixture->prefix . ']:' . $nestedId, 'work_key' => '128-255'],
+                    ['family' => 'orders', 'work_key' => '0-255'],
+                    ['family' => $nestedId, 'work_key' => '0-63'],
+                    ['family' => $nestedId, 'work_key' => '64-127'],
+                    ['family' => $nestedId, 'work_key' => '128-255'],
                 ],
                 $fixture->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work'),
             );
@@ -141,7 +138,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         $fixture->store->append([self::courseCreatedEvent('A', 'history')]);
         $refresh->activate('orders');
         self::assertSame(
-            [['family' => 'projection:orders', 'work_key' => '0-255']],
+            [['family' => 'orders', 'work_key' => '0-255']],
             $fixture->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work'),
         );
         self::assertTrue($refresh->worker()->processOne());
@@ -175,7 +172,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         try {
             $peer->executeStatement('SET search_path TO ' . $db->fetchOne('SHOW search_path'));
             $peer->executeStatement("SET lock_timeout = '100ms'");
-            $pg = new PostgresProjectionImplementation($peer, $f->fixture->prefix);
+            $pg = new PostgresProjectionImplementation($peer);
             $other = $pg->createRefresh($f->fixture->store, $f->catalog);
             $db->beginTransaction();
             $f->store->append([self::courseCreatedEvent('A', 'first')]);
@@ -222,7 +219,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                 try {
                     $writer->executeStatement("SELECT set_config('search_path', ?, false)", [$path]);
                     $events = PostgresTestSupport::storeForImplementation($writer, $prefix . 'event_', 'query-streams');
-                    $pg = new PostgresProjectionImplementation($writer, $prefix);
+                    $pg = new PostgresProjectionImplementation($writer);
                     $normalizer = new UltraNormalizer();
                     $runtime = new ProjectionRuntime(
                         new CourseProjection($writer, $prefix . 'course_model'),
@@ -279,7 +276,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
         try {
             $peer->executeStatement('SET search_path TO ' . $db->fetchOne('SHOW search_path'));
             $peer->executeStatement("SET lock_timeout = '100ms'");
-            $otherPg = new PostgresProjectionImplementation($peer, $f->fixture->prefix);
+            $otherPg = new PostgresProjectionImplementation($peer);
             $otherStore = PostgresTestSupport::storeForImplementation(
                 $peer,
                 $f->fixture->prefix . 'event_',
@@ -326,7 +323,7 @@ final class SegmentTopologyTest extends ProjectionTestCase
                 $f->fixture->prefix . 'event_',
                 'postgres' === $backend ? 'query-streams' : 'hstore',
             );
-            $pg = new PostgresProjectionImplementation($peer, $f->fixture->prefix);
+            $pg = new PostgresProjectionImplementation($peer);
             $other = $pg->createRefresh($otherStore, $f->catalog);
             $f->refresh->split($id, 0, 255);
             $peer->beginTransaction();

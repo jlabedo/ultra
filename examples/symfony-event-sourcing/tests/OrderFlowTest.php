@@ -97,7 +97,7 @@ final class OrderFlowTest extends KernelTestCase
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
         $refresh = self::getContainer()->get(PostgresProjectionRefresh::class);
         $tracking = $refresh->tracking();
-        $family = $refresh->family('order_summary');
+        $family = 'order_summary';
         $capture = $tracking->capture(fn() => $this->mediator->send(new ShipOrder('order-1')), expect: [$family]);
         self::assertNotNull($capture->receipt);
         $token = $capture->receipt->toString();
@@ -108,7 +108,7 @@ final class OrderFlowTest extends KernelTestCase
         self::assertInstanceOf(Kernel::class, self::$kernel);
         $command = new Application(self::$kernel)->find('ultra:cache-refresh:drain');
         $tester = new CommandTester($command);
-        $tester->execute([]);
+        $tester->execute(['family' => $family]);
 
         $tester->assertCommandIsSuccessful();
         $this->restartKernel();
