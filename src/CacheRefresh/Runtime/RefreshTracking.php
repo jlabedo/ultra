@@ -4,23 +4,28 @@ declare(strict_types=1);
 
 namespace Ultra\CacheRefresh;
 
-final class RefreshTracking
+final readonly class RefreshTracking
 {
-    /** @var array<string, non-empty-list<string>> */
-    private array $captures = [];
-
-    /** @var array<string, true> */
-    private array $recorded = [];
-
     /**
      * @internal Constructed by the CacheRefresh backend.
      * @param \Closure(string): (?array{expected: list<string>, pending: list<string>}) $status
      * @param \Closure(): bool $transactionActive
+     * @param (\Closure(string, non-empty-list<string>, float): bool)|null $progress
      */
     public function __construct(
-        private readonly \Closure $status,
-        private readonly \Closure $transactionActive,
+        private \Closure $status,
+        private \Closure $transactionActive,
+        private RefreshCaptures $captures = new RefreshCaptures(),
+        private ?\Closure $progress = null,
     ) {}
+
+    /** @internal
+     * @param \Closure(string, non-empty-list<string>, float): bool $progress
+     */
+    public function withProgress(\Closure $progress): self
+    {
+        return new self($this->status, $this->transactionActive, $this->captures, $progress);
+    }
 
     /**
      * Capture matching invalidations issued by this backend during the operation.
@@ -39,13 +44,13 @@ final class RefreshTracking
 
         $receipt = RefreshReceipt::issue();
         $id = $receipt->toString();
-        $this->captures[$id] = array_values(array_unique($expect));
+        $this->captures->active[$id] = array_values(array_unique($expect));
         try {
             $result = $operation();
 
-            return new CapturedRefresh($result, isset($this->recorded[$id]) ? $receipt : null);
+            return new CapturedRefresh($result, isset($this->captures->recorded[$id]) ? $receipt : null);
         } finally {
-            unset($this->captures[$id], $this->recorded[$id]);
+            unset($this->captures->active[$id], $this->captures->recorded[$id]);
         }
     }
 
@@ -63,7 +68,7 @@ final class RefreshTracking
             throw new \LogicException('Refresh receipts must be checked outside a source transaction.');
         }
 
-        $started = hrtime(true);
+        $deadline = (hrtime(true) / 1_000_000) + $timeoutMilliseconds;
         do {
             $status = ($this->status)($receipt->toString());
             if (null === $status) {
@@ -73,14 +78,18 @@ final class RefreshTracking
             if ([] === $selected || [] !== array_diff($selected, $status['expected'])) {
                 throw new \InvalidArgumentException('The receipt does not cover the requested refresh families.');
             }
-            if ([] === array_intersect($selected, $status['pending'])) {
+            $pending = array_values(array_intersect($selected, $status['pending']));
+            if ([] === $pending) {
                 return RefreshWaitResult::Reached;
             }
-            $remaining = $timeoutMilliseconds - ((hrtime(true) - $started) / 1_000_000);
-            if ($remaining <= 0) {
+            if ((hrtime(true) / 1_000_000) >= $deadline) {
                 return RefreshWaitResult::TimedOut;
             }
+            if (null !== $this->progress && ($this->progress)($receipt->toString(), $pending, $deadline)) {
+                continue;
+            }
 
+            $remaining = $deadline - (hrtime(true) / 1_000_000);
             usleep(max(0, (int) min(10_000, ceil($remaining * 1_000))));
         } while (true);
     }
@@ -91,12 +100,12 @@ final class RefreshTracking
      */
     public function activeCaptures(): array
     {
-        return $this->captures;
+        return $this->captures->active;
     }
 
     /** @internal */
     public function record(string $id): void
     {
-        $this->recorded[$id] = true;
+        $this->captures->recorded[$id] = true;
     }
 }

@@ -247,6 +247,6 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     /** @param array<array-key, RefreshWork> $families */
     public function worker(array $families, int $batchSize = 100): RefreshWorker
     {
-        return new RefreshWorker($this->connection, $families, $batchSize);
+        return new RefreshWorker($this->connection, $families, $this->tracking, $batchSize);
     }
 }

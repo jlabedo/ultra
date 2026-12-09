@@ -107,6 +107,33 @@ Generate and apply the CacheRefresh schema migration before deploying this versi
 The application can retire old receipts from `cache_refresh_receipt` according to its
 HTTP token retention policy. Retired tokens return `Unknown`.
 
+### Running refresh work while waiting
+
+PostgreSQL applications can opt in by obtaining the tracking instance from a configured
+worker. In Symfony, inject `Ultra\CacheRefresh_Postgres\RefreshWorker` in the process that
+should help run refresh work.
+
+```php
+$tracking = $worker->tracking();
+$result = $tracking->await(
+    RefreshReceipt::fromString($header),
+    timeoutMilliseconds: 50,
+    only: ['order_summary'],
+);
+```
+
+This instance shares capture scopes with `$cache->tracking()`, which continues to wait
+passively. Use the same `await()` after the source commit or in a later HTTP request.
+A ready receipt and a zero timeout each use one status read. With a positive budget, an
+outstanding receipt lets the worker attempt eligible batches on works linked to the
+selected families. The worker preserves batch order on each work, including any earlier
+traversal. Only families configured on that worker can run locally.
+
+If another worker holds the work lock or a retry is deferred, the caller polls as usual.
+Each local batch uses the same transaction, locking and retry rules as the dedicated worker.
+The timeout controls when another batch may start. A batch that has already started can
+finish after the deadline. Size batches for the latency expected of the calling process.
+
 ## In-memory worker
 
 The in-memory worker opens a batch transaction only after finding eligible work. If the

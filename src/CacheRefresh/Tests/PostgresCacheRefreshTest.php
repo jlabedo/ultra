@@ -122,6 +122,107 @@ final class PostgresCacheRefreshTest extends TestCase
         $tracking->await($receipt, 0, only: ['outside-capture']);
     }
 
+    public function test_on_demand_wait_runs_only_work_linked_to_the_selected_receipt_families(): void
+    {
+        $worker = $this->cache->worker(['counts' => $this->counts, 'summary' => $this->counts]);
+        $this->cache->activate('daily', 'counts', 'daily');
+        $this->cache->activate('unrelated', 'counts', 'unrelated');
+        $this->cache->activate('other', 'summary', 'other');
+        $worker->drain();
+        $this->cache->invalidate([['work' => 'unrelated']]);
+        $tracking = $worker->tracking();
+        $capture = $tracking->capture(fn() => $this->db->transactional(function (): void {
+            $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+            $this->cache->invalidateInTransaction([$this->alice(), ['work' => 'other']]);
+        }), expect: ['counts', 'summary']);
+        self::assertNotNull($capture->receipt);
+        $receipt = RefreshReceipt::fromString($capture->receipt->toString());
+
+        self::assertSame(RefreshWaitResult::TimedOut, $this->cache->tracking()->await($receipt, 5));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        self::assertFalse($this->peer->fetchOne('SELECT total FROM daily_total'));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 500, only: ['counts']));
+        self::assertSame(1, (int) $this->peer->fetchOne('SELECT total FROM daily_total'));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 500, only: ['counts']));
+        self::assertSame(
+            ['other', 'unrelated'],
+            $this->peer->fetchFirstColumn('SELECT work FROM cache_refresh_request ORDER BY work'),
+        );
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 500));
+        self::assertSame(['unrelated'], $this->peer->fetchFirstColumn('SELECT work FROM cache_refresh_request'));
+    }
+
+    public function test_on_demand_wait_finishes_an_earlier_traversal_and_its_own_continuation(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");
+        $this->cache->activate('daily', 'counts', 'all');
+        self::assertTrue($this->worker->processOne());
+        $tracking = $this->worker->tracking();
+        $capture = $this->cache->tracking()->capture(fn() => $this->db->transactional(function (): void {
+            $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+            $this->cache->invalidateInTransaction([['work' => 'daily']]);
+        }), expect: ['counts']);
+        self::assertNotNull($capture->receipt);
+        self::assertSame(1, $this->aliceCount());
+
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 500));
+        self::assertSame(2, $this->aliceCount());
+        self::assertSame(0, $this->worker->drain());
+    }
+
+    public function test_on_demand_wait_skips_a_locked_work_and_respects_its_retry_deadline(): void
+    {
+        $this->cache->activate('daily', 'counts', 'all');
+        $this->worker->drain();
+        $tracking = $this->worker->tracking();
+        $capture = $this->producer->tracking()->capture(
+            fn() => $this->producer->invalidate([$this->alice()]),
+            expect: ['counts'],
+        );
+        self::assertNotNull($capture->receipt);
+
+        $this->peer->transactional(function () use ($capture, $tracking): void {
+            $this->peer->fetchOne("SELECT id FROM cache_refresh_work WHERE id = 'daily' FOR NO KEY UPDATE");
+            self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 25));
+            self::assertFalse($this->peer->fetchOne('SELECT total FROM daily_total'));
+        });
+
+        $attempts = 0;
+        $this->counts->afterRead = static function () use (&$attempts): void {
+            ++$attempts;
+            throw new \RuntimeException('count failed');
+        };
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 100));
+        self::assertSame(1, $attempts);
+        self::assertFalse($this->peer->fetchOne('SELECT total FROM daily_total'));
+        $this->counts->afterRead = null;
+        $this->producer->invalidate([['work' => 'daily', 'tag' => '{"username":"Bob","day":"2026-12-04"}']]);
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 25));
+        self::assertFalse($this->peer->fetchOne('SELECT total FROM daily_total'));
+
+        $this->db->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 500));
+    }
+
+    public function test_on_demand_wait_starts_no_further_batch_after_the_deadline(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");
+        $tracking = $this->worker->tracking();
+        $capture = $tracking->capture(fn() => $this->cache->activate('daily', 'counts', 'all'), expect: ['counts']);
+        self::assertNotNull($capture->receipt);
+        $started = 0;
+        $this->counts->afterRead = static function () use (&$started): void {
+            ++$started;
+            usleep(200_000);
+        };
+
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, 100));
+        self::assertSame(1, $started);
+        self::assertSame(['Alice'], $this->peer->fetchFirstColumn('SELECT username FROM daily_total'));
+        $this->counts->afterRead = null;
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 500));
+    }
+
     public function test_a_receipt_is_unknown_if_the_source_rolls_back(): void
     {
         $this->cache->activate('daily', 'counts', 'all');

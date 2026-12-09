@@ -119,6 +119,21 @@ final class OrderFlowTest extends KernelTestCase
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
     }
 
+    public function test_a_synchronous_command_can_refresh_its_own_projection_before_reading(): void
+    {
+        $container = self::getContainer();
+        $tracking = $container->get(RefreshWorker::class)->tracking();
+        $capture = $tracking->capture(fn() => $this->mediator->send(new PlaceOrder(
+            'order-1',
+            'Ada',
+        )), expect: ['order_summary']);
+        self::assertNotNull($capture->receipt);
+        self::assertSame([], $this->rows());
+
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 500));
+        self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'placed']], $this->rows());
+    }
+
     public function test_failed_work_discards_events_and_activity_and_runner_can_be_reused(): void
     {
         try {

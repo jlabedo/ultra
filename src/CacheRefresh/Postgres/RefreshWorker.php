@@ -7,6 +7,7 @@ namespace Ultra\CacheRefresh_Postgres;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWork;
 
 final readonly class RefreshWorker
@@ -24,15 +25,47 @@ final readonly class RefreshWorker
         ))
         SQL;
 
+    /** Pending work tied to the receipt with a runnable request or a runnable traversal ahead of it. */
+    private const string RECEIPT_WORKS = 'SELECT r.work FROM cache_refresh_request r
+        WHERE r.receipts IS NOT NULL AND r.receipts @> CAST(? AS jsonb)
+          AND r.retry_at <= statement_timestamp()
+          AND (' . self::ELIGIBLE_SCOPE . ' OR (
+              r.tag IS NULL AND NOT r.continuation AND EXISTS (
+                  SELECT 1 FROM cache_refresh_request c WHERE c.work = r.work AND c.continuation
+                    AND c.retry_at <= statement_timestamp()
+              )
+          ))';
+
     /** @param array<array-key, RefreshWork> $families */
     public function __construct(
         private Connection $connection,
         private array $families,
+        private RefreshTracking $tracking,
         private int $batchSize = 100,
     ) {
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
+    }
+
+    /** Opt in to running local batches while waiting on receipts. */
+    public function tracking(): RefreshTracking
+    {
+        return $this->tracking->withProgress($this->processForReceipt(...));
+    }
+
+    /** @param non-empty-list<string> $families */
+    private function processForReceipt(string $receipt, array $families, float $deadline): bool
+    {
+        $families = array_values(array_intersect($families, array_keys($this->families)));
+        if ([] === $families || (hrtime(true) / 1_000_000) >= $deadline) {
+            return false;
+        }
+
+        $receiptFilter = json_encode([$receipt], JSON_THROW_ON_ERROR);
+        return RefreshBatchOutcome::Attempted === $this->connection->transactional(
+            fn() => $this->processBatch($families, $receiptFilter, $deadline),
+        );
     }
 
     /** Process one eligible batch. False means no configured work is ready and unlocked. */
@@ -63,8 +96,19 @@ final readonly class RefreshWorker
     }
 
     /** @param non-empty-list<array-key> $families */
-    private function processBatch(array $families): RefreshBatchOutcome
-    {
+    private function processBatch(
+        array $families,
+        ?string $receipt = null,
+        ?float $deadline = null,
+    ): RefreshBatchOutcome {
+        $parameters = [$families];
+        $types = [ArrayParameterType::STRING];
+        $receiptCondition = '';
+        if (null !== $receipt) {
+            $receiptCondition = ' AND w.id IN (' . self::RECEIPT_WORKS . ')';
+            $parameters[] = $receipt;
+            $types[] = ParameterType::STRING;
+        }
         $work = $this->connection->fetchAssociative(
             "SELECT w.id, w.family, w.work_key, encode(w.cursor, 'hex') AS cursor
             FROM cache_refresh_work w
@@ -75,21 +119,26 @@ final readonly class RefreshWorker
             . '
                 ORDER BY r.id LIMIT 1
             ) first ON true
-            WHERE w.family IN (?)
-            ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED',
-            [$families],
-            [ArrayParameterType::STRING],
+            WHERE w.family IN (?)'
+            . $receiptCondition
+            . ' ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED',
+            $parameters,
+            $types,
         );
         if (false === $work) {
             return RefreshBatchOutcome::Idle;
         }
 
         $id = (string) $work['id'];
-        $rows = $this->batch($id);
+        $rows = $this->batch($id, $receipt);
         if ([] === $rows) {
             // A previous worker may have consumed the selected request before we locked the work.
             return RefreshBatchOutcome::StaleSelection;
         }
+        if (null !== $deadline && (hrtime(true) / 1_000_000) >= $deadline) {
+            return RefreshBatchOutcome::Idle;
+        }
+
         $handler = $this->families[$work['family']];
         try {
             $this->connection->transactional(fn() => $this->applyBatch($id, $work, $rows, $handler));
@@ -106,12 +155,24 @@ final readonly class RefreshWorker
     }
 
     /** @return list<array{id: int|string, tag: ?string}> */
-    private function batch(string $work): array
+    private function batch(string $work, ?string $receipt): array
     {
+        $parameters = [$work];
+        $types = [ParameterType::STRING];
+        $receiptCondition = '';
+        if (null !== $receipt) {
+            // Recheck the receipt in the snapshot taken after locking the work.
+            $receiptCondition = ' AND r.work IN (' . self::RECEIPT_WORKS . ')';
+            $parameters[] = $receipt;
+            $types[] = ParameterType::STRING;
+        }
+        $parameters[] = $this->batchSize;
+        $types[] = ParameterType::INTEGER;
+
         // Oldest eligible request chooses the batch kind. A failing input retries alone.
         $sql = 'WITH ready AS NOT MATERIALIZED (
             SELECT r.* FROM cache_refresh_request r WHERE r.work = ? AND r.retry_at <= statement_timestamp()
-              AND ' . self::ELIGIBLE_SCOPE . '
+              AND ' . self::ELIGIBLE_SCOPE . $receiptCondition . '
         ), first AS (SELECT * FROM ready ORDER BY id LIMIT 1)
         SELECT r.id, r.tag FROM ready r CROSS JOIN first
         WHERE r.id = first.id OR (
@@ -120,14 +181,7 @@ final readonly class RefreshWorker
         )
         ORDER BY r.id LIMIT ?';
         /** @var list<array{id: int|string, tag: ?string}> */
-        return $this->connection->fetchAllAssociative(
-            $sql,
-            [$work, $this->batchSize],
-            [
-                ParameterType::STRING,
-                ParameterType::INTEGER,
-            ],
-        );
+        return $this->connection->fetchAllAssociative($sql, $parameters, $types);
     }
 
     /** @param array<string,mixed> $record
