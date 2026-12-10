@@ -11,12 +11,14 @@ readonly class LoadResult
 {
     /**
      * @param list<Event> $events events matching the query, in replay order
+     * @param ?list<?int> $sequences journal sequence per event, with null entries for pending events
      */
     public function __construct(
         public array $events,
         public Checkpoint $checkpoint,
         public StreamQuery $baseQuery,
         public bool $hasMore = false,
+        public ?array $sequences = null,
     ) {}
 
     public function appendCondition(): AppendCondition

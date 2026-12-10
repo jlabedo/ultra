@@ -11,7 +11,7 @@ use Ultra\Transaction\TransactionMode;
 
 /**
  * Single-process backend. Pending work and cursor participate in the storage transaction.
- * @phpstan-type Request array{tag: ?string, receipts: list<string>}
+ * @phpstan-type Request array{tag: ?string, receipts: list<string>, continuation: bool}
  */
 final readonly class InMemoryCacheRefresh implements CacheRefresh
 {
@@ -19,8 +19,8 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
     private InMemoryArray $works;
     /** @var InMemoryArray<array<array-key,list<Request>>> */
     private InMemoryArray $requests;
-    /** @var InMemoryArray<array<array-key,list<string>>> */
-    private InMemoryArray $continuations;
+    /** @var InMemoryArray<array<array-key, array<array-key, string>>> */
+    private InMemoryArray $tagCursors;
     /** @var InMemoryArray<array<string, non-empty-list<string>>> */
     private InMemoryArray $receipts;
     private RefreshTracking $tracking;
@@ -33,11 +33,11 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         $works = [];
         /** @var array<array-key,list<Request>> $requests */
         $requests = [];
-        /** @var array<array-key,list<string>> $pending */
-        $pending = [];
+        /** @var array<array-key, array<array-key, string>> $tagCursors */
+        $tagCursors = [];
         $this->works = $storage->array(self::class . '.works', $works);
         $this->requests = $storage->array(self::class . '.requests', $requests);
-        $this->continuations = $storage->array(self::class . '.continuations', $pending);
+        $this->tagCursors = $storage->array(self::class . '.tagCursors', $tagCursors);
         /** @var array<string, non-empty-list<string>> $receipts */
         $receipts = [];
         $this->receipts = $storage->array(self::class . '.receipts', $receipts);
@@ -59,7 +59,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
 
         $pending = [];
         foreach ($this->requests->values as $work => $requests) {
-            $receipts = $this->continuations->values[$work] ?? [];
+            $receipts = [];
             foreach ($requests as $request) {
                 array_push($receipts, ...$request['receipts']);
             }
@@ -71,7 +71,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return ['expected' => $expected, 'pending' => $pending];
     }
 
-    public function activate(string $id, string $family, string $key): bool
+    public function activate(string $id, string $family, string $key, bool $schedule = true): bool
     {
         if (isset($this->works->values[$id])) {
             $work = $this->works->values[$id];
@@ -90,8 +90,58 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
             'work_key' => $key,
             'cursor' => null,
         ];
-        $this->invalidate([['work' => $id]]);
+        if ($schedule) {
+            $this->invalidate([['work' => $id]]);
+        }
         return true;
+    }
+
+    public function loadCursor(string $id): ?string
+    {
+        $work = $this->works->values[$id] ?? throw new \LogicException('The refresh work is not registered: ' . $id);
+        return $work['cursor'];
+    }
+
+    public function lockTags(array $targets): void
+    {
+        if ([] !== $targets && !$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Tag locks require an active transaction.');
+        }
+    }
+
+    public function tagCursors(string $family, array $tags): array
+    {
+        return array_intersect_key($this->tagCursors->values[$family] ?? [], array_flip($tags));
+    }
+
+    public function saveTagCursors(string $family, array $cursors): void
+    {
+        if ([] === $cursors) {
+            return;
+        }
+        if (!$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Saving tag cursors requires an active transaction.');
+        }
+        foreach ($cursors as $tag => $cursor) {
+            if (null === $cursor) {
+                unset($this->tagCursors->values[$family][$tag]);
+                continue;
+            }
+            $this->tagCursors->values[$family][$tag] = $cursor;
+        }
+    }
+
+    public function scheduleTraversals(array $works): void
+    {
+        if ([] !== $works && !$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Scheduling traversal requires an active transaction.');
+        }
+        foreach (array_unique($works) as $id) {
+            if (!isset($this->works->values[$id])) {
+                throw new \LogicException('Unknown work.');
+            }
+            $this->requests->values[$id][] = ['tag' => null, 'receipts' => [], 'continuation' => false];
+        }
     }
 
     public function routingWorks(string|array $families): array
@@ -119,21 +169,14 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         // The memory transaction executes on a single thread.
     }
 
-    public function replace(string $family, array $ids, callable $plan): void
+    public function replace(string $family, array $ids, callable $plan, ?callable $routeTag = null): void
     {
-        $this->transactions->transactional(function () use ($family, $ids, $plan): void {
+        $this->transactions->transactional(function () use ($family, $ids, $plan, $routeTag): void {
             $cursors = [];
             foreach ($ids as $id) {
                 $work = $this->works->values[$id] ?? null;
-                if (
-                    null === $work
-                    || $work['family'] !== $family
-                    || [] !== array_filter(
-                        $this->requests->values[$id] ?? [],
-                        static fn(array $request): bool => null !== $request['tag'],
-                    )
-                ) {
-                    throw new \LogicException('Only works in the family without tagged invalidations can be replaced.');
+                if (null === $work || $work['family'] !== $family) {
+                    throw new \LogicException('Refresh topology changed.');
                 }
                 $cursors[$work['work_key']] = $work['cursor'];
             }
@@ -146,12 +189,23 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 }
             }
             $receipts = [];
+            $tagged = [];
+            $keys = array_map(strval(...), array_keys($new));
             foreach ($ids as $id) {
-                array_push($receipts, ...$this->continuations->values[$id] ?? []);
                 foreach ($this->requests->values[$id] ?? [] as $request) {
-                    array_push($receipts, ...$request['receipts']);
+                    if (null === $request['tag']) {
+                        array_push($receipts, ...$request['receipts']);
+                        continue;
+                    }
+                    $key = null === $routeTag ? null : $routeTag($request['tag'], $keys);
+                    if (null === $key || !array_key_exists($key, $new)) {
+                        throw new \LogicException(
+                            'Replacing tagged invalidations requires routing each tag to a successor.',
+                        );
+                    }
+                    $tagged[$key][] = $request;
                 }
-                unset($this->works->values[$id], $this->requests->values[$id], $this->continuations->values[$id]);
+                unset($this->works->values[$id], $this->requests->values[$id]);
             }
             $receipts = array_values(array_unique($receipts));
             foreach ($new as $key => $cursor) {
@@ -161,7 +215,10 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                     'work_key' => (string) $key,
                     'cursor' => $cursor,
                 ];
-                $this->requests->values[$id] = [['tag' => null, 'receipts' => $receipts]];
+                $this->requests->values[$id] = [
+                    ...($tagged[$key] ?? []),
+                    ['tag' => null, 'receipts' => $receipts, 'continuation' => false],
+                ];
             }
         }, TransactionMode::JoinOrStart);
     }
@@ -187,7 +244,11 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 $this->receipts->values[$receipt] = $families;
                 $this->tracking->record($receipt);
             }
-            $this->requests->values[$id][] = ['tag' => $target['tag'] ?? null, 'receipts' => $receipts];
+            $this->requests->values[$id][] = [
+                'tag' => $target['tag'] ?? null,
+                'receipts' => $receipts,
+                'continuation' => false,
+            ];
         }
     }
 
@@ -207,7 +268,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         $id = array_find_key(
             $this->requests->values,
             fn(array $requests, string|int $id): bool => (
-                ([] !== $requests || isset($this->continuations->values[$id]))
+                [] !== $requests
                 && isset($families[$this->works->values[$id]['family']])
                 && (null === $enabled || $enabled($this->works->values[$id]['work_key']))
             ),
@@ -216,40 +277,62 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
             return false;
         }
 
-        return $this->transactions->transactional(function () use ($families, $id): bool {
-            $work = $this->works->values[$id];
-            $handler = $families[$work['family']];
-            $continuing = isset($this->continuations->values[$id]);
-            $requests = $continuing
-                ? [['tag' => null, 'receipts' => $this->continuations->values[$id]]]
-                : array_splice($this->requests->values[$id], 0, 100);
-            unset($this->continuations->values[$id]);
-            $tags = array_column($requests, 'tag');
-            if (in_array(null, $tags, true)) {
-                $progress = $handler->refresh($work['work_key'], $work['cursor']);
-                $this->works->values[$id]['cursor'] = $progress->cursor;
-                if ($progress->more) {
-                    $receipts = [];
-                    foreach ($requests as $request) {
-                        if (null !== $request['tag']) {
-                            continue;
-                        }
-
-                        array_push($receipts, ...$request['receipts']);
+        return $this->transactions->transactional(
+            function () use ($families, $id): bool {
+                $work = $this->works->values[$id];
+                $handler = $families[$work['family']];
+                $pending = $this->requests->values[$id];
+                $continuing = in_array(true, array_column($pending, 'continuation'), true);
+                $first = array_find(
+                    $pending,
+                    static fn(array $r): bool => !$continuing || $r['continuation'] || null !== $r['tag'],
+                );
+                assert(null !== $first, 'A nonempty queue always has an eligible request.');
+                $requests = [];
+                $remaining = [];
+                foreach ($pending as $request) {
+                    if (
+                        count($requests) < 100
+                        && $request['continuation'] === $first['continuation']
+                        && (null === $request['tag']) === (null === $first['tag'])
+                    ) {
+                        $requests[] = $request;
+                        continue;
                     }
-                    $this->continuations->values[$id] = array_values(array_unique($receipts));
+                    $remaining[] = $request;
                 }
-            }
-            $tags = array_values(array_unique(array_filter($tags, static fn(?string $tag): bool => null !== $tag)));
-            if ([] !== $tags) {
-                $handler->refreshTags($work['work_key'], $tags);
-            }
-            $remaining = $this->requests->values[$id];
-            unset($this->requests->values[$id]);
-            if ([] !== $remaining || isset($this->continuations->values[$id])) {
+                unset($this->requests->values[$id]);
                 $this->requests->values[$id] = $remaining;
-            }
-            return true;
-        }, TransactionMode::JoinOrStart);
+                if (null === $first['tag']) {
+                    $progress = $handler->refresh($work['work_key'], $work['cursor']);
+                    $this->works->values[$id]['cursor'] = $progress->cursor;
+                    if ($progress->more) {
+                        $receipts = [];
+                        foreach ($requests as $request) {
+                            array_push($receipts, ...$request['receipts']);
+                        }
+                        $this->requests->values[$id][] = [
+                            'tag' => null,
+                            'receipts' => array_values(array_unique($receipts)),
+                            'continuation' => true,
+                        ];
+                    }
+                } else {
+                    /** @var non-empty-list<string> $tags */
+                    $tags = array_values(array_unique(array_column($requests, 'tag')));
+                    if (
+                        $handler->refreshTags($work['work_key'], $tags, $work['cursor'])
+                        && !in_array(null, array_column($this->requests->values[$id], 'tag'), true)
+                    ) {
+                        $this->scheduleTraversals([(string) $id]);
+                    }
+                }
+                if ([] === $this->requests->values[$id]) {
+                    unset($this->requests->values[$id]);
+                }
+                return true;
+            },
+            TransactionMode::JoinOrStart,
+        );
     }
 }

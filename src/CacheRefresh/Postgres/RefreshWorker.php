@@ -200,7 +200,14 @@ final readonly class RefreshWorker
             );
             /** @var non-empty-list<string> $tags */
             $tags = array_values(array_unique(array_column($rows, 'tag')));
-            $handler->refreshTags($key, $tags);
+            if ($handler->refreshTags($key, $tags, $cursor)) {
+                // This worker owns the work lock. An existing pass will cover the refreshed scopes.
+                $this->connection->executeStatement(
+                    'INSERT INTO cache_refresh_request (work)
+                     SELECT ? WHERE NOT EXISTS (SELECT 1 FROM cache_refresh_request WHERE work = ? AND tag IS NULL)',
+                    [$work, $work],
+                );
+            }
             return;
         }
         $progress = $handler->refresh($key, $cursor);

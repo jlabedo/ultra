@@ -378,7 +378,10 @@ final class PostgresCacheRefreshTest extends TestCase
                 };
             }
 
-            public function refreshTags(string $key, array $tags): void {}
+            public function refreshTags(string $key, array $tags, ?string $cursor): bool
+            {
+                return false;
+            }
         };
         $worker = $this->cache->worker(['scan' => $handler]);
         $this->cache->activate('scan', 'scan', 'all');
@@ -406,7 +409,10 @@ final class PostgresCacheRefreshTest extends TestCase
                 return new RefreshProgress((string) $next, $next < 4);
             }
 
-            public function refreshTags(string $key, array $tags): void {}
+            public function refreshTags(string $key, array $tags, ?string $cursor): bool
+            {
+                return false;
+            }
         };
         $this->cache->activate('scan', 'scan', 'all');
         $worker = $this->cache->worker(['scan' => $handler]);
@@ -473,6 +479,86 @@ final class PostgresCacheRefreshTest extends TestCase
             ['Alice', 'Bob'],
             $this->db->fetchFirstColumn('SELECT username FROM daily_total ORDER BY username'),
         );
+    }
+
+    public function test_replacing_work_routes_a_failed_tag_with_its_receipt_and_retry_state(): void
+    {
+        $this->cache->activate('daily', 'counts', 'all', schedule: false);
+        $tracking = $this->cache->tracking();
+        $receipt = $tracking->capture(fn() => $this->cache->invalidate([$this->alice()]), expect: ['counts'])->receipt;
+        self::assertNotNull($receipt);
+        $this->counts->afterRead = static fn() => throw new \RuntimeException('Retry this tag.');
+        self::assertTrue($this->worker->processOne());
+        $this->counts->afterRead = null;
+        $retry = 'SELECT failures, retry_at, last_error FROM cache_refresh_request WHERE tag IS NOT NULL';
+        $before = $this->db->fetchAssociative($retry);
+
+        $this->db->transactional(function (): void {
+            $this->cache->lockRouting(['counts'], true);
+            $this->cache->replace(
+                'counts',
+                ['daily'],
+                static fn() => ['other' => null, 'alice' => null],
+                static fn() => 'alice',
+            );
+        });
+        self::assertSame($before, $this->db->fetchAssociative($retry));
+        self::assertSame(
+            'alice',
+            $this->db->fetchOne(
+                'SELECT work_key FROM cache_refresh_work w JOIN cache_refresh_request r ON r.work = w.id WHERE tag IS NOT NULL',
+            ),
+        );
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        $this->db->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity' WHERE tag IS NOT NULL");
+        self::assertTrue($this->worker->processOne());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+        self::assertSame(2, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+    }
+
+    public function test_tag_cursors_and_receipts_commit_ahead_of_the_follow_up_traversal(): void
+    {
+        $handler = new class($this->cache) implements RefreshWork {
+            public function __construct(
+                private PostgresCacheRefresh $cache,
+            ) {}
+
+            public function refresh(string $key, ?string $cursor): RefreshProgress
+            {
+                if (null === $cursor) {
+                    return new RefreshProgress("\0start", false);
+                }
+                $this->cache->lockTags([['family' => 'incremental', 'tag' => '7']]);
+                TestCase::assertSame([7 => "\xFF"], $this->cache->tagCursors('incremental', ['7']));
+                $this->cache->saveTagCursors('incremental', [7 => null]);
+                return new RefreshProgress('end', false);
+            }
+
+            public function refreshTags(string $key, array $tags, ?string $cursor): bool
+            {
+                TestCase::assertSame(['7'], $tags);
+                TestCase::assertSame("\0start", $cursor);
+                $this->cache->lockTags([['family' => 'incremental', 'tag' => '7']]);
+                $this->cache->saveTagCursors('incremental', [7 => "\xFF"]);
+                return true;
+            }
+        };
+        $worker = $this->cache->worker(['incremental' => $handler]);
+        $this->cache->activate('incremental', 'incremental', 'all');
+        self::assertTrue($worker->processOne());
+        $tracking = $this->cache->tracking();
+        $receipt = $tracking->capture(fn() => $this->cache->invalidate([[
+            'work' => 'incremental',
+            'tag' => '7',
+        ]]), expect: ['incremental'])->receipt;
+        self::assertNotNull($receipt);
+        self::assertTrue($worker->processOne());
+        self::assertSame([7 => "\xFF"], $this->producer->tagCursors('incremental', ['7']));
+        self::assertSame("\0start", $this->producer->loadCursor('incremental'));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+        self::assertTrue($worker->processOne());
+        self::assertSame('end', $this->producer->loadCursor('incremental'));
+        self::assertSame([], $this->producer->tagCursors('incremental', ['7']));
     }
 
     public function test_an_invalidation_failure_rolls_back_the_source_write(): void

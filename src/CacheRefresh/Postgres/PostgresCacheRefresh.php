@@ -26,6 +26,87 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         return $this->tracking;
     }
 
+    /** Read the traversal cursor without taking a worker lock. */
+    public function loadCursor(string $id): ?string
+    {
+        /** @var string|false|null $cursor */
+        $cursor = $this->connection->fetchOne("SELECT encode(cursor, 'hex') FROM cache_refresh_work WHERE id = ?", [
+            $id,
+        ]);
+        if (false === $cursor) {
+            throw new \LogicException('The refresh work is not registered: ' . $id);
+        }
+
+        return null === $cursor ? null : pack('H*', $cursor);
+    }
+
+    public function lockTags(array $targets): void
+    {
+        if ([] === $targets) {
+            return;
+        }
+        if (!$this->connection->isTransactionActive()) {
+            throw new \LogicException('Tag locks require an active transaction.');
+        }
+        $this->connection->executeQuery("SELECT pg_advisory_xact_lock(lock_id) FROM (
+                SELECT DISTINCT hashtextextended(jsonb_build_array('cache-refresh-tag', family, tag)::text, 0) AS lock_id
+                FROM jsonb_to_recordset(CAST(? AS jsonb)) AS targets(family text, tag text) ORDER BY lock_id
+            ) locks", [json_encode($targets, JSON_THROW_ON_ERROR)]);
+    }
+
+    public function tagCursors(string $family, array $tags): array
+    {
+        /** @var array<array-key, string> $cursors */
+        $cursors = $this->connection->fetchAllKeyValue(
+            "SELECT tag, encode(cursor, 'hex') FROM cache_refresh_tag_cursor WHERE family = ? AND tag IN (?)",
+            [$family, $tags],
+            [ParameterType::STRING, ArrayParameterType::STRING],
+        );
+        return array_map(static fn(string $cursor): string => pack('H*', $cursor), $cursors);
+    }
+
+    public function saveTagCursors(string $family, array $cursors): void
+    {
+        if ([] === $cursors) {
+            return;
+        }
+        if (!$this->connection->isTransactionActive()) {
+            throw new \LogicException('Saving tag cursors requires an active transaction.');
+        }
+        $values = array_map(static fn(?string $cursor): ?string => null === $cursor
+            ? null
+            : bin2hex($cursor), $cursors);
+        $this->connection->executeStatement(
+            <<<'SQL'
+                WITH changes AS (
+                    SELECT key AS tag, value AS cursor FROM jsonb_each_text(CAST(? AS jsonb))
+                ), removed AS (
+                    DELETE FROM cache_refresh_tag_cursor saved USING changes
+                    WHERE saved.family = ? AND saved.tag = changes.tag AND changes.cursor IS NULL
+                )
+                INSERT INTO cache_refresh_tag_cursor (family, tag, cursor)
+                SELECT ?, tag, decode(cursor, 'hex') FROM changes WHERE cursor IS NOT NULL
+                ON CONFLICT (family, tag) DO UPDATE SET cursor = EXCLUDED.cursor
+                SQL,
+            [json_encode((object) $values, JSON_THROW_ON_ERROR), $family, $family],
+        );
+    }
+
+    public function scheduleTraversals(array $works): void
+    {
+        if ([] === $works) {
+            return;
+        }
+        if (!$this->connection->isTransactionActive()) {
+            throw new \LogicException('Scheduling traversal requires an active transaction.');
+        }
+        $this->connection->executeStatement(
+            'INSERT INTO cache_refresh_request (work)
+             SELECT DISTINCT id FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS id ORDER BY id',
+            [json_encode($works, JSON_THROW_ON_ERROR)],
+        );
+    }
+
     /** @return ?array{expected: list<string>, pending: list<string>} */
     private function receiptStatus(string $id): ?array
     {
@@ -54,9 +135,9 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     }
 
     /** Registering the same work again preserves its cursor and pending work. */
-    public function activate(string $id, string $family, string $key): bool
+    public function activate(string $id, string $family, string $key, bool $schedule = true): bool
     {
-        return $this->connection->transactional(function () use ($id, $family, $key): bool {
+        return $this->connection->transactional(function () use ($id, $family, $key, $schedule): bool {
             $this->lockRouting([$family]);
             $created = $this->connection->executeStatement('INSERT INTO cache_refresh_work (id, family, work_key) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [
                 $id,
@@ -64,7 +145,9 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                 $key,
             ]);
             if (1 === $created) {
-                $this->invalidateInTransaction([['work' => $id]]);
+                if ($schedule) {
+                    $this->invalidateInTransaction([['work' => $id]]);
+                }
             } elseif (
                 false === $this->connection->fetchOne('SELECT id FROM cache_refresh_work WHERE id = ? AND family = ? AND work_key = ?', [
                     $id,
@@ -106,9 +189,9 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         );
     }
 
-    public function replace(string $family, array $ids, callable $plan): void
+    public function replace(string $family, array $ids, callable $plan, ?callable $routeTag = null): void
     {
-        $this->connection->transactional(function () use ($family, $ids, $plan): void {
+        $this->connection->transactional(function () use ($family, $ids, $plan, $routeTag): void {
             $rows = $this->connection->fetchAllAssociative(
                 "SELECT work_key, encode(cursor, 'hex') AS cursor FROM cache_refresh_work
                  WHERE family = ? AND id IN (?) ORDER BY id FOR UPDATE",
@@ -122,23 +205,31 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             foreach ($rows as $row) {
                 $cursors[$row['work_key']] = null === $row['cursor'] ? null : pack('H*', $row['cursor']);
             }
-            if (
-                false !== $this->connection->fetchOne(
-                    'SELECT 1 FROM cache_refresh_request WHERE work IN (?) AND tag IS NOT NULL LIMIT 1',
-                    [$ids],
-                    [ArrayParameterType::STRING],
-                )
-            ) {
-                throw new \LogicException('Replacing tagged invalidations requires explicit routing.');
-            }
             $new = $plan($cursors);
             if ([] === $new) {
                 throw new \LogicException('Replacement requires a successor.');
             }
+            $tags = $this->connection->fetchAllAssociative(
+                'SELECT tag, receipts, failures, retry_at, last_error FROM cache_refresh_request
+                 WHERE work IN (?) AND tag IS NOT NULL ORDER BY id',
+                [$ids],
+                [ArrayParameterType::STRING],
+            );
+            $keys = array_map(strval(...), array_keys($new));
+            $tagged = [];
+            foreach ($tags as $tag) {
+                $key = null === $routeTag ? null : $routeTag((string) $tag['tag'], $keys);
+                if (null === $key || !array_key_exists($key, $new)) {
+                    throw new \LogicException(
+                        'Replacing tagged invalidations requires routing each tag to a successor.',
+                    );
+                }
+                $tagged[] = [$key, $tag];
+            }
             $receipts = $this->connection->fetchOne(<<<'SQL'
                 SELECT jsonb_agg(DISTINCT receipt)
                 FROM cache_refresh_request r CROSS JOIN LATERAL jsonb_array_elements_text(r.receipts) AS receipt
-                WHERE r.work IN (?)
+                WHERE r.work IN (?) AND r.tag IS NULL
                 SQL, [$ids], [ArrayParameterType::STRING]);
             $this->connection->executeStatement(
                 'DELETE FROM cache_refresh_request WHERE work IN (?)',
@@ -159,7 +250,23 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                     (string) $key,
                     null === $cursor ? null : bin2hex($cursor),
                 ]);
-                $targets[] = $id;
+                $targets[$key] = $id;
+            }
+            $requests = [];
+            foreach ($tagged as [$key, $tag]) {
+                $requests[] = ['work' => $targets[$key], ...$tag];
+            }
+            if ([] !== $requests) {
+                $this->connection->executeStatement(
+                    <<<'SQL'
+                        INSERT INTO cache_refresh_request (work, tag, receipts, failures, retry_at, last_error)
+                        SELECT item->>'work', item->>'tag', CAST(item->>'receipts' AS jsonb),
+                               CAST(item->>'failures' AS integer), CAST(item->>'retry_at' AS timestamptz), item->>'last_error'
+                        FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS requests(item, position)
+                        ORDER BY position
+                        SQL,
+                    [json_encode($requests, JSON_THROW_ON_ERROR)],
+                );
             }
             $this->connection->executeStatement(
                 <<<'SQL'
@@ -167,7 +274,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                     SELECT work, CAST(? AS jsonb) FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS work
                     ORDER BY work
                     SQL,
-                [$receipts, json_encode($targets, JSON_THROW_ON_ERROR)],
+                [$receipts, json_encode(array_values($targets), JSON_THROW_ON_ERROR)],
             );
         });
     }

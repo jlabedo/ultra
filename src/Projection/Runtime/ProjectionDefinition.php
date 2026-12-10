@@ -6,6 +6,7 @@ namespace Ultra\Projection;
 
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\BucketHasher;
+use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Projection\Attribute\Projection;
@@ -23,6 +24,7 @@ final readonly class ProjectionDefinition
         public string $partitionDimension,
         public ?string $flushMethod,
         private array $handlers,
+        public bool $synchronous = false,
     ) {}
 
     public static function fromClass(string $class): self
@@ -49,6 +51,7 @@ final readonly class ProjectionDefinition
             partitionDimension: $attribute->partitionBy,
             flushMethod: self::resolveFlushMethod($reflection),
             handlers: $handlers,
+            synchronous: $attribute->synchronous,
         );
     }
 
@@ -74,6 +77,13 @@ final readonly class ProjectionDefinition
             $this->partitionDimension,
             $bucketFrom,
             $bucketTo,
+            ...$this->handledEventTypes(),
+        );
+    }
+
+    public function streamQueryForPartition(string $id): StreamQuery
+    {
+        return StreamQuery::forStream(new DomainIdentifier($this->partitionDimension, $id))->ofTypes(
             ...$this->handledEventTypes(),
         );
     }

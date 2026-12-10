@@ -118,7 +118,7 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertNotSame($firstContainer, $this->kernel->getContainer());
         self::assertSame($firstContainer::class, $this->kernel->getContainer()::class);
         self::assertCount(1, $this->service(EventStore::class)->load(StreamQuery::all())->events);
-        self::assertSame(1, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['first'], $this->projection()->applied);
         $this->reboot();
         self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
@@ -164,7 +164,7 @@ final class InMemoryTestSessionTest extends TestCase
 
         $this->reboot();
         $tracking = $this->service(RefreshTracking::class);
-        self::assertSame(1, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['projected'], $this->projection()->applied);
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0, only: [$projectionFamily]));
         self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
@@ -191,7 +191,7 @@ final class InMemoryTestSessionTest extends TestCase
             $this->service(EventStore::class)->append([$event, $this->transactionalEvent('enabled projection')]);
         });
         $this->reboot();
-        self::assertSame(1, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['enabled projection'], $this->transactionalProjection()->readModel->applied);
         self::assertSame([], $this->projection()->applied);
         self::assertCount(2, $this->service(EventStore::class)->load(StreamQuery::all())->events);
@@ -293,7 +293,7 @@ final class InMemoryTestSessionTest extends TestCase
         $flush(null);
         self::assertSame(['name' => 'new'], $rows->rowByKey('courses', $key, ['name']));
         self::assertFalse($rows->isTransactionActive());
-        self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
+        self::assertSame(4, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['history', 'new'], $model->applied);
         self::assertSame(['asynchronous'], $this->projection()->applied);
     }
@@ -401,6 +401,7 @@ final class InMemoryTestSessionTest extends TestCase
         } else {
             self::assertTrue($process());
         }
+        self::assertTrue($process());
         self::assertFalse($process());
         self::assertSame(['new'], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
         self::assertSame(['new'], $model->applied);

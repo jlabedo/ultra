@@ -70,6 +70,10 @@ The checkpoint returned by `load()` is the next cursor for catch-up and paginate
 Stores inspect one extra event to determine this flag; that event is excluded from the returned list and checkpoint.
 Use `hasMore` to continue pagination, including when the last page is exactly full.
 
+Ultra's stores expose `LoadResult::$sequences` alongside events in replay order.
+The buffered store reports null for pending events that have yet to receive a sequence.
+An adapter that does not report sequences leaves the entire property null.
+
 `batchSize` limits persisted events. With `EventStoreUnitOfWork`, the final catch-up page also includes all matching
 pending events and can exceed that size.
 

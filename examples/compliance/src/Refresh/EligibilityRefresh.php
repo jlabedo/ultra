@@ -39,10 +39,11 @@ final readonly class EligibilityRefresh implements RefreshWork
         return ComplianceSchema::ELIGIBILITY . ':' . $key;
     }
 
-    public function refreshTags(string $key, array $tags): void
+    public function refreshTags(string $key, array $tags, ?string $cursor): bool
     {
         [$account, $qualification] = json_decode($key, true, flags: JSON_THROW_ON_ERROR);
         $this->apply($account, $qualification, $this->reference->tagged($account, $qualification, $tags));
+        return false;
     }
 
     public function refresh(string $key, ?string $cursor): RefreshProgress

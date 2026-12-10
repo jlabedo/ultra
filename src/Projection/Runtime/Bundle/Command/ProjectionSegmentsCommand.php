@@ -11,7 +11,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Ultra\Projection\ProjectionRefresh;
 
-#[AsCommand(name: 'ultra:projection:segments', description: 'Split or merge asynchronous projection works.')]
+#[AsCommand(name: 'ultra:projection:segments', description: 'Split or merge projection segments.')]
 final class ProjectionSegmentsCommand extends Command
 {
     public function __construct(

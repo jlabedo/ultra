@@ -31,7 +31,7 @@ final class InMemoryEventStore implements EventStore
         }
 
         if ($query->isEmpty()) {
-            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query);
+            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: []);
         }
 
         return $this->loadEvents($query, $from, $to, $batchSize);
@@ -77,9 +77,10 @@ final class InMemoryEventStore implements EventStore
         }
 
         $events = array_map(static fn(array $row): Event => $row[1], $rows);
+        $sequences = array_map(static fn(array $row): int => $row[0]->value, $rows);
 
         if (null !== $to && !$hasMore) {
-            return new LoadResult($events, $to, $query);
+            return new LoadResult($events, $to, $query, sequences: $sequences);
         }
 
         $checkpoint = $from ?? Checkpoint::beginning();
@@ -87,7 +88,7 @@ final class InMemoryEventStore implements EventStore
             $checkpoint = $checkpoint->record($sequence, inGap: false);
         }
 
-        return new LoadResult($events, $checkpoint, $query, $hasMore);
+        return new LoadResult($events, $checkpoint, $query, $hasMore, $sequences);
     }
 
     private function wasAlreadySeen(Sequence $sequence, ?Checkpoint $from): bool

@@ -91,7 +91,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             self::assertSame([], $rows->stored);
         });
         static::assertSame(['application'], $rows->stored);
-        static::assertSame(2, $worker->drain());
+        static::assertSame(4, $worker->drain());
         static::assertSame(['application', 'projected', 'second:projected'], $rows->stored);
         static::assertSame([], $rows->pending);
         static::assertSame($flushes + 4, $rows->flushes);
@@ -114,9 +114,32 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         });
         static::assertSame([], $model->names());
         static::assertSame($clears + 1, $model->clears);
-        static::assertSame(1, $container->get('ultra.projection.refresh.consumer')->drain());
+        static::assertSame(2, $container->get('ultra.projection.refresh.consumer')->drain());
         static::assertSame(['projected'], $model->names());
         static::assertSame($clears + 2, $model->clears);
+    }
+
+    public function test_a_synchronous_projection_flushes_its_private_unit_of_work_during_the_application_flush(): void
+    {
+        require_once __DIR__ . '/Support/ProjectionFixtures.php';
+        $container = $this
+            ->projectionUltraLight()
+            ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
+            ->withClass(\Ultra\Projection\Tests\Support\SynchronousBufferedCourseProjection::class)
+            ->withAlias('test.model', \Ultra\Projection\Tests\Support\SynchronousBufferedCourseProjection::class)
+            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
+            ->boot();
+        $model = $container->get('test.model');
+        $clears = $model->clears;
+        $container->get('test.uow_runner')->run(function () use ($container, $model): void {
+            $container->eventStore()->append([self::courseCreatedEvent('c', 'projected')]);
+            self::assertSame([], $model->names());
+        });
+        self::assertSame(['projected'], $model->names());
+        self::assertSame($clears + 1, $model->clears);
+        $container->get('ultra.projection.refresh.consumer')->drain();
+        self::assertSame(['projected'], $model->names());
+        self::assertSame($clears + 1, $model->clears);
     }
 
     public function test_invalid_handler_metadata_is_rejected_when_the_container_compiles(): void
@@ -263,8 +286,9 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         $consumer = null === $fixture->connection
             ? $container->get('ultra.projection.refresh.consumer')
             : $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
-        static::assertSame(1, $consumer->drain());
+        static::assertTrue($consumer->processOne());
         static::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 0));
+        static::assertSame(1, $consumer->drain());
     }
 }
 

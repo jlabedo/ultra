@@ -1,8 +1,8 @@
 # Cache refresh
 
-A work has an ID, a family, a key interpreted by that family and one nullable binary cursor. One worker executes one batch for a work at a time. Different works can advance independently. Producers resolve the affected works and supply optional text tags. A whole-work invalidation starts a traversal. A tagged invalidation requests a complete recalculation of that scope.
+A work has an ID, a family, a key interpreted by that family and one nullable binary cursor. One worker executes one batch for a work at a time. Different works can advance independently. Producers resolve the affected works and supply optional text tags. A whole-work invalidation starts a traversal. A tagged invalidation brings only the scopes named by its tags up to date.
 
-The pair `(family, work_key)` identifies a work. Families choose their key format. A producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. Replacement supports works with whole-work signals. Each successor receives a fresh ID and a whole-work invalidation in the same transaction.
+The pair `(family, work_key)` identifies a work. Families choose their key format. A producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. If the retiring works have pending tags, supply a callback that maps each tag to one successor key. Those requests carry their receipts and retry information to that successor. Each successor receives a fresh ID and an initial traversal in the same transaction.
 
 ## PostgreSQL setup
 
@@ -23,7 +23,7 @@ $worker->processOne(); // One eligible batch
 $worker->drain();      // All batches available to this worker
 ```
 
-`activate()` returns true on first registration and records a whole-work invalidation. Repeating registration with the same identity returns false and preserves progress.
+`activate()` returns true on first registration and records a whole-work invalidation by default. Pass `schedule: false` to register a work while leaving scheduling to the caller. Repeating registration with the same identity returns false and preserves progress.
 
 The application decides when to run the worker. A daemon can call `processOne()` in a loop and wait between idle checks. A cron job can run `drain()`. With the PostgreSQL projection backend, inject `CacheRefresh` and tag each additional `RefreshWork` service with `ultra.cache_refresh.work` and a unique `family` attribute. The Symfony worker is available as `RefreshWorker::class`, and the console command processes available batches and exits.
 
@@ -49,6 +49,22 @@ $cache->invalidateInTransaction([
 ```
 
 One SQL statement appends the distinct pairs. A worker can discover those requests as soon as the source transaction commits.
+
+## Incremental refresh by tag
+
+The worker passes the work's current traversal cursor to `refreshTags($key, $tags, $cursor)`.
+A handler can reload the current source for each tag and return false. A handler with a
+replayable source can also retain an opaque cursor per `(family, tag)`. Acquire
+`lockTags()` before reading tag cursors, then use `tagCursors()` and `saveTagCursors()`
+in the same transaction as the materialized writes. Saving null removes the cursor.
+A layout change keeps these cursors because their keys are independent of work identity.
+
+Return true from `refreshTags()` to request a traversal. The worker schedules it if
+none is pending for that work. A receipt for the tag becomes ready when the targeted
+writes commit. The resulting traversal carries no tag receipt. A caller that applies
+targeted writes directly in its source transaction can use `scheduleTraversals()`
+to record untracked traversal requests. This producer operation can run alongside
+the worker and always records the signal.
 
 ## Waiting for your own writes
 
@@ -146,7 +162,7 @@ The worker selects the oldest eligible request among its configured families, sk
 
 The worker locks one work for the duration of a batch. For a traversal it calls `refresh($key, $cursor)`. The returned cursor may contain arbitrary bytes, including an empty string. The handler chooses whether to keep it even when the pass completes. Returning `more: true` puts a continuation at the back of the pending requests. A whole-work invalidation arriving during a pass waits for that pass to finish.
 
-For tagged requests the worker takes a bounded batch, deduplicates tags and calls `refreshTags($key, $tags)`. This leaves the traversal cursor intact. The oldest eligible request for the work chooses the next batch kind. A traversal and targeted corrections can take turns. Each batch commits its materialized output, consumed requests and cursor together when the worker owns the transaction. If a caller already owns a transaction, batches join it through savepoints and their locks remain held until the caller commits. The [daily counter fixture](../../src/CacheRefresh/Tests/DailyCounts.php) shows both operations for a counter per user and day.
+For tagged requests the worker takes a bounded batch, deduplicates tags and calls `refreshTags($key, $tags, $cursor)`. This leaves the traversal cursor intact. The oldest eligible request for the work chooses the next batch kind. A traversal and targeted corrections can take turns. Each batch commits its materialized output, consumed requests and cursors together when the worker owns the transaction. If a caller already owns a transaction, batches join it through savepoints and their locks remain held until the caller commits. The [daily counter fixture](../../src/CacheRefresh/Tests/DailyCounts.php) shows both operations for a counter per user and day.
 
 A handler exception rolls the batch back to a savepoint. Failed requests retain their diagnostic, failure count and retry deadline, with exponential delays from one second to a cap of 256 seconds. Failed inputs retry individually. Other eligible scopes can proceed, and fresh invalidations of a failed scope observe its delay. `processOne()` returns true for a deferred attempt and `drain()` counts it. Infrastructure errors that prevent updating the request propagate to the caller.
 

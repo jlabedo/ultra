@@ -45,7 +45,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
         }
 
         if ($query->isEmpty()) {
-            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query);
+            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: []);
         }
 
         return null === $to
@@ -148,7 +148,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
             array_pop($rows);
         }
 
-        return new LoadResult($this->mapEvents($rows), $this->captureCheckpoint($from, $rows), $query, $hasMore);
+        return $this->loadResult($rows, $this->captureCheckpoint($from, $rows), $query, $hasMore);
     }
 
     private function fetchBoundedEvents(
@@ -176,16 +176,32 @@ final class PostgresEventStoreQueryStreams implements EventStore
             ->fetchAllAssociative();
 
         if (count($rows) <= $batchSize) {
-            return new LoadResult($this->mapEvents($rows), $to, $query);
+            return $this->loadResult($rows, $to, $query);
         }
 
         $rows = array_slice($rows, 0, $batchSize);
 
-        return new LoadResult(
-            $this->mapEvents($rows),
+        return $this->loadResult(
+            $rows,
             $this->captureCheckpoint($from, $rows, capturedInGap: false),
             $query,
             hasMore: true,
+        );
+    }
+
+    /** @param list<array<string, mixed>> $rows */
+    private function loadResult(
+        array $rows,
+        Checkpoint $checkpoint,
+        StreamQuery $query,
+        bool $hasMore = false,
+    ): LoadResult {
+        return new LoadResult(
+            $this->mapEvents($rows),
+            $checkpoint,
+            $query,
+            $hasMore,
+            array_map(static fn(array $row): int => (int) $row['sequence'], $rows),
         );
     }
 

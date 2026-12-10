@@ -104,7 +104,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('a', 'history')]));
         static::assertSame([], $names());
-        self::assertSame(1, $worker->drain());
+        self::assertSame(2, $worker->drain());
         static::assertSame(['history'], $names());
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('b', 'buffered')]));
@@ -132,8 +132,10 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
 
         $connection->executeStatement('ALTER TABLE mapped_projection_courses DROP CONSTRAINT reject_retry');
         $connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
-        static::assertSame(1, $worker->drain());
+        static::assertTrue($worker->processOne());
         static::assertSame(['history', 'buffered', 'direct', 'retry'], $names());
+        static::assertSame($beforeFailure, $checkpoint());
+        static::assertTrue($worker->processOne());
         static::assertNotSame($beforeFailure, $checkpoint());
         static::assertSame(4, (int) $connection->fetchOne('SELECT count(*) FROM mapped_projection_details'));
         static::assertFalse($projectionRows->hasPendingChanges());

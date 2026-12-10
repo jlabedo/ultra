@@ -62,12 +62,12 @@ final class OrderFlowTest extends KernelTestCase
         // A new kernel represents another console invocation / projection worker.
         $this->restartKernel();
         $worker = self::getContainer()->get(RefreshWorker::class);
-        self::assertSame(1, $worker->drain());
+        self::assertSame(2, $worker->drain());
         self::assertSame([['id' => 'order-1', 'customer' => 'Ada', 'status' => 'shipped']], $this->rows());
         self::assertSame(0, $worker->drain());
 
         $this->mediator->send(new PlaceOrder('order-2', 'Grace'));
-        self::assertSame(1, $worker->drain());
+        self::assertSame(2, $worker->drain());
         self::assertCount(2, $this->rows());
     }
 
@@ -149,7 +149,7 @@ final class OrderFlowTest extends KernelTestCase
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM cache_refresh_request'));
         }
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        self::assertSame(1, self::getContainer()->get(RefreshWorker::class)->drain());
+        self::assertSame(2, self::getContainer()->get(RefreshWorker::class)->drain());
         self::assertCount(1, $this->rows());
     }
 
@@ -167,38 +167,35 @@ final class OrderFlowTest extends KernelTestCase
         }
         $this->connection->executeStatement('ALTER TABLE cache_refresh_request DROP CONSTRAINT reject_activity');
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
-        self::assertSame(1, self::getContainer()->get(RefreshWorker::class)->drain());
+        self::assertSame(2, self::getContainer()->get(RefreshWorker::class)->drain());
     }
 
-    public function test_checkpoint_failure_rolls_back_flushed_rows_and_same_worker_can_retry(): void
+    public function test_tag_checkpoint_failure_rolls_back_flushed_rows_and_same_worker_can_retry(): void
     {
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
         $before = $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work");
         $this->connection->executeStatement(<<<'SQL'
             CREATE FUNCTION reject_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
-                IF NEW.cursor IS DISTINCT FROM OLD.cursor THEN
-                    RAISE EXCEPTION 'Checkpoint unavailable';
-                END IF;
-                RETURN NEW;
+                RAISE EXCEPTION 'Checkpoint unavailable';
             END $$
             SQL);
         $this->connection->executeStatement(
-            'CREATE TRIGGER checkpoint_failure BEFORE UPDATE ON cache_refresh_work FOR EACH ROW EXECUTE FUNCTION reject_checkpoint()',
+            'CREATE TRIGGER checkpoint_failure BEFORE INSERT OR UPDATE ON cache_refresh_tag_cursor FOR EACH ROW EXECUTE FUNCTION reject_checkpoint()',
         );
         $worker = self::getContainer()->get(RefreshWorker::class);
         self::assertTrue($worker->processOne());
         self::assertStringContainsString(
             'Checkpoint unavailable',
-            $this->connection->fetchOne('SELECT last_error FROM cache_refresh_request'),
+            $this->connection->fetchOne('SELECT last_error FROM cache_refresh_request WHERE tag IS NOT NULL'),
         );
         self::assertSame([], $this->rows());
         self::assertSame($before, $this->connection->fetchOne("SELECT encode(cursor,'hex') FROM cache_refresh_work"));
         self::assertFalse(self::getContainer()->get(OrderSummarySchema::ORDER_SUMMARY)->hasPendingChanges());
 
-        $this->connection->executeStatement('DROP TRIGGER checkpoint_failure ON cache_refresh_work');
+        $this->connection->executeStatement('DROP TRIGGER checkpoint_failure ON cache_refresh_tag_cursor');
         $this->connection->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
-        self::assertSame(1, $worker->drain());
+        self::assertSame(2, $worker->drain());
         self::assertCount(1, $this->rows());
     }
 

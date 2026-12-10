@@ -35,6 +35,15 @@ final class PostgresCacheRefreshSchema
                 ],
             ),
             new TableDefinition(
+                'cache_refresh_tag_cursor',
+                columns: [
+                    new ColumnDefinition('family', type: ColumnType::Text),
+                    new ColumnDefinition('tag', type: ColumnType::Text),
+                    new ColumnDefinition('cursor', type: 'bytea'),
+                ],
+                primaryKey: ['family', 'tag'],
+            ),
+            new TableDefinition(
                 'cache_refresh_receipt',
                 columns: [
                     new ColumnDefinition('id', type: ColumnType::Text),

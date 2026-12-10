@@ -38,6 +38,7 @@ final class BufferedEventsTest extends StorageTestCase
             array_column(array_column($visible->events, 'payload'), 'name'),
         );
         static::assertFalse($visible->hasMore);
+        static::assertSame([1, null, null], $visible->sequences);
         static::assertSame(['persisted'], array_column(array_column($store->load($query)->events, 'payload'), 'name'));
         static::assertEquals($persisted->checkpoint, $visible->checkpoint);
         static::assertEquals($persisted->appendCondition(), $visible->appendCondition());
@@ -47,6 +48,7 @@ final class BufferedEventsTest extends StorageTestCase
         );
         $replay = $uow->load($query, to: $persisted->checkpoint);
         static::assertSame(['persisted'], array_column(array_column($replay->events, 'payload'), 'name'));
+        static::assertSame([1], $replay->sequences);
         static::assertFalse($replay->hasMore);
         static::assertSame([], $uow->load(StreamQuery::none())->events);
     }

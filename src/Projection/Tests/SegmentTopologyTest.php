@@ -285,7 +285,10 @@ final class SegmentTopologyTest extends ProjectionTestCase
             $runtime = new ProjectionRuntime(new CourseProjection($peer, $f->projection->table), new UltraNormalizer());
             $other = $otherPg->createRefresh($otherStore, new ProjectionCatalog($runtime));
 
-            $f->store->append([self::courseCreatedEvent($left, 'left'), self::courseCreatedEvent($right, 'right')]);
+            $f->fixture->store->append([
+                self::courseCreatedEvent($left, 'left'),
+                self::courseCreatedEvent($right, 'right'),
+            ]);
             $f->refresh->split($id, 0, 255);
             $worker = $f->refresh->worker();
             $db->beginTransaction();

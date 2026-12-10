@@ -4,11 +4,24 @@ declare(strict_types=1);
 
 namespace Ultra\Projection;
 
+use Ultra\EventStore\Checkpoint;
+
 /** @internal Ranges are stored in the order in which the next page should visit them.
  * @phpstan-type Part array{int,int,?string}
  */
 final class SegmentCursor
 {
+    /** @param list<Part> $parts */
+    public static function checkpointFor(array $parts, int $bucket): Checkpoint
+    {
+        foreach ($parts as [$from, $to, $position]) {
+            if ($from <= $bucket && $bucket <= $to) {
+                return null === $position ? Checkpoint::beginning() : Checkpoint::deserialize($position);
+            }
+        }
+        throw new \LogicException('The cursor does not cover the partition bucket.');
+    }
+
     /** @return non-empty-list<Part> */
     public static function parts(?string $cursor, int $from = 0, int $to = 255): array
     {

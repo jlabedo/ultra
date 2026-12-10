@@ -96,11 +96,14 @@ final class CheckpointReplayTest extends StorageTestCase
         $second = $store->load($query, from: $first->checkpoint, batchSize: 2);
         static::assertSame(['first', 'second'], array_column(array_column($first->events, 'payload'), 'name'));
         static::assertSame(['third', 'fourth'], array_column(array_column($second->events, 'payload'), 'name'));
+        static::assertSame([1, 3], $first->sequences);
+        static::assertSame([4, 5], $second->sequences);
         static::assertTrue($first->hasMore);
         static::assertTrue($second->hasMore);
         static::assertFalse($first->checkpoint->contains(new Sequence(4)));
         $last = $store->load($query, from: $second->checkpoint, batchSize: 2);
         static::assertSame(['later'], array_column(array_column($last->events, 'payload'), 'name'));
+        static::assertSame([7], $last->sequences);
         static::assertFalse($last->hasMore);
         if ('memory' === $backend) {
             static::assertSame(7, $last->checkpoint->gapFloor->value);
@@ -108,6 +111,7 @@ final class CheckpointReplayTest extends StorageTestCase
         }
         $caughtUp = $store->load($query, from: $last->checkpoint);
         static::assertSame([], $caughtUp->events);
+        static::assertSame([], $caughtUp->sequences);
         static::assertFalse($caughtUp->hasMore);
         static::assertEquals($last->checkpoint, $caughtUp->checkpoint);
         $complete = $store->load($query, batchSize: 5);
@@ -121,6 +125,8 @@ final class CheckpointReplayTest extends StorageTestCase
         static::assertTrue($replayFirst->checkpoint->contains(new Sequence(3)));
         static::assertFalse($replayFirst->checkpoint->contains(new Sequence(4)));
         static::assertSame(['third', 'fourth'], array_column(array_column($replayLast->events, 'payload'), 'name'));
+        static::assertSame($first->sequences, $replayFirst->sequences);
+        static::assertSame($second->sequences, $replayLast->sequences);
         static::assertFalse($replayLast->hasMore);
         static::assertEquals($saved, $replayLast->checkpoint);
         static::assertSame([], $store->load($query, to: $empty)->events);

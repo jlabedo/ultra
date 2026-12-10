@@ -35,10 +35,14 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWork
             return $baseResult;
         }
 
+        $pending = $this->pendingEventsMatching($query);
         return new LoadResult(
-            [...$baseResult->events, ...$this->pendingEventsMatching($query)],
+            [...$baseResult->events, ...$pending],
             $baseResult->checkpoint,
             $query,
+            sequences: null === $baseResult->sequences
+                ? null
+                : [...$baseResult->sequences, ...array_fill(0, count($pending), null)],
         );
     }
 

@@ -74,6 +74,7 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $restarted = $fixture->refresh($catalog);
         $worker = $restarted instanceof InMemoryProjectionRefresh ? $restarted : $restarted->worker();
         static::assertTrue($worker->processOne());
+        $worker->drain();
         static::assertFalse($worker->processOne());
         static::assertSame(['First', 'Second'], $projection->applied);
         static::assertSame(['projection-resume-course' => 'Second'], $projection->names);

@@ -20,7 +20,7 @@ use Ultra\Projection\ProjectionRefresh;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 
-/** @internal Wiring for the PostgreSQL asynchronous projection entry points. */
+/** @internal Wiring for the PostgreSQL projection entry points. */
 final class PostgresProjectionServices
 {
     public static function register(ContainerBuilder $container): void

@@ -36,7 +36,7 @@ final class DailyCounts implements RefreshWork
             : new RefreshProgress($row['username'] . "\0" . $row['day'], true);
     }
 
-    public function refreshTags(string $key, array $tags): void
+    public function refreshTags(string $key, array $tags, ?string $cursor): bool
     {
         $this->connection->executeStatement(
             <<<'SQL'
@@ -56,5 +56,6 @@ final class DailyCounts implements RefreshWork
         if (null !== $this->afterRead) {
             ($this->afterRead)();
         }
+        return false;
     }
 }

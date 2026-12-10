@@ -10,7 +10,7 @@ use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
 
 #[Projection(name: 'durable_projection', partitionBy: 'courseId')]
-final class DurableProjection
+class DurableProjection
 {
     public ?string $failAt = null;
 

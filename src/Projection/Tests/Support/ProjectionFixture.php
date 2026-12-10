@@ -79,7 +79,7 @@ final class ProjectionFixture
         return $pg->createRefresh($this->store, $catalog, 1);
     }
 
-    public function durableProjection(): DurableProjection
+    public function durableProjection(bool $synchronous = false): DurableProjection
     {
         $table = $this->prefix . 'read_model';
         $this->registerReadModel($table);
@@ -89,10 +89,10 @@ final class ProjectionFixture
             . $table
             . ' (position SERIAL PRIMARY KEY, action TEXT NOT NULL, course_id TEXT, name TEXT)',
         );
-        return new DurableProjection(
-            $this->connection ?? throw new \LogicException('A durable projection needs Postgres.'),
-            $table,
-        );
+        $connection = $this->connection ?? throw new \LogicException('A durable projection needs Postgres.');
+        return $synchronous
+            ? new SynchronousDurableProjection($connection, $table)
+            : new DurableProjection($connection, $table);
     }
 
     public function bufferedProjection(): BufferedProjection

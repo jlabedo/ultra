@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\EventStore\BucketHasher;
 
 /** @internal Layout changes require the exclusive family lock through commit. */
 final readonly class ProjectionSegments
@@ -50,18 +51,18 @@ final readonly class ProjectionSegments
             }
             $mid = intdiv($from + $to, 2);
             $next = $mid + 1;
-            $this->cache->replace($family, [$id], static function (array $cursors) use (
-                $from,
-                $mid,
-                $next,
-                $to,
-            ): array {
-                $cursor = array_values($cursors)[0];
-                return [
-                    "{$from}-{$mid}" => SegmentCursor::slice($cursor, $from, $mid),
-                    "{$next}-{$to}" => SegmentCursor::slice($cursor, $next, $to),
-                ];
-            });
+            $this->cache->replace(
+                $family,
+                [$id],
+                static function (array $cursors) use ($from, $mid, $next, $to): array {
+                    $cursor = array_values($cursors)[0];
+                    return [
+                        "{$from}-{$mid}" => SegmentCursor::slice($cursor, $from, $mid),
+                        "{$next}-{$to}" => SegmentCursor::slice($cursor, $next, $to),
+                    ];
+                },
+                self::successorForTag(...),
+            );
             return;
         }
         throw new \InvalidArgumentException(
@@ -88,13 +89,31 @@ final readonly class ProjectionSegments
                 'Merge requires at least two adjacent segments exactly covering the range.',
             );
         }
-        $this->cache->replace($family, $ids, static function (array $cursors) use ($from, $to): array {
-            $parts = [];
-            foreach ($cursors as $cursor) {
-                array_push($parts, ...SegmentCursor::parts($cursor));
+        $this->cache->replace(
+            $family,
+            $ids,
+            static function (array $cursors) use ($from, $to): array {
+                $parts = [];
+                foreach ($cursors as $cursor) {
+                    array_push($parts, ...SegmentCursor::parts($cursor));
+                }
+                usort($parts, static fn(array $a, array $b): int => $a[0] <=> $b[0]);
+                return ["{$from}-{$to}" => SegmentCursor::encode($parts)];
+            },
+            self::successorForTag(...),
+        );
+    }
+
+    /** @param list<string> $keys */
+    private static function successorForTag(string $tag, array $keys): string
+    {
+        $bucket = BucketHasher::bucketFor($tag);
+        foreach ($keys as $key) {
+            [$from, $to] = self::range($key);
+            if ($from <= $bucket && $bucket <= $to) {
+                return $key;
             }
-            usort($parts, static fn(array $a, array $b): int => $a[0] <=> $b[0]);
-            return ["{$from}-{$to}" => SegmentCursor::encode($parts)];
-        });
+        }
+        throw new \LogicException('No successor segment covers the partition tag.');
     }
 }

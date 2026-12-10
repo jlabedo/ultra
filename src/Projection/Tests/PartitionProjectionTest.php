@@ -1,0 +1,252 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\Projection\Tests;
+
+use Doctrine\DBAL\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\EventStore\BucketHasher;
+use Ultra\EventStore\StreamQuery;
+use Ultra\Mapper\UltraNormalizer;
+use Ultra\Projection\ProjectingEventStore;
+use Ultra\Projection\ProjectionCatalog;
+use Ultra\Projection\ProjectionRuntime;
+use Ultra\Projection\Tests\Support\DurableProjection;
+use Ultra\Projection\Tests\Support\ProjectionFixture;
+use Ultra\Projection\Tests\Support\ProjectionTestCase;
+use Ultra\Projection_Postgres\PostgresProjectionImplementation;
+use Ultra\Projection_Postgres\PostgresProjectionRefresh;
+use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\PostgresTestSupport;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWorkExtension;
+use Ultra\UnitOfWork\UnitOfWorkRunner;
+
+final class PartitionProjectionTest extends ProjectionTestCase
+{
+    public static function stores(): iterable
+    {
+        yield 'partition index' => ['postgres'];
+        yield 'hstore' => ['hstore'];
+    }
+
+    #[DataProvider('stores')]
+    public function test_a_synchronous_append_replays_only_its_partition_during_backfill(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        [$projection, $model, $refresh] = $this->register($fixture);
+        $id = '1';
+        $bucket = BucketHasher::bucketFor($id);
+        $neighbor = self::courseIdInBucketRange($bucket, $bucket);
+        $fixture->store->append([
+            self::courseCreatedEvent($neighbor, 'Neighbor'),
+            self::courseCreatedEvent($id, 'History'),
+        ]);
+
+        $fixture->connection->beginTransaction();
+        $projection->append([self::courseCreatedEvent($id, 'Current')]);
+        self::assertSame(['History', 'Current'], self::applied($model));
+        self::assertNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
+        self::assertSame([$id], $fixture->connection->fetchFirstColumn('SELECT tag FROM cache_refresh_tag_cursor'));
+        $fixture->connection->commit();
+
+        $worker = $refresh->worker();
+        self::assertTrue($worker->processOne());
+        self::assertSame(['History', 'Current', 'Neighbor'], self::applied($model));
+        $projection->append([self::courseCreatedEvent($id, 'During backfill')]);
+        $worker->drain();
+        self::assertSame(['History', 'Current', 'Neighbor', 'During backfill'], self::applied($model));
+        self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_tag_cursor'));
+
+        $projection->append([self::courseCreatedEvent($id, 'After consolidation')]);
+        $worker->drain();
+        self::assertSame(
+            ['History', 'Current', 'Neighbor', 'During backfill', 'After consolidation'],
+            self::applied($model),
+        );
+    }
+
+    public function test_a_failed_synchronous_refresh_rolls_back_the_source_and_can_be_retried(): void
+    {
+        $fixture = $this->fixture('postgres');
+        [$projection, $model, $refresh] = $this->register($fixture);
+        $fixture->store->append([self::courseCreatedEvent('A', 'History')]);
+        $event = self::courseCreatedEvent('A', 'Retry');
+        $model->failAt = 'flush';
+        try {
+            $projection->append([$event]);
+            self::fail('Expected the projection flush to fail.');
+        } catch (\RuntimeException $failure) {
+            self::assertSame('Failed flush.', $failure->getMessage());
+        }
+
+        self::assertCount(1, $fixture->store->load(StreamQuery::all())->events);
+        self::assertSame([], $model->rows());
+        self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_tag_cursor'));
+        self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(tag) FROM cache_refresh_request'));
+
+        $model->failAt = null;
+        $projection->append([$event]);
+        $refresh->worker()->drain();
+        self::assertSame(['History', 'Retry'], self::applied($model));
+    }
+
+    public function test_a_synchronous_projection_updates_its_read_model_in_the_buffered_postgres_transaction(): void
+    {
+        $fixture = $this->fixture('postgres');
+        $model = $fixture->durableProjection(synchronous: true);
+        $container = $this
+            ->projectionUltraLight($fixture->store, new PostgresProjectionImplementation($fixture->connection))
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->connection, Connection::class)
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withService($model)
+            ->withAlias('test.runner', UnitOfWorkRunner::class)
+            ->boot();
+        $runner = $container->get('test.runner');
+        $fixture->store->append([self::courseCreatedEvent('A', 'History')]);
+
+        $fixture->transactions->transactional(function () use ($runner, $container, $model, $fixture): void {
+            $runner->run(function () use ($container, $model): void {
+                $container->eventStore()->append([self::courseCreatedEvent('A', 'Buffered')]);
+                self::assertSame([], self::applied($model));
+            });
+            self::assertSame(['History', 'Buffered'], self::applied($model));
+            self::assertNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
+        });
+        self::assertSame(['History', 'Buffered'], self::applied($model));
+    }
+
+    public function test_a_worker_page_applies_uncovered_partitions_in_a_single_batch(): void
+    {
+        $fixture = $this->fixture('postgres');
+        [$projection, $model, $refresh] = $this->register($fixture, batchSize: 10);
+        $fixture->store->append([
+            self::courseCreatedEvent('B', 'First uncovered event'),
+            self::courseCreatedEvent('A', 'History'),
+            self::courseCreatedEvent('C', 'Second uncovered event'),
+        ]);
+        $projection->append([self::courseCreatedEvent('A', 'Current')]);
+
+        self::assertTrue($refresh->worker()->processOne());
+        self::assertSame(
+            ['History', 'Current', 'First uncovered event', 'Second uncovered event'],
+            self::applied($model),
+        );
+        self::assertSame(
+            ['apply', 'apply', 'flush', 'apply', 'apply', 'flush'],
+            array_column($model->rows(), 'action'),
+        );
+    }
+
+    #[DataProvider('stores')]
+    public function test_local_checkpoints_survive_replacing_segments_during_a_rebuild(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        [$projection, $model, $refresh] = $this->register($fixture);
+        $left = self::courseIdInBucketRange(0, 127);
+        $right = self::courseIdInBucketRange(128, 255);
+        $fixture->store->append([
+            self::courseCreatedEvent($right, 'Right history'),
+            self::courseCreatedEvent($left, 'Left history'),
+        ]);
+        $projection->append([self::courseCreatedEvent($left, 'Before split')]);
+        $refresh->split('durable_projection', 0, 255);
+        $projection->append([self::courseCreatedEvent($left, 'After split')]);
+        self::assertSame(['Left history', 'Before split', 'After split'], self::applied($model));
+
+        $refresh->merge('durable_projection', 0, 255);
+        $refresh->worker()->drain();
+        self::assertSame(['Left history', 'Before split', 'After split', 'Right history'], self::applied($model));
+        self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_tag_cursor'));
+    }
+
+    public function test_an_asynchronous_tag_satisfies_the_receipt_ahead_of_the_backfill(): void
+    {
+        $fixture = $this->fixture('postgres');
+        [$projection, $model, $refresh] = $this->register($fixture, synchronous: false);
+        $fixture->store->append([
+            self::courseCreatedEvent('B', 'First backfill page'),
+            self::courseCreatedEvent('C', 'Remaining backfill'),
+            self::courseCreatedEvent('A', 'History'),
+        ]);
+        $tracking = $refresh->tracking();
+        $capture = $tracking->capture(fn() => $projection->append([self::courseCreatedEvent(
+            'A',
+            'Current',
+        )]), expect: ['durable_projection']);
+        self::assertNotNull($capture->receipt);
+        self::assertSame([], self::applied($model));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($capture->receipt, timeoutMilliseconds: 0));
+
+        $worker = $refresh->worker();
+        self::assertTrue($worker->processOne());
+        self::assertSame(['First backfill page'], self::applied($model));
+        self::assertTrue($worker->processOne());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, timeoutMilliseconds: 0));
+        self::assertSame(['First backfill page', 'History', 'Current'], self::applied($model));
+
+        $worker->drain();
+        self::assertSame(['First backfill page', 'History', 'Current', 'Remaining backfill'], self::applied($model));
+    }
+
+    public function test_the_worker_revisits_a_gap_after_a_partition_commits_late(): void
+    {
+        $fixture = $this->fixture('postgres');
+        [$projection, $model, $refresh, $normalizer] = $this->register($fixture, synchronous: false);
+        $worker = $refresh->worker();
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        $peer = PostgresConnectionSupport::connection($dsn);
+        try {
+            $peer->executeStatement('SET search_path TO ' . $fixture->connection->fetchOne('SHOW search_path'));
+            $fixture->connection->executeStatement("SET lock_timeout = '500ms'");
+            $events = PostgresTestSupport::storeForImplementation($peer, $fixture->prefix . 'event_', 'query-streams');
+            $runtime = new ProjectionRuntime(new DurableProjection($peer, $model->table), $normalizer);
+            $late = new ProjectingEventStore($events, new PostgresProjectionImplementation($peer)->createRefresh(
+                $events,
+                new ProjectionCatalog($runtime),
+                1,
+            ));
+            $peer->beginTransaction();
+            $late->append([self::courseCreatedEvent('A', 'Late')]);
+            $projection->append([self::courseCreatedEvent('B', 'Visible')]);
+            $worker->drain();
+            self::assertSame(['Visible'], self::applied($model));
+            self::assertNotNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
+
+            $peer->commit();
+            $worker->drain();
+            self::assertSame(['Visible', 'Late'], self::applied($model));
+            self::assertFalse($worker->processOne());
+        } finally {
+            $peer->close();
+            $fixture->connection->executeStatement('RESET lock_timeout');
+        }
+    }
+
+    /** @return array{ProjectingEventStore, DurableProjection, PostgresProjectionRefresh, UltraNormalizer} */
+    private function register(ProjectionFixture $fixture, bool $synchronous = true, int $batchSize = 1): array
+    {
+        $model = $fixture->durableProjection($synchronous);
+        $normalizer = $this->projectionUltraLight()->boot()->normalizer();
+        $runtime = new ProjectionRuntime($model, $normalizer);
+        $refresh = new PostgresProjectionImplementation($fixture->connection)->createRefresh(
+            $fixture->store,
+            new ProjectionCatalog($runtime),
+            $batchSize,
+        );
+        $refresh->activate($runtime->projectionId());
+        return [new ProjectingEventStore($fixture->store, $refresh), $model, $refresh, $normalizer];
+    }
+
+    /** @return list<string> */
+    private static function applied(DurableProjection $model): array
+    {
+        return array_values(array_column(
+            array_filter($model->rows(), static fn(array $row): bool => 'apply' === $row['action']),
+            'name',
+        ));
+    }
+}

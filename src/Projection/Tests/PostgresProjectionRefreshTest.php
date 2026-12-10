@@ -77,12 +77,12 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame([], array_column($durable->rows(), 'action'));
 
         $worker = $container->get(RefreshWorker::class);
-        self::assertSame(1, $worker->drain('course_projection'));
+        self::assertSame(2, $worker->drain('course_projection'));
         self::assertSame([], array_column($durable->rows(), 'action'));
         self::assertSame(['Shared'], $model->names());
         self::assertSame([$event->metadata], $model->receivedMetadata);
         self::assertEquals([$event->occurredAt], $model->occurrenceTimes);
-        self::assertSame(1, $worker->drain());
+        self::assertSame(2, $worker->drain());
         self::assertSame(['apply', 'flush'], array_column($durable->rows(), 'action'));
         self::assertSame(
             [
@@ -113,7 +113,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
 
         static::assertSame([false, false, true], $transactions);
         static::assertCount(3, $fixture->store->load(StreamQuery::all())->events);
-        static::assertSame(1, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+        static::assertSame(1, (int) $fixture->connection->fetchOne('SELECT count(tag) FROM cache_refresh_request'));
     }
 
     #[TestWith([false], 'unmatched event')]
@@ -244,11 +244,11 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             )]);
 
             $container->eventStore()->append([self::courseCreatedEvent('B', 'Visible')]);
-            self::assertSame(1, $consumer->drain());
+            self::assertSame(2, $consumer->drain());
             self::assertSame(['Visible'], array_values(array_filter(array_column($model->rows(), 'name'))));
             $peer->commit();
 
-            self::assertSame(1, $consumer->drain());
+            self::assertSame(2, $consumer->drain());
             self::assertSame(['Visible', 'Late'], array_values(array_filter(array_column($model->rows(), 'name'))));
             self::assertFalse($consumer->processOne());
         } finally {

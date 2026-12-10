@@ -65,7 +65,7 @@ abstract class CourseProjectionBase
 }
 
 #[Projection(name: 'course_projection', partitionBy: 'courseId')]
-final class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWork
+class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWork
 {
     /** @var list<array{courseId: string, name: string}> */
     public array $pending = [];
@@ -94,6 +94,9 @@ final class BufferedCourseProjection extends CourseProjectionBase implements Uni
         $this->pending = [];
     }
 }
+
+#[Projection(name: 'synchronous_buffered_course_projection', partitionBy: 'courseId', synchronous: true)]
+final class SynchronousBufferedCourseProjection extends BufferedCourseProjection {}
 
 #[Projection(name: 'course_projection', partitionBy: 'courseId')]
 final class CourseProjection extends CourseProjectionBase {}
