@@ -32,10 +32,11 @@ final class PostgresSqlGenerator
 
     /**
      * @param list<SchemaOperation> $operations
+     * @param array<string, list<string>> $protectedChecks Named checks by SQL table name.
      *
      * @return list<string>
      */
-    public function generate(array $operations): array
+    public function generate(array $operations, array $protectedChecks = []): array
     {
         $sql = [];
 
@@ -88,10 +89,9 @@ final class PostgresSqlGenerator
                     },
                 ),
                 $operation instanceof AddIndex => $this->createIndex($operation->tableName, $operation->index),
-                $operation instanceof DropColumn => sprintf(
-                    'ALTER TABLE %s DROP COLUMN %s;',
-                    $this->quoteIdentifier($operation->tableName),
-                    $this->quoteIdentifier($operation->columnName),
+                $operation instanceof DropColumn => $this->dropColumn(
+                    $operation,
+                    $protectedChecks[$operation->tableName] ?? [],
                 ),
                 $operation instanceof DropIndex => sprintf(
                     'DROP INDEX %s;',
@@ -298,6 +298,44 @@ final class PostgresSqlGenerator
         }
 
         return sprintf('ALTER TABLE %s %s;', $this->quoteIdentifier($operation->tableName), implode(', ', $clauses));
+    }
+
+    /**
+     * @param list<string> $protectedChecks
+     * @return list<string>
+     */
+    private function dropColumn(DropColumn $operation, array $protectedChecks): array
+    {
+        $table = $this->quoteIdentifier($operation->tableName);
+        $column = $this->quoteIdentifier($operation->columnName);
+        $drop = sprintf('ALTER TABLE %s DROP COLUMN %s;', $table, $column);
+        if ([] === $protectedChecks) {
+            return [$drop];
+        }
+
+        // PostgreSQL would implicitly remove dependent checks even without CASCADE.
+        $guard = sprintf(<<<'SQL'
+            DECLARE dependent_check text;
+            BEGIN
+                SELECT c.conname INTO dependent_check
+                FROM pg_catalog.pg_constraint c
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                WHERE c.conrelid = pg_catalog.to_regclass(%s) AND c.contype = 'c'
+                    AND a.attname = %s AND c.conname IN (%s)
+                ORDER BY c.conname LIMIT 1;
+                IF FOUND THEN
+                    RAISE EXCEPTION 'Cannot drop column %% because retained check %% depends on it', %s, dependent_check;
+                END IF;
+            END;
+            SQL, $this->quoteLiteral(
+            $table,
+        ), $this->quoteLiteral($operation->columnName), implode(', ', array_map($this->quoteLiteral(...), $protectedChecks)), $this->quoteLiteral($operation->columnName));
+
+        return [
+            'LOCK TABLE ' . $table . ' IN ACCESS EXCLUSIVE MODE;',
+            'DO ' . $this->quoteLiteral($guard) . ';',
+            $drop,
+        ];
     }
 
     private function renderColumnDefinition(ColumnDefinition $column): string

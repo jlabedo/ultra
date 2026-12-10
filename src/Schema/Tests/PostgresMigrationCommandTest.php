@@ -207,7 +207,7 @@ final class PostgresMigrationCommandTest extends TestCase
         $connection->insert('orders', ['id' => 'order-1']);
 
         $replacement = new SchemaDefinition([self::table('orders_v2')]);
-        $generator->generate($replacement, 'expand', expandOnly: true);
+        $generator->generate($replacement, 'expand');
         $this->runCommand('migrate');
         $connection->executeStatement('INSERT INTO orders_v2 (id) SELECT id FROM orders');
         self::assertSame(['order-1'], $connection->fetchFirstColumn('SELECT id FROM orders'));
@@ -227,7 +227,12 @@ final class PostgresMigrationCommandTest extends TestCase
         $this->runCommand('migrate');
 
         $target = new SchemaDefinition([]);
-        self::assertSame('000002-forget-extension', $generator->generate($target, 'forget-extension'));
+        self::assertNull($generator->generate($target, 'defer-forgetting-extension'));
+        self::assertSame('000002-forget-extension', $generator->generate(
+            $target,
+            'forget-extension',
+            allowDestructive: true,
+        ));
         self::assertNull($generator->generate($target, 'unchanged'));
         $this->runCommand('validate');
         self::assertStringContainsString('Applied 000002-forget-extension.', $this->runCommand('migrate'));
@@ -253,28 +258,107 @@ final class PostgresMigrationCommandTest extends TestCase
         $this->runCommand('migrate');
         $connection->insert('cache_refresh_work', ['id' => 'daily', 'phase' => 'building']);
 
-        $target = new SchemaDefinition([$table]);
-        foreach ([false, true] as $expandOnly) {
-            try {
-                $generator->generate($target, 'remove-phase', expandOnly: $expandOnly);
-                self::fail('Dropping the check and column must require destructive approval.');
-            } catch (\LogicException $exception) {
-                self::assertStringContainsString(
-                    'Drop check "cache_refresh_work"."cache_refresh_phase"',
-                    $exception->getMessage(),
-                );
-                self::assertStringContainsString('Drop column "cache_refresh_work"."phase"', $exception->getMessage());
-            }
-        }
+        $target = new SchemaDefinition([new TableDefinition(
+            $table->id,
+            columns: [...$table->columns, new ColumnDefinition('status', type: ColumnType::Text, nullable: true)],
+            primaryKey: $table->primaryKey,
+        )]);
+        self::assertSame('000002-add-status', $generator->generate($target, 'add-status'));
+        $this->runCommand('migrate');
+        self::assertSame(
+            [['id' => 'daily', 'phase' => 'building', 'status' => null]],
+            $connection->fetchAllAssociative('SELECT * FROM cache_refresh_work'),
+        );
+        self::assertSame(
+            'cache_refresh_phase',
+            $connection->fetchOne(
+                "SELECT conname FROM pg_constraint WHERE conrelid = 'cache_refresh_work'::regclass AND contype = 'c'",
+            ),
+        );
 
-        self::assertSame('000002-remove-phase', $generator->generate($target, 'remove-phase', allowDestructive: true));
+        self::assertSame('000003-remove-phase', $generator->generate($target, 'remove-phase', allowDestructive: true));
         $this->runCommand('validate');
         $this->runCommand('migrate');
-        self::assertSame([['id' => 'daily']], $connection->fetchAllAssociative('SELECT * FROM cache_refresh_work'));
+        self::assertSame(
+            [['id' => 'daily', 'status' => null]],
+            $connection->fetchAllAssociative('SELECT * FROM cache_refresh_work'),
+        );
         self::assertFalse($connection->fetchOne(
             "SELECT conname FROM pg_constraint WHERE conrelid = 'cache_refresh_work'::regclass AND contype = 'c'",
         ));
         self::assertNull($generator->generate($target, 'unchanged'));
+    }
+
+    public function test_targeted_replacement_reuses_a_sql_name_and_preserves_other_pending_removals(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $generator = new MigrationGenerator($this->directory . '/migrations/schema');
+        $table = self::table('work');
+        $legacy = new SchemaDefinition([new TableDefinition(
+            $table->id,
+            columns: [
+                ...$table->columns,
+                new ColumnDefinition('legacy_phase', 'phase', ColumnType::Text),
+                new ColumnDefinition('legacy_note', type: ColumnType::Text),
+            ],
+            primaryKey: $table->primaryKey,
+            checks: ['phase_valid' => "phase IN ('building', 'live')", 'id_valid' => "id <> ''"],
+        )]);
+        $generator->generate($legacy, 'legacy-schema');
+        $this->runCommand('migrate');
+        $connection->insert('work', ['id' => 'daily', 'phase' => 'building', 'legacy_note' => 'keep']);
+
+        $target = new SchemaDefinition([new TableDefinition(
+            $table->id,
+            columns: [...$table->columns, new ColumnDefinition('status', 'phase', ColumnType::Int32, nullable: true)],
+            primaryKey: $table->primaryKey,
+        )]);
+        self::assertSame('000002-replace-phase', $generator->generate(
+            $target,
+            'replace-phase',
+            authorizations: ['column:work.legacy_phase', 'check:work.phase_valid'],
+        ));
+        $this->runCommand('validate');
+        $this->runCommand('migrate');
+        self::assertSame(
+            [['id' => 'daily', 'legacy_note' => 'keep', 'phase' => null]],
+            $connection->fetchAllAssociative('SELECT * FROM work'),
+        );
+        self::assertSame(
+            ['id_valid'],
+            $connection->fetchFirstColumn(
+                "SELECT conname FROM pg_constraint WHERE conrelid = 'work'::regclass AND contype = 'c'",
+            ),
+        );
+        self::assertNull($generator->generate($target, 'continue-expanding'));
+    }
+
+    public function test_targeted_drop_is_rolled_back_when_postgresql_finds_a_retained_check_dependency(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $generator = new MigrationGenerator($this->directory . '/migrations/schema');
+        $table = self::table('work');
+        $legacy = new SchemaDefinition([new TableDefinition(
+            $table->id,
+            columns: [...$table->columns, new ColumnDefinition('phase', type: ColumnType::Text)],
+            primaryKey: $table->primaryKey,
+            checks: ['phase_valid' => <<<'SQL'
+                U&"ph\0061se" <> ''
+                SQL],
+        )]);
+        $generator->generate($legacy, 'legacy-schema');
+        $this->runCommand('migrate');
+        $connection->insert('work', ['id' => 'daily', 'phase' => 'building']);
+
+        $generator->generate(new SchemaDefinition([$table]), 'remove-phase', authorizations: ['column:work.phase']);
+        self::assertStringContainsString('retained check phase_valid depends on it', $this->runCommand(
+            'migrate',
+            expectedExit: 1,
+        ));
+        self::assertSame('building', $connection->fetchOne("SELECT phase FROM work WHERE id = 'daily'"));
+        self::assertSame(['000001-legacy-schema'], $connection->fetchFirstColumn('SELECT id FROM migration_journal'));
     }
 
     public function test_preserves_committed_entries_and_retries_a_failed_migration(): void

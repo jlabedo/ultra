@@ -80,7 +80,7 @@ final class MigrationCommandTest extends TestCase
 
         self::assertStringContainsString('<schema> <history-directory> <name>', $help);
         self::assertStringContainsString('--allow-destructive', $help);
-        self::assertStringContainsString('--expand-only', $help);
+        self::assertStringContainsString('column:table.column', $help);
     }
 
     public function test_generates_sql_from_the_last_recorded_definition_and_keeps_rename_identities(): void
@@ -173,20 +173,18 @@ final class MigrationCommandTest extends TestCase
         $this->writeDefinition(['$includeObsolete = true;' => '$includeObsolete = false;']);
 
         $arguments = ['generate', 'schema.php', 'migrations', 'drop-obsolete'];
-        $refused = $this->command(...$arguments);
-        self::assertSame(1, $refused->run());
-        self::assertStringContainsString('Drop column "accounts"."email"', $refused->getErrorOutput());
-        self::assertStringContainsString('Drop table "receipt"', $refused->getErrorOutput());
+        $expand = $this->command(...$arguments)->mustRun();
+        self::assertStringContainsString('column:account.email', $expand->getOutput());
+        self::assertStringContainsString('table:receipt', $expand->getOutput());
 
-        $expand = $this->command(...[...$arguments, '--expand-only']);
-        self::assertSame(1, $expand->run());
-        self::assertStringContainsString('Drop column "accounts"."email"', $expand->getErrorOutput());
-        self::assertStringNotContainsString('Drop table "receipt"', $expand->getErrorOutput());
-
-        $conflicting = $this->command(...[...$arguments, '--expand-only', '--allow-destructive']);
+        $conflicting = $this->command(...[
+            ...$arguments,
+            '--allow-destructive=column:account.email',
+            '--allow-destructive',
+        ]);
         self::assertSame(1, $conflicting->run());
         self::assertStringContainsString(
-            '--expand-only and --allow-destructive cannot be used together',
+            'Use either a full contract or targeted destructive authorizations',
             $conflicting->getErrorOutput(),
         );
         self::assertSame(['.', '..', '000000-baseline', 'snapshot.lock'], scandir($this->directory . '/migrations'));
@@ -201,7 +199,7 @@ final class MigrationCommandTest extends TestCase
         self::assertSame($baselineSnapshot, $this->read($baseline . '/snapshot.lock'));
     }
 
-    public function test_expand_only_keeps_the_old_table_in_the_snapshot_until_contract(): void
+    public function test_expansion_keeps_the_old_table_in_the_snapshot_until_contract(): void
     {
         $this->command('generate', 'schema.php', 'migrations', 'create-tables')->mustRun();
         $oldTable = $this->snapshot('migrations')['tables'][1];
@@ -211,14 +209,14 @@ final class MigrationCommandTest extends TestCase
             'ON "receipt"' => 'ON "receipt_v2"',
         ]);
 
-        $this->command('generate', 'schema.php', 'migrations', 'expand', '--expand-only')->mustRun();
+        $this->command('generate', 'schema.php', 'migrations', 'expand')->mustRun();
         $sql = $this->read('migrations/000002-expand/migration.sql');
         self::assertStringContainsString('CREATE TABLE "receipt_v2"', $sql);
         self::assertStringNotContainsString('DROP ', $sql);
         $expandedSnapshot = $this->snapshot('migrations');
         self::assertSame($oldTable, array_column($expandedSnapshot['tables'], null, 'id')['receipt']);
 
-        $unchanged = $this->command('generate', 'schema.php', 'migrations', 'expand-again', '--expand-only')->mustRun();
+        $unchanged = $this->command('generate', 'schema.php', 'migrations', 'expand-again')->mustRun();
         self::assertStringContainsString('No schema changes.', $unchanged->getOutput());
         self::assertSame($expandedSnapshot, $this->snapshot('migrations'));
         self::assertDirectoryDoesNotExist($this->directory . '/migrations/000003-expand-again');
@@ -232,7 +230,7 @@ final class MigrationCommandTest extends TestCase
         $this->command('validate', 'migrations')->mustRun();
     }
 
-    public function test_expand_only_preserves_functions_and_extension_requirements_until_contract(): void
+    public function test_expansion_preserves_functions_and_extension_requirements_until_contract(): void
     {
         $this->writeDefinition([
             ']);' => <<<'PHP_SOURCE'
@@ -250,7 +248,7 @@ final class MigrationCommandTest extends TestCase
             "'account', 'accounts'" => "'account', 'members'",
             ']);' => "], requiredExtensions: ['pg_trgm']);",
         ]);
-        $this->command('generate', 'schema.php', 'migrations', 'expand', '--expand-only')->mustRun();
+        $this->command('generate', 'schema.php', 'migrations', 'expand')->mustRun();
         $sql = $this->read('migrations/000002-expand/migration.sql');
         self::assertStringContainsString('CREATE EXTENSION IF NOT EXISTS "pg_trgm"', $sql);
         self::assertStringNotContainsString('FUNCTION', $sql);
@@ -258,9 +256,8 @@ final class MigrationCommandTest extends TestCase
         self::assertSame($initial['functions'], $expanded['functions']);
         self::assertEqualsCanonicalizing(['hstore', 'pg_trgm'], $expanded['requiredExtensions']);
 
-        $refused = $this->command('generate', 'schema.php', 'migrations', 'contract');
-        self::assertSame(1, $refused->run());
-        self::assertStringContainsString('Drop function "receipt_prefix"()', $refused->getErrorOutput());
+        $deferred = $this->command('generate', 'schema.php', 'migrations', 'contract')->mustRun();
+        self::assertStringContainsString('function:receipt_prefix', $deferred->getOutput());
         self::assertSame($expanded, $this->snapshot('migrations'));
         self::assertDirectoryDoesNotExist($this->directory . '/migrations/000003-contract');
 
@@ -271,6 +268,50 @@ final class MigrationCommandTest extends TestCase
         $contracted = $this->snapshot('migrations');
         self::assertSame([], $contracted['functions']);
         self::assertSame(['pg_trgm'], $contracted['requiredExtensions']);
+        $this->command('validate', 'migrations')->mustRun();
+    }
+
+    public function test_suggests_only_the_authorizations_needed_to_reuse_a_column_name(): void
+    {
+        $this->writeDefinition([
+            "'tenant_positive' => 'tenant > 0'" => "'tenant_positive' => 'tenant > 0', 'old_email' => 'email IS NOT NULL'",
+        ]);
+        $this->command('generate', 'schema.php', 'migrations', 'initial')->mustRun();
+        $initial = $this->read('migrations/snapshot.lock');
+        $this->writeDefinition([
+            '$includeObsolete = true;' => '$includeObsolete = false;',
+            "new ColumnDefinition('tenant', type: ColumnType::Int32)," => "new ColumnDefinition('tenant', type: ColumnType::Int32), new ColumnDefinition('contact', 'email', ColumnType::Text, nullable: true),",
+        ]);
+        $arguments = ['generate', 'schema.php', 'migrations', 'replace-email'];
+        $conflict = $this->command(...$arguments);
+        self::assertSame(1, $conflict->run());
+        $suggestion =
+            "vendor/bin/ultra-schema generate 'schema.php' 'migrations' 'replace-email'"
+            . " --allow-destructive='column:account.email' --allow-destructive='check:account.old_email'";
+        self::assertStringContainsString($suggestion, $conflict->getErrorOutput());
+        self::assertSame($initial, $this->read('migrations/snapshot.lock'));
+
+        $partial = $this->command(...[...$arguments, '--allow-destructive=column:account.email']);
+        self::assertSame(1, $partial->run());
+        self::assertStringContainsString($suggestion, $partial->getErrorOutput());
+        self::assertSame($initial, $this->read('migrations/snapshot.lock'));
+
+        $unknown = $this->command(...[...$arguments, '--allow-destructive=column:account.unknown']);
+        self::assertSame(1, $unknown->run());
+        self::assertStringContainsString('No pending drop or replacement matches', $unknown->getErrorOutput());
+
+        $this->command(...[
+            ...$arguments,
+            '--allow-destructive=column:account.email',
+            '--allow-destructive=check:account.old_email',
+        ])->mustRun();
+        $sql = $this->read('migrations/000002-replace-email/migration.sql');
+        self::assertMatchesRegularExpression(
+            '/DROP CONSTRAINT "old_email";.*DROP COLUMN "email";.*ADD COLUMN "email"/s',
+            $sql,
+        );
+        self::assertStringNotContainsString('DROP TABLE', $sql);
+        self::assertSame(['account', 'receipt'], array_column($this->snapshot('migrations')['tables'], 'id'));
         $this->command('validate', 'migrations')->mustRun();
     }
 

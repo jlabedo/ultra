@@ -83,6 +83,7 @@ final class SymfonySchemaDiscoveryTest extends TestCase
     public function test_symfony_command_generates_from_compiled_fragments_and_the_recorded_history(
         array $config,
         string $projectRelativeHistory,
+        bool $reusesColumnName = false,
     ): void {
         $suffix = bin2hex(random_bytes(8));
         $directory = sys_get_temp_dir() . '/ultra_schema_symfony_' . $suffix;
@@ -90,7 +91,10 @@ final class SymfonySchemaDiscoveryTest extends TestCase
 
         try {
             $history = $directory . '/' . $projectRelativeHistory;
-            $previous = new SchemaDefinition([MigrationTargetSchema::table('items_v1')]);
+            $table = $reusesColumnName ? new TableDefinition('items', 'items_v1', [
+                    new ColumnDefinition('legacy_label', 'label', ColumnType::Text),
+                ]) : MigrationTargetSchema::table('items_v1');
+            $previous = new SchemaDefinition([$table]);
             new MigrationGenerator($history)->initialize($previous);
             MigrationTargetSchema::$calls = 0;
 
@@ -122,7 +126,25 @@ final class SymfonySchemaDiscoveryTest extends TestCase
                 'command' => 'ultra:schema:generate',
                 'name' => 'rename-items',
             ];
-            self::assertSame(0, $tester->run($arguments), $tester->getDisplay());
+            if ($reusesColumnName) {
+                self::assertSame(1, $tester->run($arguments));
+                self::assertStringContainsString(
+                    "bin/console ultra:schema:generate 'rename-items' --allow-destructive='column:items.legacy_label'",
+                    $tester->getDisplay(),
+                );
+                self::assertSame(
+                    0,
+                    $tester->run(
+                        $arguments
+                        + [
+                            '--allow-destructive' => ['column:items.legacy_label'],
+                        ],
+                    ),
+                    $tester->getDisplay(),
+                );
+            } else {
+                self::assertSame(0, $tester->run($arguments), $tester->getDisplay());
+            }
 
             $path = $history . '/000001-rename-items';
             $sql = file_get_contents($path . '/migration.sql');
@@ -148,11 +170,12 @@ final class SymfonySchemaDiscoveryTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{array{schema?: array{migrations_directory: string}}, string}> */
+    /** @return iterable<string, array{array{schema?: array{migrations_directory: string}}, string, 2?: bool}> */
     public static function migrationDirectories(): iterable
     {
         yield 'bundle default' => [[], 'migrations/schema'];
         yield 'configured path' => [['schema' => ['migrations_directory' => 'database/ultra']], 'database/ultra'];
+        yield 'targeted authorization' => [[], 'migrations/schema', true];
     }
 
     public function test_generate_invokes_only_the_discovered_service_methods(): void

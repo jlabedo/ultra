@@ -186,8 +186,14 @@ final class SchemaReconciler
         $currentColumns = $current->columnsById();
         $targetColumns = $target->columnsById();
 
+        $removed = array_column(array_diff_key($currentColumns, $targetColumns), null, 'name');
+
         foreach ($targetColumns as $columnId => $targetColumn) {
             $currentColumn = $currentColumns[$columnId] ?? null;
+            if (isset($removed[$targetColumn->name])) {
+                $operations[] = new DropColumn($tableName, $targetColumn->name);
+                unset($removed[$targetColumn->name]);
+            }
 
             if (null === $currentColumn) {
                 $operations[] = new AddColumn($tableName, $targetColumn);
@@ -225,12 +231,8 @@ final class SchemaReconciler
             }
         }
 
-        foreach ($currentColumns as $columnId => $currentColumn) {
-            if (isset($targetColumns[$columnId])) {
-                continue;
-            }
-
-            $operations[] = new DropColumn($tableName, $currentColumn->name);
+        foreach ($removed as $column) {
+            $operations[] = new DropColumn($tableName, $column->name);
         }
 
         return $operations;
