@@ -53,7 +53,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         static::assertSame('app:worker', $commands->get('app:worker')->getName());
     }
 
-    public function test_two_projections_use_the_same_autoconfigured_unit_of_work(): void
+    public function test_two_projections_use_the_same_named_unit_of_work(): void
     {
         require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $container = $this
@@ -64,11 +64,11 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
                 \Ultra\Projection\Tests\Support\BufferedRowsProjection::class,
                 \Ultra\Projection\Tests\Support\SecondBufferedRowsProjection::class,
             )
-            ->withAlias('test.rows', \Ultra\Projection\Tests\Support\BufferedProjectionRows::class)
+            ->withAlias('projection', \Ultra\Projection\Tests\Support\BufferedProjectionRows::class)
             ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
             ->boot();
         $runner = $container->get('test.uow_runner');
-        $rows = $container->get('test.rows');
+        $rows = $container->get('projection');
         $flushes = $rows->flushes;
         $store = $container->eventStore();
         static::assertInstanceOf(\Ultra\EventStore\EventStoreUnitOfWork::class, $store);
@@ -77,24 +77,14 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             static::assertSame([], $rows->stored);
         });
         static::assertSame([], $rows->stored);
-        static::assertSame($flushes + 1, $rows->flushes);
+        static::assertSame($flushes, $rows->flushes);
         $worker = $container->get('ultra.projection.refresh.consumer');
         $runner->run(static function () use ($rows, $worker): void {
-            $rows->pending[] = 'application';
-            try {
-                $worker->drain();
-                self::fail('Expected the active application scope to exclude projection batches.');
-            } catch (\LogicException $exception) {
-                self::assertStringContainsString('another scope is active', $exception->getMessage());
-            }
-            self::assertSame(['application'], $rows->pending);
-            self::assertSame([], $rows->stored);
+            static::assertSame(4, $worker->drain());
+            static::assertSame(['projected', 'second:projected'], $rows->stored);
         });
-        static::assertSame(['application'], $rows->stored);
-        static::assertSame(4, $worker->drain());
-        static::assertSame(['application', 'projected', 'second:projected'], $rows->stored);
         static::assertSame([], $rows->pending);
-        static::assertSame($flushes + 4, $rows->flushes);
+        static::assertSame($flushes + 2, $rows->flushes);
     }
 
     public function test_a_projection_implementing_unit_of_work_is_flushed_once_per_batch(): void
@@ -113,10 +103,10 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             $container->eventStore()->append([self::courseCreatedEvent('c', 'projected')]);
         });
         static::assertSame([], $model->names());
-        static::assertSame($clears + 1, $model->clears);
+        static::assertSame($clears, $model->clears);
         static::assertSame(2, $container->get('ultra.projection.refresh.consumer')->drain());
         static::assertSame(['projected'], $model->names());
-        static::assertSame($clears + 2, $model->clears);
+        static::assertSame($clears + 1, $model->clears);
     }
 
     public function test_a_synchronous_projection_flushes_its_private_unit_of_work_during_the_application_flush(): void

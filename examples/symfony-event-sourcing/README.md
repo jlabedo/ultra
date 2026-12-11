@@ -69,7 +69,9 @@ et la même connexion DBAL, fournie par DoctrineBundle et configurée dans
 
 [OrderSummary](src/Projection/OrderSummary.php) reçoit son [dépôt](src/Projection/OrderSummaryRepository.php)
 par constructeur. L’attribut `#[MapTable]` sur la définition dans
-[OrderSummarySchema](src/Projection/OrderSummarySchema.php) active le buffer dans le coordinateur MappedTable standard.
+[OrderSummarySchema](src/Projection/OrderSummarySchema.php) rattache le buffer au
+coordinateur nommé `projection` avec `unitOfWork: 'projection'`. L’extension de
+projection relie ce coordinateur à l’exécution des lots.
 L’adaptateur PostgreSQL utilise la même connexion DBAL que l’event store et le worker.
 
 Les handlers traitent `OrderPlaced` et `OrderShipped` dans l'ordre de chaque

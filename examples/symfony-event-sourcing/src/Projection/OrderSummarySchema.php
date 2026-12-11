@@ -16,7 +16,7 @@ final class OrderSummarySchema
     public const string ORDER_SUMMARY = 'order_summary';
 
     #[DefineSchema]
-    #[MapTable(self::ORDER_SUMMARY)]
+    #[MapTable(self::ORDER_SUMMARY, unitOfWork: 'projection')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

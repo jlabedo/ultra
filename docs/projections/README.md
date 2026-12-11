@@ -91,27 +91,39 @@ underlying event store’s append path.
 
 ## Projection persistence
 
-The worker opens a transaction for each batch. [ProjectionRuntime::applyBatch()](../../src/Projection/Runtime/ProjectionRuntime.php)
-applies each event and calls the optional `ProjectionFlush` hook. With Symfony's
-[UnitOfWorkExtension](../transactions/symfony.md), the standard unit-of-work runner wraps
-this work, flushes pending changes and clears the buffers even if a handler or flush fails.
-The worker commits the model and checkpoint together. Run the worker in its own work scope.
-If a scope is already active on the runner, the batch fails without advancing the checkpoint.
+The worker opens a transaction for each batch and commits the read model and checkpoint
+together. [ProjectionRuntime::applyBatch()](../../src/Projection/Runtime/ProjectionRuntime.php)
+applies each event and calls the optional `ProjectionFlush` hook. Projection handlers must
+avoid appending domain events or performing irreversible external effects.
 
-Handlers can write SQL directly through the worker's connection or buffer writes through regular
-unit-of-work services. Symfony collects those services by autoconfiguration and uses the same
-flush priorities as for application work. Projection handlers must avoid appending domain events
-or performing irreversible external effects.
+Handlers can write SQL through the worker's connection or buffer writes through the
+unit of work named `projection`. When UnitOfWork is installed, [`ProjectionExtension`](../../src/Projection/Runtime/Bundle/ProjectionExtension.php)
+adds the compiler pass that wires this unit of work to synchronous and asynchronous batches.
+
+The compiler pass uses an empty unit of work if no service named `projection` is configured.
+It keeps that service outside the application's default composite. After the handlers
+and optional hook run, the projection runner flushes pending writes in the current
+transaction and clears the unit of work on success or failure.
 
 Standalone callers can pass a `TransactionalUnitOfWorkRunner` to `ProjectionRuntime` for buffered
 repositories. If the projection itself implements `UnitOfWork`, the runtime can manage it directly.
 
 ### Mapped row sets in Symfony
 
-Declare the row set with [`#[MapTable]`](../stored-state/mapped-table.md#compile-row-sets-from-schema)
-and inject it by service ID into the projection or its repository. `MappedTableExtension` enrolls
-the default coordinator in the composite, so it buffers and flushes these row sets as part of the batch.
-Commands can use a separate read interface for projected data.
+Declare write buffers with [`#[MapTable]`](../stored-state/mapped-table.md#compile-row-sets-from-schema)
+using `unitOfWork: 'projection'`. Inject the row set by service ID into the projection or its
+repository as usual.
+
+```php
+#[MapTable('account_balance', unitOfWork: 'projection')]
+```
+
+MappedTable creates a named coordinator from these mappings. The projection runner
+reuses that coordinator and clears its buffers after each batch.
+
+Use the EventStore history as the source for replay. A projection can read its own read
+model while applying events. Reserve writes to that model for the projection and use a
+separate read interface for application queries.
 
 A projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
 when its deployment serializes writes to the table, including replay and worker takeover.
@@ -140,10 +152,10 @@ receipt captured around the append.
 
 This mode works while the traversal is still at zero. The first refresh of a partition
 can replay its entire history in the append transaction. Choose it for projections
-whose callers need the resulting view at commit. Under Symfony, use direct SQL or let
-the projection implement `UnitOfWork` to own and flush its private buffers. The
-application's shared runner can already be flushing an append at this point. Standalone
-callers can also supply a dedicated runner with projection-owned participants.
+whose callers need the resulting view at commit. Under Symfony, use the projection
+mapped tables described above or write SQL directly on the transaction's connection.
+A projection can also implement `UnitOfWork` for its own buffers. Standalone callers can
+supply a dedicated runner with projection-owned participants.
 Synchronous and asynchronous handlers must keep their writes within the partition
 identified by the event.
 
@@ -200,8 +212,8 @@ generated dispatch does not justify its additional complexity.
 ## Guarantee suites
 
 [Batch atomicity](../../src/Projection/Tests/BatchAtomicityTest.php) covers buffered persistence, rollback and retries.
-[Mapped projection persistence](../../src/Projection/Tests/MappedProjectionPersistenceTest.php) covers the standard
-Symfony composite, connection validation, and successful replay after a failed flush.
+[Mapped projection persistence](../../src/Projection/Tests/MappedProjectionPersistenceTest.php) covers
+named coordinator isolation, connection validation, and retry after a failed flush in both modes.
 [PostgreSQL replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers deferred execution,
 late commits and worker restarts. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers
 replacement, concurrent workers and producer routing.

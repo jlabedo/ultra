@@ -22,6 +22,7 @@ final class ProjectionRuntime
         private readonly UltraNormalizer $normalizer,
         ?ProjectionDefinition $definition = null,
         ?TransactionalUnitOfWorkRunner $runner = null,
+        private readonly ?TransactionalUnitOfWorkRunner $batchRunner = null,
     ) {
         $this->definition = $definition ?? ProjectionDefinition::fromProjection($projection);
         $this->runner =
@@ -48,10 +49,11 @@ final class ProjectionRuntime
                 }
                 $this->flush();
             };
-            if (null === $this->runner) {
-                $apply();
+            $batch = fn() => null === $this->runner ? $apply() : $this->runner->runInTransaction($apply);
+            if (null === $this->batchRunner) {
+                $batch();
             } else {
-                $this->runner->runInTransaction($apply);
+                $this->batchRunner->runInTransaction($batch);
             }
         } finally {
             $this->applying = false;

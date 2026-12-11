@@ -16,7 +16,6 @@ use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 /** @internal Checks references once Symfony has resolved autowiring, aliases and decorators. */
 final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
@@ -34,21 +33,13 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
         foreach (array_keys($container->findTaggedServiceIds(TagNames::CONNECTION_PROVIDER)) as $provider) {
             $services[$provider] = [];
         }
-        if (
-            $container->has(TransactionalUnitOfWorkRunner::class)
-            && [] !== $container->findTaggedServiceIds(TagNames::PROJECTION)
-        ) {
-            foreach (array_keys($container->findTaggedServiceIds(UnitOfWorkTags::UNIT_OF_WORK)) as $id) {
-                $participant = $container->getDefinition($id);
-                foreach ($participant->getTag(UnitOfWorkTags::DBAL_CONNECTION_PROVIDER) as $provider) {
-                    if (!is_string($provider['service'] ?? null)) {
-                        throw new \LogicException(sprintf(
-                            'Participant "%s" must name its DBAL connection provider.',
-                            $id,
-                        ));
-                    }
-                    $services[$provider['service']] = [];
+        foreach (array_keys($container->findTaggedServiceIds(TagNames::UNIT_OF_WORK)) as $id) {
+            $participant = $container->getDefinition($id);
+            foreach ($participant->getTag(UnitOfWorkTags::DBAL_CONNECTION_PROVIDER) as $provider) {
+                if (!is_string($provider['service'] ?? null)) {
+                    throw new \LogicException(sprintf('Participant "%s" must name its DBAL connection provider.', $id));
                 }
+                $services[$provider['service']] = [];
             }
         }
 

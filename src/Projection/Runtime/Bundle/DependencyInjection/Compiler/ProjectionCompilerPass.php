@@ -16,11 +16,11 @@ use Ultra\Projection\ProjectionDefinition;
 use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionHandlerDefinition;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 final class ProjectionCompilerPass implements CompilerPassInterface
 {
+    public const string RUNTIME_PREFIX = 'ultra.projection.runtime.';
+
     public function process(ContainerBuilder $container): void
     {
         $runtimes = [];
@@ -33,10 +33,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                 throw new \LogicException('Projection services must declare a class.');
             }
             $metadata = ProjectionDefinition::fromClass($class);
-            if ($metadata->synchronous) {
-                $projection->clearTag(UnitOfWorkTags::UNIT_OF_WORK);
-            }
-            $runtimeId = 'ultra.projection.runtime.' . $serviceId;
+            $runtimeId = self::RUNTIME_PREFIX . $serviceId;
             $metadataId = 'ultra.projection.definition.' . $serviceId;
             $container->setDefinition($metadataId, $this->compileMetadata($metadata));
             $container
@@ -45,12 +42,6 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                     new Reference($serviceId),
                     new Reference(UltraNormalizer::class),
                     new Reference($metadataId),
-                    $metadata->synchronous
-                        ? null
-                        : new Reference(
-                            TransactionalUnitOfWorkRunner::class,
-                            ContainerBuilder::NULL_ON_INVALID_REFERENCE,
-                        ),
                 ]);
 
             $definitions[$metadata->projectionId] = new Reference($metadataId);

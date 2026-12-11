@@ -18,6 +18,7 @@ use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionUnitOfWorkCompilerPass;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\StatefulMessageHandling\StatefulMessageHandlingExtension;
@@ -73,12 +74,23 @@ final class InstalledExtensionDiscoveryTest extends TestCase
             in_array(UnitOfWorkExtension::class, $available, true),
             $container->hasAlias(UnitOfWorkRunner::class),
         );
+        static::assertSame(
+            in_array(UnitOfWorkExtension::class, $available, true)
+            && in_array(ProjectionExtension::class, $available, true),
+            in_array(
+                ProjectionUnitOfWorkCompilerPass::class,
+                array_map(get_class(...), $container->getCompilerPassConfig()->getBeforeOptimizationPasses()),
+                true,
+            ),
+        );
     }
 
     /** @return iterable<string, array{list<class-string<ContainerExtension>>}> */
     public static function optionalPackages(): iterable
     {
         yield 'only unit of work' => [[UnitOfWorkExtension::class]];
+        yield 'only projection' => [[ProjectionExtension::class]];
+        yield 'projection and unit of work' => [[UnitOfWorkExtension::class, ProjectionExtension::class]];
         yield 'no optional packages' => [[]];
     }
 
