@@ -195,7 +195,7 @@ separate Schema and Doctrine histories on the same PostgreSQL database. Assign e
 generator and configure Doctrine's schema introspection to exclude tables outside its scope. An
 application can use its own naming or ownership convention. Add foreign keys across the two scopes
 in a hand-written migration and account for their dependencies when ordering deployment.
-Schema marks managed tables, columns and indexes with `managed-by:ultra`.
+Schema marks managed tables and indexes with `managed-by:ultra`.
 
 To transfer an existing Doctrine table, declare its current structure in Schema and generate a
 dedicated adoption entry. Keep the verified root snapshot and migration metadata, and replace the table-creation SQL with a

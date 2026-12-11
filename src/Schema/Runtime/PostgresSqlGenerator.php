@@ -257,9 +257,6 @@ final class PostgresSqlGenerator
             $this->commentOnTable($table->name),
         ];
 
-        foreach ($table->columns as $column) {
-            $sql[] = $this->commentOnColumn($table->name, $column->name);
-        }
         foreach ($table->indexes as $index) {
             array_push($sql, ...$this->createIndex($table->name, $index));
         }
@@ -380,17 +377,13 @@ final class PostgresSqlGenerator
         return str_ends_with($sql, ';') ? $sql : sprintf('%s;', $sql);
     }
 
-    /** @return list<string> */
-    private function addColumn(AddColumn $operation): array
+    private function addColumn(AddColumn $operation): string
     {
-        return [
-            sprintf(
-                'ALTER TABLE %s ADD COLUMN %s;',
-                $this->quoteIdentifier($operation->tableName),
-                $this->renderColumnDefinition($operation->column),
-            ),
-            $this->commentOnColumn($operation->tableName, $operation->column->name),
-        ];
+        return sprintf(
+            'ALTER TABLE %s ADD COLUMN %s;',
+            $this->quoteIdentifier($operation->tableName),
+            $this->renderColumnDefinition($operation->column),
+        );
     }
 
     private function commentOnTable(string $tableName): string
@@ -398,16 +391,6 @@ final class PostgresSqlGenerator
         return sprintf(
             'COMMENT ON TABLE %s IS %s;',
             $this->quoteIdentifier($tableName),
-            $this->quoteLiteral(self::MANAGED_BY_ULTRA_COMMENT),
-        );
-    }
-
-    private function commentOnColumn(string $tableName, string $columnName): string
-    {
-        return sprintf(
-            'COMMENT ON COLUMN %s.%s IS %s;',
-            $this->quoteIdentifier($tableName),
-            $this->quoteIdentifier($columnName),
             $this->quoteLiteral(self::MANAGED_BY_ULTRA_COMMENT),
         );
     }

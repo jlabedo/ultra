@@ -115,7 +115,7 @@ final class ExecutableMigrationTest extends MigrationTestCase
             "SELECT obj_description(oid, 'pg_class') FROM pg_class WHERE relname = ? AND relnamespace = current_schema()::regnamespace",
             ['app"name_idx'],
         ));
-        static::assertSame('managed-by:ultra', $this->connection->fetchOne(
+        static::assertNull($this->connection->fetchOne(
             "SELECT col_description(attrelid, attnum) FROM pg_attribute JOIN pg_class ON attrelid = oid WHERE relname = ? AND attname = 'created_at' AND relnamespace = current_schema()::regnamespace",
             ['app"users'],
         ));
@@ -316,7 +316,7 @@ final class ExecutableMigrationTest extends MigrationTestCase
         ];
     }
 
-    public function test_created_columns_keep_postgres_types_constraints_defaults_and_managed_comments(): void
+    public function test_table_creation_marks_the_table_and_preserves_column_definitions(): void
     {
         $this->connection->executeStatement('CREATE EXTENSION IF NOT EXISTS hstore');
         $this->create(new TableDefinition('events', columns: [
@@ -371,7 +371,7 @@ final class ExecutableMigrationTest extends MigrationTestCase
             $this->connection->fetchOne("SELECT obj_description('events'::regclass, 'pg_class')"),
         );
         static::assertSame(
-            array_fill(0, 6, 'managed-by:ultra'),
+            array_fill(0, 6, null),
             $this->connection->fetchFirstColumn(
                 "SELECT col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = 'events'::regclass AND attnum > 0 ORDER BY attnum",
             ),
