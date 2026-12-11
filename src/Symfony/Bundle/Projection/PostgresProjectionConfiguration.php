@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\SymfonyBundle\Projection;
 
-use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
@@ -17,18 +16,6 @@ final class PostgresProjectionConfiguration
 {
     private const string IMPLEMENTATION = 'ultra.projection.postgres.implementation';
     private const string TRANSACTION_MANAGER = 'ultra.projection.postgres.transaction_manager';
-
-    public static function configure(DefinitionConfigurator $definition): void
-    {
-        $postgres = $definition
-            ->rootNode()
-            ->children()
-            ->arrayNode('projection')
-            ->children()
-            ->arrayNode('postgres')
-            ->children();
-        $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
-    }
 
     /** @param array<array-key, mixed> $config */
     public static function load(array $config, ContainerBuilder $container): void

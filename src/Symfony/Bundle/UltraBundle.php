@@ -17,6 +17,7 @@ use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
+use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Migration\RunMigrationCommand;
 use Ultra\SymfonyBundle\EventStore\PostgresEventStoreConfiguration;
@@ -56,8 +57,13 @@ final class UltraBundle extends AbstractBundle
         if (class_exists(PostgresEventStoreHStore::class)) {
             PostgresEventStoreConfiguration::configure($definition);
         }
-        if (class_exists(PostgresProjectionImplementation::class)) {
-            PostgresProjectionConfiguration::configure($definition);
+        if (class_exists(ProjectionExtension::class)) {
+            $projection = $definition->rootNode()->children()->arrayNode('projection')->children();
+            $projection->enumNode('default_mode')->values(['asynchronous', 'synchronous']);
+            if (class_exists(PostgresProjectionImplementation::class)) {
+                $postgres = $projection->arrayNode('postgres')->children();
+                $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
+            }
         }
         if (class_exists(PostgresAsyncQueueSchema::class)) {
             PostgresAsyncQueueConfiguration::configure($definition);
@@ -103,6 +109,10 @@ final class UltraBundle extends AbstractBundle
         }
 
         $projection = $config['projection'] ?? null;
+        $defaultMode = is_array($projection) ? $projection['default_mode'] ?? null : null;
+        if (is_string($defaultMode)) {
+            $container->setParameter(ProjectionExtension::DEFAULT_MODE_PARAMETER, $defaultMode);
+        }
         $postgres = is_array($projection) ? $projection['postgres'] ?? null : null;
         if (is_array($postgres)) {
             PostgresProjectionConfiguration::load($postgres, $container);
@@ -148,7 +158,7 @@ final class UltraBundle extends AbstractBundle
             'Ultra\\MappedTable\\Symfony\\MappedTableExtension',
             'Ultra\\StateStore_Bundle\\StateStoreExtension',
             'Ultra\\StatefulMessageHandling\\StatefulMessageHandlingExtension',
-            'Ultra\\Projection\\Bundle\\ProjectionExtension',
+            ProjectionExtension::class,
         ];
 
         $extensions = [];

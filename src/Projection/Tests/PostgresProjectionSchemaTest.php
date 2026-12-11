@@ -22,6 +22,7 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
+use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\Tests\Support\StubProjection;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Symfony\SchemaExtension;
@@ -69,6 +70,7 @@ final class PostgresProjectionSchemaTest extends TestCase
             self::assertTrue($transactions->isTransactionActive());
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
+            self::assertTrue($first->get('test.projection_catalog')->definition('stub_projection')->synchronous);
             self::assertSame('0-255', $connection->fetchOne('SELECT work_key FROM cache_refresh_work'));
             self::assertSame('stub_projection', $connection->fetchOne('SELECT family FROM cache_refresh_work'));
             $drain = new CommandTester($first->get('console.command_loader')->get('ultra:cache-refresh:drain'));
@@ -104,12 +106,14 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
         $builder->setAlias('database_connection', 'test.connection');
         $builder->setAlias('test.projection_implementation', ProjectionImplementationInterface::class)->setPublic(true);
+        $builder->setAlias('test.projection_catalog', ProjectionCatalog::class)->setPublic(true);
         $builder->setAlias('test.transactions', TransactionManager::class)->setPublic(true);
 
         $builder->loadFromExtension('ultra', [
             'schema' => ['migrations_directory' => 'migrations'],
             'projection' => ['postgres' => []],
         ]);
+        $builder->loadFromExtension('ultra', ['projection' => ['default_mode' => 'synchronous']]);
         $builder->compile();
 
         $class = 'ProjectionSchemaContainer' . bin2hex(random_bytes(8));

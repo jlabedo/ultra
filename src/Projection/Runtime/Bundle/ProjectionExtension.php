@@ -24,6 +24,8 @@ use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class ProjectionExtension implements ContainerExtension
 {
+    public const string DEFAULT_MODE_PARAMETER = 'ultra.projection.default_mode';
+
     public function build(ContainerBuilder $container): void
     {
         $container->registerAttributeForAutoconfiguration(Projection::class, static function (ChildDefinition $definition): void {

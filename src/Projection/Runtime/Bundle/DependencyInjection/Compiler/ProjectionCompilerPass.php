@@ -10,6 +10,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionDefinition;
@@ -25,6 +26,16 @@ final class ProjectionCompilerPass implements CompilerPassInterface
     {
         $runtimes = [];
         $definitions = [];
+        $defaultMode = $container->hasParameter(ProjectionExtension::DEFAULT_MODE_PARAMETER)
+            ? $container->getParameter(ProjectionExtension::DEFAULT_MODE_PARAMETER)
+            : 'asynchronous';
+        $defaultSynchronous = match ($defaultMode) {
+            'asynchronous' => false,
+            'synchronous' => true,
+            default => throw new \InvalidArgumentException(
+                'The default projection mode must be asynchronous or synchronous.',
+            ),
+        };
 
         foreach (array_keys($container->findTaggedServiceIds(TagNames::PROJECTION)) as $serviceId) {
             $projection = $container->findDefinition($serviceId);
@@ -32,7 +43,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
             if (null === $class || !class_exists($class)) {
                 throw new \LogicException('Projection services must declare a class.');
             }
-            $metadata = ProjectionDefinition::fromClass($class);
+            $metadata = ProjectionDefinition::fromClass($class, $defaultSynchronous);
             $runtimeId = self::RUNTIME_PREFIX . $serviceId;
             $metadataId = 'ultra.projection.definition.' . $serviceId;
             $container->setDefinition($metadataId, $this->compileMetadata($metadata));

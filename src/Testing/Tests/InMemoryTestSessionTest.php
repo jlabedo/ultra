@@ -107,6 +107,28 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame('2026-09-01T09:00:08+00:00', $events[1]->occurredAt->format(DATE_ATOM));
     }
 
+    public function test_projections_inherit_the_test_default_and_can_explicitly_remain_asynchronous(): void
+    {
+        $this->kernel->shutdown();
+        $this->kernel = new InMemorySessionKernel('test_synchronous_projections', $this->cacheDirectory);
+        $this->kernel->boot();
+
+        $store = $this->service(EventStore::class);
+        $this->service(UnitOfWorkRunner::class)->run(function () use ($store): void {
+            $store->append([
+                new Event('testing.session.event', ['name' => 'inline'], ['course' => 'ddd']),
+                $this->transactionalEvent('deferred'),
+            ]);
+            self::assertSame([], $this->projection()->applied);
+        });
+
+        self::assertSame(['inline'], $this->projection()->applied);
+        self::assertSame([], $this->transactionalProjection()->readModel->applied);
+        $this->service(ProjectionRefresh::class)->drain();
+        self::assertSame(['inline'], $this->projection()->applied);
+        self::assertSame(['deferred'], $this->transactionalProjection()->readModel->applied);
+    }
+
     public function test_a_reboot_preserves_pending_projection_work_and_then_its_checkpoint(): void
     {
         $event = new Event('testing.session.event', ['name' => 'first'], ['course' => 'ddd']);

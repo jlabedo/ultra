@@ -27,7 +27,7 @@ final readonly class ProjectionDefinition
         public bool $synchronous = false,
     ) {}
 
-    public static function fromClass(string $class): self
+    public static function fromClass(string $class, bool $defaultSynchronous = false): self
     {
         if (!class_exists($class)) {
             throw new \InvalidArgumentException(sprintf('Class %s does not exist.', $class));
@@ -51,13 +51,13 @@ final readonly class ProjectionDefinition
             partitionDimension: $attribute->partitionBy,
             flushMethod: self::resolveFlushMethod($reflection),
             handlers: $handlers,
-            synchronous: $attribute->synchronous,
+            synchronous: $attribute->synchronous ?? $defaultSynchronous,
         );
     }
 
-    public static function fromProjection(object $projection): self
+    public static function fromProjection(object $projection, bool $defaultSynchronous = false): self
     {
-        return self::fromClass($projection::class);
+        return self::fromClass($projection::class, $defaultSynchronous);
     }
 
     /** @return list<string> */

@@ -21,6 +21,28 @@ final class AccountBalanceProjection
 processes only handled events that carry this identifier. Workers apply persisted events and
 commit the read model and checkpoint together.
 
+### Default projection mode
+
+The default is asynchronous. A projection that omits `synchronous` inherits the configured
+mode. An explicit `synchronous: true` or `synchronous: false` on the projection takes
+precedence.
+
+To make projections synchronous by default only in Symfony tests, add
+`config/packages/test/ultra.yaml`:
+
+```yaml
+ultra:
+    projection:
+        default_mode: synchronous
+```
+
+The setting applies to both the PostgreSQL and in-memory backends. Assertions on a
+partition touched by an append can read the projection after the application flush.
+A worker still handles preloaded history and consolidates traversal checkpoints.
+
+When assembling a standalone Symfony `ContainerBuilder` with `ProjectionExtension`,
+set `ProjectionExtension::DEFAULT_MODE_PARAMETER` to `'synchronous'` before compilation.
+
 ## PostgreSQL asynchronous projections
 
 With `PostgresProjectionImplementation`, each projection starts with one [CacheRefresh work](../cache-refresh/README.md) covering buckets 0–255. An asynchronous append sends one invalidation per distinct partition it touches. The tag is the exact partition identifier. Its hash selects the segment. The first matching append registers the work and schedules both the targeted refresh and the initial traversal. To start from existing history before another append, run:

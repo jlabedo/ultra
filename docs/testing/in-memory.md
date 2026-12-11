@@ -96,7 +96,12 @@ exercises this setup with Config and HttpKernel absent.
 
 ## Running projection workers
 
-Call `processOne()` or `drain()` on `ultra.projection.refresh.consumer` after the source work
+For tests that assert on partitions touched by the current command, configure
+[synchronous projections by default](../projections/README.md#default-projection-mode)
+in the test environment. Those partitions are fresh after the application flush.
+
+For asynchronous projections, call `processOne()` or `drain()` on
+`ultra.projection.refresh.consumer` after the source work
 commits. A matching append schedules work. To process preloaded history, first register
 the projection by calling `ProjectionRefresh::activate($projectionId)`. Pending work and
 checkpoints are shared across kernel reboots within the session.

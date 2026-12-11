@@ -7,12 +7,14 @@ namespace Ultra\Projection\Tests;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
@@ -109,14 +111,32 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         static::assertSame($clears + 1, $model->clears);
     }
 
-    public function test_a_synchronous_projection_flushes_its_private_unit_of_work_during_the_application_flush(): void
+    #[TestWith([false], 'explicitly synchronous')]
+    #[TestWith([true], 'synchronous by default')]
+    public function test_a_synchronous_projection_flushes_its_private_unit_of_work_during_the_application_flush(bool $inherited): void
     {
         require_once __DIR__ . '/Support/ProjectionFixtures.php';
+        $modelClass = $inherited
+            ? \Ultra\Projection\Tests\Support\BufferedCourseProjection::class
+            : \Ultra\Projection\Tests\Support\SynchronousBufferedCourseProjection::class;
         $container = $this
             ->projectionUltraLight()
-            ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
-            ->withClass(\Ultra\Projection\Tests\Support\SynchronousBufferedCourseProjection::class)
-            ->withAlias('test.model', \Ultra\Projection\Tests\Support\SynchronousBufferedCourseProjection::class)
+            ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension(), new class($inherited) implements
+                ContainerExtension {
+                public function __construct(
+                    private bool $inherited,
+                ) {}
+
+                public function build(ContainerBuilder $container): void
+                {
+                    $container->setParameter(
+                        ProjectionExtension::DEFAULT_MODE_PARAMETER,
+                        $this->inherited ? 'synchronous' : 'asynchronous',
+                    );
+                }
+            })
+            ->withClass($modelClass)
+            ->withAlias('test.model', $modelClass)
             ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
             ->boot();
         $model = $container->get('test.model');

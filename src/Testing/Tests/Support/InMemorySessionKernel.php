@@ -80,6 +80,9 @@ final class InMemorySessionKernel extends AbstractKernel
 
     protected function configureContainer(ContainerConfigurator $container): void
     {
+        if ('test_synchronous_projections' === $this->getEnvironment()) {
+            $container->extension('ultra', ['projection' => ['default_mode' => 'synchronous']]);
+        }
         $services = $container->services();
         $storage = service(InMemoryStorage::class);
         $services->set(ClockInterface::class, StatickClock::class)->factory([self::class, 'clock']);
@@ -191,7 +194,7 @@ final class SessionTransactionalReadModel
     }
 }
 
-#[Projection(name: self::NAME, partitionBy: 'course')]
+#[Projection(name: self::NAME, partitionBy: 'course', synchronous: false)]
 final readonly class SessionTransactionalProjection
 {
     public const string NAME = 'session_transactional_projection';
