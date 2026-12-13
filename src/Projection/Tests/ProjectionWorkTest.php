@@ -72,6 +72,29 @@ final class ProjectionWorkTest extends ProjectionTestCase
         self::assertSame([...array_map(strval(...), range(1, 1001)), 'A', 'B', 'C', 'D'], $model->names());
     }
 
+    #[DataProvider('backends')]
+    public function test_default_traversal_commits_1024_events_then_resumes_at_the_next_event(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $orders = new OrdersProjection();
+        $catalog = new ProjectionCatalog(new ProjectionRuntime($orders, new UltraNormalizer()));
+        $refresh = null === $fixture->connection
+            ? $fixture->refresh($catalog)
+            : new PostgresProjectionImplementation($fixture->connection)->createRefresh($fixture->store, $catalog);
+        $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
+        $history = [];
+        for ($i = 1; $i <= 1025; ++$i) {
+            $history[] = self::courseCreatedEvent('A', (string) $i);
+        }
+        $fixture->store->append($history);
+        $refresh->activate('orders');
+
+        self::assertTrue($worker->processOne());
+        self::assertSame(array_map(strval(...), range(1, 1024)), $orders->names());
+        self::assertSame(1, $worker->drain());
+        self::assertSame(array_map(strval(...), range(1, 1025)), $orders->names());
+    }
+
     public function test_a_default_postgres_family_dispatches_history_only_to_its_own_projection(): void
     {
         $fixture = $this->fixture('postgres');

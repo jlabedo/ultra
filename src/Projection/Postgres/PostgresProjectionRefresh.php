@@ -20,7 +20,7 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
         TransactionManager $transactions,
         EventStore $events,
         ProjectionCatalog $catalog,
-        int $batchSize = 100,
+        int $batchSize = self::DEFAULT_TRAVERSAL_BATCH_SIZE,
     ) {
         parent::__construct($postgres, $transactions, $events, $catalog, $batchSize);
     }

@@ -183,6 +183,12 @@ Each partition advances through its own events. Across rounds, rely on
 ordering within a partition and keep handlers independent of flush boundaries.
 Custom EventStore adapters must supply persisted sequences for targeted and traversal pages.
 
+Projection traversals read up to 1,024 events per page by default in memory and on
+PostgreSQL. For smaller transactions with heavy handlers or large payloads, pass
+a smaller `batchSize` to `PostgresProjectionImplementation::createRefresh()`.
+This setting is independent of the number of tags in a CacheRefresh batch and
+the page size of targeted reads.
+
 The traversal worker loads a journal page once, then uses its persisted
 sequences to exclude events already applied by targeted refresh. It commits the page's
 effects and the new traversal checkpoint together. When it visits a partition whose

@@ -726,3 +726,32 @@ The continuation optimization beat each earlier version in 23 of 24
 replay comparisons. Against `82253b51`, median worker time changed
 from 265.7 to 263.9 ms for sparse refreshes and from 75.8 to 75.4 ms
 for backlog. Call counts stayed at 2,496 and 366 respectively.
+
+## Projection traversal page size
+
+We varied the traversal page size on `347bfb9e` with PostgreSQL 18.6,
+QueryStreams and the direct Docker network. A temporary variant of the
+[concurrent replay benchmark](../../src/Projection/Tests/Benchmark/concurrent-replay.php)
+started timing immediately before launching the worker so the first
+page counted in every run. We seeded 128 or 512 rounds of 32 events,
+then appended 64 synchronous events after the first page committed.
+Every run checked all 32 counters and an empty queue. The worker was
+still active at the last append in every measured run.
+
+The table reports median elapsed time through final drain and median
+within-run append p95 over eight runs per configuration after warmup,
+rotating page sizes. The shorter history starts with 4,096 events and
+the longer one with 16,384.
+
+| Events per page | Short total | Short append p95 | Long total | Long append p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 172.0 ms | 3.21 ms | 934.5 ms | 4.64 ms |
+| 256 | 141.7 ms | 3.15 ms | 436.3 ms | 4.61 ms |
+| 512 | 134.6 ms | 3.16 ms | 277.0 ms | 4.60 ms |
+| 1,024 | 125.7 ms | 3.11 ms | 207.2 ms | 4.63 ms |
+
+Pages of 1,024 finished sooner than pages of 512 in all 16 comparisons.
+The [default traversal size](../projections/README.md) reflects this
+workload with small events and a buffered counter. Larger pages increase
+the amount of work held in one transaction. Heavy handlers and large
+payloads may warrant a smaller page.

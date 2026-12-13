@@ -35,7 +35,7 @@ final readonly class PostgresProjectionImplementation implements ProjectionImple
     public function createRefresh(
         EventStore $events,
         ProjectionCatalog $catalog,
-        int $batchSize = 100,
+        int $batchSize = PostgresProjectionRefresh::DEFAULT_TRAVERSAL_BATCH_SIZE,
     ): PostgresProjectionRefresh {
         return new PostgresProjectionRefresh(
             new PostgresCacheRefresh(new DbalUnitOfWork([], $this->transactions)),

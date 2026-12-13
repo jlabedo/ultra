@@ -16,12 +16,14 @@ use Ultra\Transaction\TransactionMode;
 /** Routes source invalidations and configures projection replay. */
 readonly class ProjectionRefresh
 {
+    public const int DEFAULT_TRAVERSAL_BATCH_SIZE = 1024;
+
     public function __construct(
         private CacheRefresh $cache,
         private TransactionManager $transactions,
         private EventStore $events,
         protected ProjectionCatalog $catalog,
-        private int $batchSize = 100,
+        private int $batchSize = self::DEFAULT_TRAVERSAL_BATCH_SIZE,
     ) {
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Projection batch size must be positive.');
