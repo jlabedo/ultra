@@ -20,7 +20,7 @@ use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
-use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
+use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\SymfonyBundle\UltraBundle;
 
@@ -54,7 +54,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $builder->setParameter('kernel.project_dir', $directory);
             $builder->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
             $builder->setAlias('database_connection', 'test.connection');
-            $builder->register('test.lock_strategy', BucketLockStrategy::class);
+            $builder->register('test.lock_strategy', SharedExclusiveLockStrategy::class);
             $builder->setAlias('test.event_store', EventStore::class)->setPublic(true);
 
             $postgres = null === $variant ? [] : ['variant' => $variant];
@@ -140,10 +140,11 @@ final class PostgresEventStoreSchemaTest extends TestCase
     /** @return iterable<string, array{?string, ?string, string}> */
     public static function implementations(): iterable
     {
-        yield 'default store and strategy' => [null, null, 'acquire_advisory_locks'];
-        yield 'hstore/default strategy' => ['hstore', null, 'acquire_advisory_locks'];
+        yield 'default store and strategy' => [null, null, 'acquire_multi_xact'];
+        yield 'hstore/default strategy' => ['hstore', null, 'acquire_multi_xact'];
         yield 'hstore/bucket' => ['hstore', 'bucket', 'acquire_multi_xact'];
-        yield 'query-streams/default strategy' => ['query-streams', null, 'acquire_advisory_locks'];
-        yield 'query-streams/strategy service' => ['query-streams', 'test.lock_strategy', 'acquire_multi_xact'];
+        yield 'query-streams/default strategy' => ['query-streams', null, 'acquire_multi_xact'];
+        yield 'query-streams/shared-exclusive' => ['query-streams', 'shared-exclusive', 'acquire_advisory_locks'];
+        yield 'query-streams/strategy service' => ['query-streams', 'test.lock_strategy', 'acquire_advisory_locks'];
     }
 }

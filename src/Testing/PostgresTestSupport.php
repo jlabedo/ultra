@@ -66,7 +66,7 @@ final class PostgresTestSupport
         string $tablePrefix,
         string $implementation,
         LoggerInterface $logger = new NullLogger(),
-        string $lockStrategy = 'shared-exclusive',
+        string $lockStrategy = 'bucket',
     ): EventStore {
         $strategy = self::lockStrategy($lockStrategy);
 
@@ -93,7 +93,7 @@ final class PostgresTestSupport
     public static function schemaForImplementation(
         string $tablePrefix,
         string $implementation,
-        string $lockStrategy = 'shared-exclusive',
+        string $lockStrategy = 'bucket',
     ): PostgresEventStoreSchemaDefinition {
         $strategy = self::lockStrategy($lockStrategy);
 

@@ -16,9 +16,9 @@ use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\StreamRead;
+use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
-use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
 
 /** @internal Shared journal reads, checkpointing and transactional appends. */
 abstract class PostgresEventStore implements EventStore
@@ -47,7 +47,7 @@ abstract class PostgresEventStore implements EventStore
         protected readonly Connection $connection,
         protected readonly string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
         private readonly LoggerInterface $logger = new NullLogger(),
-        private readonly LockStrategy $lockStrategy = new SharedExclusiveLockStrategy(),
+        private readonly LockStrategy $lockStrategy = new BucketLockStrategy(),
     ) {}
 
     public function load(

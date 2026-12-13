@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
+use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
-use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
 use Ultra\Schema\SchemaDefinition;
 
 /**
@@ -15,7 +15,7 @@ final readonly class PostgresEventStoreHStoreSchema implements PostgresEventStor
 {
     public function __construct(
         private string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
-        private LockStrategy $lockStrategy = new SharedExclusiveLockStrategy(),
+        private LockStrategy $lockStrategy = new BucketLockStrategy(),
     ) {}
 
     public function definition(): SchemaDefinition

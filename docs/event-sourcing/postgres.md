@@ -53,8 +53,8 @@ same prefix and strategy. Storage uses DoctrineBundle's `database_connection` al
 Set `connection` to the Symfony service ID of a different DBAL connection.
 With the `postgres` block present, `variant` defaults to `query-streams`.
 Set `variant: hstore` explicitly to use HStore. The prefix defaults to `event_store_` and the strategy
-defaults to `shared-exclusive`. Use an unqualified prefix and select the target PostgreSQL schema
-through `search_path` when applying the migration.
+defaults to `bucket` for both Symfony and standalone stores and schemas.
+Use an unqualified prefix and select the target PostgreSQL schema through `search_path` when applying the migration.
 
 Run the [Schema migration command](../schema/README.md#from-symfony) to generate SQL without opening
 the connection. For an Event Store wired manually, register its schema method as a separate
@@ -67,8 +67,13 @@ role must be able to install them, or an operator can preinstall them. QueryStre
 lock strategy's function. The table and function definitions also supply the standalone creation scripts.
 
 Set `lock_strategy` to a service ID to use a custom strategy that implements `SchemaLockStrategy`
-and declares its functions for migration generation. Coordinate writers when switching lock strategies, and plan a data migration when changing
-storage variants. The integration is exercised by
+and declares its functions for migration generation.
+
+If an existing installation relied on the previous default, set
+`lock_strategy: shared-exclusive` to keep it. To switch to `bucket`, pause all writers, let pending
+transactions finish, apply the schema migration that installs the prefixed `acquire_multi_xact`
+function, then restart all writers with the same strategy. The two strategies use different lock keys.
+Plan a data migration when changing storage variants. The integration is exercised by
 [PostgresEventStoreSchemaTest](../../src/EventSourcing/Tests/PostgresEventStoreSchemaTest.php).
 
 ## Concurrency Model
@@ -97,7 +102,7 @@ any wait for the locks. The check reads no event payloads.
 
 The configured `LockStrategy` determines which lock function the Event Store calls:
 
-- `shared-exclusive` is the former strategy: read namespaces take shared advisory locks and write namespaces take exclusive advisory locks.
+- `shared-exclusive` takes shared advisory locks for read namespaces and exclusive advisory locks for write namespaces.
 - `bucket` uses separate read/write buckets per namespace. Same-bucket operations can run together, so unguarded writes to the same namespace can overlap, while guarded read/write conflicts still serialize.
 
 For `bucket`, a namespace used on both sides of an append excludes both existing readers and writers.

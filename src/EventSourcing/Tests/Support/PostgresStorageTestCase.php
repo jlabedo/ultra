@@ -29,7 +29,7 @@ abstract class PostgresStorageTestCase extends TestCase
     protected function withPostgresStore(
         callable $callback,
         string $implementation = 'hstore',
-        string $lockStrategy = 'shared-exclusive',
+        string $lockStrategy = 'bucket',
     ): void {
         $connection = PostgresConnectionSupport::sharedConnection($this->postgresDsn());
         $prefix = PostgresTestSupport::uniquePrefix();

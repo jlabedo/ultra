@@ -115,7 +115,7 @@ final class OptimisticAppendTest extends StorageTestCase
 
         $statements = self::statements($trace);
         static::assertCount(1, $statements);
-        static::assertStringContainsString('acquire_advisory_locks(', $statements[0]);
+        static::assertStringContainsString('acquire_multi_xact(', $statements[0]);
         static::assertStringContainsString('INSERT INTO', $statements[0]);
         static::assertSame(
             ['created', 'renamed', 'closed'],
@@ -151,7 +151,7 @@ final class OptimisticAppendTest extends StorageTestCase
 
         $statements = self::statements($trace);
         static::assertCount($batches + 2, $statements);
-        static::assertStringContainsString('acquire_advisory_locks(', $statements[0]);
+        static::assertStringContainsString('acquire_multi_xact(', $statements[0]);
         foreach (array_slice($statements, 1, $batches) as $statement) {
             static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statement);
         }
@@ -194,7 +194,7 @@ final class OptimisticAppendTest extends StorageTestCase
 
         $statements = self::statements($trace);
         static::assertCount(3, $statements);
-        static::assertStringContainsString('acquire_advisory_locks(', $statements[0]);
+        static::assertStringContainsString('acquire_multi_xact(', $statements[0]);
         static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statements[1]);
         static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statements[2]);
         static::assertSame([], $store->load($fresh)->events);

@@ -46,7 +46,7 @@ final class PostgresEventStoreConfiguration
         $postgres->enumNode('variant')->values(array_keys(self::VARIANTS))->defaultValue('query-streams');
         $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
         $postgres->scalarNode('table_prefix')->defaultValue(PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX);
-        $postgres->scalarNode('lock_strategy')->defaultValue('shared-exclusive')->cannotBeEmpty();
+        $postgres->scalarNode('lock_strategy')->defaultValue('bucket')->cannotBeEmpty();
     }
 
     /** @param array<array-key, mixed> $config */
