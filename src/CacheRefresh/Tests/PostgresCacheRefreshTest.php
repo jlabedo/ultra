@@ -112,6 +112,33 @@ final class PostgresCacheRefreshTest extends TestCase
     {
         $this->cache->activate('daily', 'counts', 'all', false);
         $this->cache->invalidate([$tagged ? $this->alice() : ['work' => 'daily']]);
+
+        $this->processWithoutQueueReread();
+        self::assertFalse($this->worker->processOne());
+        if ($tagged) {
+            self::assertSame(0, $this->aliceCount());
+        }
+    }
+
+    public function test_a_continuation_needs_no_queue_reread_even_with_other_requests_pending(): void
+    {
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+        $this->cache->activate('daily', 'counts', 'all');
+        self::assertTrue($this->worker->processOne());
+        $this->producer->invalidate([['work' => 'daily'], $this->alice()]);
+
+        $this->processWithoutQueueReread();
+        self::assertNull($this->cursor());
+        self::assertSame(
+            [false, false],
+            $this->db->fetchFirstColumn('SELECT continuation FROM cache_refresh_request ORDER BY id'),
+        );
+        self::assertSame(3, $this->worker->drain());
+        self::assertSame(1, $this->aliceCount());
+    }
+
+    private function processWithoutQueueReread(): void
+    {
         $this->trace->clear();
 
         self::assertTrue($this->worker->processOne());
@@ -120,10 +147,6 @@ final class PostgresCacheRefreshTest extends TestCase
             static fn(?string $sql): bool => str_contains($sql ?? '', 'cache_refresh_request'),
         );
         self::assertCount(2, $queueStatements);
-        self::assertFalse($this->worker->processOne());
-        if ($tagged) {
-            self::assertSame(0, $this->aliceCount());
-        }
     }
 
     public function test_a_worker_can_drain_one_family_without_processing_other_families(): void

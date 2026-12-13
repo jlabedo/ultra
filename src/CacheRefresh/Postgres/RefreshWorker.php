@@ -133,19 +133,20 @@ final readonly class RefreshWorker
             . $receiptCondition
             . ' ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED';
         if (null === $receipt) {
-            // Lock the work first. Locking its sole request rechecks deletion and retry
-            // after a concurrent attempt. Larger batches need a fresh snapshot.
+            // Lock the work first, then recheck deletion and retry on the selected row.
+            // A continuation forms its own batch even with other requests pending:
+            // cache_refresh_continuation allows only one per work.
             $selection = 'WITH picked AS MATERIALIZED (' . $selection . ')
-                SELECT p.*, sole.id AS sole_id, sole.tag FROM picked p
+                SELECT p.*, single_request.id AS single_id, single_request.tag FROM picked p
                 LEFT JOIN LATERAL (
                     SELECT r.id, r.tag FROM cache_refresh_request r
                     WHERE r.id = p.request_id AND r.retry_at <= statement_timestamp()
-                      AND NOT EXISTS (
+                      AND (r.continuation OR NOT EXISTS (
                           SELECT 1 FROM cache_refresh_request other
                           WHERE other.work = p.id AND other.id <> p.request_id
-                      )
+                      ))
                     FOR NO KEY UPDATE OF r
-                ) sole ON true';
+                ) single_request ON true';
         }
         $work = $this->connection->fetchAssociative($selection, $parameters, $types);
         if (false === $work) {
@@ -153,8 +154,8 @@ final readonly class RefreshWorker
         }
 
         $id = (string) $work['id'];
-        $rows = isset($work['sole_id'])
-            ? [['id' => (string) $work['sole_id'], 'tag' => null === $work['tag'] ? null : (string) $work['tag']]]
+        $rows = isset($work['single_id'])
+            ? [['id' => (string) $work['single_id'], 'tag' => null === $work['tag'] ? null : (string) $work['tag']]]
             : $this->batch($id, $receipt);
         if ([] === $rows) {
             // A previous worker may have consumed the selected request before we locked the work.

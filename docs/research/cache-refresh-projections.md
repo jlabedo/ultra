@@ -697,3 +697,32 @@ The worker was still active at the last append in every concurrent run.
 Median append p95 went from 3.20 to 3.24 ms. Median replay throughput
 fell from 10,913 to 10,506 events per second (3.7% lower), with lower
 throughput in 20 of 24 pairs. The slowdown persisted under lighter load.
+
+### Continuations during concurrent replay
+
+A worker trace showed why a second pending request mattered. With
+`82253b51`, selection checked for a single request on every page, yet
+129 of 131 batches still issued a separate batch read. A pending
+whole-work signal prevented the shortcut even though it must wait
+until the traversal finishes.
+
+The partial unique index `cache_refresh_continuation` allows only one
+continuation per work. Once the oldest eligible request is a continuation,
+it determines the entire batch. The worker locks and rechecks that row
+directly. Receipt-driven waits retain their fresh snapshot. In a separate
+instrumented run this left one extra batch read across 131 batches.
+
+On the same direct PostgreSQL setup, we rotated through all six checkout
+orders four times after warmup. The worker remained active through the
+last append in every run. Each version made 576 producer calls.
+
+| Median across 24 concurrent runs | Replay events/s | Append p95 |
+| --- | ---: | ---: |
+| Original worker (`c4712b24`) | 10,751 | 3.21 ms |
+| Single pending request (`82253b51`) | 10,551 | 3.24 ms |
+| Single pending request or continuation | 12,105 | 3.18 ms |
+
+The continuation optimization beat each earlier version in 23 of 24
+replay comparisons. Against `82253b51`, median worker time changed
+from 265.7 to 263.9 ms for sparse refreshes and from 75.8 to 75.4 ms
+for backlog. Call counts stayed at 2,496 and 366 respectively.
