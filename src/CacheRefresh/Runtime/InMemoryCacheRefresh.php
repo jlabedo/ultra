@@ -159,6 +159,23 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return $this->registeredWorks((array) $families);
     }
 
+    public function ensureWorks(array $instances): array
+    {
+        $known = [];
+        foreach ($this->routingWorks(array_column($instances, 'family')) as $row) {
+            $known[$row['family']][$row['work_key']] = $row['id'];
+        }
+        $ids = [];
+        foreach ($instances as ['family' => $family, 'work_key' => $key, 'id' => $id]) {
+            if (!isset($known[$family][$key])) {
+                $this->activate($id, $family, $key, schedule: false);
+                $known[$family][$key] = $id;
+            }
+            $ids[$family][$key] = $known[$family][$key];
+        }
+        return $ids;
+    }
+
     public function registeredWorks(array $families): array
     {
         $result = [];

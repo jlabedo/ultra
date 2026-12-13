@@ -25,10 +25,10 @@ Chaque étape doit conserver les garanties des parcours déjà en service.
 - [x] Brancher le moteur commun au flush, à l’append direct et au worker.
   Couvrir les transactions rejointes, les buffers isolés, le rollback d’une
   deuxième matérialisation et le redémarrage du worker.
-- [ ] Compiler les routes typées et adapter Projection. Vérifier les deux modes,
+- [x] Compiler les routes typées et adapter Projection. Vérifier les deux modes,
   les invalidations seules, la déduplication par vague et les changements
   de classe de tag avec des demandes déjà enregistrées.
-- [ ] Valider la composition avec [Compliance](examples/compliance/README.md).
+- [x] Valider la composition avec [Compliance](examples/compliance/README.md).
   Tester une habilitation créée pendant un retrait de justificatif, la correction
   derrière le curseur, les cycles et les conflits de verrous entre vagues.
 - [ ] Rejouer la migration et le retour arrière sur une copie. Comparer les vues,

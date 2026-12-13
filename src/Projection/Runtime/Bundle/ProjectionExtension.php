@@ -8,6 +8,8 @@ use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\CacheRefresh\Attribute\CacheFamily;
+use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Attribute\Projection;
@@ -26,6 +28,13 @@ final class ProjectionExtension implements ContainerExtension
 
     public function build(ContainerBuilder $container): void
     {
+        $container->registerAttributeForAutoconfiguration(CacheFamily::class, static function (
+            ChildDefinition $definition,
+            CacheFamily $family,
+        ): void {
+            $definition->addTag(CacheFamilyCompilerPass::TAG, ['family' => $family->name]);
+        });
+        $container->addCompilerPass(new CacheFamilyCompilerPass(), priority: -21);
         $container->registerAttributeForAutoconfiguration(Projection::class, static function (ChildDefinition $definition): void {
             $definition->addTag(TagNames::PROJECTION);
         });

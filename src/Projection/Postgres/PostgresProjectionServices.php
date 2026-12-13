@@ -9,6 +9,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
+use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
 use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
@@ -44,26 +45,17 @@ final class PostgresProjectionServices
         $refresh = new Reference(PostgresProjectionRefresh::class);
         $container
             ->register(PostgresProjectionRefresh::class, PostgresProjectionRefresh::class)
-            ->setFactory([$implementation, 'createRefresh'])
             ->setArguments([
+                new Reference(CacheRefresh::class),
+                new Reference(TransactionManager::class),
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionCatalog::class),
             ])
             ->setPublic(true);
-        $families = [];
-        foreach ($container->findTaggedServiceIds('ultra.cache_refresh.work') as $id => $tags) {
-            foreach ($tags as $tag) {
-                $family = $tag['family'] ?? null;
-                if (!is_string($family) || '' === $family || isset($families[$family])) {
-                    throw new \LogicException('Each cache refresh handler requires a unique family.');
-                }
-                $families[$family] = new Reference($id);
-            }
-        }
         $container
             ->register(RefreshWorker::class, RefreshWorker::class)
             ->setFactory([$refresh, 'worker'])
-            ->setArguments([$families])
+            ->setArguments([CacheFamilyCompilerPass::handlers($container)])
             ->setPublic(true);
         $container->setAlias(ProjectionRefresh::class, PostgresProjectionRefresh::class);
         if (class_exists(Command::class)) {

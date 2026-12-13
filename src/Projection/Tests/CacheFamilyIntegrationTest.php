@@ -1,0 +1,247 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\Projection\Tests;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\CacheRefresh\Attribute\CacheFamily;
+use Ultra\CacheRefresh\Attribute\RefreshOn;
+use Ultra\CacheRefresh\Invalidations;
+use Ultra\CacheRefresh\RefreshTracking;
+use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
+use Ultra\CacheRefresh\TargetedRefresh;
+use Ultra\CacheRefresh_Postgres\RefreshWorker;
+use Ultra\Container\ContainerExtension;
+use Ultra\Projection\Attribute\Projection;
+use Ultra\Projection\Attribute\ProjectionHandler;
+use Ultra\Projection\Tests\Support\BufferedProjectionRows;
+use Ultra\Projection\Tests\Support\ProjectionTestCase;
+use Ultra\Projection\Tests\Support\RunnerCourseCreated;
+use Ultra\Projection_Postgres\PostgresProjectionImplementation;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWorkExtension;
+use Ultra\UnitOfWork\UnitOfWorkRunner;
+
+require_once __DIR__ . '/Support/ProjectionFixtures.php';
+
+final class CacheFamilyIntegrationTest extends ProjectionTestCase
+{
+    #[DataProvider('backends')]
+    public function test_a_projection_worker_refreshes_synchronous_children_and_records_the_others(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(CourseSource::class, CourseSummary::class, CourseSearch::class, BufferedProjectionRows::class)
+            ->withAlias('projection', BufferedProjectionRows::class)
+            ->withAlias('summary', CourseSummary::class)
+            ->withAlias('search', CourseSearch::class)
+            ->withAlias('work', UnitOfWorkRunner::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $rows = $container->get('projection');
+        $summary = $container->get('summary');
+        $search = $container->get('search');
+        $container->get('work')->run(static fn() => $container
+            ->eventStore()
+            ->append([
+                self::courseCreatedEvent('01', 'first'),
+                self::courseCreatedEvent('01', 'second'),
+            ]));
+        self::assertSame([], $summary->batches);
+        self::assertTrue($worker->processOne());
+        self::assertSame([['01']], $summary->batches);
+        self::assertSame(['first', 'second', 'summary:01'], $rows->stored);
+        self::assertSame([], $rows->pending);
+        self::assertSame(2, $rows->flushes);
+        self::assertSame([], $search->batches);
+        $worker->drain();
+        self::assertSame([['01']], $summary->batches);
+        self::assertSame([['01']], $search->batches);
+    }
+
+    public function test_tag_only_flush_captures_identifiers_and_a_new_worker_needs_no_original_tag_route(): void
+    {
+        $fixture = $this->fixture('postgres');
+        $boot = fn(string $search) => $this
+            ->projectionUltraLight($fixture->store, new PostgresProjectionImplementation($fixture->connection))
+            ->withExtension(new UnitOfWorkExtension())
+            ->withClass($search)
+            ->withAlias('search', $search)
+            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('tracking', RefreshTracking::class)
+            ->boot();
+        $first = $boot(CourseSearch::class);
+        $tags = $first->get('tags');
+        $work = $first->get('work');
+        $tracking = $first->get('tracking');
+        $receipt = $tracking->capture(static fn() => $work->run(static function () use ($tags): void {
+            $input = new SummaryChanged('01');
+            $tags->invalidate($input, new SummaryChanged('1'), new SummaryChanged('01'));
+            $input->id = 'changed';
+        }), expect: ['search'])->receipt;
+        self::assertNotNull($receipt);
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        $second = $boot(RenamedSearch::class);
+        self::assertSame(1, $second->get(RefreshWorker::class)->drain());
+        $batches = $second->get('search')->batches;
+        self::assertCount(1, $batches);
+        sort($batches[0], SORT_STRING);
+        self::assertSame(['01', '1'], $batches[0]);
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+    }
+
+    public function test_a_mode_override_executes_the_same_family_at_flush_and_abandoned_tags_are_cleared(): void
+    {
+        $container = $this
+            ->projectionUltraLight()
+            ->withExtension(new UnitOfWorkExtension(), new class implements ContainerExtension {
+                public function build(ContainerBuilder $container): void
+                {
+                    $container->setParameter(CacheFamilyCompilerPass::MODES, ['search' => 'synchronous']);
+                }
+            })
+            ->withClass(CourseSearch::class)
+            ->withAlias('search', CourseSearch::class)
+            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('tags', Invalidations::class)
+            ->boot();
+        $tags = $container->get('tags');
+        $work = $container->get('work');
+        $search = $container->get('search');
+        $work->run(static function () use ($tags, $work): void {
+            $tags->invalidate(new SummaryChanged('discard'));
+            $work->markRollbackOnly();
+        });
+        $work->run(static function () use ($tags, $search): void {
+            $tags->invalidate(new SummaryChanged('keep'));
+            self::assertSame([], $search->batches);
+        });
+        self::assertSame([['keep']], $search->batches);
+        self::assertSame(0, $container->get('ultra.projection.refresh.consumer')->drain());
+    }
+
+    public function test_an_undeclared_emission_cannot_create_an_async_loop(): void
+    {
+        $container = $this
+            ->projectionUltraLight()
+            ->withExtension(new UnitOfWorkExtension())
+            ->withClass(UndeclaredProducer::class)
+            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('tags', Invalidations::class)
+            ->boot();
+        $container->get('work')->run(static fn() => $container->get('tags')->invalidate(new CourseChanged('id')));
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('did not declare emission');
+        $container->get('ultra.projection.refresh.consumer')->processOne();
+    }
+
+    public function test_a_cycle_crossing_an_asynchronous_boundary_is_rejected_at_compilation(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Cyclic cache dependencies');
+        $this
+            ->projectionUltraLight()
+            ->withClass(CourseSummary::class, CyclicSearch::class, BufferedProjectionRows::class)
+            ->boot();
+    }
+}
+
+final readonly class CourseChanged
+{
+    public function __construct(
+        public string $id,
+    ) {}
+}
+
+final class SummaryChanged
+{
+    public function __construct(
+        public string $id,
+    ) {}
+}
+
+#[Projection('course_source', partitionBy: 'courseId')]
+final readonly class CourseSource
+{
+    public function __construct(
+        private Invalidations $tags,
+        private BufferedProjectionRows $rows,
+    ) {}
+
+    #[ProjectionHandler]
+    public function apply(RunnerCourseCreated $event): void
+    {
+        $this->rows->pending[] = $event->name;
+        $this->tags->invalidate(new CourseChanged($event->courseId));
+    }
+}
+
+#[CacheFamily('summary', synchronous: true, emits: [SummaryChanged::class])]
+#[RefreshOn(CourseChanged::class, by: 'id')]
+final class CourseSummary implements TargetedRefresh
+{
+    /** @var list<list<string>> */
+    public array $batches = [];
+
+    public function __construct(
+        private readonly Invalidations $tags,
+        private readonly BufferedProjectionRows $rows,
+    ) {}
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        $this->batches[] = $batch->identifiers();
+        foreach ($batch->identifiers() as $id) {
+            $this->rows->pending[] = 'summary:' . $id;
+            $this->tags->invalidate(new SummaryChanged($id));
+        }
+        return new ScopeResult();
+    }
+}
+
+#[CacheFamily('search')]
+#[RefreshOn(SummaryChanged::class, by: 'id')]
+class CourseSearch implements TargetedRefresh
+{
+    /** @var list<list<string>> */
+    public array $batches = [];
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        $this->batches[] = $batch->identifiers();
+        return new ScopeResult();
+    }
+}
+
+#[CacheFamily('search')]
+#[RefreshOn(CourseChanged::class, by: 'id')]
+final class RenamedSearch extends CourseSearch {}
+
+#[CacheFamily('search', emits: [CourseChanged::class])]
+#[RefreshOn(SummaryChanged::class, by: 'id')]
+final class CyclicSearch extends CourseSearch {}
+
+#[CacheFamily('undeclared')]
+#[RefreshOn(CourseChanged::class, by: 'id')]
+final readonly class UndeclaredProducer implements TargetedRefresh
+{
+    public function __construct(
+        private Invalidations $tags,
+    ) {}
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        $this->tags->invalidate(new CourseChanged('id'));
+        return new ScopeResult();
+    }
+}

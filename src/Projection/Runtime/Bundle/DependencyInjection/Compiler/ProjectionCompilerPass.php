@@ -9,6 +9,7 @@ use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\TagNames;
@@ -24,6 +25,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
+        $families = CacheFamilyCompilerPass::handlers($container);
         $runtimes = [];
         $definitions = [];
         $defaultMode = $container->hasParameter(ProjectionExtension::DEFAULT_MODE_PARAMETER)
@@ -44,6 +46,9 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                 throw new \LogicException('Projection services must declare a class.');
             }
             $metadata = ProjectionDefinition::fromClass($class, $defaultSynchronous);
+            if (isset($families[$metadata->projectionId]) || isset($definitions[$metadata->projectionId])) {
+                throw new \LogicException('Duplicate projection or cache family ' . $metadata->projectionId);
+            }
             $runtimeId = self::RUNTIME_PREFIX . $serviceId;
             $metadataId = 'ultra.projection.definition.' . $serviceId;
             $container->setDefinition($metadataId, $this->compileMetadata($metadata));

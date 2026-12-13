@@ -43,13 +43,18 @@ final readonly class RefreshExecutor
      */
     public function refreshLockedScopes(array $scopes, ?string $cursor): bool
     {
-        if (!$this->handler instanceof TargetedRefresh) {
+        $handler = $this->handler;
+        if (!$handler instanceof TargetedRefresh) {
             throw new \LogicException('The family does not support targeted refresh: ' . $this->family);
         }
         $locked = [];
         $entries = $this->load($scopes, $locked);
         $batch = new ScopeBatch($this->key, $cursor, $entries);
-        $result = $this->handler->refreshScopes($batch);
+        $result = $this->cache->pending()->producing(
+            $this->family,
+            static fn() => $handler->refreshScopes($batch),
+            materialize: true,
+        );
         if ($result->scheduleTraversal && !$this->handler instanceof Traversal) {
             throw new \LogicException('Cannot schedule a traversal for a targeted-only family: ' . $this->family);
         }
@@ -59,7 +64,8 @@ final readonly class RefreshExecutor
 
     public function traverse(?string $cursor): TraversalResult
     {
-        if (!$this->handler instanceof Traversal) {
+        $handler = $this->handler;
+        if (!$handler instanceof Traversal) {
             throw new \LogicException('The family does not support traversal: ' . $this->family);
         }
         $locked = [];
@@ -67,7 +73,11 @@ final readonly class RefreshExecutor
             $this->cache->lockTags($this->locks($scopes));
             return $this->load($scopes, $locked);
         });
-        $result = $this->handler->traverse($pass);
+        $result = $this->cache->pending()->producing(
+            $this->family,
+            static fn() => $handler->traverse($pass),
+            materialize: true,
+        );
         $this->save($locked, $result->updates);
         return $result;
     }

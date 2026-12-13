@@ -35,6 +35,12 @@ interface CacheRefresh
      */
     public function scheduleTraversals(array $works): void;
 
+    /** Register missing instances without scheduling them and return their IDs by family and key.
+     * @param non-empty-list<array{id: string, family: string, work_key: string}> $instances
+     * @return array<array-key, array<array-key, string>>
+     */
+    public function ensureWorks(array $instances): array;
+
     /** Read fixed work identities for families that never replace their works.
      * @param list<string> $families
      * @return list<array{id: string, family: string, work_key: string}>

@@ -21,6 +21,7 @@ final class ComplianceSchema
     #[DefineSchema]
     #[MapTable(self::EVIDENCE, unitOfWork: 'projection')]
     #[MapTable(self::QUALIFICATIONS, unitOfWork: 'projection')]
+    #[MapTable(self::ELIGIBILITY, unitOfWork: 'projection')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

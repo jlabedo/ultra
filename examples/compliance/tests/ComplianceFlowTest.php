@@ -189,6 +189,30 @@ final class ComplianceFlowTest extends TestCase
         self::assertFalse($this->runtime->worker->processOne());
     }
 
+    public function test_a_new_qualification_and_a_withdrawal_share_the_flushed_source_snapshot(): void
+    {
+        $compliance = $this->runtime->compliance;
+        $compliance->define('acme', 'base', new Requirements([['passport']]));
+        $compliance->provide('acme', 'ada', 'proof', 'passport');
+        $compliance->provide('acme', 'lin', 'proof', 'passport');
+        $this->runtime->worker->drain();
+        $this->runtime->work->run(static function () use ($compliance): void {
+            $compliance->withdraw('acme', 'ada', 'proof');
+            $compliance->define('acme', 'new', new Requirements([['passport']]));
+        });
+        self::assertTrue($this->runtime->worker->processOne(\ComplianceExample\SourceProjection::NAME));
+        self::assertSame(['base', 'new'], $this->connection->fetchFirstColumn(<<<'SQL'
+            SELECT work_key::jsonb ->> 1 FROM cache_refresh_request r
+            JOIN cache_refresh_work w ON w.id = r.work
+            WHERE tag = 'ada' ORDER BY 1
+            SQL));
+        $restarted = new Runtime($this->connection, subjectBatchSize: 1);
+        $restarted->worker->drain();
+        foreach (['base', 'new'] as $qualification) {
+            self::assertSame(['lin'], $restarted->queries->subjects('acme', $qualification));
+        }
+    }
+
     public function test_partial_recalculation_respects_alternatives_and_removes_the_last_match(): void
     {
         $compliance = $this->runtime->compliance;

@@ -60,7 +60,7 @@ final readonly class ReferenceQueries
 
     /**
      * Existing results are also candidates so a rescan can remove them after the last evidence disappears.
-     * @return list<array{subject_id: string, eligible: bool, materialized: bool}>
+     * @return list<string>
      */
     public function page(string $account, string $qualification, ?string $after, int $limit): array
     {
@@ -78,7 +78,7 @@ final readonly class ReferenceQueries
              ORDER BY subject_id LIMIT :limit)
             ORDER BY subject_id LIMIT :limit
             SQL;
-        return $this->evaluate($candidate, $params, ['limit' => ParameterType::INTEGER]);
+        return $this->connection->fetchFirstColumn($candidate, $params, ['limit' => ParameterType::INTEGER]);
     }
 
     /**

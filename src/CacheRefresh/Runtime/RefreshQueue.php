@@ -11,6 +11,10 @@ final class RefreshQueue
     private array $pending = [];
     /** @var list<\Closure(): void> */
     private array $routes = [];
+    /** @var array<array-key, \Closure(callable(): mixed): mixed> */
+    private array $materializers = [];
+    private ?PendingTags $tags = null;
+    private ?string $producer = null;
     private bool $draining = false;
 
     public function __construct(
@@ -48,21 +52,66 @@ final class RefreshQueue
         $this->pending[$work]['traverse'] = $scheduleTraversal || $this->pending[$work]['traverse'];
     }
 
+    /** @internal */
+    public function collect(RefreshRoute $route, string|object $value): void
+    {
+        ($this->tags ??= new PendingTags())->add($route, $value);
+    }
+
+    /** @param \Closure(callable(): mixed): mixed $run Run one calculation and flush its buffers before returning. */
+    public function materializeWith(string $family, \Closure $run): void
+    {
+        $this->materializers[$family] = $run;
+    }
+
+    /** @internal */
+    public function producer(): ?string
+    {
+        return $this->producer;
+    }
+
+    /**
+     * @internal
+     * @template T
+     * @param callable(): T $operation
+     * @return T
+     */
+    public function producing(string $family, callable $operation, bool $materialize = false): mixed
+    {
+        $outer = $this->producer;
+        $this->producer = $family;
+        try {
+            /** @var T $result */
+            $result = $materialize && isset($this->materializers[$family])
+                ? $this->materializers[$family]($operation)
+                : $operation();
+        } finally {
+            $this->producer = $outer;
+        }
+        return $result;
+    }
+
     /** @param \Closure(): void $resolve Resolve targets against the producing batch's flushed rows. */
     public function afterWrites(\Closure $resolve): void
     {
-        $this->routes[] = $resolve;
+        $family = $this->producer;
+        $this->routes[] = null === $family
+            ? $resolve
+            : function () use ($family, $resolve): void {
+                $this->producing($family, $resolve);
+            };
     }
 
     public function hasPendingChanges(): bool
     {
-        return [] !== $this->pending || [] !== $this->routes;
+        return null !== $this->tags || [] !== $this->pending || [] !== $this->routes;
     }
 
     public function clear(): void
     {
         $this->pending = [];
         $this->routes = [];
+        $this->tags = null;
     }
 
     /** Direct appends and workers must leave any surrounding application requests alone.
@@ -72,7 +121,7 @@ final class RefreshQueue
      */
     public function isolated(callable $operation): mixed
     {
-        $outer = [$this->pending, $this->routes, $this->draining];
+        $outer = [$this->pending, $this->routes, $this->draining, $this->tags];
         $this->clear();
         $this->draining = false;
         try {
@@ -80,7 +129,7 @@ final class RefreshQueue
             $this->flush();
             return $result;
         } finally {
-            [$this->pending, $this->routes, $this->draining] = $outer;
+            [$this->pending, $this->routes, $this->draining, $this->tags] = $outer;
         }
     }
 
@@ -111,6 +160,9 @@ final class RefreshQueue
         foreach ($routes as $resolve) {
             $resolve();
         }
+        $tags = $this->tags;
+        $this->tags = null;
+        $tags?->resolve($this->cache);
         $requests = $this->pending;
         $this->pending = [];
         $locks = [];

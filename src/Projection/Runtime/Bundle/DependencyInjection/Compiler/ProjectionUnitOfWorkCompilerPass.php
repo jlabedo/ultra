@@ -10,7 +10,9 @@ use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshUnitOfWork;
+use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
 use Ultra\EventStore\EventStoreUnitOfWork;
+use Ultra\Projection\Bundle\CacheMaterialization;
 use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Transaction\TransactionManager;
@@ -30,7 +32,8 @@ final class ProjectionUnitOfWorkCompilerPass implements CompilerPassInterface
             $this->wireApplicationFlush($container);
         }
         $projections = array_keys($container->findTaggedServiceIds(TagNames::PROJECTION));
-        if ([] === $projections) {
+        $families = array_map(strval(...), array_keys(CacheFamilyCompilerPass::handlers($container)));
+        if ([] === $projections && [] === $families) {
             return;
         }
 
@@ -47,6 +50,15 @@ final class ProjectionUnitOfWorkCompilerPass implements CompilerPassInterface
                 new Reference(self::UNIT_OF_WORK),
                 new Reference(TransactionManager::class),
             ]);
+
+        if ([] !== $families) {
+            $container
+                ->register(CacheMaterialization::class, CacheMaterialization::class)
+                ->setArguments([$families, new Reference(self::RUNNER)]);
+            $container
+                ->findDefinition(CacheRefresh::class)
+                ->setConfigurator([new Reference(CacheMaterialization::class), 'configure']);
+        }
 
         foreach ($projections as $id) {
             $container->getDefinition($id)->clearTag(UnitOfWorkTags::UNIT_OF_WORK);

@@ -82,10 +82,7 @@ final class Kernel extends BaseKernel
                     ->setAutoconfigured(true)
                     ->setAutowired(SourceProjection::class === $class);
             }
-            $container
-                ->register(EligibilityRefresh::class)
-                ->setAutowired(true)
-                ->addTag('ultra.cache_refresh.work', ['family' => ComplianceSchema::ELIGIBILITY]);
+            $container->register(EligibilityRefresh::class)->setAutowired(true)->setAutoconfigured(true);
             foreach ([
                 Compliance::class,
                 EligibilityQueries::class,

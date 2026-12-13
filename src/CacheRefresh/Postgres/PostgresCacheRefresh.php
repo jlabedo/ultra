@@ -178,6 +178,31 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         return $this->registeredWorks($families);
     }
 
+    public function ensureWorks(array $instances): array
+    {
+        $this->lockRouting(array_values(array_unique(array_column($instances, 'family'))));
+        $parameters = [json_encode($instances, JSON_THROW_ON_ERROR)];
+        $this->connection->executeStatement(<<<'SQL'
+            INSERT INTO cache_refresh_work (id, family, work_key)
+            SELECT id, family, work_key
+            FROM jsonb_to_recordset(CAST(? AS jsonb)) AS targets(id text, family text, work_key text)
+            ORDER BY family, work_key
+            ON CONFLICT (family, work_key) DO NOTHING
+            SQL, $parameters);
+        // A concurrent insert can win the conflict. Read its ID in a fresh READ COMMITTED snapshot.
+        /** @var list<array{id: string, family: string, work_key: string}> $rows */
+        $rows = $this->connection->fetchAllAssociative(<<<'SQL'
+            SELECT w.id, w.family, w.work_key
+            FROM jsonb_to_recordset(CAST(? AS jsonb)) AS targets(family text, work_key text)
+            JOIN cache_refresh_work w USING (family, work_key)
+            SQL, $parameters);
+        $ids = [];
+        foreach ($rows as $row) {
+            $ids[$row['family']][$row['work_key']] = $row['id'];
+        }
+        return $ids;
+    }
+
     public function registeredWorks(array $families): array
     {
         /** @var list<array{id: string, family: string, work_key: string}> */

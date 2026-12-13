@@ -6,6 +6,7 @@ namespace Ultra\CacheRefresh\Tests;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\FamilyWideScopes;
 use Ultra\CacheRefresh\RefreshExecutor;
@@ -651,19 +652,23 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(1, $this->aliceCount());
     }
 
-    public function test_a_child_failure_rolls_back_the_worker_chain_and_retries_the_original_request(): void
+    #[TestWith([false], 'child write failure')]
+    #[TestWith([true], 'scope locked by a concurrent transaction')]
+    public function test_a_child_failure_rolls_back_the_worker_chain_and_retries_the_original_request(bool $locked): void
     {
         $this->cache->activate('parent', 'source', 'key', schedule: false);
         $this->cache->activate('child', 'derived', 'key', schedule: false);
         $child = $this->createMock(TargetedRefresh::class);
         $child
-            ->expects(self::exactly(2))
+            ->expects(self::exactly($locked ? 1 : 2))
             ->method('refreshScopes')
             ->willReturnCallback(function (): ScopeResult {
                 $this->db->executeStatement("INSERT INTO daily_total VALUES ('Alice', '2026-12-03', 1)");
                 return new ScopeResult();
             });
-        $this->db->executeStatement('ALTER TABLE daily_total ADD CONSTRAINT unavailable CHECK (false)');
+        if (!$locked) {
+            $this->db->executeStatement('ALTER TABLE daily_total ADD CONSTRAINT unavailable CHECK (false)');
+        }
         $executor = new RefreshExecutor($this->cache, 'derived', 'key', $child);
         $parent = $this->createMock(TargetedRefresh::class);
         $parent
@@ -680,7 +685,13 @@ final class PostgresCacheRefreshTest extends TestCase
             'tag' => 'Alice',
         ]]), expect: ['source'])->receipt;
         self::assertNotNull($receipt);
-        self::assertTrue($this->cache->worker(['source' => $parent])->processOne());
+        $this->peer->transactional(function () use ($locked, $parent, $executor): void {
+            if ($locked) {
+                $this->producer->lockTags($executor->locks(['Alice']));
+                $this->db->executeStatement("SET lock_timeout = '30ms'");
+            }
+            self::assertTrue($this->cache->worker(['source' => $parent])->processOne());
+        });
         self::assertSame(
             ['parent'],
             $this->db->fetchFirstColumn('SELECT work FROM cache_refresh_request WHERE failures = 1'),
@@ -690,7 +701,9 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
         self::assertFalse($this->cache->pending()->hasPendingChanges());
 
-        $this->db->executeStatement('ALTER TABLE daily_total DROP CONSTRAINT unavailable');
+        if (!$locked) {
+            $this->db->executeStatement('ALTER TABLE daily_total DROP CONSTRAINT unavailable');
+        }
         $this->db->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
         self::assertTrue($this->cache->worker(['source' => $parent])->processOne());
         self::assertSame(1, $this->aliceCount());

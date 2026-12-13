@@ -50,8 +50,10 @@ démarrent ce même kernel.
 
 La projection source et les habilitations partagent le worker de
 [CacheRefresh](../../docs/cache-refresh/README.md). Le kernel enregistre
-[EligibilityRefresh](src/Refresh/EligibilityRefresh.php) avec le tag de service
-`ultra.cache_refresh.work` et la famille `compliance_eligibility`.
+[EligibilityRefresh](src/Refresh/EligibilityRefresh.php) par autoconfiguration.
+L’attribut `CacheFamily` nomme la famille `compliance_eligibility`. Ses deux
+[routes typées](../../docs/cache-refresh/README.md#typed-invalidations) déterminent
+les habilitations à recalculer.
 
 Le [schéma Compliance](src/ComplianceSchema.php) déclare les clés et les index des tables
 de justificatifs, d’exigences et d’habilitations. Cette même définition fournit le DDL
@@ -69,11 +71,11 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
 2. Le tour de projection traite les événements persistés.
    [SourceProjection](src/SourceProjection.php) est partitionnée par
    compte et reçoit les Mapped Tables des justificatifs et des exigences par injection.
-   Ces tables utilisent l’Unit of Work `projection`. La projection mémorise les
-   identifiants modifiés et confie la recherche des habilitations à
-   [`afterWrites()`](../../docs/cache-refresh/README.md#refresh-after-source-writes).
-   La recherche voit ainsi les créations du lot après écriture des lignes de référence. Les écritures, les invalidations et le checkpoint restent dans la même
-   transaction.
+   Elle émet un tag [SubjectEvidence](src/Refresh/SubjectEvidence.php) ou
+   [QualificationRequirements](src/Refresh/QualificationRequirements.php).
+   Après écriture des lignes, la route des justificatifs recherche les habilitations
+   des comptes concernés en une requête. Elle voit les créations du même lot.
+   Les écritures, les invalidations et le checkpoint partagent la transaction.
 3. Le worker traite un lot du travail identifié par le compte et l’habilitation.
    Le [handler](src/Refresh/EligibilityRefresh.php) utilise la même
    [requête de référence](src/ReferenceQueries.php) pour une page ou une liste de sujets.
@@ -83,7 +85,9 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
 | Définition d’une habilitation | Enregistrer le couple compte et habilitation | Parcourir les sujets par pages. Le dernier lot rend l’habilitation visible. |
 | Ajout ou retrait d’un justificatif | Invalider le tag du sujet sur chaque habilitation du compte | Recalculer les sujets du lot pour cette seule habilitation. |
 
-La projection appelle `enqueue()` pour chaque habilitation. CacheRefresh regroupe les demandes du lot.
+CacheRefresh regroupe les demandes du lot. Les trois tables utilisent le tampon
+`projection`, vidé et réinitialisé entre les calculs. Le parcours découvre les
+sujets de sa page, les verrouille puis relit leur éligibilité avant de l’écrire.
 Les habilitations en construction reçoivent aussi les invalidations. Un retrait
 derrière le curseur est ainsi corrigé après un redémarrage. CacheRefresh enregistre
 le curseur avec les lignes du lot. Deux workers peuvent traiter des habilitations

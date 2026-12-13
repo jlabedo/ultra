@@ -6,40 +6,61 @@ namespace ComplianceExample\Refresh;
 
 use ComplianceExample\ComplianceSchema;
 use ComplianceExample\ReferenceQueries;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Ultra\CacheRefresh\Attribute\CacheFamily;
+use Ultra\CacheRefresh\Attribute\Route;
+use Ultra\CacheRefresh\RefreshTarget;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeResult;
 use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\MappedTableUnitOfWork;
 
+#[CacheFamily(ComplianceSchema::ELIGIBILITY)]
 final readonly class EligibilityRefresh implements RefreshWork
 {
-    /** @var \Closure(): MappedRowSet */
-    private \Closure $resultRows;
-
     public function __construct(
         private Connection $connection,
         private ReferenceQueries $reference,
-        private MappedTableAdapter $adapter,
+        #[Autowire(service: ComplianceSchema::ELIGIBILITY)]
+        private MappedRowSet $resultRows,
         private SubjectBatchSize $subjectBatchSize,
-    ) {
-        $this->resultRows = $adapter->compileRowSet(ComplianceSchema::definition()->table(
-            ComplianceSchema::ELIGIBILITY,
-        ));
+    ) {}
+
+    /** @param non-empty-list<QualificationRequirements> $tags
+     * @return iterable<RefreshTarget>
+     */
+    #[Route(QualificationRequirements::class)]
+    public function requirements(array $tags): iterable
+    {
+        foreach ($tags as $tag) {
+            yield RefreshTarget::traversal([$tag->account, $tag->qualification]);
+        }
     }
 
-    public static function key(string $account, string $qualification): string
+    /** @param non-empty-list<SubjectEvidence> $tags
+     * @return iterable<RefreshTarget>
+     */
+    #[Route(SubjectEvidence::class)]
+    public function evidence(array $tags): iterable
     {
-        return json_encode([$account, $qualification], JSON_THROW_ON_ERROR);
-    }
-
-    public static function id(string $key): string
-    {
-        return ComplianceSchema::ELIGIBILITY . ':' . $key;
+        $subjects = [];
+        foreach ($tags as $tag) {
+            $subjects[$tag->account][$tag->subject] = $tag->subject;
+        }
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT account_id, qualification_id FROM compliance_qualifications WHERE account_id IN (?)',
+            [array_map(strval(...), array_keys($subjects))],
+            [ArrayParameterType::STRING],
+        );
+        foreach ($rows as $row) {
+            foreach ($subjects[$row['account_id']] as $subject) {
+                yield RefreshTarget::scope([$row['account_id'], $row['qualification_id']], $subject);
+            }
+        }
     }
 
     public function refreshScopes(ScopeBatch $batch): ScopeResult
@@ -61,7 +82,11 @@ final readonly class EligibilityRefresh implements RefreshWork
         if (!$finished) {
             array_pop($page);
         }
-        $this->apply($account, $qualification, $page);
+        if ([] !== $page) {
+            // A synchronous correction may have changed these rows since candidate discovery.
+            $pass->lockScopes($page);
+            $this->apply($account, $qualification, $this->reference->tagged($account, $qualification, $page));
+        }
         if ($finished) {
             $this->connection->executeStatement('UPDATE compliance_qualifications SET ready = true WHERE account_id = ? AND qualification_id = ? AND NOT ready', [
                 $account,
@@ -69,18 +94,17 @@ final readonly class EligibilityRefresh implements RefreshWork
             ]);
             return new TraversalResult(null, false);
         }
-        return new TraversalResult($page[array_key_last($page)]['subject_id'], true);
+        return new TraversalResult($page[array_key_last($page)], true);
     }
 
     /** @param list<array{subject_id: string, eligible: bool, materialized: bool}> $page */
     private function apply(string $account, string $qualification, array $page): void
     {
-        $rows = ($this->resultRows)();
         foreach ($page as $candidate) {
             if ($candidate['eligible'] === $candidate['materialized']) {
                 continue;
             }
-            $row = $rows->withKey([
+            $row = $this->resultRows->withKey([
                 'account_id' => $account,
                 'subject_id' => $candidate['subject_id'],
                 'qualification_id' => $qualification,
@@ -91,6 +115,5 @@ final readonly class EligibilityRefresh implements RefreshWork
                 $row->delete();
             }
         }
-        new MappedTableUnitOfWork([ComplianceSchema::ELIGIBILITY => $rows], $this->adapter)->flush();
     }
 }

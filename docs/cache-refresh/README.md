@@ -46,6 +46,69 @@ To upgrade from queue-driven refresh, stop the old producers and consumers befor
 
 The [Compliance example](../../examples/compliance/README.md) registers one work per account and qualification and routes subject tags to those works.
 
+## Typed invalidations
+
+Autoconfigure the consuming service with the standard Symfony Projection integration.
+Inject [Invalidations](../../src/CacheRefresh/Runtime/Invalidations.php) into a command,
+a projection or a cache handler. Call `$tags->invalidate(new CustomerOrders($customerId))`
+inside application work or a calculation. The family chooses when to refresh.
+
+```php
+use Ultra\CacheRefresh\Attribute\CacheFamily;
+use Ultra\CacheRefresh\Attribute\RefreshOn;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\TargetedRefresh;
+
+final readonly class CustomerOrders
+{
+    public function __construct(public string $customerId) {}
+}
+
+#[CacheFamily('customer_revenue', synchronous: true)]
+#[RefreshOn(CustomerOrders::class, by: 'customerId')]
+final readonly class CustomerRevenue implements TargetedRefresh
+{
+    public function __construct(private RevenueRows $rows) {}
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        $this->rows->recalculate($batch->identifiers());
+        return new ScopeResult();
+    }
+}
+```
+
+The [compiler](../../src/CacheRefresh/Runtime/Symfony/CacheFamilyCompilerPass.php)
+indexes subscriptions by exact tag class. A tag without a subscriber does nothing.
+`RefreshOn` captures the selected public string or Stringable property as text
+at emission. Multiple subscriptions can consume the same tag. The default mode is
+asynchronous. To override a family at container compilation, set the parameter
+`ultra.cache_refresh.modes` to a map such as `['customer_revenue' => 'asynchronous']`.
+Projections retain their [own settings](../projections/README.md#default-projection-mode).
+
+For a lookup or a composite key, put `#[Route(Tag::class)]` on a public instance method
+taking one array of tags and returning iterable [RefreshTarget](../../src/CacheRefresh/Runtime/RefreshTarget.php)
+values. The method receives a batch after the producing writes. Use final readonly
+tags with plain string properties for these deferred routes. Keep route methods
+read-only and serialize changes that can affect the same lookup. See the
+[Compliance routes](../../examples/compliance/src/Refresh/EligibilityRefresh.php).
+
+- `RefreshTarget::scope([$account, $qualification], $subject)` requests a correction.
+- `RefreshTarget::traversal([$account, $qualification])` schedules a worker pass
+  even for a synchronous family. A correction during a build stays independent.
+
+Use a consistent ordered list of strings for each family's key. A single-instance
+family uses the empty list. Handlers receive its compact JSON encoding in `$batch->key`
+or `$pass->key`. Scopes are text. The backend registers missing instances in the
+source transaction. Durable requests contain resolved identities. A worker can process
+them after a tag class rename without repeating the routing query.
+
+Declare outgoing tag classes on a consuming cache with `emits: [OtherTag::class]`.
+Compilation rejects cycles across typed families, including asynchronous ones.
+An undeclared emission from such a family fails its batch. Low-level calls to the
+request store remain the caller's responsibility.
+
 ## Producer
 
 Submit all affected work/tag pairs in one call. Use `invalidateInTransaction()` inside the source transaction and let failures roll back that transaction. Use `invalidate()` for a standalone operation or to isolate an invalidation failure with a savepoint inside an existing PostgreSQL transaction. Tags are canonical UTF-8 PostgreSQL text values. The family chooses the encoding. Omitting the tag or passing null invalidates the whole work.
@@ -84,10 +147,11 @@ still record asynchronous requests immediately.
 
 When routing depends on rows being written, use `$queue->afterWrites($resolve)`.
 Capture the changed identifiers by value. The callback runs after the producing
-writes and can enqueue the scopes found by a lookup, as in
-[Compliance](../../examples/compliance/src/SourceProjection.php). A handler must finish
-its writes in the current transaction before returning. Use separate buffers for
-materialization and application writes.
+writes and can enqueue the scopes found by a lookup. With the standard Symfony
+integration, [mapped tables assigned to `projection`](../projections/README.md#mapped-row-sets-in-symfony)
+flush and clear after each cache calculation, before saving progress. The same buffer
+is reused sequentially by projections and families. Standalone handlers must finish
+their writes in the caller's transaction or register a runner with `materializeWith()`.
 
 Each wave resolves callbacks, deduplicates scopes per work, persists asynchronous
 requests and locks synchronous scopes before calculation. A handler's own requests

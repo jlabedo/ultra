@@ -13,6 +13,7 @@
         }
     },
     "suggest": {
+        "symfony/dependency-injection": "Compile typed cache subscriptions with the projection integration.",
         "ultra/unit-of-work": "Drain resolved requests after the application source flush.",
         "ultra/in-memory-storage": "Provides transactional in-memory work storage."
     }

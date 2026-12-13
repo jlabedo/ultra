@@ -9,6 +9,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
+use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
 use Ultra\EventStore\EventStore;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
@@ -59,6 +60,7 @@ final readonly class InMemoryProjectionImplementation implements ProjectionImple
                 $transactions,
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionCatalog::class),
+                CacheFamilyCompilerPass::handlers($container),
             ]);
         $container->setAlias(ProjectionRefresh::class, $refresh);
         $container->setAlias('ultra.projection.refresh.consumer', $refresh)->setPublic(true);
