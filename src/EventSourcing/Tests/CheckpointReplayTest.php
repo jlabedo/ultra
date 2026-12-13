@@ -6,7 +6,6 @@ namespace Ultra\EventStore\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Sequence;
@@ -73,21 +72,24 @@ final class CheckpointReplayTest extends StorageTestCase
     #[DataProvider('replayQueries')]
     public function test_catch_up_and_bounded_replay_paginate_without_repeating_or_leaking_events(
         string $backend,
-        bool $segmentQuery,
+        bool $dimensionQuery,
     ): void {
         $store = $this->fixture($backend)->store;
-        $bucket = BucketHasher::bucketFor('c1');
-        $query = $segmentQuery
-            ? StreamQuery::forSegment('course', $bucket, $bucket)
+        $query = $dimensionQuery
+            ? StreamQuery::forDimension('course')
             : StreamQuery::forStream(new DomainIdentifier('course', 'c1'));
         $empty = $store->load($query)->checkpoint;
         $store->append([
             self::event('created', ['course' => 'c1'], ['name' => 'first']),
-            self::event('renamed', ['course' => 'other'], ['name' => 'other']),
+            self::event('renamed', [$dimensionQuery ? 'student' : 'course' => 'other'], ['name' => 'other']),
             self::event('renamed', ['course' => 'c1'], ['name' => 'second']),
             self::event('archived', ['course' => 'c1'], ['name' => 'third']),
             self::event('renamed', ['course' => 'c1'], ['name' => 'fourth']),
-            self::event('created', ['course' => 'other'], ['name' => 'outside bound stream']),
+            self::event(
+                'created',
+                [$dimensionQuery ? 'student' : 'course' => 'other'],
+                ['name' => 'outside bound stream'],
+            ),
         ]);
         $saved = $store->load(StreamQuery::all())->checkpoint;
         $store->append([self::event('restored', ['course' => 'c1'], ['name' => 'later'])]);
@@ -143,7 +145,7 @@ final class CheckpointReplayTest extends StorageTestCase
     {
         foreach (self::backends() as $backend => [$implementation]) {
             yield $backend . ' exact stream' => [$implementation, false];
-            yield $backend . ' segment' => [$implementation, true];
+            yield $backend . ' dimension' => [$implementation, true];
         }
     }
 

@@ -166,6 +166,11 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         $families = (array) $families;
         $this->lockRouting($families);
         // Take a fresh READ COMMITTED snapshot after any concurrent layout change commits.
+        return $this->registeredWorks($families);
+    }
+
+    public function registeredWorks(array $families): array
+    {
         /** @var list<array{id: string, family: string, work_key: string}> */
         return $this->connection->fetchAllAssociative(
             'SELECT id, family, work_key FROM cache_refresh_work WHERE family IN (?) ORDER BY id',

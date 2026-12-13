@@ -7,7 +7,6 @@ namespace Ultra\Projection\Tests;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\CacheRefresh\RefreshWaitResult;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\ProjectingEventStore;
@@ -38,8 +37,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
         $fixture = $this->fixture($backend);
         [$projection, $model, $refresh] = $this->register($fixture);
         $id = '1';
-        $bucket = BucketHasher::bucketFor($id);
-        $neighbor = self::courseIdInBucketRange($bucket, $bucket);
+        $neighbor = '01';
         $fixture->store->append([
             self::courseCreatedEvent($neighbor, 'Neighbor'),
             self::courseCreatedEvent($id, 'History'),
@@ -142,24 +140,22 @@ final class PartitionProjectionTest extends ProjectionTestCase
     }
 
     #[DataProvider('stores')]
-    public function test_local_checkpoints_survive_replacing_segments_during_a_rebuild(string $backend): void
+    public function test_repeated_targeted_appends_share_one_checkpoint_during_a_rebuild(string $backend): void
     {
         $fixture = $this->fixture($backend);
         [$projection, $model, $refresh] = $this->register($fixture);
-        $left = self::courseIdInBucketRange(0, 127);
-        $right = self::courseIdInBucketRange(128, 255);
+        $left = 'left';
+        $right = 'right';
         $fixture->store->append([
             self::courseCreatedEvent($right, 'Right history'),
             self::courseCreatedEvent($left, 'Left history'),
         ]);
-        $projection->append([self::courseCreatedEvent($left, 'Before split')]);
-        $refresh->split('durable_projection', 0, 255);
-        $projection->append([self::courseCreatedEvent($left, 'After split')]);
-        self::assertSame(['Left history', 'Before split', 'After split'], self::applied($model));
+        $projection->append([self::courseCreatedEvent($left, 'First')]);
+        $projection->append([self::courseCreatedEvent($left, 'Second')]);
+        self::assertSame(['Left history', 'First', 'Second'], self::applied($model));
 
-        $refresh->merge('durable_projection', 0, 255);
         $refresh->worker()->drain();
-        self::assertSame(['Left history', 'Before split', 'After split', 'Right history'], self::applied($model));
+        self::assertSame(['Left history', 'First', 'Second', 'Right history'], self::applied($model));
         self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_tag_cursor'));
     }
 

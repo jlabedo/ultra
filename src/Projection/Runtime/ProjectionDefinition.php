@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\Projection;
 
 use Ultra\Events\Attribute\Event as EventAttribute;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
@@ -68,17 +67,7 @@ final readonly class ProjectionDefinition
 
     public function streamQuery(): StreamQuery
     {
-        return StreamQuery::all()->ofTypes(...$this->handledEventTypes());
-    }
-
-    public function streamQueryForSegment(int $bucketFrom, int $bucketTo): StreamQuery
-    {
-        return StreamQuery::forSegment(
-            $this->partitionDimension,
-            $bucketFrom,
-            $bucketTo,
-            ...$this->handledEventTypes(),
-        );
+        return StreamQuery::forDimension($this->partitionDimension)->ofTypes(...$this->handledEventTypes());
     }
 
     public function streamQueryForPartition(string $id): StreamQuery
@@ -91,16 +80,6 @@ final readonly class ProjectionDefinition
     public function handles(Event $event): bool
     {
         return isset($this->handlers[$event->eventType]);
-    }
-
-    public function bucketFor(Event $event): ?int
-    {
-        $value = $event->domainIds[$this->partitionDimension] ?? null;
-        if (null === $value) {
-            return null;
-        }
-
-        return BucketHasher::bucketFor($value);
     }
 
     public function handlerFor(Event|string $event): ?ProjectionHandlerDefinition

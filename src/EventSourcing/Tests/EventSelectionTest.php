@@ -7,7 +7,6 @@ namespace Ultra\EventStore\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\StreamQueryBranch;
@@ -19,72 +18,30 @@ use Ultra\EventStore\Tests\Support\StorageTestCase;
 #[CoversNamespace('Ultra\EventStore_Postgres')]
 final class EventSelectionTest extends StorageTestCase
 {
-    /** @param list<int> $expectedSlots */
-    #[DataProvider('segmentRanges')]
-    public function test_segments_include_their_boundaries_and_exclude_missing_dimensions(
-        string $backend,
-        int $from,
-        int $to,
-        array $expectedSlots,
-    ): void {
-        $store = $this->fixture($backend)->store;
-        $store->append([
-            self::event('created', ['course' => 'course-54'], ['slot' => 0]),
-            self::event('created', ['course' => 'course-128'], ['slot' => 127]),
-            self::event('created', ['course' => 'course-327'], ['slot' => 128]),
-            self::event('created', ['course' => 'course-252'], ['slot' => 255]),
-            self::event('created', ['student' => 'course-54'], ['slot' => 'missing']),
-            self::event('renamed', ['course' => 'course-54'], ['slot' => 'other type']),
-        ]);
-
-        $result = $store->load(StreamQuery::forSegment('course', $from, $to, 'created'));
-
-        static::assertSame($expectedSlots, array_column(array_column($result->events, 'payload'), 'slot'));
-        static::assertFalse($result->hasMore);
-    }
-
-    /** @return iterable<string, array{string, int, int, list<int>}> */
-    public static function segmentRanges(): iterable
-    {
-        foreach (self::backends() as $backend => [$implementation]) {
-            yield $backend . ' full range' => [$implementation, 0, 255, [0, 127, 128, 255]];
-            yield $backend . ' left segment' => [$implementation, 0, 127, [0, 127]];
-            yield $backend . ' right segment' => [$implementation, 128, 255, [128, 255]];
-            yield $backend . ' first bucket' => [$implementation, 0, 0, [0]];
-            yield $backend . ' last bucket' => [$implementation, 255, 255, [255]];
-        }
-    }
-
     #[DataProvider('backends')]
-    public function test_segment_filters_compose_with_identifiers_and_branch_local_types(string $backend): void
+    public function test_dimension_filters_compose_with_identifiers_and_branch_local_types(string $backend): void
     {
         $store = $this->fixture($backend)->store;
         $store->append([
             self::event('created', ['course' => 'course-54', 'tenant' => 'one'], ['slot' => 1]),
             self::event('created', ['course' => 'course-54', 'tenant' => 'two'], ['slot' => 2]),
-            self::event('created', ['course' => 'course-252', 'tenant' => 'one'], ['slot' => 3]),
-            self::event('renamed', ['course' => 'course-54', 'tenant' => 'one'], ['slot' => 4]),
+            self::event('created', ['tenant' => 'one'], ['slot' => 3]),
+            self::event('renamed', ['tenant' => 'one'], ['slot' => 4]),
             self::event('renamed', ['course' => 'course-252', 'tenant' => 'two'], ['slot' => 5]),
         ]);
-        $query = StreamQuery::anyOf(
-            new StreamQuery([
-                new StreamQueryBranch(['tenant' => 'one'], ['created'])->withBucketRange('course', 0, 127),
-            ]),
-            StreamQuery::forSegment('course', 255, 255, 'renamed'),
-        );
+        $query = StreamQuery::anyOf(new StreamQuery([
+            new StreamQueryBranch(['tenant' => 'one'], ['created'], 'course'),
+        ]), StreamQuery::forDimension('course')->ofTypes('renamed'));
 
         static::assertSame([1, 5], array_column(array_column($store->load($query)->events, 'payload'), 'slot'));
         static::assertSame(
-            [1, 2, 4],
-            array_column(
-                array_column($store->load(StreamQuery::forSegment('course', 0, 127))->events, 'payload'),
-                'slot',
-            ),
+            [1, 2, 5],
+            array_column(array_column($store->load(StreamQuery::forDimension('course'))->events, 'payload'), 'slot'),
         );
     }
 
-    #[DataProvider('segmentIdentifierDimensions')]
-    public function test_segment_hashing_preserves_empty_and_escaped_utf8_identifiers(
+    #[DataProvider('identifierDimensions')]
+    public function test_dimension_queries_preserve_empty_and_escaped_utf8_identifiers(
         string $backend,
         string $dimension,
     ): void {
@@ -95,16 +52,20 @@ final class EventSelectionTest extends StorageTestCase
         ]), $values));
         $store->append([self::event(domainIds: ['student' => 'one'], payload: ['id' => 'missing'])]);
 
-        foreach ($values as $value) {
-            $bucket = BucketHasher::bucketFor($value);
-            $result = $store->load(StreamQuery::forSegment($dimension, $bucket, $bucket));
+        $query = StreamQuery::forDimension($dimension);
+        static::assertSame(
+            $dimension,
+            json_decode($query->describe(), true, flags: JSON_THROW_ON_ERROR)['branches'][0]['requiredDimension'],
+        );
+        $result = $store->load($query);
+        static::assertSame($values, array_column(array_column($result->events, 'payload'), 'id'));
 
-            static::assertSame([$value], array_column(array_column($result->events, 'payload'), 'id'));
-        }
+        $this->expectException(\InvalidArgumentException::class);
+        $result->appendCondition();
     }
 
     /** @return iterable<string, array{string, string}> */
-    public static function segmentIdentifierDimensions(): iterable
+    public static function identifierDimensions(): iterable
     {
         foreach (self::backends() as $backend => [$implementation]) {
             yield $backend . ' escaped UTF-8 dimension' => [$implementation, "coursé'\\"];

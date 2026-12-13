@@ -33,6 +33,12 @@ receive metadata from the propagated message context. See
 
 ## Domain identifier values
 
+`StreamQuery::forDimension('customerId')->ofTypes('placed')` matches every
+placed event carrying that identifier, including an empty string. The filter
+applies inside its own branch before pagination. It replaces `forSegment()`
+for traversal. Dimension queries are read-only. Append conditions require
+exact domain identifiers so the lock namespace is known.
+
 `DomainIdentifier` accepts a `string|\Stringable` value, including UUID objects. It immediately
 captures `(string) $value`; its `value` property and `toMap()` result always contain strings.
 Changing the input object later cannot change an existing identifier or query.

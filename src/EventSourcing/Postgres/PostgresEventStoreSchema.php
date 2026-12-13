@@ -118,11 +118,9 @@ final readonly class PostgresEventStoreSchema
                 new ColumnDefinition('sequence', type: ColumnType::Int64),
                 new ColumnDefinition('identifier_name', type: ColumnType::Text),
                 new ColumnDefinition('identifier_value', type: ColumnType::Text),
-                new ColumnDefinition('bucket', type: SqlType::fromSql('smallint')),
             ],
             indexes: [
                 new IndexDefinition('sequence', $identifiers . '_sequence_idx', ['sequence']),
-                new IndexDefinition('bucket', $identifiers . '_bucket_idx', ['bucket']),
             ],
             primaryKey: ['identifier_name', 'identifier_value', 'sequence'],
         );

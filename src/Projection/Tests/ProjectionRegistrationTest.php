@@ -17,9 +17,9 @@ use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
+use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionDefinition;
 use Ultra\Projection\ProjectionRuntime;
@@ -44,14 +44,14 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         new ProjectionExtension()->build($container);
         $container->addCompilerPass(new AddConsoleCommandPass(), PassConfig::TYPE_BEFORE_REMOVING);
         $container
-            ->register(ProjectionSegmentsCommand::class, StandaloneApplicationCommand::class)
+            ->register(ProjectingEventStore::class, StandaloneApplicationCommand::class)
             ->setArguments(['app:worker'])
             ->addTag('console.command', ['command' => 'app:worker']);
 
         $container->compile();
 
         $commands = $container->get('console.command_loader');
-        static::assertFalse($commands->has('projection:segment:list'));
+        static::assertFalse($commands->has('ultra:projection:segments'));
         static::assertSame('app:worker', $commands->get('app:worker')->getName());
     }
 

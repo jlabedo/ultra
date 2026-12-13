@@ -225,15 +225,14 @@ final class PostgresEventStoreQueryStreams implements EventStore
             $params[] = json_encode((object) $event->domainIds, JSON_THROW_ON_ERROR);
         }
 
-        // Hash the UTF-8 bytes of each identifier, as BucketHasher does in PHP.
         $this->connection->executeStatement(sprintf(<<<'SQL'
             WITH inserted_events AS (
                 INSERT INTO %s (event_type, occurred_at, payload, message_id, correlation_id, causation_id, metadata, domain_ids)
                 VALUES %s
                 RETURNING sequence, domain_ids
             )
-            INSERT INTO %s (sequence, identifier_name, identifier_value, bucket)
-            SELECT e.sequence, id.key, id.value, crc32(convert_to(id.value, 'UTF8')) & 255
+            INSERT INTO %s (sequence, identifier_name, identifier_value)
+            SELECT e.sequence, id.key, id.value
             FROM inserted_events e
             CROSS JOIN LATERAL jsonb_each_text(e.domain_ids) AS id
             SQL, $this->eventsTable(), $placeholders, $this->eventDomainIdsTable()), $params);
@@ -263,24 +262,15 @@ final class PostgresEventStoreQueryStreams implements EventStore
             $branchParams = [];
             $branchTypes = [];
 
-            $bucketRange = $branch->bucketRange;
-            if (null !== $bucketRange) {
-                $segmentPredicate = 'd.identifier_name = ?';
-                $branchParams[] = $bucketRange['dimension'];
+            if (null !== $branch->requiredDimension) {
+                $branchParams[] = $branch->requiredDimension;
                 $branchTypes[] = ParameterType::STRING;
-
-                if (0 !== $bucketRange['from'] || 255 !== $bucketRange['to']) {
-                    $segmentPredicate .= ' AND d.bucket BETWEEN ? AND ?';
-                    array_push($branchParams, $bucketRange['from'], $bucketRange['to']);
-                    array_push($branchTypes, ParameterType::INTEGER, ParameterType::INTEGER);
-                }
-
                 $identifierClauses[] = sprintf('EXISTS (
                         SELECT 1
                         FROM %s d
                         WHERE d.sequence = e.sequence
-                          AND %s
-                    )', $this->eventDomainIdsTable(), $segmentPredicate);
+                          AND d.identifier_name = ?
+                    )', $this->eventDomainIdsTable());
             }
 
             // Exact domain identifier predicates

@@ -45,7 +45,7 @@ set `ProjectionExtension::DEFAULT_MODE_PARAMETER` to `'synchronous'` before comp
 
 ## PostgreSQL asynchronous projections
 
-With `PostgresProjectionImplementation`, each projection starts with one [CacheRefresh work](../cache-refresh/README.md) covering buckets 0–255. An asynchronous append sends one invalidation per distinct partition it touches. The tag is the exact partition identifier. Its hash selects the segment. The first matching append registers the work and schedules both the targeted refresh and the initial traversal. To start from existing history before another append, run:
+With `PostgresProjectionImplementation`, each projection owns one fixed [CacheRefresh work](../cache-refresh/README.md) in the family named by the projection. New work uses the key `all`. An asynchronous append sends one invalidation per distinct partition it touches. The tag is the exact partition identifier. The first matching append registers the work and schedules both the targeted refresh and the initial traversal. To start from existing history before another append, run:
 
 ```bash
 bin/console ultra:projection:register <projection-id>
@@ -57,25 +57,17 @@ In Symfony, run `bin/console ultra:cache-refresh:drain` to process available bat
 
 Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
-A newly registered work starts at the beginning of the journal. Existing populated read models with legacy segment checkpoints require an explicit migration or a fresh read model rebuilt from history. Disable the former projection workers before changing ownership.
+A newly registered work starts at the beginning of the journal. See
+[upgrading existing projections](#upgrading-existing-projections) before reusing populated tables.
 
 To return a view that includes a command's events, use
 [CacheRefresh receipts](../cache-refresh/README.md#waiting-for-your-own-writes).
 A projection receipt waits for its targeted partitions. The worker can satisfy it
 while the rest of the rebuild is pending. Pass the projection's declared name.
 
-### Manual split and merge
-
-```bash
-bin/console ultra:projection:segments split orders 0 255
-bin/console ultra:projection:segments merge orders 0 255
-```
-
-Split takes the exact inclusive bounds of an existing segment and divides it at its midpoint. Merge takes the inclusive bounds of two or more adjacent segments. Writers take a shared transaction lock per affected projection before routing. A topology change takes its exclusive counterpart and waits for active batches on the retiring works. Replacement works and their initial requests commit together. Pending tagged requests keep their receipts and retry information and move to the successor selected by the tag's bucket. Local partition checkpoints are shared within the family and keep their identities.
-
-Each projection uses its declared name as its CacheRefresh family. The projection `orders` starts with work key `0-255` in family `orders`. A split replaces this work with `0-127` and `128-255` in the same family. Producers look up the exact families affected by the append and route each bucket to its range. Each family has a handler bound to its projection.
-
-Each child inherits the complete checkpoints for its range. A merged work keeps its former ranges and their individual checkpoints inside one cursor. Each batch visits ranges in rotation within its event budget. Adjacent ranges with identical checkpoints can be read together. Run multiple PostgreSQL workers against the family to rebuild independent segments in parallel.
+One worker at a time advances a projection, including its targeted batches.
+Workers can process different projections concurrently. Synchronous appends
+coordinate with replay through partition locks.
 
 ## Projection handlers
 
@@ -104,8 +96,8 @@ Buffered application -> EventStoreUnitOfWork -> ProjectingEventStore -> persiste
 ```
 
 The decorator uses event types and partition identifiers to determine which works to
-invalidate. For matching work it opens or joins the source transaction, resolves the
-affected segments, locks the affected partition tags and then persists events. It records tagged invalidations
+invalidate. For matching work it opens or joins the source transaction, registers any
+missing works, locks the affected partition tags and then persists events. It records tagged invalidations
 for asynchronous projections and applies synchronous projections during the same transaction.
 Use the same connection for the journal and refresh store. A failure rolls back the append and marks
 a joined DBAL transaction rollback-only. Appends that require no invalidation use the
@@ -149,7 +141,7 @@ separate read interface for application queries.
 
 A projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
 when its deployment serializes writes to the table, including replay and worker takeover.
-Workers serialize batches within each work. After a split, workers can process different segments concurrently.
+Different partitions can be written concurrently by synchronous appends.
 
 PostgreSQL participants must use the worker's connection. Symfony checks direct connection
 references on the built-in PostgreSQL adapters. Custom factories and supplied instances must
@@ -183,9 +175,9 @@ identified by the event.
 
 ## Partition and traversal checkpoints
 
-A targeted refresh resumes from both the segment's published checkpoint and any local
+A targeted refresh resumes from both the projection's published checkpoint and any local
 checkpoint for that partition. It reads the exact identifier and uses the event store's
-default page size. The traversal worker loads a segment page once, then uses its persisted
+default page size. The traversal worker loads a journal page once, then uses its persisted
 sequences to exclude events already applied by targeted refresh. It commits the page's
 effects and the new traversal checkpoint together. When it visits a partition whose
 local checkpoint is covered by the traversal, it can remove that local checkpoint.
@@ -193,7 +185,7 @@ local checkpoint is covered by the traversal, it can remove that local checkpoin
 The [append benchmark](../../src/Projection/Tests/Benchmark/partition-append.php)
 times one append through commit with 1,000 historical events in the target partition.
 It compares a zero traversal cursor with a cursor consolidated by the worker. Extra
-events belong to 16 other partitions that hash to the target bucket. The script resets
+events belong to 16 other partitions. The script resets
 the probe append outside the measured interval and reports p50 and p95 after warmup,
 along with the duration of the full build.
 
@@ -206,12 +198,28 @@ php src/Projection/Tests/Benchmark/partition-append.php query-streams 100000 31
 Choose projection names that are unique among all projections and application CacheRefresh
 families sharing the same refresh storage. Generate and apply the CacheRefresh schema
 migration for `cache_refresh_tag_cursor` before deploying writers. Upgrade producers and
-workers together because workers must understand projection tags. The existing asynchronous
-backend's work IDs, segment cursors, and read models can be retained. When upgrading from
-the historical synchronous backend with an explicit live phase, rebuild those projections
-in fresh tables. Its checkpoints only describe the history processed before activation. Follow the
-[CacheRefresh migration steps](../cache-refresh/README.md#removing-live-refresh-storage)
-before starting the new workers.
+workers together because workers must understand projection tags.
+
+### Upgrading existing projections
+
+Stop old writers and workers before switching versions. For QueryStreams,
+apply the [identifier index migration](../event-sourcing/postgres.md#removing-projection-buckets)
+before resuming appends. The split and merge command has been removed.
+
+Inspect the works for each projection family before deployment. A single
+`0-255` work with a null cursor or an ordinary EventStore checkpoint can resume
+in place. Its ID, partition progress, requests, receipts and read model survive.
+A key covering part of the range or a cursor containing a list of ranges
+requires a new projection name and fresh tables. A merged work can still have
+multiple checkpoints. Registration and matching appends reject these layouts.
+Workers defer incompatible requests through normal retry handling.
+
+Use the old release to finish pending requests and receipts before retiring an
+incompatible family. Follow [replacement](#rebuilding-and-replacing-projections)
+and keep the old view available to readers until the new one catches up.
+Never reset a cursor against populated tables or select the furthest checkpoint
+from disjoint ranges. For the historical live phase, follow the
+[CacheRefresh migration steps](../cache-refresh/README.md#removing-live-refresh-storage).
 
 ## In-memory execution
 
@@ -223,9 +231,8 @@ For worker execution, the partition dimension declares which events require orde
 sharing the same value of that dimension are processed in event-store order;
 there is no processing-order guarantee across different partition values.
 Projection authors must choose a dimension that covers their ordering dependencies.
-This enables horizontal scaling and reduces contention. Buckets and segments are
-execution units that group logical partitions; they do not establish an ordering
-contract between independent partitions.
+Traversal uses [dimension queries](../event-sourcing/event-store.md#domain-identifier-values)
+to exclude events missing the partition identifier before pagination.
 
 ProjectionRuntime currently dispatches through handler metadata and dynamic
 method calls. This is a deliberate readability trade-off: the expected gain from
@@ -237,14 +244,14 @@ generated dispatch does not justify its additional complexity.
 [Mapped projection persistence](../../src/Projection/Tests/MappedProjectionPersistenceTest.php) covers
 named coordinator isolation, connection validation, and retry after a failed flush in both modes.
 [PostgreSQL replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers deferred execution,
-late commits and worker restarts. [Segment topology](../../src/Projection/Tests/SegmentTopologyTest.php) covers
-replacement, concurrent workers and producer routing.
+late commits and worker restarts. [Projection work](../../src/Projection/Tests/ProjectionWorkTest.php) covers
+family isolation, partition routing and legacy progress.
 
 ## Asynchronous projection benchmarks
 
 The [segment benchmark](../../src/Projection/Tests/Benchmark/async.php) targets historical checkouts with the segment coordinator. Select an earlier checkout with its `--checkout` option.
 
-The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php) runs the same inventory workload against either the last Coordination implementation (`b7d7ab1e`) or CacheRefresh. Pass a checkout with its own installed dependencies and a scenario. Add `--trace` to count database calls by phase, including transaction commands. Both use a single worker, three initialized projections with one segment each, the query-streams event store and 32-event refresh pages. The runner uses the worker API of the selected checkout. Each invocation creates and drops its own schema in the test database selected by `ULTRA_TEST_POSTGRES_DSN`.
+The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php) runs the same inventory workload against either the last Coordination implementation (`b7d7ab1e`) or CacheRefresh. Pass a checkout with its own installed dependencies and a scenario. Add `--trace` to count database calls by phase, including transaction commands. Both use a single worker, three initialized projections, the query-streams event store and 32-event refresh pages. The runner uses the worker API of the selected checkout. Each invocation creates and drops its own schema in the test database selected by `ULTRA_TEST_POSTGRES_DSN`.
 
 ```sh
 php src/Projection/Tests/Benchmark/queue-comparison.php /path/to/coordination backlog

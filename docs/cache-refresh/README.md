@@ -4,6 +4,10 @@ A work has an ID, a family, a key interpreted by that family and one nullable bi
 
 The pair `(family, work_key)` identifies a work. Families choose their key format. A producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. If the retiring works have pending tags, supply a callback that maps each tag to one successor key. Those requests carry their receipts and retry information to that successor. Each successor receives a fresh ID and an initial traversal in the same transaction.
 
+For a family whose works are never replaced, `registeredWorks($families)` reads
+their identities without acquiring layout locks. Projections use this lookup
+for their single work. Continue to use `routingWorks()` for changeable layouts.
+
 ## PostgreSQL setup
 
 Configure the connections used by producers and workers with `READ COMMITTED`. The application owns this setting. CacheRefresh relies on a fresh snapshot after lock acquisition.

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Tests\Support;
 
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
 use Ultra\Time\ClockInterface;
 
@@ -47,18 +46,5 @@ abstract class ProjectionTestCase extends ProjectionFunctionalTestCase
             ['courseId' => $courseId],
             metadata: $metadata,
         );
-    }
-
-    protected static function courseIdInBucketRange(int $from, int $to): string
-    {
-        for ($i = 0; $i < 10_000; ++$i) {
-            $id = 'projection-guarantees-course-' . $i;
-            $bucket = BucketHasher::bucketFor($id);
-            if ($bucket >= $from && $bucket <= $to) {
-                return $id;
-            }
-        }
-
-        throw new \RuntimeException(sprintf('No course ID found in bucket range [%d-%d].', $from, $to));
     }
 }

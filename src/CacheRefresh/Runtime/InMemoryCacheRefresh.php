@@ -149,9 +149,14 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         if (!$this->transactions->isTransactionActive()) {
             throw new \LogicException('Routing locks require an active transaction.');
         }
+        return $this->registeredWorks((array) $families);
+    }
+
+    public function registeredWorks(array $families): array
+    {
         $result = [];
         foreach ($this->works->values as $id => $work) {
-            if (!in_array($work['family'], (array) $families, true)) {
+            if (!in_array($work['family'], $families, true)) {
                 continue;
             }
 

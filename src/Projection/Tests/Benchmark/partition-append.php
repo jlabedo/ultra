@@ -7,7 +7,6 @@ namespace Ultra\Projection\Tests\Benchmark;
 use Doctrine\DBAL\Connection;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\Events\Attribute\Event as EventAttribute;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
@@ -37,14 +36,7 @@ $history = 1000;
 $warmups = 3;
 $prefix = 'bench_event_';
 $target = 'target';
-$bucket = BucketHasher::bucketFor($target);
-$neighbors = [];
-for ($i = 0; count($neighbors) < 16; ++$i) {
-    $candidate = 'neighbor-' . $i;
-    if ($bucket === BucketHasher::bucketFor($candidate)) {
-        $neighbors[] = $candidate;
-    }
-}
+$neighbors = array_map(static fn(int $i): string => 'neighbor-' . $i, range(1, 16));
 
 $db = PostgresConnectionSupport::connection(
     getenv('ULTRA_TEST_POSTGRES_DSN') ?: 'pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test',
@@ -71,7 +63,7 @@ try {
     $refresh->activate($runtime->projectionId());
     $registeredRequest = (int) $db->fetchOne('SELECT max(id) FROM cache_refresh_request');
 
-    // Interleave the target history with bursts from the colliding partitions.
+    // Interleave the target history with bursts from the other partitions.
     for ($i = 0; $i < $history; ++$i) {
         $count = intdiv(($i + 1) * $otherEvents, $history) - intdiv($i * $otherEvents, $history);
         $eventStore->append([
@@ -169,9 +161,8 @@ try {
         json_encode([
             'store' => $variant,
             'postgres' => $db->fetchOne('SHOW server_version'),
-            'bucket' => $bucket,
             'partition_history' => $history,
-            'other_events_in_bucket' => $otherEvents,
+            'other_events' => $otherEvents,
             'samples_per_phase' => $samples,
             'cold' => $cold,
             'consolidated' => $warm,

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Bundle;
 
-use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -12,7 +11,6 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Attribute\Projection;
-use Ultra\Projection\Bundle\Command\ProjectionSegmentsCommand;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionEntryPointCompilerPass;
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionPersistenceCompilerPass;
@@ -40,7 +38,6 @@ final class ProjectionExtension implements ContainerExtension
                 new Reference(ProjectionRefresh::class),
             ])
             ->addTag(ProjectionEntryPointCompilerPass::TAG);
-        $this->registerConsoleCommands($container);
 
         $container->addCompilerPass(new ProjectionEntryPointCompilerPass(), priority: 75);
         $container->addCompilerPass(new ProjectionCompilerPass(), priority: -20);
@@ -50,18 +47,5 @@ final class ProjectionExtension implements ContainerExtension
 
         $container->addCompilerPass(new TransactionManagerDefaultsPass());
         $container->addCompilerPass(new ProjectionPersistenceCompilerPass(), PassConfig::TYPE_BEFORE_REMOVING);
-    }
-
-    private function registerConsoleCommands(ContainerBuilder $container): void
-    {
-        if (!class_exists(Command::class)) {
-            return;
-        }
-
-        $container
-            ->register(ProjectionSegmentsCommand::class)
-            ->setArguments([new Reference(ProjectionRefresh::class)])
-            ->addTag('console.command')
-            ->addTag(ProjectionEntryPointCompilerPass::TAG);
     }
 }

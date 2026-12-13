@@ -107,13 +107,21 @@ Use `PostgresEventStoreHStore` when you want the simpler storage model based on 
 
 Use `PostgresEventStoreQueryStreams` when you want a normalized domain-identifier index instead of the `hstore` extension.
 
-Both implementations support segment-scoped projection queries and exclude events
-without the partition identifier. For the full range `0–255`, they check for the
-partition identifier and skip the bucket comparison. For narrower ranges, HStore
-computes the low byte of the CRC-32 of the UTF-8 identifier value in SQL before
-pagination. QueryStreams computes the bucket on insert and filters the persisted
-column. HStore's GIN index covers domain identifiers, so segment reads can scan
-events outside their bucket range.
+Both implementations filter by identifier presence before pagination for
+`StreamQuery::forDimension()`. HStore checks the value at the requested key.
+QueryStreams checks for an identifier row with the requested name and sequence.
+
+### Removing projection buckets
+
+QueryStreams no longer writes a hash to `event_domain_ids`. With older schemas
+the required `bucket` column would prevent new appends. Stop old producers and
+workers, then generate a migration from the existing snapshot with
+`bin/console ultra:schema:generate remove-projection-buckets --allow-destructive`.
+Review the SQL for the configured prefix. The expected changes drop the
+`event_domain_ids_bucket_idx` index and the `bucket` column. Apply the migration
+before starting new writers. Rolling back to an old writer requires restoring
+the old schema and hashes. HStore needs no storage change. The `bucket` lock
+strategy for optimistic writes is independent of projection routing.
 
 ## Benchmarks
 

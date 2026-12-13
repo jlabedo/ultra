@@ -98,6 +98,8 @@ final class PostgresEventStoreSchemaTest extends TestCase
             } else {
                 self::assertStringContainsString(sprintf('CREATE TABLE "%sevent_domain_ids"', $prefix), $sql);
                 self::assertStringNotContainsString('CREATE EXTENSION', $sql);
+                self::assertStringNotContainsString('"bucket" smallint', $sql);
+                self::assertStringNotContainsString('event_domain_ids_bucket_idx', $sql);
             }
 
             $connection->beginTransaction();

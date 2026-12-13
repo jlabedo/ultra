@@ -33,6 +33,12 @@ interface CacheRefresh
      */
     public function scheduleTraversals(array $works): void;
 
+    /** Read fixed work identities for families that never replace their works.
+     * @param list<string> $families
+     * @return list<array{id: string, family: string, work_key: string}>
+     */
+    public function registeredWorks(array $families): array;
+
     /** Hold shared family locks and read routes in the source transaction.
      * @param string|list<string> $families
      * @return list<array{id: string, family: string, work_key: string}>

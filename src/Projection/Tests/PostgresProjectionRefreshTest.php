@@ -86,8 +86,8 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertSame(['apply', 'flush'], array_column($durable->rows(), 'action'));
         self::assertSame(
             [
-                ['family' => 'course_projection', 'work_key' => '0-255'],
-                ['family' => 'durable_projection', 'work_key' => '0-255'],
+                ['family' => 'course_projection', 'work_key' => 'all'],
+                ['family' => 'durable_projection', 'work_key' => 'all'],
             ],
             $f->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work ORDER BY family'),
         );
@@ -190,10 +190,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertTrue($refresh->worker()->processOne());
         self::assertSame(['apply', 'flush'], array_column($model->rows(), 'action'));
         $cursor = $db->fetchOne("SELECT convert_from(cursor,'UTF8') FROM cache_refresh_work");
-        $remaining = $f->store->load(
-            $catalog->definition($id)->streamQueryForSegment(0, 255),
-            Checkpoint::deserialize($cursor),
-        );
+        $remaining = $f->store->load($catalog->definition($id)->streamQuery(), Checkpoint::deserialize($cursor));
         self::assertSame(['Second'], array_column(array_column($remaining->events, 'payload'), 'name'));
         $container->eventStore()->append([self::courseCreatedEvent('C', 'Third')]);
         $db->beginTransaction();

@@ -265,19 +265,10 @@ final class PostgresEventStoreHStore implements EventStore
             $identifierPredicate = sprintf('e.domain_ids @> %s', $domainIdsSql);
             $identifierTypes = array_fill(0, count($domainIdsParams), ParameterType::STRING);
 
-            $bucketRange = $branch->bucketRange;
-            if (null !== $bucketRange) {
-                $domainIdsParams[] = $bucketRange['dimension'];
+            if (null !== $branch->requiredDimension) {
+                $domainIdsParams[] = $branch->requiredDimension;
                 $identifierTypes[] = ParameterType::STRING;
-
-                if (0 === $bucketRange['from'] && 255 === $bucketRange['to']) {
-                    $identifierPredicate .= ' AND (e.domain_ids -> ?) IS NOT NULL';
-                } else {
-                    // Match BucketHasher on UTF-8 bytes.
-                    $identifierPredicate .= " AND (crc32(convert_to(e.domain_ids -> ?, 'UTF8')) & 255) BETWEEN ? AND ?";
-                    array_push($domainIdsParams, $bucketRange['from'], $bucketRange['to']);
-                    array_push($identifierTypes, ParameterType::INTEGER, ParameterType::INTEGER);
-                }
+                $identifierPredicate .= ' AND (e.domain_ids -> ?) IS NOT NULL';
             }
 
             if ([] === $branch->eventTypes) {

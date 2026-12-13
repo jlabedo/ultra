@@ -7,8 +7,8 @@ namespace Ultra\Projection;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Checkpoint;
+use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Sequence;
 
@@ -25,39 +25,24 @@ final readonly class ProjectionReplay implements RefreshWork
 
     public function refresh(string $key, ?string $cursor): RefreshProgress
     {
-        $remaining = $this->batchSize;
-        $parts = SegmentCursor::parts($cursor, ...ProjectionSegments::range($key));
-        $visited = [];
-        $entries = [];
-        $more = false;
-        while ([] !== $parts && $remaining > 0) {
-            [$from, $to, $position] = array_shift($parts);
-            $page = $this->events->load(
-                $this->definition->streamQueryForSegment($from, $to),
-                null === $position ? Checkpoint::beginning() : Checkpoint::deserialize($position),
-                batchSize: $remaining,
-            );
-            foreach ($page->events as $index => $event) {
-                $sequence = $page->sequences[$index] ?? throw new \LogicException(
-                    'Projection traversal requires persisted event sequences.',
-                );
-                $entries[] = [$event, $sequence];
-            }
-            $remaining -= count($page->events);
-            $visited[] = [$from, $to, $page->checkpoint->serialize()];
-            $more = $more || $page->hasMore;
-        }
-
-        $positions = [...$parts, ...$visited];
-        if ([] !== $entries) {
+        ProjectionWork::assertKey($key);
+        $page = $this->events->load(
+            $this->definition->streamQuery(),
+            ProjectionWork::checkpoint($cursor),
+            batchSize: $this->batchSize,
+        );
+        if ([] !== $page->events) {
             $tags = array_values(array_unique(array_map(
-                fn(array $entry): string => $entry[0]->domainIds[$this->definition->partitionDimension],
-                $entries,
+                fn(Event $event): string => $event->domainIds[$this->definition->partitionDimension],
+                $page->events,
             )));
             $this->lockTags($tags);
             $local = $this->localCheckpoints($tags);
             $missing = [];
-            foreach ($entries as [$event, $sequence]) {
+            foreach ($page->events as $index => $event) {
+                $sequence = $page->sequences[$index] ?? throw new \LogicException(
+                    'Projection traversal requires persisted event sequences.',
+                );
                 $id = $event->domainIds[$this->definition->partitionDimension];
                 if (isset($local[$id]) && $local[$id]->contains(new Sequence($sequence))) {
                     continue;
@@ -70,8 +55,7 @@ final readonly class ProjectionReplay implements RefreshWork
 
             $covered = [];
             foreach ($local as $id => $checkpoint) {
-                $global = SegmentCursor::checkpointFor($positions, BucketHasher::bucketFor((string) $id));
-                if (!self::covers($global, $checkpoint)) {
+                if (!self::covers($page->checkpoint, $checkpoint)) {
                     continue;
                 }
                 $covered[$id] = null;
@@ -79,13 +63,14 @@ final readonly class ProjectionReplay implements RefreshWork
             $this->cache->saveTagCursors($this->definition->projectionId, $covered);
         }
 
-        return new RefreshProgress(SegmentCursor::encode($positions), $more || [] !== $parts);
+        return new RefreshProgress($page->checkpoint->serialize(), $page->hasMore);
     }
 
     public function refreshTags(string $key, array $tags, ?string $cursor): bool
     {
+        ProjectionWork::assertKey($key);
         $this->lockTags($tags);
-        $this->catchUp($key, $tags, $cursor);
+        $this->catchUp($tags, $cursor);
         return true;
     }
 
@@ -101,14 +86,13 @@ final readonly class ProjectionReplay implements RefreshWork
     /** Called with the relevant tag locks already held.
      * @param list<string> $tags
      */
-    public function catchUp(string $key, array $tags, ?string $cursor): void
+    public function catchUp(array $tags, ?string $cursor): void
     {
         $runtime = $this->catalog->runtime($this->definition->projectionId);
-        $parts = SegmentCursor::parts($cursor, ...ProjectionSegments::range($key));
+        $global = ProjectionWork::checkpoint($cursor);
         $local = $this->localCheckpoints($tags);
         $cursors = [];
         foreach ($tags as $id) {
-            $global = SegmentCursor::checkpointFor($parts, BucketHasher::bucketFor($id));
             $from = self::merge($global, $local[$id] ?? null);
             $query = $this->definition->streamQueryForPartition($id);
             do {

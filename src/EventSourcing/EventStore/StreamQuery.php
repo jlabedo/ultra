@@ -65,23 +65,10 @@ readonly class StreamQuery
         return new self($branches);
     }
 
-    /**
-     * Segment-scoped query: matches events whose domain identifier value in $identifierDimension
-     * hashes to a bucket within [$bucketFrom, $bucketTo], using BucketHasher.
-     * Events without that dimension are excluded.
-     */
-    public static function forSegment(
-        string $identifierDimension,
-        int $bucketFrom,
-        int $bucketTo,
-        string ...$eventTypes,
-    ): self {
-        $branch = new StreamQueryBranch([])->withBucketRange($identifierDimension, $bucketFrom, $bucketTo);
-        if ([] !== $eventTypes) {
-            $branch = $branch->withEventTypes(...$eventTypes);
-        }
-
-        return new self([$branch]);
+    /** Match events carrying this domain identifier, regardless of its value. */
+    public static function forDimension(string $dimension): self
+    {
+        return new self([new StreamQueryBranch([], requiredDimension: $dimension)]);
     }
 
     /**
@@ -138,6 +125,7 @@ readonly class StreamQuery
             'branches' => array_map(static fn(StreamQueryBranch $branch): array => [
                 'domainIdentifiers' => $branch->domainIdentifiers,
                 'eventTypes' => $branch->eventTypes,
+                ...(null === $branch->requiredDimension ? [] : ['requiredDimension' => $branch->requiredDimension]),
             ], $this->branches),
         ]);
 

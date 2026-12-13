@@ -6,7 +6,6 @@ namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\Transaction\TransactionManager;
@@ -15,8 +14,6 @@ use Ultra\Transaction\TransactionMode;
 /** Routes source invalidations and configures projection replay. */
 readonly class ProjectionRefresh
 {
-    private ProjectionSegments $segments;
-
     public function __construct(
         private CacheRefresh $cache,
         private TransactionManager $transactions,
@@ -24,7 +21,6 @@ readonly class ProjectionRefresh
         protected ProjectionCatalog $catalog,
         private int $batchSize = 100,
     ) {
-        $this->segments = new ProjectionSegments($cache);
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Projection batch size must be positive.');
         }
@@ -52,54 +48,48 @@ readonly class ProjectionRefresh
     {
         $this->catalog->definition($id);
         $this->transactions->transactional(function () use ($id): void {
-            $this->ensureSegments([$id]);
+            $this->ensureWorks([$id], schedule: true);
         }, TransactionMode::JoinOrStart);
     }
 
     /**
-     * @param list<string> $projectionIds
-     * @return array<array-key,list<array{id:string,from:int,to:int,new?:true}>>
+     * @param list<string> $families
+     * @return array<array-key, ProjectionWork>
      */
-    private function ensureSegments(array $projectionIds, bool $schedule = true): array
+    private function ensureWorks(array $families, bool $schedule): array
     {
-        $segments = $this->segments->resolve($projectionIds);
-        foreach ($projectionIds as $family) {
-            if (isset($segments[$family])) {
+        $works = [];
+        foreach ($this->cache->registeredWorks($families) as $row) {
+            $family = $row['family'];
+            ProjectionWork::assertKey($row['work_key']);
+            if (isset($works[$family])) {
+                throw new \LogicException('Expected one work for projection ' . $family);
+            }
+            // A legacy merge can leave several checkpoints behind one full-range key.
+            if (ProjectionWork::LEGACY_KEY === $row['work_key']) {
+                ProjectionWork::checkpoint($this->cache->loadCursor($row['id']));
+            }
+            $works[$family] = new ProjectionWork($row['id'], false);
+        }
+        foreach ($families as $family) {
+            if (isset($works[$family])) {
                 continue;
             }
-            $workId = json_encode(['projection', $family], JSON_THROW_ON_ERROR);
-            $created = $this->cache->activate($workId, $family, ProjectionSegments::FULL_RANGE, $schedule);
-            $segments[$family] = $created
-                ? [['id' => $workId, 'from' => 0, 'to' => 255, 'new' => true]]
-                : $this->segments->resolve([$family])[$family];
+            $id = json_encode(['projection', $family], JSON_THROW_ON_ERROR);
+            $works[$family] = new ProjectionWork($id, $this->cache->activate(
+                $id,
+                $family,
+                ProjectionWork::KEY,
+                $schedule,
+            ));
         }
-        return $segments;
-    }
-
-    public function split(string $id, int $from, int $to): void
-    {
-        $this->changeSegments($id, fn() => $this->segments->split($id, $from, $to));
-    }
-
-    public function merge(string $id, int $from, int $to): void
-    {
-        $this->changeSegments($id, fn() => $this->segments->merge($id, $from, $to));
-    }
-
-    private function changeSegments(string $id, callable $change): void
-    {
-        $this->catalog->definition($id);
-        $this->transactions->transactional(function () use ($id, $change): void {
-            $this->cache->lockRouting([$id], true);
-            $this->ensureSegments([$id]);
-            $change();
-        }, TransactionMode::JoinOrStart);
+        return $works;
     }
 
     /** @param list<Event> $events */
     public function append(array $events, callable $persist): void
     {
-        /** @var array<array-key, array<array-key,int>> $partitions */
+        /** @var array<array-key, array<array-key, string>> $partitions */
         $partitions = [];
         foreach ($this->catalog->enabledDefinitions() as $definition) {
             foreach ($events as $event) {
@@ -108,7 +98,7 @@ readonly class ProjectionRefresh
                 }
                 $tag = $event->domainIds[$definition->partitionDimension] ?? null;
                 if (null !== $tag) {
-                    $partitions[$definition->projectionId][$tag] = BucketHasher::bucketFor($tag);
+                    $partitions[$definition->projectionId][$tag] = $tag;
                 }
             }
         }
@@ -118,11 +108,13 @@ readonly class ProjectionRefresh
         }
         $this->transactions->transactional(
             function () use ($persist, $partitions): void {
-                $routes = $this->routePartitions($partitions);
+                ksort($partitions, SORT_STRING);
+                $families = array_map(strval(...), array_keys($partitions));
+                $works = $this->ensureWorks($families, schedule: false);
                 $locks = [];
-                foreach ($routes as $route) {
-                    foreach ($route['tags'] as $tag) {
-                        $locks[] = ['family' => $route['family'], 'tag' => $tag];
+                foreach ($families as $family) {
+                    foreach ($partitions[$family] as $tag) {
+                        $locks[] = ['family' => $family, 'tag' => $tag];
                     }
                 }
                 // Sequence assignment and refreshes of the same partition share this lock.
@@ -130,21 +122,20 @@ readonly class ProjectionRefresh
                 $persist();
                 $targets = [];
                 $traversals = [];
-                foreach ($routes as $route) {
-                    $definition = $this->catalog->definition($route['family']);
-                    $work = $route['work'];
-                    if ($route['new'] || $definition->synchronous) {
+                foreach ($families as $family) {
+                    $definition = $this->catalog->definition($family);
+                    $work = $works[$family]->id;
+                    if ($works[$family]->created || $definition->synchronous) {
                         $traversals[] = $work;
                     }
                     if ($definition->synchronous) {
                         $this->replay($definition)->catchUp(
-                            $route['key'],
-                            $route['tags'],
+                            array_values($partitions[$family]),
                             $this->cache->loadCursor($work),
                         );
                         continue;
                     }
-                    foreach ($route['tags'] as $tag) {
+                    foreach ($partitions[$family] as $tag) {
                         $targets[] = ['work' => $work, 'tag' => $tag];
                     }
                 }
@@ -153,39 +144,6 @@ readonly class ProjectionRefresh
             },
             TransactionMode::JoinOrStart,
         );
-    }
-
-    /**
-     * @param array<array-key, array<array-key,int>> $partitions
-     * @return list<array{work: string, family: string, key: string, tags: list<string>, new: bool}>
-     */
-    private function routePartitions(array $partitions): array
-    {
-        ksort($partitions, SORT_STRING);
-        $routes = [];
-        $keys = array_map(strval(...), array_keys($partitions));
-        $segments = $this->ensureSegments($keys, schedule: false);
-        foreach ($keys as $key) {
-            foreach ($segments[$key] as $segment) {
-                $tags = [];
-                foreach ($partitions[$key] as $tag => $bucket) {
-                    if ($bucket < $segment['from'] || $bucket > $segment['to']) {
-                        continue;
-                    }
-                    $tags[] = (string) $tag;
-                }
-                if ([] !== $tags) {
-                    $routes[] = [
-                        'work' => $segment['id'],
-                        'family' => $key,
-                        'key' => $segment['from'] . '-' . $segment['to'],
-                        'tags' => $tags,
-                        'new' => $segment['new'] ?? false,
-                    ];
-                }
-            }
-        }
-        return $routes;
     }
 
     private function replay(ProjectionDefinition $definition): ProjectionReplay

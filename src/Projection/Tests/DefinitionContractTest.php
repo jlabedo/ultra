@@ -7,7 +7,6 @@ namespace Ultra\Projection\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
-use Ultra\EventStore\BucketHasher;
 use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\ProjectionDefinition;
@@ -48,7 +47,8 @@ final class DefinitionContractTest extends ProjectionTestCase
         $query = $definition->streamQuery();
 
         static::assertFalse($query->isEmpty());
-        static::assertTrue($query->hasGlobalBranch());
+        static::assertFalse($query->hasGlobalBranch());
+        static::assertFalse($query->matches(new Event('student.subscribed', [], ['studentId' => 'student-1'])));
 
         $domainIds = ['courseId' => 'course-1'];
 
@@ -69,9 +69,6 @@ final class DefinitionContractTest extends ProjectionTestCase
         static::assertSame(['student.subscribed', 'course.created'], $definition->handledEventTypes());
         static::assertTrue($definition->handles($event));
         static::assertFalse($definition->handles(new Event('unrelated.event', [], ['studentId' => 'student-1'])));
-        static::assertSame(BucketHasher::bucketFor('course-1'), $definition->bucketFor($event));
-        static::assertNull($definition->bucketFor(new Event('student.subscribed', [], ['studentId' => 'student-1'])));
-
         $handler = $definition->handlerFor($event);
 
         static::assertNotNull($handler);
@@ -80,15 +77,6 @@ final class DefinitionContractTest extends ProjectionTestCase
         static::assertSame('onStudentSubscribed', $handler->method);
         static::assertSame($handler, $definition->handlerFor('student.subscribed'));
         static::assertNull($definition->handlerFor('missing.event'));
-    }
-
-    public function test_segment_query_restricts_the_declared_partition_to_its_bucket_range(): void
-    {
-        $definition = ProjectionDefinition::fromClass(TestProjectionClass::class);
-        $query = $definition->streamQueryForSegment(0, 127);
-
-        static::assertFalse($query->isEmpty());
-        static::assertSame(['dimension' => 'courseId', 'from' => 0, 'to' => 127], $query->branches[0]->bucketRange);
     }
 
     public function test_payloads_and_declared_metadata_reach_the_matching_handlers(): void

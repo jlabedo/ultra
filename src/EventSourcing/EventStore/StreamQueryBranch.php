@@ -10,9 +10,7 @@ namespace Ultra\EventStore;
  * Domain identifiers are matched with AND semantics. An empty domain identifier list means all streams.
  * Event types are matched with OR semantics, where an empty event type list means all event types.
  *
- * When bucketRange is set, the branch matches events whose domain identifier value in the given
- * dimension hashes to a bucket within [bucketFrom, bucketTo]. Used for segment-scoped projection
- * queries. Events without that dimension are excluded.
+ * A required dimension matches any value of that identifier.
  */
 readonly class StreamQueryBranch
 {
@@ -23,43 +21,28 @@ readonly class StreamQueryBranch
     public array $eventTypes;
 
     /**
-     * When set, this branch matches by bucket range instead of exact identifier value.
-     *
-     * @var null|array{dimension: string, from: int, to: int}
+     * @param array<string, string> $domainIdentifiers
+     * @param list<string> $eventTypes
      */
-    public ?array $bucketRange;
-
-    /**
-     * @param array<string, string>                             $domainIdentifiers
-     * @param list<string>                                      $eventTypes
-     * @param null|array{dimension: string, from: int, to: int} $bucketRange
-     */
-    public function __construct(array $domainIdentifiers, array $eventTypes = [], ?array $bucketRange = null)
-    {
+    public function __construct(
+        array $domainIdentifiers,
+        array $eventTypes = [],
+        public ?string $requiredDimension = null,
+    ) {
         ksort($domainIdentifiers);
 
         $this->domainIdentifiers = $domainIdentifiers;
         $this->eventTypes = array_values(array_unique($eventTypes));
-        $this->bucketRange = $bucketRange;
     }
 
     public function isGlobal(): bool
     {
-        return [] === $this->domainIdentifiers && null === $this->bucketRange;
+        return [] === $this->domainIdentifiers && null === $this->requiredDimension;
     }
 
     public function withEventTypes(string ...$eventTypes): self
     {
-        return new self($this->domainIdentifiers, array_values($eventTypes), $this->bucketRange);
-    }
-
-    public function withBucketRange(string $dimension, int $from, int $to): self
-    {
-        return new self($this->domainIdentifiers, $this->eventTypes, [
-            'dimension' => $dimension,
-            'from' => $from,
-            'to' => $to,
-        ]);
+        return new self($this->domainIdentifiers, array_values($eventTypes), $this->requiredDimension);
     }
 
     public function matches(Event $event): bool
@@ -74,18 +57,6 @@ readonly class StreamQueryBranch
             }
         }
 
-        if (null !== $this->bucketRange) {
-            $dimension = $this->bucketRange['dimension'];
-            $value = $event->domainIds[$dimension] ?? null;
-            if (null === $value) {
-                return false;
-            }
-            $bucket = BucketHasher::bucketFor($value);
-            if ($bucket < $this->bucketRange['from'] || $bucket > $this->bucketRange['to']) {
-                return false;
-            }
-        }
-
-        return true;
+        return null === $this->requiredDimension || isset($event->domainIds[$this->requiredDimension]);
     }
 }
