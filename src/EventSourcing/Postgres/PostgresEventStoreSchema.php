@@ -72,7 +72,6 @@ final readonly class PostgresEventStoreSchema
                 $events . '_event_type_sequence_idx',
                 ['event_type', 'sequence'],
             ),
-            new IndexDefinition('xid', $events . '_xid_idx', ['xid']),
         ];
         if ($this->hstore) {
             $indexes[] = new IndexDefinition(

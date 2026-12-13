@@ -17,7 +17,7 @@ use Ultra\Schema\PostgresSqlGenerator;
  * A read/write operation takes both keys exclusively, while a one-sided operation
  * briefly locks the opposite key before taking its own shared transaction lock.
  */
-final readonly class BucketLockStrategy implements SchemaLockStrategy
+final readonly class BucketLockStrategy implements SchemaLockStrategy, InlineLockStrategy
 {
     public function name(): string
     {
@@ -107,6 +107,14 @@ final readonly class BucketLockStrategy implements SchemaLockStrategy
      */
     public function acquire(Connection $connection, string $tablePrefix, array $readQueries, array $writeEvents): void
     {
+        $call = $this->lockCall($tablePrefix, $readQueries, $writeEvents);
+        if (null !== $call) {
+            $connection->executeQuery('SELECT ' . $call[0], $call[1])->free();
+        }
+    }
+
+    public function lockCall(string $tablePrefix, array $readQueries, array $writeEvents): ?array
+    {
         $keys = new StreamQueryLockKeys();
         $modeByKey = [];
         foreach ($readQueries as $query) {
@@ -121,7 +129,7 @@ final readonly class BucketLockStrategy implements SchemaLockStrategy
         }
 
         if ([] === $modeByKey) {
-            return;
+            return null;
         }
 
         $instructions = [];
@@ -132,9 +140,12 @@ final readonly class BucketLockStrategy implements SchemaLockStrategy
         }
         ksort($instructions, SORT_REGULAR);
 
-        $connection->executeQuery(sprintf('SELECT %sacquire_multi_xact(?::bigint[], ?::smallint[])', $tablePrefix), [
-            '{' . implode(',', array_keys($instructions)) . '}',
-            '{' . implode(',', array_values($instructions)) . '}',
-        ])->free();
+        return [
+            sprintf('%sacquire_multi_xact(?::bigint[], ?::smallint[])', $tablePrefix),
+            [
+                '{' . implode(',', array_keys($instructions)) . '}',
+                '{' . implode(',', array_values($instructions)) . '}',
+            ],
+        ];
     }
 }

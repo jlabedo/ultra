@@ -101,6 +101,28 @@ final class OptimisticAppendTest extends StorageTestCase
         }
     }
 
+    #[DataProvider('postgresBackends')]
+    public function test_unguarded_append_locks_and_inserts_the_ordered_batch_in_one_statement(string $backend): void
+    {
+        $trace = new SqlTrace();
+        $store = $this->tracedStore($backend, $trace);
+        $trace->clear();
+        $store->append([
+            self::event('created', ['course' => 'z']),
+            self::event('renamed', ['course' => 'a', 'tenant' => 'one']),
+            self::event('closed', ['course' => 'z']),
+        ]);
+
+        $statements = self::statements($trace);
+        static::assertCount(1, $statements);
+        static::assertStringContainsString('acquire_advisory_locks(', $statements[0]);
+        static::assertStringContainsString('INSERT INTO', $statements[0]);
+        static::assertSame(
+            ['created', 'renamed', 'closed'],
+            array_column($store->load(StreamQuery::all())->events, 'eventType'),
+        );
+    }
+
     #[DataProvider('batchedConditionCounts')]
     public function test_postgres_checks_append_conditions_in_bounded_batches(
         string $backend,

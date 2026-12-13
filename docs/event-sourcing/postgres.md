@@ -14,6 +14,8 @@ Both implementations share the same public contract:
 - `append(array $events, AppendCondition ...$appendConditions): void`
 
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
+The store checks `xid` on returned rows to track gaps. New schemas omit the standalone
+`xid` index because journal queries select their rows by sequence, type or identifier.
 Each unbounded read uses `pg_current_snapshot()` to build a gap-aware checkpoint in sequence space.
 
 For [multi-stream reads](event-store.md#reading-multiple-streams) by one exact identifier
@@ -79,7 +81,13 @@ storage variants. The integration is exercised by
    subject to the PostgreSQL bind parameter limit.
 5. Inserting the events once.
 
-That means one append can guard multiple stream snapshots at once.
+With no append conditions, both built-in strategies acquire locks and insert the
+ordered event batch in one SQL statement. The lock function supplies one row to
+the insert, so it runs before the journal assigns sequences. QueryStreams also
+writes the identifier rows in this statement. Custom lock strategies can keep
+using a separate acquisition statement.
+
+One guarded append can protect multiple stream snapshots at once.
 
 Each batch checks whether the streams contain an event beyond their checkpoints, including events that
 have become visible in an open checkpoint gap. The check returns the first stale condition in caller order.
@@ -102,7 +110,10 @@ append condition for one is rejected before a lock strategy is involved.
 
 ## Transactions
 
-Both implementations join an existing transaction when one is already active. If no transaction is open, they open and manage their own transaction around the append.
+Both implementations join an existing transaction when one is active.
+For standalone appends, PostgreSQL provides the implicit transaction for a
+single statement. The store manages an explicit transaction when acquisition,
+validation and insertion require separate statements.
 
 This makes them work naturally with:
 

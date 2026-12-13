@@ -29,6 +29,50 @@ use Ultra\Testing\PostgresTestSupport;
 #[Group('event-store-concurrency')]
 final class ConcurrentAppendTest extends PostgresStorageTestCase
 {
+    #[DataProvider('implementationAndLockStrategyProvider')]
+    public function test_a_blocked_unguarded_append_waits_before_allocating_a_sequence(
+        string $implementation,
+        string $lockStrategy,
+    ): void {
+        $this->withPostgresStore(
+            function (EventStore $store, Connection $connection, string $prefix) use (
+                $implementation,
+                $lockStrategy,
+            ): void {
+                $other = PostgresConnectionSupport::connection($this->postgresDsn());
+                $writer = PostgresTestSupport::storeForImplementation(
+                    $other,
+                    $prefix,
+                    $implementation,
+                    lockStrategy: $lockStrategy,
+                );
+                $query = StreamQuery::forStream(new DomainIdentifier('courseId', 'c1'));
+                $event = new Event('created', [], ['courseId' => 'c1']);
+                try {
+                    $connection->beginTransaction();
+                    PostgresTestSupport::lockStrategy($lockStrategy)->acquire($connection, $prefix, [$query], []);
+                    $other->executeStatement("SET lock_timeout = '50ms'");
+                    foreach ([[$event], [$event, $event]] as $batch) {
+                        try {
+                            $writer->append($batch);
+                            self::fail('The outstanding read lock must block an unguarded write.');
+                        } catch (DriverException $exception) {
+                            self::assertSame('55P03', $exception->getSQLState());
+                        }
+                    }
+                    $connection->rollBack();
+                    $writer->append([$event]);
+                    // PostgreSQL would leave a hole if the failed insert had called nextval().
+                    self::assertSame([1], $store->load($query)->sequences);
+                } finally {
+                    $other->close();
+                }
+            },
+            $implementation,
+            $lockStrategy,
+        );
+    }
+
     #[DataProvider('bucketCompatibilityCases')]
     public function test_bucket_compatibility_is_preserved_until_the_holder_rolls_back(
         string $implementation,

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\EventStore_Postgres;
 
 use Doctrine\DBAL\ParameterType;
-use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 
 /**
@@ -32,37 +31,24 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
         );
     }
 
-    /**
-     * @param list<Event> $events
-     */
-    protected function insertEvents(array $events): void
+    protected function domainIdsExpression(array $values): array
     {
-        $placeholders = implode(', ', array_fill(
-            0,
-            count($events),
-            '(?, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ?::jsonb)',
-        ));
-        $params = [];
-        foreach ($events as $event) {
-            $params[] = $event->eventType;
-            $params[] = $event->occurredAt->format('Y-m-d H:i:s.uP');
-            $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
-            array_push($params, ...EventMetadataColumns::encode($event->metadata));
-            // PHP can turn numeric dimension names into array indexes. The SQL expands a JSON object.
-            $params[] = json_encode((object) $event->domainIds, JSON_THROW_ON_ERROR);
-        }
+        // Numeric dimension names must still encode as object keys.
+        return ['?::jsonb', [json_encode((object) $values, JSON_THROW_ON_ERROR)]];
+    }
 
-        $this->connection->executeStatement(sprintf(<<<'SQL'
+    protected function insertSql(string $insert): string
+    {
+        return sprintf(<<<'SQL'
             WITH inserted_events AS (
-                INSERT INTO %s (event_type, occurred_at, payload, message_id, correlation_id, causation_id, metadata, domain_ids)
-                VALUES %s
+                %s
                 RETURNING sequence, domain_ids
             )
             INSERT INTO %s (sequence, identifier_name, identifier_value)
             SELECT e.sequence, id.key, id.value
             FROM inserted_events e
             CROSS JOIN LATERAL jsonb_each_text(e.domain_ids) AS id
-            SQL, $this->eventsTable(), $placeholders, $this->eventDomainIdsTable()), $params);
+            SQL, $insert, $this->eventDomainIdsTable());
     }
 
     private function eventDomainIdsTable(): string

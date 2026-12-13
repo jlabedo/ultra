@@ -91,6 +91,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $sql = file_get_contents($directory . '/migrations/schema/000001-create-event-store/migration.sql');
             self::assertIsString($sql);
             self::assertStringContainsString(sprintf('CREATE FUNCTION "%s%s"', $prefix, $function), $sql);
+            self::assertStringNotContainsString('events_xid_idx', $sql);
             if ('hstore' === $variant) {
                 self::assertStringContainsString('CREATE EXTENSION IF NOT EXISTS "hstore"', $sql);
                 self::assertStringContainsString('CREATE EXTENSION IF NOT EXISTS "btree_gin"', $sql);

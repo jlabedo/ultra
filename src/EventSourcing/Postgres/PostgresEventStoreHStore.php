@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\EventStore_Postgres;
 
 use Doctrine\DBAL\ParameterType;
-use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 
 /**
@@ -26,40 +25,6 @@ final class PostgresEventStoreHStore extends PostgresEventStore
     }
 
     /**
-     * @param list<Event> $events
-     */
-    protected function insertEvents(array $events): void
-    {
-        if ([] === $events) {
-            return;
-        }
-
-        $placeholders = [];
-        $params = [];
-        foreach ($events as $event) {
-            [$domainIdsSql, $domainIdsParams] = $this->hstoreValueExpression($event->domainIds);
-            $placeholders[] = sprintf(
-                '(?, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, %s)',
-                $domainIdsSql,
-            );
-            $params[] = $event->eventType;
-            $params[] = $event->occurredAt->format('Y-m-d H:i:s.uP');
-            $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
-            array_push($params, ...EventMetadataColumns::encode($event->metadata));
-            array_push($params, ...$domainIdsParams);
-        }
-
-        $this->connection->executeStatement(
-            sprintf(
-                'INSERT INTO %1$s (event_type, occurred_at, payload, message_id, correlation_id, causation_id, metadata, domain_ids) VALUES %2$s',
-                $this->eventsTable(),
-                implode(', ', $placeholders),
-            ),
-            $params,
-        );
-    }
-
-    /**
      * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
      */
     protected function queryPredicate(StreamQuery $query): array
@@ -69,7 +34,7 @@ final class PostgresEventStoreHStore extends PostgresEventStore
         $types = [];
 
         foreach ($query->branches as $branch) {
-            [$domainIdsSql, $domainIdsParams] = $this->hstoreValueExpression($branch->domainIdentifiers);
+            [$domainIdsSql, $domainIdsParams] = $this->domainIdsExpression($branch->domainIdentifiers);
             $identifierPredicate = sprintf('e.domain_ids @> %s', $domainIdsSql);
             $identifierTypes = array_fill(0, count($domainIdsParams), ParameterType::STRING);
 
@@ -106,7 +71,7 @@ final class PostgresEventStoreHStore extends PostgresEventStore
      *
      * @return array{0: string, 1: list<string>}
      */
-    private function hstoreValueExpression(array $values): array
+    protected function domainIdsExpression(array $values): array
     {
         if ([] === $values) {
             return ["''::hstore", []];

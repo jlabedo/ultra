@@ -13,7 +13,7 @@ use Ultra\Schema\PostgresSqlGenerator;
 /**
  * Former lock strategy: read keys use shared advisory locks, write keys use exclusive advisory locks.
  */
-final readonly class SharedExclusiveLockStrategy implements SchemaLockStrategy
+final readonly class SharedExclusiveLockStrategy implements SchemaLockStrategy, InlineLockStrategy
 {
     public function name(): string
     {
@@ -66,6 +66,14 @@ final readonly class SharedExclusiveLockStrategy implements SchemaLockStrategy
 
     public function acquire(Connection $connection, string $tablePrefix, array $readQueries, array $writeEvents): void
     {
+        $call = $this->lockCall($tablePrefix, $readQueries, $writeEvents);
+        if (null !== $call) {
+            $connection->executeQuery('SELECT ' . $call[0], $call[1])->free();
+        }
+    }
+
+    public function lockCall(string $tablePrefix, array $readQueries, array $writeEvents): ?array
+    {
         [$readKeys, $writeKeys] = $this->lockKeys($readQueries, $writeEvents);
         $modeByKey = [];
         foreach ($readKeys as $readKey) {
@@ -76,7 +84,7 @@ final readonly class SharedExclusiveLockStrategy implements SchemaLockStrategy
         }
 
         if ([] === $modeByKey) {
-            return;
+            return null;
         }
 
         $lockInstructions = [];
@@ -91,15 +99,13 @@ final readonly class SharedExclusiveLockStrategy implements SchemaLockStrategy
 
         ksort($lockInstructions, SORT_NUMERIC);
 
-        $connection
-            ->executeQuery(
-                sprintf('SELECT %s(?::bigint[], ?::boolean[])', $this->acquireAdvisoryLocksFunction($tablePrefix)),
-                [
-                    $this->postgresIntArrayLiteral(array_keys($lockInstructions)),
-                    $this->postgresBoolArrayLiteral(array_values($lockInstructions)),
-                ],
-            )
-            ->free();
+        return [
+            sprintf('%s(?::bigint[], ?::boolean[])', $this->acquireAdvisoryLocksFunction($tablePrefix)),
+            [
+                $this->postgresIntArrayLiteral(array_keys($lockInstructions)),
+                $this->postgresBoolArrayLiteral(array_values($lockInstructions)),
+            ],
+        ];
     }
 
     /**

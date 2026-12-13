@@ -16,6 +16,7 @@ use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\StreamRead;
+use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
 
@@ -25,8 +26,16 @@ abstract class PostgresEventStore implements EventStore
     protected const string IDENTIFIER_SEQUENCE = 'e.sequence';
     protected const string DOMAIN_COLUMNS = 'e.domain_ids';
 
-    /** @param list<Event> $events */
-    abstract protected function insertEvents(array $events): void;
+    /**
+     * @param array<string, string> $values
+     * @return array{string, list<string>}
+     */
+    abstract protected function domainIdsExpression(array $values): array;
+
+    protected function insertSql(string $insert): string
+    {
+        return $insert;
+    }
 
     /** @return array{string, list<int|string>, list<ParameterType>} */
     abstract protected function queryPredicate(StreamQuery $query): array;
@@ -234,6 +243,12 @@ abstract class PostgresEventStore implements EventStore
         if ([] === $events) {
             return;
         }
+        // A guarded append needs a fresh snapshot after any lock wait.
+        if ([] === $appendConditions && $this->lockStrategy instanceof InlineLockStrategy) {
+            $this->insertEvents($events, $this->lockStrategy->lockCall($this->tablePrefix, [], $events));
+            return;
+        }
+
         $readQueries = array_map(
             static fn(AppendCondition $appendCondition): StreamQuery => $appendCondition->query,
             array_values($appendConditions),
@@ -267,6 +282,50 @@ abstract class PostgresEventStore implements EventStore
 
             throw $exception;
         }
+    }
+
+    /**
+     * @param list<Event> $events
+     * @param array{string, list<string>}|null $lock
+     */
+    private function insertEvents(array $events, ?array $lock = null): void
+    {
+        $columns = 'event_type, occurred_at, payload, message_id, correlation_id, causation_id, metadata, domain_ids';
+        $rows = [];
+        $params = [];
+        foreach ($events as $event) {
+            [$ids, $values] = $this->domainIdsExpression($event->domainIds);
+            $rows[] = '?::text, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ' . $ids;
+            $params[] = $event->eventType;
+            $params[] = $event->occurredAt->format('Y-m-d H:i:s.uP');
+            $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
+            array_push($params, ...EventMetadataColumns::encode($event->metadata), ...$values);
+        }
+
+        if (null === $lock) {
+            $source = 'VALUES (' . implode('), (', $rows) . ')';
+        } else {
+            // The one-row function must run before INSERT assigns journal sequences.
+            [$call, $arguments] = $lock;
+            array_push($params, ...$arguments);
+            if (1 === count($rows)) {
+                $source = "SELECT {$rows[0]} FROM {$call}";
+            } else {
+                // Keep the caller's order even if PostgreSQL reorders the join.
+                foreach ($rows as $ordinal => $row) {
+                    $rows[$ordinal] = "({$ordinal}, {$row})";
+                }
+                $values = implode(', ', $rows);
+                $source = <<<SQL
+                    SELECT {$columns}
+                    FROM (VALUES {$values}) AS batch(ordinal, {$columns})
+                    CROSS JOIN {$call} AS locks
+                    ORDER BY ordinal
+                    SQL;
+            }
+        }
+        $sql = $this->insertSql("INSERT INTO {$this->eventsTable()} ({$columns}) {$source}");
+        $this->connection->executeStatement($sql, $params);
     }
 
     /**
