@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\RefreshExecutor;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
@@ -89,7 +90,7 @@ readonly class ProjectionRefresh
     /** @param list<Event> $events */
     public function append(array $events, callable $persist): void
     {
-        /** @var array<array-key, array<array-key, string>> $partitions */
+        /** @var array<array-key, non-empty-array<array-key, string>> $partitions */
         $partitions = [];
         foreach ($this->catalog->enabledDefinitions() as $definition) {
             foreach ($events as $event) {
@@ -112,10 +113,16 @@ readonly class ProjectionRefresh
                 $families = array_map(strval(...), array_keys($partitions));
                 $works = $this->ensureWorks($families, schedule: false);
                 $locks = [];
+                $executors = [];
                 foreach ($families as $family) {
-                    foreach ($partitions[$family] as $tag) {
-                        $locks[] = ['family' => $family, 'tag' => $tag];
-                    }
+                    $executor = new RefreshExecutor(
+                        $this->cache,
+                        $family,
+                        ProjectionWork::KEY,
+                        $this->replay($this->catalog->definition($family)),
+                    );
+                    $executors[$family] = $executor;
+                    array_push($locks, ...$executor->locks(array_values($partitions[$family])));
                 }
                 // Sequence assignment and refreshes of the same partition share this lock.
                 $this->cache->lockTags($locks);
@@ -125,14 +132,18 @@ readonly class ProjectionRefresh
                 foreach ($families as $family) {
                     $definition = $this->catalog->definition($family);
                     $work = $works[$family]->id;
-                    if ($works[$family]->created || $definition->synchronous) {
+                    $schedule = $works[$family]->created;
+                    if ($definition->synchronous) {
+                        $schedule =
+                            $executors[$family]->refreshLockedScopes(
+                                array_values($partitions[$family]),
+                                $this->cache->loadCursor($work),
+                            ) || $schedule;
+                    }
+                    if ($schedule) {
                         $traversals[] = $work;
                     }
                     if ($definition->synchronous) {
-                        $this->replay($definition)->catchUp(
-                            array_values($partitions[$family]),
-                            $this->cache->loadCursor($work),
-                        );
                         continue;
                     }
                     foreach ($partitions[$family] as $tag) {
@@ -148,6 +159,6 @@ readonly class ProjectionRefresh
 
     private function replay(ProjectionDefinition $definition): ProjectionReplay
     {
-        return new ProjectionReplay($this->cache, $this->events, $this->catalog, $definition, $this->batchSize);
+        return new ProjectionReplay($this->events, $this->catalog, $definition, $this->batchSize);
     }
 }

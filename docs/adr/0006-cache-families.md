@@ -1,6 +1,8 @@
 # Treat projections as cache families
 
-**Pilot in progress.** The single projection work is implemented. The generic family API remains proposed. [ADR 0005](0005-asynchronous-refresh.md) remains in force.
+**Pilot in progress.** The single projection work and [shared calculation contracts](../cache-refresh/README.md#incremental-refresh-by-tag) are implemented.
+The executor uses existing text keys and scope identifiers. Each handler chooses its traversal page size.
+Typed routing and the common flush coordinator remain proposed. [ADR 0005](0005-asynchronous-refresh.md) remains in force.
 For deployed behavior see [Cache refresh](../cache-refresh/README.md) and
 [Projections](../projections/README.md). The [design notebook](../research/cache-refresh-projections.md)
 compares the two execution paths and works through the PHP examples.

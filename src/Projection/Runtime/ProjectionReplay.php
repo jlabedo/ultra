@@ -4,31 +4,35 @@ declare(strict_types=1);
 
 namespace Ultra\Projection;
 
-use Ultra\CacheRefresh\CacheRefresh;
-use Ultra\CacheRefresh\RefreshProgress;
+use Ultra\CacheRefresh\FamilyWideScopes;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeCursor;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Sequence;
 
 /** @internal */
-final readonly class ProjectionReplay implements RefreshWork
+final readonly class ProjectionReplay implements RefreshWork, FamilyWideScopes
 {
     public function __construct(
-        private CacheRefresh $cache,
         private EventStore $events,
         private ProjectionCatalog $catalog,
         private ProjectionDefinition $definition,
         private int $batchSize,
     ) {}
 
-    public function refresh(string $key, ?string $cursor): RefreshProgress
+    public function traverse(TraversalContext $pass): TraversalResult
     {
-        ProjectionWork::assertKey($key);
+        ProjectionWork::assertKey($pass->key);
+        $covered = [];
         $page = $this->events->load(
             $this->definition->streamQuery(),
-            ProjectionWork::checkpoint($cursor),
+            ProjectionWork::checkpoint($pass->cursor),
             batchSize: $this->batchSize,
         );
         if ([] !== $page->events) {
@@ -36,8 +40,14 @@ final readonly class ProjectionReplay implements RefreshWork
                 fn(Event $event): string => $event->domainIds[$this->definition->partitionDimension],
                 $page->events,
             )));
-            $this->lockTags($tags);
-            $local = $this->localCheckpoints($tags);
+            /** @var array<array-key, Checkpoint> $local */
+            $local = [];
+            foreach ($pass->lockScopes($tags) as $entry) {
+                if (null === $entry->cursor) {
+                    continue;
+                }
+                $local[$entry->scope] = Checkpoint::deserialize($entry->cursor);
+            }
             $missing = [];
             foreach ($page->events as $index => $event) {
                 $sequence = $page->sequences[$index] ?? throw new \LogicException(
@@ -53,70 +63,42 @@ final readonly class ProjectionReplay implements RefreshWork
                 $this->catalog->runtime($this->definition->projectionId)->applyBatch($missing);
             }
 
-            $covered = [];
             foreach ($local as $id => $checkpoint) {
                 if (!self::covers($page->checkpoint, $checkpoint)) {
                     continue;
                 }
-                $covered[$id] = null;
+                $covered[] = new ScopeCursor((string) $id, null);
             }
-            $this->cache->saveTagCursors($this->definition->projectionId, $covered);
         }
 
-        return new RefreshProgress($page->checkpoint->serialize(), $page->hasMore);
+        return new TraversalResult($page->checkpoint->serialize(), $page->hasMore, $covered);
     }
 
-    public function refreshTags(string $key, array $tags, ?string $cursor): bool
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
     {
-        ProjectionWork::assertKey($key);
-        $this->lockTags($tags);
-        $this->catchUp($tags, $cursor);
-        return true;
-    }
-
-    /** @param list<string> $tags */
-    private function lockTags(array $tags): void
-    {
-        $this->cache->lockTags(array_map(fn(string $tag): array => [
-            'family' => $this->definition->projectionId,
-            'tag' => $tag,
-        ], $tags));
-    }
-
-    /** Called with the relevant tag locks already held.
-     * @param list<string> $tags
-     */
-    public function catchUp(array $tags, ?string $cursor): void
-    {
+        ProjectionWork::assertKey($batch->key);
         $runtime = $this->catalog->runtime($this->definition->projectionId);
-        $global = ProjectionWork::checkpoint($cursor);
-        $local = $this->localCheckpoints($tags);
+        $global = ProjectionWork::checkpoint($batch->globalCursor);
         $cursors = [];
-        foreach ($tags as $id) {
-            $from = self::merge($global, $local[$id] ?? null);
+        foreach ($batch->scopes as $entry) {
+            $id = $entry->scope;
+            $local = null === $entry->cursor ? null : Checkpoint::deserialize($entry->cursor);
+            $from = self::merge($global, $local);
+            $updated = null;
             $query = $this->definition->streamQueryForPartition($id);
             do {
                 $page = $this->events->load($query, $from);
                 if ([] !== $page->events) {
                     $runtime->applyBatch($page->events);
-                    $cursors[$id] = $page->checkpoint->serialize();
+                    $updated = $page->checkpoint;
                 }
                 $from = $page->checkpoint;
             } while ($page->hasMore);
+            if (null !== $updated) {
+                $cursors[] = new ScopeCursor($id, $updated->serialize());
+            }
         }
-        $this->cache->saveTagCursors($this->definition->projectionId, $cursors);
-    }
-
-    /**
-     * @param list<string> $tags
-     * @return array<array-key, Checkpoint>
-     */
-    private function localCheckpoints(array $tags): array
-    {
-        return array_map(
-            Checkpoint::deserialize(...),
-            $this->cache->tagCursors($this->definition->projectionId, $tags),
-        );
+        return new ScopeResult($cursors, scheduleTraversal: true);
     }
 
     private static function merge(Checkpoint $global, ?Checkpoint $local): Checkpoint

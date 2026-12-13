@@ -7,8 +7,11 @@ namespace ComplianceExample\Refresh;
 use ComplianceExample\ComplianceSchema;
 use ComplianceExample\ReferenceQueries;
 use Doctrine\DBAL\Connection;
-use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -39,17 +42,21 @@ final readonly class EligibilityRefresh implements RefreshWork
         return ComplianceSchema::ELIGIBILITY . ':' . $key;
     }
 
-    public function refreshTags(string $key, array $tags, ?string $cursor): bool
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
     {
-        [$account, $qualification] = json_decode($key, true, flags: JSON_THROW_ON_ERROR);
-        $this->apply($account, $qualification, $this->reference->tagged($account, $qualification, $tags));
-        return false;
+        [$account, $qualification] = json_decode($batch->key, true, flags: JSON_THROW_ON_ERROR);
+        $this->apply(
+            $account,
+            $qualification,
+            $this->reference->tagged($account, $qualification, $batch->identifiers()),
+        );
+        return new ScopeResult();
     }
 
-    public function refresh(string $key, ?string $cursor): RefreshProgress
+    public function traverse(TraversalContext $pass): TraversalResult
     {
-        [$account, $qualification] = json_decode($key, true, flags: JSON_THROW_ON_ERROR);
-        $page = $this->reference->page($account, $qualification, $cursor, $this->subjectBatchSize->value + 1);
+        [$account, $qualification] = json_decode($pass->key, true, flags: JSON_THROW_ON_ERROR);
+        $page = $this->reference->page($account, $qualification, $pass->cursor, $this->subjectBatchSize->value + 1);
         $finished = count($page) <= $this->subjectBatchSize->value;
         if (!$finished) {
             array_pop($page);
@@ -60,9 +67,9 @@ final readonly class EligibilityRefresh implements RefreshWork
                 $account,
                 $qualification,
             ]);
-            return new RefreshProgress(null, false);
+            return new TraversalResult(null, false);
         }
-        return new RefreshProgress($page[array_key_last($page)]['subject_id'], true);
+        return new TraversalResult($page[array_key_last($page)]['subject_id'], true);
     }
 
     /** @param list<array{subject_id: string, eligible: bool, materialized: bool}> $page */

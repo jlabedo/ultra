@@ -14,7 +14,11 @@ Configure the connections used by producers and workers with `READ COMMITTED`. T
 
 Install `ultra/cache-refresh-postgres` and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Use the same DBAL connection for the refresh store and the handler's materialized writes. Use the producer's source connection to record invalidations in its write transaction.
 
-Implement [RefreshWork](../../src/CacheRefresh/Runtime/RefreshWork.php) for each family and configure the worker with its handlers.
+Register a handler per family. Implement [TargetedRefresh](../../src/CacheRefresh/Runtime/TargetedRefresh.php)
+for tagged requests, [Traversal](../../src/CacheRefresh/Runtime/Traversal.php) for whole works or
+[RefreshWork](../../src/CacheRefresh/Runtime/RefreshWork.php) for both.
+For targeted-only families, activate with `schedule: false` and send only tagged requests.
+A request for an unsupported operation fails the batch.
 
 ```php
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
@@ -29,7 +33,7 @@ $worker->drain();      // All batches available to this worker
 
 `activate()` returns true on first registration and records a whole-work invalidation by default. Pass `schedule: false` to register a work while leaving scheduling to the caller. Repeating registration with the same identity returns false and preserves progress.
 
-The application decides when to run the worker. A daemon can call `processOne()` in a loop and wait between idle checks. A cron job can run `drain()`. With the PostgreSQL projection backend, inject `CacheRefresh` and tag each additional `RefreshWork` service with `ultra.cache_refresh.work` and a unique `family` attribute. The Symfony worker is available as `RefreshWorker::class`, and the console command processes available batches and exits.
+The application decides when to run the worker. A daemon can call `processOne()` in a loop and wait between idle checks. A cron job can run `drain()`. With the PostgreSQL projection backend, inject `CacheRefresh` and tag each additional handler with `ultra.cache_refresh.work` and a unique `family` attribute. The Symfony worker is available as `RefreshWorker::class`, and the console command processes available batches and exits.
 
 ```bash
 bin/console ultra:cache-refresh:drain
@@ -56,14 +60,28 @@ One SQL statement appends the distinct pairs. A worker can discover those reques
 
 ## Incremental refresh by tag
 
-The worker passes the work's current traversal cursor to `refreshTags($key, $tags, $cursor)`.
-A handler can reload the current source for each tag and return false. A handler with a
-replayable source can also retain an opaque cursor per `(family, tag)`. Acquire
-`lockTags()` before reading tag cursors, then use `tagCursors()` and `saveTagCursors()`
-in the same transaction as the materialized writes. Saving null removes the cursor.
-A layout change keeps these cursors because their keys are independent of work identity.
+[RefreshExecutor](../../src/CacheRefresh/Runtime/RefreshExecutor.php) locks the requested
+scopes and loads their progress in the caller's transaction. The handler receives a
+[ScopeBatch](../../src/CacheRefresh/Runtime/ScopeBatch.php) with the work key, the global
+cursor and one entry per distinct scope. Keys and scopes are text. Cursors are opaque
+bytes, including the empty string. A missing cursor is null.
 
-Return true from `refreshTags()` to request a traversal. The worker schedules it if
+Finish all requested scopes before returning a [ScopeResult](../../src/CacheRefresh/Runtime/ScopeResult.php).
+Return an empty result for a recount that needs no local progress. To save progress,
+return a `ScopeCursor` for each changed scope. Omission preserves a cursor and an explicit
+null removes it. Duplicate updates or changes outside the locked set fail the batch.
+During `traverse($pass)`, call `$pass->lockScopes($scopes)` to read progress for scopes
+discovered on the page. Return local changes alongside the global cursor and continuation
+flag in [TraversalResult](../../src/CacheRefresh/Runtime/TraversalResult.php).
+
+By default, locks and local progress belong to `(family, work key, scope)`. The storage
+tag encodes the JSON pair `[key, scope]`. Replacing a key leaves its progress behind.
+If a scope must follow layout changes, implement [FamilyWideScopes](../../src/CacheRefresh/Runtime/FamilyWideScopes.php).
+This uses the raw scope as the storage tag across the family. Existing handlers with
+raw cursors must opt into this convention or migrate their cursor rows before switching.
+Stop writers using the old lock identity before changing conventions.
+
+Set `scheduleTraversal: true` to request a traversal. The worker schedules it if
 none is pending for that work. A receipt for the tag becomes ready when the targeted
 writes commit. The resulting traversal carries no tag receipt. A caller that applies
 targeted writes directly in its source transaction can use `scheduleTraversals()`
@@ -164,9 +182,9 @@ false without opening a transaction, including when its transaction manager dele
 
 The worker selects the oldest eligible request among its configured families, skipping works locked by other workers. An optional family argument restricts `processOne()` and `drain()`. If no configured work is ready and unlocked, `processOne()` returns false and `drain()` exits. Invoke the worker again to pick up later commits, unlocked works and retries whose deadline has passed.
 
-The worker locks one work for the duration of a batch. For a traversal it calls `refresh($key, $cursor)`. The returned cursor may contain arbitrary bytes, including an empty string. The handler chooses whether to keep it even when the pass completes. Returning `more: true` puts a continuation at the back of the pending requests. A whole-work invalidation arriving during a pass waits for that pass to finish.
+The worker locks one work for the duration of a batch. For a traversal it calls `traverse($pass)`. The returned cursor may contain arbitrary bytes, including an empty string. The handler chooses whether to keep it even when the pass completes. Returning `more: true` puts a continuation at the back of the pending requests. A whole-work invalidation arriving during a pass waits for that pass to finish.
 
-For tagged requests the worker takes a bounded batch, deduplicates tags and calls `refreshTags($key, $tags, $cursor)`. This leaves the traversal cursor intact. The oldest eligible request for the work chooses the next batch kind. A traversal and targeted corrections can take turns. Each batch commits its materialized output, consumed requests and cursors together when the worker owns the transaction. If a caller already owns a transaction, batches join it through savepoints and their locks remain held until the caller commits. The [daily counter fixture](../../src/CacheRefresh/Tests/DailyCounts.php) shows both operations for a counter per user and day.
+For tagged requests the worker takes a bounded batch, deduplicates tags and calls `refreshScopes($batch)`. This leaves the traversal cursor intact. The oldest eligible request for the work chooses the next batch kind. A traversal and targeted corrections can take turns. Each batch commits its materialized output, consumed requests and cursors together when the worker owns the transaction. If a caller already owns a transaction, batches join it through savepoints and their locks remain held until the caller commits. The [daily counter fixture](../../src/CacheRefresh/Tests/DailyCounts.php) shows both operations for a counter per user and day.
 
 A handler exception rolls the batch back to a savepoint. Failed requests retain their diagnostic, failure count and retry deadline, with exponential delays from one second to a cap of 256 seconds. Failed inputs retry individually. Other eligible scopes can proceed, and fresh invalidations of a failed scope observe its delay. `processOne()` returns true for a deferred attempt and `drain()` counts it. Infrastructure errors that prevent updating the request propagate to the caller.
 

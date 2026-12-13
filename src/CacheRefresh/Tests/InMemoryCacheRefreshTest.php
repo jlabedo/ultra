@@ -8,8 +8,14 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
-use Ultra\CacheRefresh\RefreshProgress;
-use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeCursor;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\TargetedRefresh;
+use Ultra\CacheRefresh\Traversal;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
@@ -25,15 +31,17 @@ final class InMemoryCacheRefreshTest extends TestCase
         $connection->expects(self::once())->method('commit');
         $transactions = new InMemoryTransactionManager($storage, new DbalTransactionManager($connection));
         $cache = new InMemoryCacheRefresh($storage, $transactions);
-        $work = $this->createMock(RefreshWork::class);
+        $work = $this->createMock(Traversal::class);
         $work
             ->expects(self::once())
-            ->method('refresh')
-            ->with('key', null)
-            ->willReturnCallback(static function () use ($transactions): RefreshProgress {
+            ->method('traverse')
+            ->with(self::callback(
+                static fn(TraversalContext $pass): bool => 'key' === $pass->key && null === $pass->cursor,
+            ))
+            ->willReturnCallback(static function () use ($transactions): TraversalResult {
                 self::assertTrue($transactions->isTransactionActive());
 
-                return new RefreshProgress(null, false);
+                return new TraversalResult(null, false);
             });
 
         self::assertFalse($cache->processOne(['family' => $work]));
@@ -43,5 +51,56 @@ final class InMemoryCacheRefreshTest extends TestCase
         self::assertFalse($cache->processOne(['family' => $work], static fn(string $key): bool => false));
         self::assertTrue($cache->processOne(['family' => $work]));
         self::assertFalse($cache->processOne(['family' => $work]));
+    }
+
+    public function test_invalid_results_leave_the_request_and_receipt_pending_until_a_valid_retry(): void
+    {
+        $storage = new InMemoryStorage();
+        $cache = new InMemoryCacheRefresh($storage, new InMemoryTransactionManager($storage));
+        $cache->activate('work', 'family', 'key', schedule: false);
+        $tracking = $cache->tracking();
+        $receipt = $tracking->capture(fn() => $cache->invalidate([[
+            'work' => 'work',
+            'tag' => '1',
+        ]]), expect: ['family'])->receipt;
+        self::assertNotNull($receipt);
+        $handler = $this->createMock(TargetedRefresh::class);
+        $entry = new ScopeCursor('1', 'progress');
+        $handler
+            ->expects(self::exactly(4))
+            ->method('refreshScopes')
+            ->with(self::equalTo(new ScopeBatch('key', null, [new ScopeCursor('1', null)])))
+            ->willReturn(
+                new ScopeResult([$entry, new ScopeCursor('01', null)]),
+                new ScopeResult([new ScopeCursor('1', null), $entry]),
+                new ScopeResult([$entry], scheduleTraversal: true),
+                new ScopeResult([$entry]),
+            );
+        foreach (['unlocked scope', 'Duplicate cursor', 'targeted-only'] as $error) {
+            try {
+                $cache->processOne(['family' => $handler]);
+                self::fail('Invalid cursor updates must fail.');
+            } catch (\LogicException $failure) {
+                self::assertStringContainsString($error, $failure->getMessage());
+            }
+            self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        }
+        self::assertTrue($cache->processOne(['family' => $handler]));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+    }
+
+    public function test_each_key_resumes_its_own_scope(): void
+    {
+        $storage = new InMemoryStorage();
+        $cache = new InMemoryCacheRefresh($storage, new InMemoryTransactionManager($storage));
+        $handler = new ScopeHistory();
+        foreach (['a', 'b', 'a', 'b'] as $key) {
+            $cache->activate('work-' . $key, 'family', $key, schedule: false);
+            $cache->invalidate([['work' => 'work-' . $key, 'tag' => '1'], ['work' => 'work-' . $key, 'tag' => '01']]);
+            self::assertTrue($cache->processOne(['family' => $handler]));
+        }
+        foreach (['a', 'b'] as $key) {
+            self::assertSame([['1' => null, '01' => null], ['1' => $key . "\0", '01' => '']], $handler->seen[$key]);
+        }
     }
 }

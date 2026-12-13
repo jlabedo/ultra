@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\Projection_Postgres;
 
-use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\TargetedRefresh;
+use Ultra\CacheRefresh\Traversal;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
@@ -24,7 +25,7 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
         parent::__construct($postgres, $transactions, $events, $catalog, $batchSize);
     }
 
-    /** @param array<array-key, RefreshWork> $families */
+    /** @param array<array-key, TargetedRefresh|Traversal> $families */
     public function worker(array $families = []): RefreshWorker
     {
         $handlers = $this->handlers($this->catalog->definitions());

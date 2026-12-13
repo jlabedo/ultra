@@ -19,7 +19,7 @@ Chaque étape doit conserver les garanties des parcours déjà en service.
   Conserver le filtrage par identifiant, l’ordre par partition, les commits
   tardifs et le rattrapage ciblé pendant la reconstruction sur les deux backends
   PostgreSQL de l’EventStore. Inspecter les anciennes plages avec la version précédente avant migration.
-- [ ] Introduire les cibles et les contrats de calcul communs. Vérifier en mémoire
+- [x] Partager le calcul ciblé et le parcours global par famille, clé et scope. Vérifier en mémoire
   et sous PostgreSQL l’isolation des clés, les curseurs binaires, les continuations,
   les reçus et la reprise après échec.
 - [ ] Brancher le moteur commun au flush, à l’append direct et au worker.

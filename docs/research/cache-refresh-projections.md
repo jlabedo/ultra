@@ -40,7 +40,7 @@ in different families. Buffered appends reach this point at application flush.
                |                                       |
           SYNCHRONOUS                          ASYNCHRONOUS (default)
                |                                       |
-       catchUp(A) now                          Record request (work, A)
+       refreshScopes(A) now                          Record request (work, A)
        Write balance + local progress          If new work, request traversal
        Request traversal                               |
                |                                       |
@@ -48,8 +48,8 @@ in different families. Buffered appends reach this point at application flush.
        A includes the credit                   A may still be stale
                                                        |
                                                Worker takes the tag batch
-                                               refreshTags locks A
-                                               catchUp(A)
+                                               Executor locks A
+                                               refreshScopes(A)
                                                Write balance + local progress
                                                Ensure traversal is pending
                                                        |
@@ -57,7 +57,7 @@ in different families. Buffered appends reach this point at application flush.
                                                A's tag request is satisfied
 ```
 
-Both calls to `catchUp(A)` combine global and partition progress, then read all
+Both calls to `refreshScopes(A)` combine global and partition progress, then read all
 missing pages for A. The first synchronous write may pay for A's entire history.
 A synchronous failure aborts the source write. An asynchronous handler failure
 leaves the committed credit intact and defers the failed request for retry.

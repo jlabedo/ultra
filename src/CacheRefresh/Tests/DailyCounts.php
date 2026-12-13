@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Ultra\CacheRefresh\Tests;
 
 use Doctrine\DBAL\Connection;
-use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 
 /** Materialize one (user, day) per traversal batch, or many exact tags at once. */
 final class DailyCounts implements RefreshWork
@@ -17,9 +20,9 @@ final class DailyCounts implements RefreshWork
         private readonly Connection $connection,
     ) {}
 
-    public function refresh(string $key, ?string $cursor): RefreshProgress
+    public function traverse(TraversalContext $pass): TraversalResult
     {
-        [$user, $day] = null === $cursor ? [null, null] : explode("\0", $cursor);
+        [$user, $day] = null === $pass->cursor ? [null, null] : explode("\0", $pass->cursor);
         $row = $this->connection->fetchAssociative(<<<'SQL'
             INSERT INTO daily_total
             SELECT username, day, count(*) FROM action
@@ -32,11 +35,11 @@ final class DailyCounts implements RefreshWork
             ($this->afterRead)();
         }
         return false === $row
-            ? new RefreshProgress(null, false)
-            : new RefreshProgress($row['username'] . "\0" . $row['day'], true);
+            ? new TraversalResult(null, false)
+            : new TraversalResult($row['username'] . "\0" . $row['day'], true);
     }
 
-    public function refreshTags(string $key, array $tags, ?string $cursor): bool
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
     {
         $this->connection->executeStatement(
             <<<'SQL'
@@ -51,11 +54,11 @@ final class DailyCounts implements RefreshWork
                 $tag,
                 true,
                 flags: JSON_THROW_ON_ERROR,
-            ), $tags), JSON_THROW_ON_ERROR)],
+            ), $batch->identifiers()), JSON_THROW_ON_ERROR)],
         );
         if (null !== $this->afterRead) {
             ($this->afterRead)();
         }
-        return false;
+        return new ScopeResult();
     }
 }

@@ -9,7 +9,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
-use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\TargetedRefresh;
+use Ultra\CacheRefresh\Traversal;
 
 final readonly class PostgresCacheRefresh implements CacheRefresh
 {
@@ -356,9 +357,9 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         }
     }
 
-    /** @param array<array-key, RefreshWork> $families */
+    /** @param array<array-key, TargetedRefresh|Traversal> $families */
     public function worker(array $families, int $batchSize = 100): RefreshWorker
     {
-        return new RefreshWorker($this->connection, $families, $this->tracking, $batchSize);
+        return new RefreshWorker($this->connection, $families, $this, $batchSize);
     }
 }

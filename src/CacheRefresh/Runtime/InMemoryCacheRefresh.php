@@ -265,7 +265,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         $this->invalidate($targets);
     }
 
-    /** @param array<array-key, RefreshWork> $families
+    /** @param array<array-key, TargetedRefresh|Traversal> $families
      * @param null|callable(string):bool $enabled Read-only filter on eligible work keys, evaluated before opening a batch transaction.
      */
     public function processOne(array $families, ?callable $enabled = null): bool
@@ -285,7 +285,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return $this->transactions->transactional(
             function () use ($families, $id): bool {
                 $work = $this->works->values[$id];
-                $handler = $families[$work['family']];
+                $executor = new RefreshExecutor($this, $work['family'], $work['work_key'], $families[$work['family']]);
                 $pending = $this->requests->values[$id];
                 $continuing = in_array(true, array_column($pending, 'continuation'), true);
                 $first = array_find(
@@ -309,7 +309,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 unset($this->requests->values[$id]);
                 $this->requests->values[$id] = $remaining;
                 if (null === $first['tag']) {
-                    $progress = $handler->refresh($work['work_key'], $work['cursor']);
+                    $progress = $executor->traverse($work['cursor']);
                     $this->works->values[$id]['cursor'] = $progress->cursor;
                     if ($progress->more) {
                         $receipts = [];
@@ -326,7 +326,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                     /** @var non-empty-list<string> $tags */
                     $tags = array_values(array_unique(array_column($requests, 'tag')));
                     if (
-                        $handler->refreshTags($work['work_key'], $tags, $work['cursor'])
+                        $executor->refreshScopes($tags, $work['cursor'])
                         && !in_array(null, array_column($this->requests->values[$id], 'tag'), true)
                     ) {
                         $this->scheduleTraversals([(string) $id]);

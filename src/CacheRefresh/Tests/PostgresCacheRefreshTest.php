@@ -7,10 +7,16 @@ namespace Ultra\CacheRefresh\Tests;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\TestCase;
-use Ultra\CacheRefresh\RefreshProgress;
+use Ultra\CacheRefresh\FamilyWideScopes;
 use Ultra\CacheRefresh\RefreshReceipt;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\ScopeBatch;
+use Ultra\CacheRefresh\ScopeCursor;
+use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\Traversal;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
@@ -365,22 +371,17 @@ final class PostgresCacheRefreshTest extends TestCase
 
     public function test_a_whole_work_invalidation_during_a_pass_starts_another_pass_at_the_retained_cursor(): void
     {
-        $handler = new class implements RefreshWork {
+        $handler = new class implements Traversal {
             public array $positions = [];
 
-            public function refresh(string $key, ?string $cursor): RefreshProgress
+            public function traverse(TraversalContext $pass): TraversalResult
             {
-                $this->positions[] = $cursor;
+                $this->positions[] = $pass->cursor;
                 return match (count($this->positions)) {
-                    1 => new RefreshProgress("\xFF\0", true),
-                    2 => new RefreshProgress('', false),
-                    default => new RefreshProgress($cursor, false),
+                    1 => new TraversalResult("\xFF\0", true),
+                    2 => new TraversalResult('', false),
+                    default => new TraversalResult($pass->cursor, false),
                 };
-            }
-
-            public function refreshTags(string $key, array $tags, ?string $cursor): bool
-            {
-                return false;
             }
         };
         $worker = $this->cache->worker(['scan' => $handler]);
@@ -397,21 +398,16 @@ final class PostgresCacheRefreshTest extends TestCase
 
     public function test_a_restarted_worker_resumes_after_the_last_committed_page(): void
     {
-        $handler = new class($this->db) implements RefreshWork {
+        $handler = new class($this->db) implements Traversal {
             public function __construct(
                 private Connection $db,
             ) {}
 
-            public function refresh(string $key, ?string $cursor): RefreshProgress
+            public function traverse(TraversalContext $pass): TraversalResult
             {
-                $next = (int) $cursor + 1;
+                $next = (int) $pass->cursor + 1;
                 $this->db->executeStatement("INSERT INTO action VALUES (?, '2026-12-03')", [(string) $next]);
-                return new RefreshProgress((string) $next, $next < 4);
-            }
-
-            public function refreshTags(string $key, array $tags, ?string $cursor): bool
-            {
-                return false;
+                return new TraversalResult((string) $next, $next < 4);
             }
         };
         $this->cache->activate('scan', 'scan', 'all');
@@ -518,29 +514,21 @@ final class PostgresCacheRefreshTest extends TestCase
 
     public function test_tag_cursors_and_receipts_commit_ahead_of_the_follow_up_traversal(): void
     {
-        $handler = new class($this->cache) implements RefreshWork {
-            public function __construct(
-                private PostgresCacheRefresh $cache,
-            ) {}
-
-            public function refresh(string $key, ?string $cursor): RefreshProgress
+        $handler = new class implements RefreshWork, FamilyWideScopes {
+            public function traverse(TraversalContext $pass): TraversalResult
             {
-                if (null === $cursor) {
-                    return new RefreshProgress("\0start", false);
+                if (null === $pass->cursor) {
+                    return new TraversalResult("\0start", false);
                 }
-                $this->cache->lockTags([['family' => 'incremental', 'tag' => '7']]);
-                TestCase::assertSame([7 => "\xFF"], $this->cache->tagCursors('incremental', ['7']));
-                $this->cache->saveTagCursors('incremental', [7 => null]);
-                return new RefreshProgress('end', false);
+                TestCase::assertSame("\xFF", $pass->lockScopes(['7'])[0]->cursor);
+                return new TraversalResult('end', false, [new ScopeCursor('7', null)]);
             }
 
-            public function refreshTags(string $key, array $tags, ?string $cursor): bool
+            public function refreshScopes(ScopeBatch $batch): ScopeResult
             {
-                TestCase::assertSame(['7'], $tags);
-                TestCase::assertSame("\0start", $cursor);
-                $this->cache->lockTags([['family' => 'incremental', 'tag' => '7']]);
-                $this->cache->saveTagCursors('incremental', [7 => "\xFF"]);
-                return true;
+                TestCase::assertSame(['7'], $batch->identifiers());
+                TestCase::assertSame("\0start", $batch->globalCursor);
+                return new ScopeResult([new ScopeCursor('7', "\xFF")], scheduleTraversal: true);
             }
         };
         $worker = $this->cache->worker(['incremental' => $handler]);
@@ -595,5 +583,69 @@ final class PostgresCacheRefreshTest extends TestCase
     private function cursor(): ?string
     {
         return $this->db->fetchOne("SELECT encode(cursor, 'hex') FROM cache_refresh_work WHERE id = 'daily'");
+    }
+
+    public function test_two_keys_can_refresh_the_same_scope_concurrently_and_resume_independently(): void
+    {
+        $handler = new ScopeHistory();
+        $worker = $this->cache->worker(['family' => $handler]);
+        $peer = $this->producer->worker(['family' => $handler]);
+        foreach (['a', 'b'] as $key) {
+            $this->cache->activate('work-' . $key, 'family', $key, schedule: false);
+            $this->cache->invalidate([
+                ['work' => 'work-' . $key, 'tag' => '1'],
+                ['work' => 'work-' . $key, 'tag' => '01'],
+            ]);
+        }
+        $this->db->transactional(static function () use ($worker, $peer): void {
+            self::assertTrue($worker->processOne());
+            self::assertTrue($peer->processOne());
+        });
+        foreach (['a', 'b'] as $key) {
+            for ($i = 0; $i < 2; ++$i) {
+                $this->cache->invalidate([
+                    ['work' => 'work-' . $key, 'tag' => '1'],
+                    ['work' => 'work-' . $key, 'tag' => '01'],
+                ]);
+                self::assertTrue($worker->processOne());
+            }
+            self::assertSame(
+                [
+                    ['1' => null, '01' => null],
+                    ['1' => $key . "\0", '01' => ''],
+                    ['1' => $key . "\0", '01' => null],
+                ],
+                $handler->seen[$key],
+            );
+        }
+    }
+
+    public function test_a_traversal_cannot_commit_output_or_progress_for_an_unlocked_scope(): void
+    {
+        $handler = $this->createMock(Traversal::class);
+        $lock = false;
+        $handler
+            ->expects(self::exactly(2))
+            ->method('traverse')
+            ->willReturnCallback(function (TraversalContext $pass) use (&$lock): TraversalResult {
+                $pass->lockScopes([$lock ? 'Alice' : 'Bob']);
+                $this->db->executeStatement("INSERT INTO daily_total VALUES ('Alice', '2026-12-03', 1)");
+                return new TraversalResult('done', false, [new ScopeCursor('Alice', 'updated')]);
+            });
+        $this->cache->activate('daily', 'counts', 'all');
+        $worker = $this->cache->worker(['counts' => $handler]);
+        self::assertTrue($worker->processOne());
+        self::assertSame(
+            'Cannot update an unlocked scope.',
+            $this->db->fetchOne('SELECT last_error FROM cache_refresh_request'),
+        );
+        self::assertNull($this->cache->loadCursor('daily'));
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM daily_total'));
+
+        $lock = true;
+        $this->db->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
+        self::assertTrue($worker->processOne());
+        self::assertSame('done', $this->cache->loadCursor('daily'));
+        self::assertSame(1, $this->aliceCount());
     }
 }

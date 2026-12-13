@@ -7,8 +7,10 @@ namespace Ultra\CacheRefresh_Postgres;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Ultra\CacheRefresh\RefreshExecutor;
 use Ultra\CacheRefresh\RefreshTracking;
-use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\TargetedRefresh;
+use Ultra\CacheRefresh\Traversal;
 
 final readonly class RefreshWorker
 {
@@ -36,11 +38,11 @@ final readonly class RefreshWorker
               )
           ))';
 
-    /** @param array<array-key, RefreshWork> $families */
+    /** @param array<array-key, TargetedRefresh|Traversal> $families */
     public function __construct(
         private Connection $connection,
         private array $families,
-        private RefreshTracking $tracking,
+        private PostgresCacheRefresh $cache,
         private int $batchSize = 100,
     ) {
         if ($batchSize < 1) {
@@ -51,7 +53,7 @@ final readonly class RefreshWorker
     /** Opt in to running local batches while waiting on receipts. */
     public function tracking(): RefreshTracking
     {
-        return $this->tracking->withProgress($this->processForReceipt(...));
+        return $this->cache->tracking()->withProgress($this->processForReceipt(...));
     }
 
     /** @param non-empty-list<string> $families */
@@ -187,9 +189,14 @@ final readonly class RefreshWorker
     /** @param array<string,mixed> $record
      * @param non-empty-list<array{id: int|string, tag: ?string}> $rows
      */
-    private function applyBatch(string $work, array $record, array $rows, RefreshWork $handler): void
+    private function applyBatch(string $work, array $record, array $rows, TargetedRefresh|Traversal $handler): void
     {
-        $key = (string) $record['work_key'];
+        $executor = new RefreshExecutor(
+            $this->cache,
+            (string) $record['family'],
+            (string) $record['work_key'],
+            $handler,
+        );
         $cursor = null === $record['cursor'] ? null : pack('H*', (string) $record['cursor']);
         $ids = array_column($rows, 'id');
         if (null !== $rows[0]['tag']) {
@@ -200,7 +207,7 @@ final readonly class RefreshWorker
             );
             /** @var non-empty-list<string> $tags */
             $tags = array_values(array_unique(array_column($rows, 'tag')));
-            if ($handler->refreshTags($key, $tags, $cursor)) {
+            if ($executor->refreshScopes($tags, $cursor)) {
                 // This worker owns the work lock. An existing pass will cover the refreshed scopes.
                 $this->connection->executeStatement(
                     'INSERT INTO cache_refresh_request (work)
@@ -210,7 +217,7 @@ final readonly class RefreshWorker
             }
             return;
         }
-        $progress = $handler->refresh($key, $cursor);
+        $progress = $executor->traverse($cursor);
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
         $this->connection->executeStatement(<<<'SQL'
             WITH consumed AS (

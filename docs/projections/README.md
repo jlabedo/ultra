@@ -67,7 +67,10 @@ while the rest of the rebuild is pending. Pass the projection's declared name.
 
 One worker at a time advances a projection, including its targeted batches.
 Workers can process different projections concurrently. Synchronous appends
-coordinate with replay through partition locks.
+coordinate with replay through partition locks. Both paths use the
+[CacheRefresh executor](../cache-refresh/README.md#incremental-refresh-by-tag).
+Projection replay uses `FamilyWideScopes` so the partition ID remains the lock
+and checkpoint identity for both new and legacy full-range works.
 
 ## Projection handlers
 

@@ -12,10 +12,11 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Filesystem\Filesystem;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
-use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWaitResult;
-use Ultra\CacheRefresh\RefreshWork;
+use Ultra\CacheRefresh\Traversal;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
@@ -191,12 +192,14 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0, only: [$projectionFamily]));
         self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
 
-        $work = $this->createMock(RefreshWork::class);
+        $work = $this->createMock(Traversal::class);
         $work
             ->expects(self::once())
-            ->method('refresh')
-            ->with('workspace', null)
-            ->willReturn(new RefreshProgress(null, false));
+            ->method('traverse')
+            ->with(self::callback(
+                static fn(TraversalContext $pass): bool => 'workspace' === $pass->key && null === $pass->cursor,
+            ))
+            ->willReturn(new TraversalResult(null, false));
         $workerCache = $this->service(InMemoryCacheRefresh::class);
         self::assertSame($this->service(CacheRefresh::class), $workerCache);
         self::assertTrue($workerCache->processOne([$applicationFamily => $work]));
