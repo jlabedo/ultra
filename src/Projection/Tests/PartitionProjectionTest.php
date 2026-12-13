@@ -71,7 +71,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
     }
 
     #[DataProvider('stores')]
-    public function test_targeted_replay_batches_nearby_partitions_and_retires_each_cursor_separately(string $backend): void
+    public function test_targeted_replay_batches_partitions_and_retires_each_cursor_separately(string $backend): void
     {
         $fixture = $this->fixture($backend);
         [$projection, $model, $refresh] = $this->register($fixture);
@@ -98,19 +98,20 @@ final class PartitionProjectionTest extends ProjectionTestCase
     }
 
     #[DataProvider('stores')]
-    public function test_grouped_replay_skips_covered_history_between_different_local_floors(string $backend): void
+    public function test_distant_local_cursors_share_a_flush_without_replaying_covered_history(string $backend): void
     {
         $fixture = $this->fixture($backend);
-        [$projection, $model, $refresh] = $this->register($fixture);
+        [$projection, $model] = $this->register($fixture);
         $fixture->store->append([
             self::courseCreatedEvent('A', 'Earlier'),
             self::courseCreatedEvent('B', 'Covered'),
+            ...array_fill(0, 40, self::courseCreatedEvent('C', 'Unrequested')),
             self::courseCreatedEvent('A', 'Between'),
             self::courseCreatedEvent('B', 'Latest stable'),
         ]);
         $projection->append([self::courseCreatedEvent('B', 'First append')]);
         $projection->append([self::courseCreatedEvent('A', 'New A'), self::courseCreatedEvent('B', 'New B')]);
-        $refresh->worker()->drain();
+        self::assertSame(2, count(array_keys(array_column($model->rows(), 'action'), 'flush', true)));
         self::assertSame(
             ['Covered', 'Latest stable', 'First append', 'Earlier', 'Between', 'New A', 'New B'],
             self::applied($model),

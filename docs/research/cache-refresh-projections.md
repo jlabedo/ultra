@@ -542,10 +542,9 @@ round trips to quantify the cost of reading from a shared checkpoint.
 
 ## Grouped replay on the direct Docker network
 
-The [current replay algorithm](../projections/README.md#partition-and-traversal-checkpoints)
-uses a narrower window and excludes observed positions in the EventStore query.
-The window and group size are local read optimizations. Neither changes work
-identity, scheduling or the number of workers.
+Revision `1dfc8f87` grouped up to 32 partitions in a 32-position window
+and excluded observed positions in the EventStore query. Grouping preserved
+work identity, scheduling and the number of workers.
 
 We ran the three [reference scenarios](../development.md#direct-postgresql-benchmarks)
 on a direct Docker bridge with PHP 8.5.13 and PostgreSQL 18.6, QueryStreams and
@@ -578,3 +577,37 @@ For the [single-partition scenario](../../src/Projection/Tests/Benchmark/partiti
 we ran `query-streams 100 31` five times per version. The median of the five
 append p50 values moved from 4.27 to 4.24 ms with 1,000 historical events
 to apply and from 1.19 to 1.18 ms after consolidation.
+
+## Independent cursors
+
+We compared `1dfc8f87` with [independent partition reads](../projections/README.md#partition-and-traversal-checkpoints)
+on the same direct Docker setup. We alternated checkout order and took the
+median of seven runs after one warmup per checkout.
+
+| QueryStreams | Grouped | Independent |
+| --- | ---: | ---: |
+| Backlog worker calls | 408 | 394 |
+| Backlog event queries | 52 | 38 |
+| Backlog event rows returned | 1,817 | 1,817 |
+| Backlog drain (ms) | 89.2 | 86.3 |
+| Sparse drain (ms) | 345.0 | 350.4 |
+| Concurrent append p95 (ms) | 3.25 | 3.33 |
+| Concurrent remaining events/s | 10,434 | 10,623 |
+
+Each of the 38 backlog batches now needs one journal query. The sparse
+and concurrent runs showed overlapping ranges for drain time and throughput.
+The sparse worker made 2,720 calls in both versions.
+
+To isolate distant cursors, append 64 events for each of 64 partitions in
+contiguous blocks. Set each local checkpoint to the end of its block and
+leave the global cursor empty. Append one more event per partition and
+analyze the tables. Time one `ProjectionReplay::refreshScopes()` call with
+all 64 scopes, check 64 cursor updates and 64 counters at one, then roll
+back. After one warmup, the median of seven runs moved from 29.2 to 3.7 ms
+on QueryStreams and from 22.7 to 21.9 ms on HStore. Both went from 64
+journal queries to one, with 64 counter writes unchanged.
+
+On QueryStreams, a merge join could scan intervening journal rows for each
+input. Driving primary key lookups from the ordered identifier index avoided
+that scan. HStore can still scan intervening rows to evaluate containment,
+so the reduction in round trips alone gives little timing benefit here.

@@ -14,14 +14,11 @@ use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Sequence;
-use Ultra\EventStore\StreamQuery;
+use Ultra\EventStore\StreamRead;
 
 /** @internal */
 final readonly class ProjectionReplay implements RefreshWork
 {
-    private const int READ_WINDOW = 32;
-    private const int MAX_PARTITIONS = 32;
-
     public function __construct(
         private EventStore $events,
         private ProjectionCatalog $catalog,
@@ -82,106 +79,40 @@ final readonly class ProjectionReplay implements RefreshWork
         $global = null === $batch->globalCursor
             ? Checkpoint::beginning()
             : Checkpoint::deserialize($batch->globalCursor);
-        $groups = [];
+        /** @var array<array-key, StreamRead> $reads */
+        $reads = [];
         foreach ($batch->scopes as $entry) {
             $from = null === $entry->cursor ? $global : self::merge($global, Checkpoint::deserialize($entry->cursor));
-            // Bound the history we might reread for a partition ahead of its neighbours.
-            $window = intdiv($from->gapFloor->value, self::READ_WINDOW);
-            $groups[$window][$entry->scope] = $from;
+            $reads[$entry->scope] = new StreamRead($this->definition->streamQueryForPartition($entry->scope), $from);
         }
         $cursors = [];
-        foreach ($groups as $group) {
-            foreach (array_chunk($group, self::MAX_PARTITIONS, preserve_keys: true) as $partitions) {
-                foreach ($this->replayPartitions($runtime, $partitions) as $id => $checkpoint) {
-                    $cursors[] = new ScopeCursor((string) $id, $checkpoint->serialize());
-                }
-            }
-        }
-        return new ScopeResult($cursors, scheduleTraversal: true);
-    }
-
-    /**
-     * @param array<array-key, Checkpoint> $partitions
-     * @return array<array-key, Checkpoint>
-     */
-    private function replayPartitions(ProjectionRuntime $runtime, array $partitions): array
-    {
-        if ([] === $partitions) {
-            return [];
-        }
-        $single = 1 === count($partitions) ? array_key_first($partitions) : null;
-        $query = null !== $single
-            ? $this->definition->streamQueryForPartition((string) $single)
-            : StreamQuery::anyOf(...array_map(
-                fn(int|string $id): StreamQuery => $this->definition->streamQueryForPartition((string) $id),
-                array_keys($partitions),
-            ));
-        $from = self::sharedCheckpoint($partitions);
-        $floors = [];
-        $gaps = [];
-        do {
-            $page = $this->events->load($query, $from);
-            $from = $page->checkpoint;
-            if (
-                null !== $single
-                && [] !== $page->events
-                && $from->isSimplePosition()
-                && $from->gapFloor->value === ($page->sequences[count($page->events) - 1] ?? null)
-            ) {
-                // A stable single-partition page already ends at its last applied sequence.
-                $runtime->applyBatch($page->events);
-                $floors[$single] = $from->gapFloor;
-                continue;
-            }
-            $missing = [];
-            foreach ($page->events as $index => $event) {
-                $id = $event->domainIds[$this->definition->partitionDimension];
-                $sequence = new Sequence(
-                    $page->sequences[$index] ?? throw new \LogicException(
+        while ([] !== $reads) {
+            $events = [];
+            $pages = $this->events->loadMany($reads);
+            $reads = [];
+            foreach ($pages as $id => $page) {
+                foreach ($page->events as $index => $event) {
+                    $sequence = $page->sequences[$index] ?? throw new \LogicException(
                         'Projection replay requires persisted event sequences.',
-                    ),
-                );
-                if ($sequence->isAtOrBefore($partitions[$id]->gapFloor)) {
-                    continue;
+                    );
+                    $events[$sequence] = $event;
                 }
-                $missing[] = $event;
-                $floors[$id] ??= $partitions[$id]->gapFloor;
-                if ($sequence->isAtOrBefore($from->gapFloor)) {
-                    $floors[$id] = $sequence;
-                } else {
-                    $gaps[$id][] = $sequence;
+                if ([] !== $page->events) {
+                    $cursors[$id] = new ScopeCursor((string) $id, $page->checkpoint->serialize());
+                }
+                if ($page->hasMore) {
+                    $reads[$id] = new StreamRead($page->baseQuery, $page->checkpoint);
                 }
             }
-            if ([] !== $missing) {
-                $runtime->applyBatch($missing);
+            if ([] !== $events) {
+                // Partition queries are disjoint. Preserve journal order within this flush.
+                if (count($pages) > 1) {
+                    ksort($events);
+                }
+                $runtime->applyBatch(array_values($events));
             }
-        } while ($page->hasMore);
-
-        $updated = [];
-        foreach ($floors as $id => $last) {
-            $updated[$id] = new Checkpoint($last, [...$partitions[$id]->gapSeqNos, ...($gaps[$id] ?? [])]);
         }
-        return $updated;
-    }
-
-    /** @param non-empty-array<array-key, Checkpoint> $partitions */
-    private static function sharedCheckpoint(array $partitions): Checkpoint
-    {
-        $first = reset($partitions);
-        $floor = $first->gapFloor;
-        $seen = [];
-        foreach ($partitions as $checkpoint) {
-            if ($checkpoint === $first) {
-                continue;
-            }
-            if ($checkpoint->gapFloor->isAtOrBefore($floor)) {
-                $floor = $checkpoint->gapFloor;
-            }
-            // Each event belongs to one partition. Local floors are applied sequences.
-            // Exclude those exact points, leaving intervening sequences eligible.
-            array_push($seen, $checkpoint->gapFloor, ...$checkpoint->gapSeqNos);
-        }
-        return [] === $seen ? $first : new Checkpoint($floor, [$first->gapFloor, ...$first->gapSeqNos, ...$seen]);
+        return new ScopeResult(array_values($cursors), scheduleTraversal: true);
     }
 
     private static function merge(Checkpoint $global, Checkpoint $local): Checkpoint

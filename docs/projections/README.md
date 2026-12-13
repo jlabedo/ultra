@@ -180,18 +180,15 @@ identified by the event.
 ## Partition and traversal checkpoints
 
 A targeted refresh resumes from both the projection's published checkpoint and any local
-checkpoint for that partition. It can read several exact identifiers in one query.
-The runtime groups up to 32 locked partitions whose stable floors fall in the
-same 32-position journal window. It starts at the earliest floor and excludes
-individual sequences already observed, including the other local floors. It
-checks intervening events against their own partition's progress before delivery.
-The window bounds potential rereads. Each partition still advances only through
-its own events and keeps its own gaps.
+checkpoint for that partition. The runtime submits one [stream read](../event-sourcing/event-store.md#reading-multiple-streams)
+per locked partition. Each read uses its own merged checkpoint, including gaps.
+Partitions can share a query regardless of the distance between their cursors.
 
-The event store's default page size applies to the combined read. One handler
-flush can cover several partitions. Depend on ordering within a partition and
-keep the handler independent of flush boundaries. Custom EventStore adapters
-must supply persisted sequences for targeted and traversal pages.
+Each round combines the returned events in journal order for one handler
+flush. Only partitions with more events participate in the next round.
+Each partition advances through its own events. Across rounds, rely on
+ordering within a partition and keep handlers independent of flush boundaries.
+Custom EventStore adapters must supply persisted sequences for targeted and traversal pages.
 
 The traversal worker loads a journal page once, then uses its persisted
 sequences to exclude events already applied by targeted refresh. It commits the page's
@@ -247,7 +244,7 @@ family isolation, partition routing and idempotent registration.
 ## Asynchronous projection benchmarks
 
 Use the [direct Docker network](../development.md#direct-postgresql-benchmarks)
-for reference measurements. See the [grouped replay comparison](../research/cache-refresh-projections.md#grouped-replay-on-the-direct-docker-network).
+for reference measurements. See the [independent cursor comparison](../research/cache-refresh-projections.md#independent-cursors).
 
 The [concurrent replay benchmark](../../src/Projection/Tests/Benchmark/concurrent-replay.php)
 measures synchronous append latency while a worker rebuilds the same partitions.
