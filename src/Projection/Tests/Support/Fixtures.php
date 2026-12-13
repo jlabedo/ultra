@@ -171,6 +171,8 @@ final class InvalidFlushProjection
 
 final class CallbackEventStore implements EventStore
 {
+    use \Ultra\EventStore\LoadsStreamsIndividually;
+
     public function __construct(
         private readonly EventStore $inner,
         private ?\Closure $beforeLoad = null,

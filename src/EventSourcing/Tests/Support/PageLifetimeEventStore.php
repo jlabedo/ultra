@@ -13,6 +13,8 @@ use Ultra\EventStore\StreamQuery;
 
 final class PageLifetimeEventStore implements EventStore
 {
+    use \Ultra\EventStore\LoadsStreamsIndividually;
+
     public int $maxRetainedEvents = 0;
 
     /** @var list<\WeakReference<Event>> */

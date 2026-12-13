@@ -10,10 +10,19 @@ PostgreSQL implementations of `Ultra\EventStore\EventStore`. Both require Postgr
 Both implementations share the same public contract:
 
 - `load(StreamQuery, ?Checkpoint $from = null, ?Checkpoint $to = null, int $batchSize = 1000): LoadResult`
+- `loadMany(array $reads, ?int $batchSize = null): array`
 - `append(array $events, AppendCondition ...$appendConditions): void`
 
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
-Unbounded reads use one SQL statement with `pg_current_snapshot()` to build a gap-aware checkpoint in sequence space.
+Each unbounded read uses `pg_current_snapshot()` to build a gap-aware checkpoint in sequence space.
+
+For [multi-stream reads](event-store.md#reading-multiple-streams) by one exact identifier
+on the same dimension with identical event type filters, both stores use one statement.
+Each input row supplies its own identifier, stable floor and observed sequences.
+A lateral query limits each page independently. QueryStreams scans the identifier
+index in sequence order and looks up each candidate by journal primary key.
+HStore uses containment on the journal. Mixed query shapes use `UNION ALL` in
+groups of up to 256 reads, split earlier if needed for the parameter limit.
 
 Both variants persist the occurrence time supplied by the event in a required `occurred_at timestamptz` column.
 

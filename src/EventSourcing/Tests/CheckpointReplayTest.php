@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore\Tests;
 
+use Doctrine\DBAL\Configuration;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
+use Ultra\EventStore\StreamRead;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Testing\SqlTrace;
+use Ultra\Testing\SqlTraceMiddleware;
 
 /** @internal */
 #[CoversNamespace('Ultra\EventStore')]
@@ -59,6 +63,85 @@ final class CheckpointReplayTest extends StorageTestCase
         yield 'non-array gaps' => ['{"gapFloor":2,"gapSeqNos":"none"}'];
         yield 'non-integer gap' => ['{"gapFloor":2,"gapSeqNos":["3"]}'];
         yield 'negative position' => ['{"gapFloor":-1,"gapSeqNos":[]}'];
+    }
+
+    #[DataProvider('backends')]
+    public function test_many_reads_match_independent_pages_for_overlapping_queries_and_gaps(string $backend): void
+    {
+        $store = $this->fixture($backend)->store;
+        $store->append([
+            self::event('created', ['course' => '1']),
+            self::event('created', ['course' => '01']),
+            self::event('renamed', ['course' => '1']),
+            self::event('created', ['course' => '1']),
+            self::event('created', ['course' => '1']),
+        ]);
+        $one = StreamQuery::forStream(new DomainIdentifier('course', '1'))->ofTypes('created');
+        $other = StreamQuery::forStream(new DomainIdentifier('course', '01'))->ofTypes('created');
+        $reads = [
+            '01' => new StreamRead($other, Checkpoint::at(new Sequence(1))),
+            17 => new StreamRead($one, new Checkpoint(Sequence::beginning(), [new Sequence(4)])),
+            'same' => new StreamRead($one, Checkpoint::at(new Sequence(4))),
+            'empty' => new StreamRead($other, Checkpoint::at(new Sequence(999))),
+        ];
+        static::assertSame([], $store->loadMany([]));
+        foreach ([
+            $reads,
+            $reads
+                + [
+                    'all' => new StreamRead(StreamQuery::all()),
+                    'none' => new StreamRead(StreamQuery::none(), Checkpoint::at(new Sequence(3))),
+                    'combined' => new StreamRead(StreamQuery::anyOf($one, $other)),
+                ],
+        ] as $batch) {
+            $pages = $store->loadMany($batch, batchSize: 1);
+            static::assertSame(array_keys($batch), array_keys($pages));
+            foreach ($batch as $key => $read) {
+                static::assertEquals($store->load($read->query, $read->from, batchSize: 1), $pages[$key]);
+            }
+            static::assertTrue($pages[17]->hasMore);
+            static::assertSame([1], $pages[17]->sequences);
+            static::assertSame(
+                [5],
+                $store->loadMany([
+                    'next' => new StreamRead($one, $pages[17]->checkpoint),
+                ])['next']->sequences,
+            );
+        }
+
+        $this->expectException(\InvalidArgumentException::class);
+        $store->loadMany([], batchSize: 0);
+    }
+
+    #[DataProvider('postgresBackends')]
+    public function test_distant_cursors_and_more_than_32_identifiers_share_one_statement(string $backend): void
+    {
+        $trace = new SqlTrace();
+        $config = new Configuration();
+        $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $store = $this->fixture($backend, $config)->store;
+        $reads = [];
+        $events = [];
+        for ($i = 1; $i <= 64; ++$i) {
+            $events[] = self::event('created', ['course' => (string) $i]);
+            $reads[] = new StreamRead(
+                StreamQuery::forStream(new DomainIdentifier('course', (string) $i)),
+                Checkpoint::at(new Sequence($i - 1)),
+            );
+        }
+        for ($i = 0; $i < 15; ++$i) {
+            $events[] = self::event('created', ['course' => '1']);
+        }
+        $store->append($events);
+        $trace->clear();
+        $pages = $store->loadMany($reads);
+        static::assertCount(1, $trace->entries());
+        static::assertSame([1, ...range(65, 78)], $pages[0]->sequences);
+        static::assertTrue($pages[0]->hasMore);
+        foreach (array_slice($pages, 1, null, true) as $key => $page) {
+            static::assertSame([$key + 1], $page->sequences);
+            static::assertFalse($page->hasMore);
+        }
     }
 
     #[DataProvider('backends')]

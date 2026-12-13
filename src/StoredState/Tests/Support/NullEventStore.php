@@ -12,6 +12,8 @@ use Ultra\EventStore\StreamQuery;
 
 final class NullEventStore implements EventStore
 {
+    use \Ultra\EventStore\LoadsStreamsIndividually;
+
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,

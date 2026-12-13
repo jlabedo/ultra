@@ -35,6 +35,11 @@ final readonly class ProjectingEventStore implements EventStore
         return $this->inner->load($query, $from, $to, $batchSize);
     }
 
+    public function loadMany(array $reads, ?int $batchSize = null): array
+    {
+        return $this->inner->loadMany($reads, $batchSize);
+    }
+
     /** @param list<Event> $events */
     public function append(array $events, AppendCondition ...$appendConditions): void
     {

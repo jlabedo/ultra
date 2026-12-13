@@ -25,6 +25,15 @@ interface EventStore
     ): LoadResult;
 
     /**
+     * Load one catch-up page per input, preserving keys. An explicit batch size applies per read.
+     * By default the 1,000-event budget is divided between reads, with at least one event each.
+     * @template K of array-key
+     * @param array<K, StreamRead> $reads
+     * @return array<K, LoadResult>
+     */
+    public function loadMany(array $reads, ?int $batchSize = null): array;
+
+    /**
      * Append events to the store.
      *
      * If append conditions are provided, the store validates that no matching event has become visible after

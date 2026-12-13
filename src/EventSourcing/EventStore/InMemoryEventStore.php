@@ -10,6 +10,8 @@ use Ultra\InMemory\InMemoryStorage;
 
 final class InMemoryEventStore implements EventStore
 {
+    use LoadsStreamsIndividually;
+
     /** @var InMemoryArray<list<Event>> */
     private readonly InMemoryArray $events;
 

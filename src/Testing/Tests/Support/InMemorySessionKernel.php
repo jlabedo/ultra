@@ -245,6 +245,8 @@ final class SessionNotifier
 
 final class SessionRecordingEventStore implements EventStore
 {
+    use \Ultra\EventStore\LoadsStreamsIndividually;
+
     private readonly InMemoryEventStore $storage;
 
     public int $appends = 0;

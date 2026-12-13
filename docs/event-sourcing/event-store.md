@@ -66,6 +66,8 @@ interface EventStore
         int $batchSize = 1000,
     ): LoadResult;
 
+    public function loadMany(array $reads, ?int $batchSize = null): array;
+
     public function append(array $events, AppendCondition ...$appendConditions): void;
 }
 ```
@@ -85,6 +87,30 @@ pending events and can exceed that size.
 
 `append()` can validate zero, one, or many append conditions in the same write. That lets a store acquire locks once, validate every relevant stream snapshot, and insert once.
 Append conditions cannot use global queries such as `StreamQuery::all()`, because that would require serializing writes behind one global stream lock.
+
+## Reading multiple streams
+
+Use `Ultra\EventStore\StreamRead` for each independent catch-up read.
+
+```php
+$pages = $events->loadMany([
+    'a' => new StreamRead($queryA, $cursorA),
+    'b' => new StreamRead($queryB, $cursorB),
+]);
+```
+
+Each key receives its own `LoadResult`, including for empty streams. Queries can
+overlap or repeat with different checkpoints. For every page with `hasMore`,
+continue with `new StreamRead($page->baseQuery, $page->checkpoint)`. The unit of
+work adds matching pending events only on the final page of each read.
+
+An explicit positive `batchSize` applies to each read. By default the store divides
+1,000 persisted events equally among input reads, rounding down with a minimum
+of one per read. Calling again with fewer active reads increases their share.
+Use `load()` for replay with an upper bound.
+
+Custom stores can use the `LoadsStreamsIndividually` trait to delegate to `load()`.
+Callers cannot assume a shared snapshot across reads.
 
 ## Checkpoint Semantics
 

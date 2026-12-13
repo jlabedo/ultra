@@ -10,6 +10,7 @@ use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
+use Ultra\EventStore\StreamRead;
 use Ultra\EventStore\Tests\Support\RecordingEventStore;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
 
@@ -51,6 +52,28 @@ final class BufferedEventsTest extends StorageTestCase
         static::assertSame([1], $replay->sequences);
         static::assertFalse($replay->hasMore);
         static::assertSame([], $uow->load(StreamQuery::none())->events);
+    }
+
+    #[DataProvider('backends')]
+    public function test_pending_events_join_only_the_finished_streams_in_a_multi_read(string $backend): void
+    {
+        $store = $this->fixture($backend)->store;
+        $store->append([
+            self::event('A', ['course' => '1']),
+            self::event('B', ['course' => '2']),
+            self::event('A', ['course' => '1']),
+        ]);
+        $buffer = new EventStoreUnitOfWork($store);
+        $buffer->append([self::event('A', ['course' => '1']), self::event('B', ['course' => '2'])]);
+        $pages = $buffer->loadMany([
+            'a' => new StreamRead(StreamQuery::all()->ofTypes('A')),
+            'b' => new StreamRead(StreamQuery::all()->ofTypes('B')),
+        ], batchSize: 1);
+        static::assertTrue($pages['a']->hasMore);
+        static::assertSame([1], $pages['a']->sequences);
+        static::assertFalse($pages['b']->hasMore);
+        static::assertSame([2, null], $pages['b']->sequences);
+        static::assertEquals($store->load($pages['b']->baseQuery)->checkpoint, $pages['b']->checkpoint);
     }
 
     #[DataProvider('persistedHistories')]

@@ -49,6 +49,8 @@ final readonly class MessageHandlingUnitOfWorkTestContainer extends UltraLightCo
 
 final class NoopEventStore implements EventStore
 {
+    use \Ultra\EventStore\LoadsStreamsIndividually;
+
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,

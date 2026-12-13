@@ -31,10 +31,21 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWork
         int $batchSize = 1000,
     ): LoadResult {
         $baseResult = $this->inner->load($query, $from, $to, $batchSize);
-        if ($baseResult->hasMore || null !== $to) {
+        return null === $to ? $this->withPending($baseResult) : $baseResult;
+    }
+
+    public function loadMany(array $reads, ?int $batchSize = null): array
+    {
+        return array_map($this->withPending(...), $this->inner->loadMany($reads, $batchSize));
+    }
+
+    private function withPending(LoadResult $baseResult): LoadResult
+    {
+        if ($baseResult->hasMore) {
             return $baseResult;
         }
 
+        $query = $baseResult->baseQuery;
         $pending = $this->pendingEventsMatching($query);
         return new LoadResult(
             [...$baseResult->events, ...$pending],

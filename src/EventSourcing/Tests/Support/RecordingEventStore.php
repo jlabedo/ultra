@@ -13,6 +13,8 @@ use Ultra\EventStore\StreamQuery;
 
 final class RecordingEventStore implements EventStore
 {
+    use \Ultra\EventStore\LoadsStreamsIndividually;
+
     /** @var list<array{events: list<Event>, appendConditions: list<AppendCondition>}> */
     public array $appendCalls = [];
 

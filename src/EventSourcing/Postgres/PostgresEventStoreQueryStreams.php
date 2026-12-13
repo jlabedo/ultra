@@ -4,19 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
-use Psr\Log\LoggerInterface;
-use Psr\Log\NullLogger;
-use Ultra\EventStore\AppendCondition;
-use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
-use Ultra\EventStore\EventStore;
-use Ultra\EventStore\LoadResult;
-use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
-use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
-use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
 
 /**
  * PostgreSQL event store implementation backed by a normalized domain-identifier index.
@@ -25,190 +15,27 @@ use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
  * identifier. `load()` is lock-free. `append()` acquires transaction-scoped advisory locks, validates each
  * append condition checkpoint, and only then inserts new events.
  */
-final class PostgresEventStoreQueryStreams implements EventStore
+final class PostgresEventStoreQueryStreams extends PostgresEventStore
 {
-    public function __construct(
-        private readonly Connection $connection,
-        private readonly string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
-        private readonly LoggerInterface $logger = new NullLogger(),
-        private readonly LockStrategy $lockStrategy = new SharedExclusiveLockStrategy(),
-    ) {}
+    protected const string IDENTIFIER_SEQUENCE = 'd.sequence';
 
-    public function load(
-        StreamQuery $query,
-        ?Checkpoint $from = null,
-        ?Checkpoint $to = null,
-        int $batchSize = 1000,
-    ): LoadResult {
-        if ($batchSize < 1) {
-            throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
-        }
-
-        if ($query->isEmpty()) {
-            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: []);
-        }
-
-        return null === $to
-            ? $this->fetchCapturedEvents($query, $from, $batchSize)
-            : $this->fetchBoundedEvents($query, $from, $to, $batchSize);
-    }
-
-    public function append(array $events, AppendCondition ...$appendConditions): void
+    protected function identifierSource(): string
     {
-        if ([] === $events) {
-            return;
-        }
-        $readQueries = array_map(
-            static fn(AppendCondition $appendCondition): StreamQuery => $appendCondition->query,
-            array_values($appendConditions),
-        );
-
-        $ownsTransaction = !$this->connection->isTransactionActive();
-        if ($ownsTransaction) {
-            $this->connection->beginTransaction();
-        }
-
-        try {
-            $this->lockStrategy->acquire($this->connection, $this->tablePrefix, $readQueries, $events);
-
-            AppendConditionCheck::assertSatisfied(
-                $this->connection,
-                $this->eventsTable(),
-                $appendConditions,
-                $this->fromPredicate(...),
-                $this->queryPredicate(...),
-            );
-
-            $this->insertEvents($events);
-
-            if ($ownsTransaction) {
-                $this->connection->commit();
-            }
-        } catch (\Throwable $exception) {
-            if ($ownsTransaction && $this->connection->isTransactionActive()) {
-                $this->connection->rollBack();
-            }
-
-            throw $exception;
-        }
-    }
-
-    /**
-     * @param list<array<string, mixed>> $rows
-     * @return list<Event>
-     */
-    private function mapEvents(array $rows): array
-    {
-        $events = [];
-        foreach ($rows as $row) {
-            /** @var array<array-key, mixed> $payload */
-            $payload = json_decode((string) $row['payload'], true, 512, JSON_THROW_ON_ERROR);
-            /** @var array<string, string> $domainIds */
-            $domainIds = json_decode((string) $row['domain_ids'], true, 512, JSON_THROW_ON_ERROR);
-            $events[] = new Event(
-                eventType: (string) $row['event_type'],
-                payload: $payload,
-                domainIds: $domainIds,
-                occurredAt: new \DateTimeImmutable((string) $row['occurred_at']),
-                metadata: EventMetadataColumns::decode($row),
-            );
-        }
-
-        return $events;
-    }
-
-    private function fetchCapturedEvents(StreamQuery $query, ?Checkpoint $from, int $batchSize): LoadResult
-    {
-        [$domainPredicate, $domainParams, $domainTypes] = $this->queryPredicate($query);
-        [$fromPredicate, $fromParams, $fromTypes] = $this->fromPredicate($from);
-        $params = [...$fromParams, ...$domainParams];
-        $types = [...$fromTypes, ...$domainTypes];
-
-        $whereClause = $this->andPredicates($fromPredicate, $domainPredicate);
-        $params[] = $batchSize + 1;
-        $types[] = ParameterType::INTEGER;
-
-        $rows = $this->connection
-            ->executeQuery(sprintf('WITH snap AS (SELECT pg_current_snapshot() AS s)
-                 SELECT e.sequence,
-                        CASE WHEN e.xid >= pg_snapshot_xmin(snap.s) THEN 1 ELSE 0 END AS in_gap,
-                        e.event_type,
-                        e.payload,
-                        e.metadata, e.message_id, e.correlation_id, e.causation_id,
-                        e.domain_ids,
-                        e.occurred_at
-                 FROM %s e, snap
-                 WHERE %s
-                 ORDER BY e.sequence ASC
-                 LIMIT ?', $this->eventsTable(), $whereClause), $params, $types)
-            ->fetchAllAssociative();
-
-        $hasMore = count($rows) > $batchSize;
-        if ($hasMore) {
-            array_pop($rows);
-        }
-
-        return $this->loadResult($rows, $this->captureCheckpoint($from, $rows), $query, $hasMore);
-    }
-
-    private function fetchBoundedEvents(
-        StreamQuery $query,
-        ?Checkpoint $from,
-        Checkpoint $to,
-        int $batchSize,
-    ): LoadResult {
-        [$domainPredicate, $domainParams, $domainTypes] = $this->queryPredicate($query);
-        [$fromPredicate, $fromParams, $fromTypes] = $this->fromPredicate($from);
-        [$toPredicate, $toParams, $toTypes] = $this->toPredicate($to);
-        $params = [...$fromParams, ...$toParams, ...$domainParams];
-        $types = [...$fromTypes, ...$toTypes, ...$domainTypes];
-
-        $whereClause = $this->andPredicates($fromPredicate, $toPredicate, $domainPredicate);
-        $params[] = $batchSize + 1;
-        $types[] = ParameterType::INTEGER;
-
-        $rows = $this->connection
-            ->executeQuery(sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, e.domain_ids, e.occurred_at
-                 FROM %s e
-                 WHERE %s
-                 ORDER BY e.sequence ASC
-                 LIMIT ?', $this->eventsTable(), $whereClause), $params, $types)
-            ->fetchAllAssociative();
-
-        if (count($rows) <= $batchSize) {
-            return $this->loadResult($rows, $to, $query);
-        }
-
-        $rows = array_slice($rows, 0, $batchSize);
-
-        return $this->loadResult(
-            $rows,
-            $this->captureCheckpoint($from, $rows, capturedInGap: false),
-            $query,
-            hasMore: true,
-        );
-    }
-
-    /** @param list<array<string, mixed>> $rows */
-    private function loadResult(
-        array $rows,
-        Checkpoint $checkpoint,
-        StreamQuery $query,
-        bool $hasMore = false,
-    ): LoadResult {
-        return new LoadResult(
-            $this->mapEvents($rows),
-            $checkpoint,
-            $query,
-            $hasMore,
-            array_map(static fn(array $row): int => (int) $row['sequence'], $rows),
+        // Keep the ordered identifier scan driving the page. A merge join can
+        // otherwise walk the journal from each cursor to the next matching row.
+        return sprintf(
+            '
+            %s d CROSS JOIN LATERAL (SELECT * FROM %s WHERE sequence = d.sequence LIMIT 1) e
+            WHERE d.identifier_name = ? AND d.identifier_value = r.identifier',
+            $this->eventDomainIdsTable(),
+            $this->eventsTable(),
         );
     }
 
     /**
      * @param list<Event> $events
      */
-    private function insertEvents(array $events): void
+    protected function insertEvents(array $events): void
     {
         $placeholders = implode(', ', array_fill(
             0,
@@ -238,11 +65,6 @@ final class PostgresEventStoreQueryStreams implements EventStore
             SQL, $this->eventsTable(), $placeholders, $this->eventDomainIdsTable()), $params);
     }
 
-    private function eventsTable(): string
-    {
-        return $this->tablePrefix . 'events';
-    }
-
     private function eventDomainIdsTable(): string
     {
         return $this->tablePrefix . 'event_domain_ids';
@@ -251,7 +73,7 @@ final class PostgresEventStoreQueryStreams implements EventStore
     /**
      * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
      */
-    private function queryPredicate(StreamQuery $query): array
+    protected function queryPredicate(StreamQuery $query): array
     {
         if (count($query->branches) > 1) {
             $partitions = $this->partitionPredicate($query);
@@ -352,79 +174,5 @@ final class PostgresEventStoreQueryStreams implements EventStore
         );
         $params = [...$types, $name, ...$values];
         return [$sql, $params, array_fill(0, count($params), ParameterType::STRING)];
-    }
-
-    /**
-     * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
-     */
-    private function fromPredicate(?Checkpoint $from): array
-    {
-        if (null === $from) {
-            return ['TRUE', [], []];
-        }
-
-        $predicate = ['e.sequence > ?'];
-        $params = [$from->gapFloor->value];
-        $types = [ParameterType::INTEGER];
-        $gapSeqNos = $from->gapSeqNoValues();
-
-        if ([] !== $gapSeqNos) {
-            $predicate[] = 'e.sequence <> ALL(?)';
-            $params[] = $this->sequenceArrayLiteral($gapSeqNos);
-            $types[] = ParameterType::STRING;
-        }
-
-        return [implode(' AND ', $predicate), $params, $types];
-    }
-
-    /**
-     * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
-     */
-    private function toPredicate(Checkpoint $to): array
-    {
-        $params = [$to->gapFloor->value];
-        $types = [ParameterType::INTEGER];
-
-        if ($to->isSimplePosition()) {
-            return ['e.sequence <= ?', $params, $types];
-        }
-
-        $params[] = $this->sequenceArrayLiteral($to->gapSeqNoValues());
-        $types[] = ParameterType::STRING;
-
-        return ['(e.sequence <= ? OR e.sequence = ANY(?))', $params, $types];
-    }
-
-    /**
-     * @param list<int> $sequences
-     */
-    private function sequenceArrayLiteral(array $sequences): string
-    {
-        return sprintf('{%s}', implode(',', $sequences));
-    }
-
-    private function andPredicates(string ...$predicates): string
-    {
-        return implode(' AND ', array_map(static fn(string $predicate): string => sprintf(
-            '(%s)',
-            $predicate,
-        ), $predicates));
-    }
-
-    /**
-     * @param list<array<string, mixed>> $rows
-     */
-    private function captureCheckpoint(?Checkpoint $from, array $rows, ?bool $capturedInGap = null): Checkpoint
-    {
-        $checkpoint = $from ?? Checkpoint::beginning();
-
-        foreach ($rows as $row) {
-            $checkpoint = $checkpoint->record(
-                new Sequence((int) $row['sequence']),
-                $capturedInGap ?? 1 === (int) $row['in_gap'],
-            );
-        }
-
-        return $checkpoint;
     }
 }
