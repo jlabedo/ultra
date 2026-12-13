@@ -43,7 +43,7 @@ final class PostgresEventStoreConfiguration
             ->children()
             ->arrayNode('postgres')
             ->children();
-        $postgres->enumNode('variant')->values(array_keys(self::VARIANTS))->isRequired();
+        $postgres->enumNode('variant')->values(array_keys(self::VARIANTS))->defaultValue('query-streams');
         $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
         $postgres->scalarNode('table_prefix')->defaultValue(PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX);
         $postgres->scalarNode('lock_strategy')->defaultValue('shared-exclusive')->cannotBeEmpty();

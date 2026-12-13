@@ -611,3 +611,55 @@ On QueryStreams, a merge join could scan intervening journal rows for each
 input. Driving primary key lookups from the ordered identifier index avoided
 that scan. HStore can still scan intervening rows to evaluate containment,
 so the reduction in round trips alone gives little timing benefit here.
+
+## Event store choice and append cost
+
+For the [PostgreSQL variants](../event-sourcing/postgres.md#choosing-an-implementation),
+we prioritized reads with independent cursors. On revision `51930107`, a
+100,000-event journal with 10,000 courses and ten interleaved events per
+course took 0.47 ms with HStore and 0.30 ms with QueryStreams to replay
+one course and derive enrollment state (200 reads per store). Reading 16
+courses in one `loadMany()` from sequence 98,000 took 5.42 and 0.44 ms
+respectively. With the 16 starting positions cycling from 0 to 90,000
+in steps of 10,000, medians reached 165 and 1.17 ms over 19 calls. These
+are warm, maintained-index reads without projection handlers.
+
+Storage and bulk work favored HStore. On the separate 100,000-event
+[CourseDataset](../../src/EventSourcing/Tests/Benchmark/CourseDataset.php)
+with 240 courses, total tables and indexes occupied 44.3 MiB for HStore
+and 83.5 MiB for QueryStreams. A full rebuild of the partition counter
+with 11,000 events took 226 and 289 ms respectively.
+
+We also tried dropping the secondary sequence index on `event_domain_ids`
+and checking dimension presence directly in the event JSONB. Finding a
+dimension present only in the final event after the 100,000-event seed went
+from 0.36 to 8.65 ms. We retained the index. The standalone `xid` index
+was unused by journal predicates and could be omitted independently.
+
+### Single-statement append
+
+We compared `51930107` with inline acquisition for unguarded appends and
+the smaller index set. We used PHP 8.5.13 and PostgreSQL 18.6 on a direct
+Docker bridge, PDO, shared-exclusive locks and the
+[EventStore benchmark](../event-sourcing/postgres.md#benchmarks) with
+1,000 seed events per run. Six runs per version alternated order in pairs.
+Each run discarded five warmups, then measured 80 individual operations
+or 15 batches of 100. The following times are medians in milliseconds.
+
+| Operation | HStore before | HStore after | QueryStreams before | QueryStreams after |
+| --- | ---: | ---: | ---: | ---: |
+| Append one event | 0.372 | 0.251 | 0.417 | 0.288 |
+| Append 100 events | 3.756 | 3.654 | 4.029 | 3.976 |
+| Replay, decide and conditionally append | 0.709 | 0.728 | 0.811 | 0.818 |
+
+The largest gain was on standalone single writes. Guarded operations still
+need a fresh snapshot after locking. Their small timing differences give
+no evidence of a speedup.
+
+On the [backlog workload](../development.md#direct-postgresql-benchmarks)
+with QueryStreams, tracing and 32 appends of 16 events each, producer
+calls fell from 192 to 160. The worker still made 394 calls. After one
+warmup per version, the median of 15 alternating samples was 55.4 vs
+56.5 ms for the producer and 84.3 vs 82.5 ms for the worker. End-to-end
+medians were 139.4 and 139.1 ms with overlapping ranges. This workload
+shows fewer round trips and essentially unchanged total time.

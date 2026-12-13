@@ -51,7 +51,8 @@ ultra:
 The bundle configures `EventStore` and its schema provider from this block. Both services receive the
 same prefix and strategy. Storage uses DoctrineBundle's `database_connection` alias by default.
 Set `connection` to the Symfony service ID of a different DBAL connection.
-Choose `hstore` or `query-streams` as the variant. The prefix defaults to `event_store_` and the strategy
+With the `postgres` block present, `variant` defaults to `query-streams`.
+Set `variant: hstore` explicitly to use HStore. The prefix defaults to `event_store_` and the strategy
 defaults to `shared-exclusive`. Use an unqualified prefix and select the target PostgreSQL schema
 through `search_path` when applying the migration.
 
@@ -123,9 +124,15 @@ This makes them work naturally with:
 
 ## Choosing an Implementation
 
-Use `PostgresEventStoreHStore` when you want the simpler storage model based on direct event-table queries.
+Start with `PostgresEventStoreQueryStreams` for aggregate reads and targeted
+projection refresh. Its primary key on `(identifier_name, identifier_value, sequence)`
+supports ordered reads from independent cursors without per-dimension indexes.
+The extra identifier rows and indexes increase storage and write costs.
 
-Use `PostgresEventStoreQueryStreams` when you want a normalized domain-identifier index instead of the `hstore` extension.
+Consider `PostgresEventStoreHStore` for compact storage, write-heavy workloads or
+predominantly global replay. Its GIN index supports containment. Ordered reads
+of sparse streams can still scan intervening journal rows. Benchmark representative
+identifier distributions and cursor distances before choosing.
 
 Both implementations filter by identifier presence before pagination for
 `StreamQuery::forDimension()`. HStore checks the value at the requested key.

@@ -28,7 +28,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
 {
     #[DataProvider('implementations')]
     public function test_symfony_migration_installs_the_configured_event_store(
-        string $variant,
+        ?string $variant,
         ?string $strategy,
         string $function,
     ): void {
@@ -57,7 +57,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $builder->register('test.lock_strategy', BucketLockStrategy::class);
             $builder->setAlias('test.event_store', EventStore::class)->setPublic(true);
 
-            $postgres = ['variant' => $variant];
+            $postgres = null === $variant ? [] : ['variant' => $variant];
             $prefix = 'event_store_';
             if (null !== $strategy) {
                 $prefix = 'journal_';
@@ -137,9 +137,10 @@ final class PostgresEventStoreSchemaTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{string, ?string, string}> */
+    /** @return iterable<string, array{?string, ?string, string}> */
     public static function implementations(): iterable
     {
+        yield 'default store and strategy' => [null, null, 'acquire_advisory_locks'];
         yield 'hstore/default strategy' => ['hstore', null, 'acquire_advisory_locks'];
         yield 'hstore/bucket' => ['hstore', 'bucket', 'acquire_multi_xact'];
         yield 'query-streams/default strategy' => ['query-streams', null, 'acquire_advisory_locks'];
