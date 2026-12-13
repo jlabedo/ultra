@@ -45,7 +45,7 @@ set `ProjectionExtension::DEFAULT_MODE_PARAMETER` to `'synchronous'` before comp
 
 ## PostgreSQL asynchronous projections
 
-With `PostgresProjectionImplementation`, each projection owns one fixed [CacheRefresh work](../cache-refresh/README.md) in the family named by the projection. New work uses the key `all`. An asynchronous append sends one invalidation per distinct partition it touches. The tag is the exact partition identifier. The first matching append registers the work and schedules both the targeted refresh and the initial traversal. To start from existing history before another append, run:
+With `PostgresProjectionImplementation`, each projection owns one fixed [CacheRefresh work](../cache-refresh/README.md) in the family named by the projection. The key is the empty tuple `[]`. An asynchronous append sends one invalidation per distinct partition it touches. The tag is the exact partition identifier. The first matching append registers the work and schedules both the targeted refresh and the initial traversal. To start from existing history before another append, run:
 
 ```bash
 bin/console ultra:projection:register <projection-id>
@@ -57,8 +57,7 @@ In Symfony, run `bin/console ultra:cache-refresh:drain` to process available bat
 
 Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
-A newly registered work starts at the beginning of the journal. See
-[upgrading existing projections](#upgrading-existing-projections) before reusing populated tables.
+A newly registered work starts at the beginning of the journal. Use empty tables for its read model.
 
 To return a view that includes a command's events, use
 [CacheRefresh receipts](../cache-refresh/README.md#waiting-for-your-own-writes).
@@ -69,8 +68,7 @@ One worker at a time advances a projection, including its targeted batches.
 Workers can process different projections concurrently. Synchronous appends
 coordinate with replay through partition locks. Both paths use the
 [CacheRefresh executor](../cache-refresh/README.md#incremental-refresh-by-tag).
-Projection replay uses `FamilyWideScopes` so the partition ID remains the lock
-and checkpoint identity for both new and legacy full-range works.
+Each partition ID identifies a scope within the projection’s single work.
 
 ## Projection handlers
 
@@ -201,31 +199,11 @@ php src/Projection/Tests/Benchmark/partition-append.php query-streams 100000 31
 
 ## Storage and deployment
 
-Choose projection names that are unique among all projections and application CacheRefresh
-families sharing the same refresh storage. Generate and apply the CacheRefresh schema
-migration for `cache_refresh_tag_cursor` before deploying writers. Upgrade producers and
-workers together because workers must understand projection tags.
-
-### Upgrading existing projections
-
-Stop old writers and workers before switching versions. For QueryStreams,
-apply the [identifier index migration](../event-sourcing/postgres.md#removing-projection-buckets)
-before resuming appends. The split and merge command has been removed.
-
-Inspect the works for each projection family before deployment. A single
-`0-255` work with a null cursor or an ordinary EventStore checkpoint can resume
-in place. Its ID, partition progress, requests, receipts and read model survive.
-A key covering part of the range or a cursor containing a list of ranges
-requires a new projection name and fresh tables. A merged work can still have
-multiple checkpoints. Registration and matching appends reject these layouts.
-Workers defer incompatible requests through normal retry handling.
-
-Use the old release to finish pending requests and receipts before retiring an
-incompatible family. Follow [replacement](#rebuilding-and-replacing-projections)
-and keep the old view available to readers until the new one catches up.
-Never reset a cursor against populated tables or select the furthest checkpoint
-from disjoint ranges. For the historical live phase, follow the
-[CacheRefresh migration steps](../cache-refresh/README.md#removing-live-refresh-storage).
+Choose projection names that are unique among all projections and cache families
+sharing refresh storage. Install the [CacheRefresh schema](../cache-refresh/README.md#postgresql-setup)
+and the [EventStore schema](../event-sourcing/postgres.md#schema-migrations).
+Use fresh tables for this format. See [rebuilding](#rebuilding-and-replacing-projections)
+for a new read model over existing history.
 
 ## In-memory execution
 
@@ -251,7 +229,8 @@ generated dispatch does not justify its additional complexity.
 named coordinator isolation, connection validation, and retry after a failed flush in both modes.
 [PostgreSQL replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers deferred execution,
 late commits and worker restarts. [Projection work](../../src/Projection/Tests/ProjectionWorkTest.php) covers
-family isolation, partition routing and legacy progress.
+family isolation, partition routing and idempotent registration.
+[CacheFamilyIntegrationTest](../../src/Projection/Tests/CacheFamilyIntegrationTest.php) covers typed dependencies, mode overrides, buffer reuse and worker restart.
 
 ## Asynchronous projection benchmarks
 

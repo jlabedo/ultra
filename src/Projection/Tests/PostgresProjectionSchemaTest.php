@@ -71,7 +71,7 @@ final class PostgresProjectionSchemaTest extends TestCase
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
             self::assertTrue($first->get('test.projection_catalog')->definition('stub_projection')->synchronous);
-            self::assertSame('all', $connection->fetchOne('SELECT work_key FROM cache_refresh_work'));
+            self::assertSame('[]', $connection->fetchOne('SELECT work_key FROM cache_refresh_work'));
             self::assertSame('stub_projection', $connection->fetchOne('SELECT family FROM cache_refresh_work'));
             $drain = new CommandTester($first->get('console.command_loader')->get('ultra:cache-refresh:drain'));
             self::assertSame(0, $drain->execute(['family' => 'stub_projection']));

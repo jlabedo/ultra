@@ -9,8 +9,7 @@ final readonly class RefreshExecutor
 {
     public function __construct(
         private CacheRefresh $cache,
-        private string $family,
-        private string $key,
+        public RefreshInstance $instance,
         private TargetedRefresh|Traversal $handler,
     ) {}
 
@@ -27,13 +26,13 @@ final readonly class RefreshExecutor
     /**
      * For producers that must take all scope locks before writing their source.
      * @param non-empty-list<string> $scopes
-     * @return list<array{family: string, tag: string}>
+     * @return list<array{work: string, tag: string}>
      */
     public function locks(array $scopes): array
     {
         return array_map(fn(string $scope): array => [
-            'family' => $this->family,
-            'tag' => $this->tag($scope),
+            'work' => $this->instance->id,
+            'tag' => $scope,
         ], $scopes);
     }
 
@@ -45,18 +44,19 @@ final readonly class RefreshExecutor
     {
         $handler = $this->handler;
         if (!$handler instanceof TargetedRefresh) {
-            throw new \LogicException('The family does not support targeted refresh: ' . $this->family);
+            throw new \LogicException('The family does not support targeted refresh: ' . $this->instance->family);
         }
         $locked = [];
         $entries = $this->load($scopes, $locked);
-        $batch = new ScopeBatch($this->key, $cursor, $entries);
+        $batch = new ScopeBatch($this->instance->key, $cursor, $entries);
         $result = $this->cache->pending()->producing(
-            $this->family,
+            $this->instance->family,
             static fn() => $handler->refreshScopes($batch),
             materialize: true,
         );
         if ($result->scheduleTraversal && !$this->handler instanceof Traversal) {
-            throw new \LogicException('Cannot schedule a traversal for a targeted-only family: ' . $this->family);
+            throw new \LogicException('Cannot schedule a traversal for a targeted-only family: '
+            . $this->instance->family);
         }
         $this->save($locked, $result->updates);
         return $result->scheduleTraversal;
@@ -66,15 +66,15 @@ final readonly class RefreshExecutor
     {
         $handler = $this->handler;
         if (!$handler instanceof Traversal) {
-            throw new \LogicException('The family does not support traversal: ' . $this->family);
+            throw new \LogicException('The family does not support traversal: ' . $this->instance->family);
         }
         $locked = [];
-        $pass = new TraversalContext($this->key, $cursor, function (array $scopes) use (&$locked): array {
+        $pass = new TraversalContext($this->instance->key, $cursor, function (array $scopes) use (&$locked): array {
             $this->cache->lockTags($this->locks($scopes));
             return $this->load($scopes, $locked);
         });
         $result = $this->cache->pending()->producing(
-            $this->family,
+            $this->instance->family,
             static fn() => $handler->traverse($pass),
             materialize: true,
         );
@@ -82,48 +82,36 @@ final readonly class RefreshExecutor
         return $result;
     }
 
-    private function tag(string $scope): string
-    {
-        return (
-            $this->handler instanceof FamilyWideScopes ? $scope : json_encode([$this->key, $scope], JSON_THROW_ON_ERROR)
-        );
-    }
-
     /**
      * @param non-empty-list<string> $scopes
-     * @param array<array-key, string> $locked
+     * @param array<array-key, bool> $locked
      * @return non-empty-list<ScopeCursor>
      */
     private function load(array $scopes, array &$locked): array
     {
-        /** @var array<array-key, string> $tags */
-        $tags = [];
-        foreach ($scopes as $scope) {
-            $tags[$scope] = $this->tag($scope);
-        }
-        $locked += $tags;
-        $cursors = $this->cache->tagCursors($this->family, array_values($tags));
-        $entries = [];
-        foreach ($tags as $scope => $tag) {
-            $entries[] = new ScopeCursor((string) $scope, $cursors[$tag] ?? null);
-        }
-        return $entries;
+        $scopes = array_values(array_unique($scopes));
+        $locked += array_fill_keys($scopes, true);
+        $cursors = $this->cache->tagCursors($this->instance->id, $scopes);
+        return array_map(static fn(string $id): ScopeCursor => new ScopeCursor($id, $cursors[$id] ?? null), $scopes);
     }
 
     /**
-     * @param array<array-key, string> $locked
+     * @param array<array-key, bool> $locked
      * @param list<ScopeCursor> $updates
      */
     private function save(array $locked, array $updates): void
     {
         $changes = [];
         foreach ($updates as $update) {
-            $tag = $locked[$update->scope] ?? throw new \LogicException('Cannot update an unlocked scope.');
+            $tag = $update->scope;
+            if (!isset($locked[$tag])) {
+                throw new \LogicException('Cannot update an unlocked scope.');
+            }
             if (array_key_exists($tag, $changes)) {
                 throw new \LogicException('Duplicate cursor update for the same scope.');
             }
             $changes[$tag] = $update->cursor;
         }
-        $this->cache->saveTagCursors($this->family, $changes);
+        $this->cache->saveTagCursors($this->instance->id, $changes);
     }
 }

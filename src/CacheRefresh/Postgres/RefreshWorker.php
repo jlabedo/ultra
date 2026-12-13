@@ -8,6 +8,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\RefreshExecutor;
+use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
@@ -193,8 +194,7 @@ final readonly class RefreshWorker
     {
         $executor = new RefreshExecutor(
             $this->cache,
-            (string) $record['family'],
-            (string) $record['work_key'],
+            new RefreshInstance((string) $record['family'], (string) $record['work_key'], $work),
             $handler,
         );
         $cursor = null === $record['cursor'] ? null : pack('H*', (string) $record['cursor']);

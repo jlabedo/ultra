@@ -111,17 +111,8 @@ Both implementations filter by identifier presence before pagination for
 `StreamQuery::forDimension()`. HStore checks the value at the requested key.
 QueryStreams checks for an identifier row with the requested name and sequence.
 
-### Removing projection buckets
-
-QueryStreams no longer writes a hash to `event_domain_ids`. With older schemas
-the required `bucket` column would prevent new appends. Stop old producers and
-workers, then generate a migration from the existing snapshot with
-`bin/console ultra:schema:generate remove-projection-buckets --allow-destructive`.
-Review the SQL for the configured prefix. The expected changes drop the
-`event_domain_ids_bucket_idx` index and the `bucket` column. Apply the migration
-before starting new writers. Rolling back to an old writer requires restoring
-the old schema and hashes. HStore needs no storage change. The `bucket` lock
-strategy for optimistic writes is independent of projection routing.
+The `bucket` lock strategy for optimistic writes is independent of projection routing.
+QueryStreams indexes domain identifiers directly.
 
 ## Benchmarks
 

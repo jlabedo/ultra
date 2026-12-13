@@ -1,6 +1,6 @@
 # Cache refresh and projections
 
-Examples and experiments for the [proposed cache family architecture](../adr/0006-cache-families.md). The current contracts live in
+Examples and experiments for the [cache family architecture](../adr/0006-cache-families.md). The current contracts live in
 [Cache refresh](../cache-refresh/README.md) and [Projections](../projections/README.md).
 
 ## What is shared today?
@@ -13,7 +13,7 @@ run the calculation lives in [ProjectionRefresh](../../src/Projection/Runtime/Pr
 | CacheRefresh concept | Daily counts from current rows | Account balance from events |
 | --- | --- | --- |
 | Family | Daily counts | Projection name |
-| Work key | All counters | `all` for new projections |
+| Work key | All counters | `[]` |
 | Tag | User and day | Account ID from `partitionBy` |
 | Targeted refresh | Recount matching rows | Replay missing events for that account in order |
 | Traversal | Walk user/day groups | Replay a journal page, skipping events already applied |
@@ -89,7 +89,7 @@ and [worker and receipt tests](../../src/CacheRefresh/Tests/PostgresCacheRefresh
 
 ## Pilot design without projection segments
 
-One work per projection is implemented. Generic typed routing and the shared executor below remain proposals.
+Projections share [typed families’ calculation contracts](../cache-refresh/README.md#incremental-refresh-by-tag).
 
 A producer invalidates a **tag** describing changed source data. Each interested
 family maps the tag to the **scopes** it must bring up to date. Several tags can
@@ -172,8 +172,8 @@ an instance (implicit for a projection) and requests one of two operations.
 
 The producer supplies only the source identity. The route owns the lookup of
 affected instances. Compile subscriptions by tag type and resolve data-dependent
-targets in batches at runtime. The [current source projection](../../examples/compliance/src/SourceProjection.php)
-already groups accounts for a single lookup. If one batch creates a qualification
+targets in batches at runtime. The [eligibility route](../../examples/compliance/src/Refresh/EligibilityRefresh.php)
+groups accounts for a single lookup. If one batch creates a qualification
 and changes evidence, resolve the evidence tags after the source rows have flushed
 so the lookup includes the new qualification. EventStore partitions are known
 before append and still need their locks before sequence assignment.
@@ -281,11 +281,12 @@ a data dependency.
 A diamond dependency can produce the same scope in two different waves. For
 example, A updates D directly and also updates B, which updates C and then D.
 D must run again after C flushes. Deduplicating for the entire transaction could
-leave D stale. For the pilot, require acyclic dependencies. A bounded wave count
-can abort runaway synchronous execution but cannot detect a cycle crossing
-worker transactions. Stable ordering within a wave also cannot prevent every
-deadlock across waves. These remain constraints to test before enabling
-arbitrary composition.
+leave D stale. The compiler rejects cycles in declared tag dependencies, including
+edges across worker transactions. Direct low-level requests bypass this check.
+The 64-wave limit only bounds work inside one transaction. Stable ordering
+within a wave cannot prevent every deadlock across waves. The [PostgreSQL
+suite](../../src/CacheRefresh/Tests/PostgresCacheRefreshTest.php) exercises a
+late lock conflict and retry.
 
 ### Pilot verification scenarios
 
@@ -300,228 +301,20 @@ arbitrary composition.
 - Under PostgreSQL, exercise a worker failure inside the savepoint and a late
   lock conflict. Verify the fate of the original request and receipt separately.
 
-## Proposed PHP API by example
+## Typed invalidations in practice
 
-These sketches retain the existing projection attributes. The cache attributes
-and repository methods illustrate proposed integrations and application code.
-Route a source tag to a stable target before
-deferring execution. A worker consumes resolved targets without running the
-original routing query again.
+The [cache contract](../cache-refresh/README.md#typed-invalidations) shows a selector for
+customer revenue. The [integration suite](../../src/Projection/Tests/CacheFamilyIntegrationTest.php)
+exercises an asynchronous projection feeding a synchronous summary and then a search
+cache. Two events in one batch can yield the same scope. The projection applies both,
+the summary recalculates once, and the worker commits a search request alongside both
+materializations. A later page may invalidate that scope again.
 
-### What crosses the process boundary?
-
-Keep the tag object in the producing process. Capture identifier values when
-`invalidate()` is called, even if a dynamic lookup must wait for the flush.
-Route before commit and persist only the resolved target. A worker needs the
-family, instance key and scope to reload the source. It never needs the PHP
-class of the original tag. The same executor receives the same canonical
-identifiers in both modes.
-
-| Source in the producer | Family | Key | Scope |
-| --- | --- | --- | --- |
-| CustomerOrders("01") | customer_revenue | `[]` | `["01"]` |
-| OrderPlaced for "01" | orders | `[]` | `["01"]` |
-| OrderCancelled for "01" | orders | `[]` | `["01"]` |
-| SubjectEvidence("A", "S") | compliance_eligibility | `["A","Q1"]` | `["S"]` |
-| Same evidence, second qualification | compliance_eligibility | `["A","Q2"]` | `["S"]` |
-| QualificationRequirements("A", "Q2") | compliance_eligibility | `["A","Q2"]` | `null` |
-
-The pilot assigns one fixed key shape and one fixed scope shape per family.
-Use ordered lists of canonical strings internally. An empty key denotes the
-single instance. A null scope requests traversal. A one-part scope is exposed
-as a string to PHP handlers. Distinct kinds of scope within a family would
-need a stable discriminator if their identifiers can overlap.
-
-Follow the [EventStore identifier convention](../event-sourcing/event-store.md#domain-identifier-values)
-for each component. Accept a string or capture the canonical string of a
-`Stringable`. A family wanting a domain object can reconstruct it explicitly,
-for example with `CustomerId::fromString($id)`. The [Mapper](../mapping/README.md)
-can continue to hydrate event payloads. Its configuration cannot change routing
-identity. A PHP tag class rename with unchanged routes leaves pending work readable.
-
-For the prototype, encode each list as compact JSON with `JSON_THROW_ON_ERROR`
-and a fixed element order. Keep the family name separate. Preserve identifiers
-as strings, including `"01"`, `"1"` and `""`. PHP converts some numeric string
-array keys to integers, so pass lists of values to handlers and index internal
-maps by the encoded tuple. Avoid delimiter concatenation, which conflates
-`["a:b","c"]` and `["a","b:c"]`.
-
-Use the full (family, key, scope) identity for scope locks, local cursors and
-deduplication within a wave. Preserve each pending receipt when combining
-requests. The existing [PostgreSQL store](../../src/CacheRefresh/Postgres/PostgresCacheRefresh.php)
-and [in-memory store](../../src/CacheRefresh/Runtime/InMemoryCacheRefresh.php)
-index local progress by family and tag. An adapter could encode key and scope
-together in that tag. Switching encodings needs a migration or a fresh family
-with a new materialization. Mixed writers locking different encodings of the
-same target would lose mutual exclusion.
-
-### 1. Recalculate revenue for a batch of customers
-
-A producer calls `$tags->invalidate(new CustomerOrders($customerId))`. The
-single-instance family selects one property as its scope. The compiler can
-validate that selector and generate the extraction without serializing the tag.
-
-```php
-final readonly class CustomerOrders
-{
-    public function __construct(public CustomerId $customerId) {}
-}
-
-#[CacheFamily(name: 'customer_revenue', synchronous: true)]
-final readonly class CustomerRevenue
-{
-    public function __construct(
-        private OrderQueries $orders,
-        private RevenueRows $rows,
-    ) {}
-
-    /** @param non-empty-list<string> $ids */
-    #[RefreshOn(CustomerOrders::class, by: 'customerId')]
-    public function refresh(array $ids): void
-    {
-        $totals = $this->orders->totalsByCustomer($ids);
-
-        foreach ($ids as $id) {
-            $this->rows->put($id, $totals[$id] ?? 0);
-        }
-    }
-}
-```
-
-Here `CustomerId` implements `Stringable`. For inputs A, A, B in one wave, the family receives A and B once each and
-loads totals in one query. Removing A's last order writes zero. If an order
-moves from A to B, the producer invalidates both identities. The calculation
-runs under scope locks after the source flush. Changing the mode to asynchronous
-uses the same method in a worker. This family only handles targeted requests.
-Populating it from existing orders requires seeding tags or adding a traversal.
-
-### 2. Feed that cache from a projection
-
-```php
-#[Projection(name: 'orders', partitionBy: 'customerId', synchronous: false)]
-final readonly class Orders
-{
-    public function __construct(
-        private OrderRows $orders,
-        private Invalidations $tags,
-    ) {}
-
-    #[ProjectionHandler]
-    public function placed(OrderPlaced $event): void
-    {
-        $this->orders->insert($event);
-        $this->tags->invalidate(new CustomerOrders($event->customerId));
-    }
-
-    #[ProjectionHandler]
-    public function cancelled(OrderCancelled $event): void
-    {
-        $this->orders->remove($event->customerId, $event->orderId);
-        $this->tags->invalidate(new CustomerOrders($event->customerId));
-    }
-}
-```
-
-Both event types route to the same customer partition. Deduplicate refresh
-requests, preserving every event and its order. Only applied events reach the
-handlers, including during reconstruction. The projection adapter owns replay
-and checkpoint interpretation. The application supplies neither a route nor
-a traversal for the projection.
-
-```text
-Transaction 1   Append placed(A), cancelled(A) and commit a request for orders/A
-Transaction 2   Worker replays both events and flushes order rows
-                Two CustomerOrders(A) tags resolve to one revenue scope
-                Recalculate from the flushed rows and write zero for A
-                Commit both views, replay progress and request consumption
-```
-
-This trace assumes A has no other orders and both events fit in the batch.
-Revenue is synchronous with the projection write. The original append can
-return while both views are stale. A revenue failure rolls back transaction 2.
-If a traversal splits those events across pages, readers may observe the
-intermediate revenue. Applications requiring complete history before exposure
-need a separate publication rule.
-
-### 3. Route evidence and requirements to eligibility
-
-After buffering source rows, the source projection emits
-`SubjectEvidence(account, subject)` on addition or withdrawal and
-`QualificationRequirements(account, qualification)` on definition. The proposed
-eligibility family takes over the account lookup and work selection currently
-in [SourceProjection::flush()](../../examples/compliance/src/SourceProjection.php).
-
-```php
-#[CacheFamily(name: 'compliance_eligibility', synchronous: false)]
-final readonly class Eligibility
-{
-    public function __construct(
-        private QualificationQueries $qualifications,
-        private ReferenceQueries $reference,
-        private EligibilityRows $rows,
-    ) {}
-
-    /** @param non-empty-list<QualificationRequirements> $tags */
-    #[Route(QualificationRequirements::class)]
-    public function requirements(array $tags): iterable
-    {
-        foreach ($tags as $tag) {
-            yield RefreshTarget::traversal(key: [$tag->account, $tag->qualification]);
-        }
-    }
-
-    /** @param non-empty-list<SubjectEvidence> $tags */
-    #[Route(SubjectEvidence::class)]
-    public function evidence(array $tags): iterable
-    {
-        $subjects = [];
-        foreach ($tags as $tag) {
-            $subjects[$tag->account][] = $tag->subject;
-        }
-
-        $accounts = array_map('strval', array_keys($subjects));
-        foreach ($this->qualifications->forAccounts($accounts) as [$account, $qualification]) {
-            foreach ($subjects[$account] as $subject) {
-                yield RefreshTarget::scope(key: [$account, $qualification], scope: $subject);
-            }
-        }
-    }
-
-    public function refreshScopes(ScopeRefresh $batch): void
-    {
-        [$account, $qualification] = $batch->key;
-        $rows = $this->reference->tagged($account, $qualification, $batch->scopes);
-        $this->rows->reconcile($account, $qualification, $rows);
-    }
-
-    public function traverse(TraversalContext $pass): TraversalResult
-    {
-        [$account, $qualification] = $pass->key();
-        $page = $this->reference->page($account, $qualification, $pass->cursor(), $pass->batchSize() + 1);
-        $more = count($page) > $pass->batchSize();
-        if ($more) {
-            array_pop($page);
-        }
-        $this->rows->reconcile($account, $qualification, $page);
-        if (!$more) {
-            $this->rows->markReady($account, $qualification);
-        }
-
-        return new TraversalResult($more ? $page[array_key_last($page)]['subject_id'] : null, $more);
-    }
-}
-```
-
-The example keeps [the existing queries](../../examples/compliance/src/ReferenceQueries.php)
-and assumes asynchronous worker exclusion per instance. With synchronous
-corrections, first discover candidate IDs, lock the scopes, then reread their
-values before reconciliation. A page computed before locking can be stale.
-The final page marks initial construction complete, including an empty page.
-
-Suppose account A has Q1, account B has Q3 and one source batch defines Q2
-for A and withdraws evidence for subject S in A. After the source flush, one
-lookup returns Q1 and Q2 for A. Ensure both instances exist before dispatching
-the following distinct requests in any route registration order.
+[Compliance](../../examples/compliance/README.md) exercises batched lookups. Suppose
+account A has Q1, account B has Q3 and one batch defines Q2 for A and withdraws
+evidence for subject S in A. The route runs after writing the source rows and
+discovers Q1 and Q2 in one query. CacheRefresh registers both instances before
+dispatch. The route order does not affect the required work.
 
 | Key | Operation |
 | --- | --- |
@@ -530,21 +323,6 @@ the following distinct requests in any route registration order.
 | (A, Q2) | Traverse |
 
 Q3 receives no request. The traversal and correction for Q2 remain independent.
-
-### What the runtime must supply
-
-- Compile subscriptions by tag class. Use a property selector for `RefreshOn`
-  and a batch of explicit targets for `Route`. Both feed the same executor.
-- Use the same target encoding across producers and workers. Test a producer
-  restart, equivalent value objects, numeric strings, composite keys and a
-  pending request after renaming its producer tag.
-- Group targeted requests by family and key, then deduplicate by scope within
-  that group. A void result leaves cursors unchanged. An incremental adapter
-  can return local cursor updates and request a follow-up traversal.
-- Flush each wave's materializations before resolving dependent lookups. Keep
-  uncommitted tags, cursor updates and writes in the same transaction. Limit
-  receipts to requests captured during the operation, as described in the
-  [pilot decision](../adr/0006-cache-families.md#transaction-and-concurrency-rules).
 
 ## Optional producer for MappedTable
 
@@ -632,16 +410,11 @@ owner reconciliation, a change to `ready` alone and a new qualification sharing
 a flush with evidence withdrawal. Trace SQL to check that extracting source
 identities adds no reads. Dynamic routing can still require a grouped lookup.
 
-## Checks before replacing the current implementation
+## Verification
 
-- Replay a mixed journal with missing identifiers, late commits and targeted
-  refresh during backfill. Verify ordering and absence of duplicate applications.
-- Race a traversal with a synchronous update of the same scope. Verify rollback
-  of output, progress and downstream invalidations on failure.
-- Measure rebuild duration and targeted request latency during a backlog with
-  one worker per projection. Faster flushes alone cannot establish throughput.
-- Plan migration for existing split projections. A single checkpoint cannot
-  simply take the furthest position across ranges with different progress.
+The [replay guarantees](../projections/README.md#guarantee-suites) cover ordering,
+late commits and targeted corrections during backfill. The [worker suite](../../src/CacheRefresh/Tests/PostgresCacheRefreshTest.php)
+covers a lock conflict in a later wave and retry of the original request.
 
 ## First implementation measurements
 
@@ -662,8 +435,3 @@ The fixed-work lookup saves one routing lock call per append on registered
 families. The timings are local observations. This scenario drains after all
 appends, so it cannot establish concurrent throughput or the effect of retiring
 parallel replay of a previously split projection.
-
-The migration rehearsal created an isolated schema with the old QueryStreams
-definition, appended an event with the old writer, applied the generated
-schema diff and appended another event with the new writer. A dimension query
-returned both events in order. The transaction was rolled back after the check.

@@ -116,12 +116,12 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         }
     }
 
-    public function tagCursors(string $family, array $tags): array
+    public function tagCursors(string $work, array $tags): array
     {
-        return array_intersect_key($this->tagCursors->values[$family] ?? [], array_flip($tags));
+        return array_intersect_key($this->tagCursors->values[$work] ?? [], array_flip($tags));
     }
 
-    public function saveTagCursors(string $family, array $cursors): void
+    public function saveTagCursors(string $work, array $cursors): void
     {
         if ([] === $cursors) {
             return;
@@ -131,10 +131,10 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         }
         foreach ($cursors as $tag => $cursor) {
             if (null === $cursor) {
-                unset($this->tagCursors->values[$family][$tag]);
+                unset($this->tagCursors->values[$work][$tag]);
                 continue;
             }
-            $this->tagCursors->values[$family][$tag] = $cursor;
+            $this->tagCursors->values[$work][$tag] = $cursor;
         }
     }
 
@@ -151,105 +151,19 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         }
     }
 
-    public function routingWorks(string|array $families): array
-    {
-        if (!$this->transactions->isTransactionActive()) {
-            throw new \LogicException('Routing locks require an active transaction.');
-        }
-        return $this->registeredWorks((array) $families);
-    }
-
     public function ensureWorks(array $instances): array
     {
-        $known = [];
-        foreach ($this->routingWorks(array_column($instances, 'family')) as $row) {
-            $known[$row['family']][$row['work_key']] = $row['id'];
+        if (!$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Registering refresh instances requires an active transaction.');
         }
-        $ids = [];
-        foreach ($instances as ['family' => $family, 'work_key' => $key, 'id' => $id]) {
-            if (!isset($known[$family][$key])) {
-                $this->activate($id, $family, $key, schedule: false);
-                $known[$family][$key] = $id;
-            }
-            $ids[$family][$key] = $known[$family][$key];
-        }
-        return $ids;
-    }
-
-    public function registeredWorks(array $families): array
-    {
-        $result = [];
-        foreach ($this->works->values as $id => $work) {
-            if (!in_array($work['family'], $families, true)) {
+        $created = [];
+        foreach ($instances as $instance) {
+            if (!$this->activate($instance->id, $instance->family, $instance->key, schedule: false)) {
                 continue;
             }
-
-            $result[] = [
-                'id' => (string) $id,
-                'family' => $work['family'],
-                'work_key' => $work['work_key'],
-            ];
+            $created[$instance->id] = true;
         }
-        return $result;
-    }
-
-    public function lockRouting(array $families, bool $exclusive = false): void
-    {
-        // The memory transaction executes on a single thread.
-    }
-
-    public function replace(string $family, array $ids, callable $plan, ?callable $routeTag = null): void
-    {
-        $this->transactions->transactional(function () use ($family, $ids, $plan, $routeTag): void {
-            $cursors = [];
-            foreach ($ids as $id) {
-                $work = $this->works->values[$id] ?? null;
-                if (null === $work || $work['family'] !== $family) {
-                    throw new \LogicException('Refresh topology changed.');
-                }
-                $cursors[$work['work_key']] = $work['cursor'];
-            }
-            if ([] === $ids || count($cursors) !== count($ids) || [] === ($new = $plan($cursors))) {
-                throw new \LogicException('Invalid replacement.');
-            }
-            foreach ($this->routingWorks($family) as $existing) {
-                if (array_key_exists($existing['work_key'], $new) && !in_array($existing['id'], $ids, true)) {
-                    throw new \LogicException('Duplicate replacement key.');
-                }
-            }
-            $receipts = [];
-            $tagged = [];
-            $keys = array_map(strval(...), array_keys($new));
-            foreach ($ids as $id) {
-                foreach ($this->requests->values[$id] ?? [] as $request) {
-                    if (null === $request['tag']) {
-                        array_push($receipts, ...$request['receipts']);
-                        continue;
-                    }
-                    $key = null === $routeTag ? null : $routeTag($request['tag'], $keys);
-                    if (null === $key || !array_key_exists($key, $new)) {
-                        throw new \LogicException(
-                            'Replacing tagged invalidations requires routing each tag to a successor.',
-                        );
-                    }
-                    $tagged[$key][] = $request;
-                }
-                unset($this->works->values[$id], $this->requests->values[$id]);
-            }
-            $receipts = array_values(array_unique($receipts));
-            foreach ($new as $key => $cursor) {
-                $id = bin2hex(random_bytes(16));
-                $this->works->values[$id] = [
-                    'family' => $family,
-                    'work_key' => (string) $key,
-                    'cursor' => $cursor,
-                ];
-                $this->requests->values[$id] = [
-                    ...($tagged[$key] ?? []),
-                    ['tag' => null, 'receipts' => $receipts, 'continuation' => false],
-                ];
-            }
-        }, TransactionMode::JoinOrStart);
+        return $created;
     }
 
     public function invalidate(array $targets): void
@@ -309,7 +223,11 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return $this->transactions->transactional(
             function () use ($families, $id): bool {
                 $work = $this->works->values[$id];
-                $executor = new RefreshExecutor($this, $work['family'], $work['work_key'], $families[$work['family']]);
+                $executor = new RefreshExecutor(
+                    $this,
+                    new RefreshInstance($work['family'], $work['work_key'], (string) $id),
+                    $families[$work['family']],
+                );
                 $pending = $this->requests->values[$id];
                 $continuing = in_array(true, array_column($pending, 'continuation'), true);
                 $first = array_find(

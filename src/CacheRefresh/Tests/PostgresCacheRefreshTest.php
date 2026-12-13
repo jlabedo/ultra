@@ -8,8 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use Ultra\CacheRefresh\FamilyWideScopes;
 use Ultra\CacheRefresh\RefreshExecutor;
+use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshReceipt;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\RefreshWork;
@@ -265,14 +265,7 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->counts->afterRead = function (): void {
             $this->counts->afterRead = null;
             $this->peer->transactional(function (): void {
-                self::assertSame(
-                    [[
-                        'id' => 'daily',
-                        'family' => 'counts',
-                        'work_key' => 'all',
-                    ]],
-                    $this->producer->routingWorks('counts'),
-                );
+                self::assertSame([], $this->producer->ensureWorks([new RefreshInstance('counts', 'all', 'daily')]));
                 $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
                 $this->producer->invalidate([$this->alice(), $this->alice()]);
             });
@@ -290,7 +283,7 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(1, (int) $this->db->fetchOne("SELECT total FROM daily_total WHERE username = 'Bob'"));
     }
 
-    public function test_async_routing_reads_family_keys_without_waiting_for_a_work_row_lock(): void
+    public function test_registering_instances_does_not_wait_for_a_locked_existing_work(): void
     {
         $this->cache->activate('north', 'accounts', 'region/north');
         $this->cache->activate('south', 'accounts', 'region/south');
@@ -298,11 +291,12 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->peer->beginTransaction();
         try {
             $this->peer->fetchOne("SELECT id FROM cache_refresh_work WHERE id = 'north' FOR UPDATE");
-            $routes = $this->db->transactional(fn(): array => $this->cache->routingWorks('accounts'));
-            self::assertSame(
-                ['north' => 'region/north', 'south' => 'region/south'],
-                array_column($routes, 'work_key', 'id'),
-            );
+            $created = $this->db->transactional(fn(): array => $this->cache->ensureWorks([
+                new RefreshInstance('accounts', 'region/north', 'north'),
+                new RefreshInstance('accounts', 'region/south', 'south'),
+                new RefreshInstance('accounts', 'region/west', 'west'),
+            ]));
+            self::assertSame(['west' => true], $created);
         } finally {
             $this->peer->rollBack();
         }
@@ -480,7 +474,7 @@ final class PostgresCacheRefreshTest extends TestCase
         );
     }
 
-    public function test_replacing_work_routes_a_failed_tag_with_its_receipt_and_retry_state(): void
+    public function test_registering_another_instance_preserves_failed_requests_receipts_and_retries(): void
     {
         $this->cache->activate('daily', 'counts', 'all', schedule: false);
         $tracking = $this->cache->tracking();
@@ -493,31 +487,23 @@ final class PostgresCacheRefreshTest extends TestCase
         $before = $this->db->fetchAssociative($retry);
 
         $this->db->transactional(function (): void {
-            $this->cache->lockRouting(['counts'], true);
-            $this->cache->replace(
-                'counts',
-                ['daily'],
-                static fn() => ['other' => null, 'alice' => null],
-                static fn() => 'alice',
-            );
+            $this->cache->ensureWorks([
+                new RefreshInstance('counts', 'all', 'daily'),
+                new RefreshInstance('counts', 'other'),
+            ]);
         });
         self::assertSame($before, $this->db->fetchAssociative($retry));
-        self::assertSame(
-            'alice',
-            $this->db->fetchOne(
-                'SELECT work_key FROM cache_refresh_work w JOIN cache_refresh_request r ON r.work = w.id WHERE tag IS NOT NULL',
-            ),
-        );
+        self::assertSame('daily', $this->db->fetchOne('SELECT work FROM cache_refresh_request'));
         self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
         $this->db->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity' WHERE tag IS NOT NULL");
         self::assertTrue($this->worker->processOne());
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
-        self::assertSame(2, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
     public function test_tag_cursors_and_receipts_commit_ahead_of_the_follow_up_traversal(): void
     {
-        $handler = new class implements RefreshWork, FamilyWideScopes {
+        $handler = new class implements RefreshWork {
             public function traverse(TraversalContext $pass): TraversalResult
             {
                 if (null === $pass->cursor) {
@@ -669,7 +655,7 @@ final class PostgresCacheRefreshTest extends TestCase
         if (!$locked) {
             $this->db->executeStatement('ALTER TABLE daily_total ADD CONSTRAINT unavailable CHECK (false)');
         }
-        $executor = new RefreshExecutor($this->cache, 'derived', 'key', $child);
+        $executor = new RefreshExecutor($this->cache, new RefreshInstance('derived', 'key', 'child'), $child);
         $parent = $this->createMock(TargetedRefresh::class);
         $parent
             ->expects(self::exactly(2))

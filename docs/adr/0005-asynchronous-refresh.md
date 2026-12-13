@@ -1,5 +1,7 @@
 # Asynchronous projection and cache refresh
 
+The shared execution model and fixed work identities in [ADR 0006](0006-cache-families.md) supersede the topology and scheduling rules below.
+
 This decision supersedes [synchronous projections and reconstruction](0004-synchronous-projections.md).
 
 Source transactions persist changes and record invalidations together. Workers read the

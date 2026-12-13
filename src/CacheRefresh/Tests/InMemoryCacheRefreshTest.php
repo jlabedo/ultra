@@ -9,6 +9,7 @@ use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
 use Ultra\CacheRefresh\RefreshExecutor;
+use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshUnitOfWork;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\ScopeBatch;
@@ -116,7 +117,7 @@ final class InMemoryCacheRefreshTest extends TestCase
         $runner = new TransactionalUnitOfWorkRunner(new RefreshUnitOfWork($cache), $transactions);
         $queue = $cache->pending();
         $handler = $this->createMock(TargetedRefresh::class);
-        $executor = new RefreshExecutor($cache, 'family', 'key', $handler);
+        $executor = new RefreshExecutor($cache, new RefreshInstance('family', 'key', 'work'), $handler);
         $seen = [];
         $handler
             ->expects(self::exactly(2))
@@ -149,7 +150,7 @@ final class InMemoryCacheRefreshTest extends TestCase
         $cache->activate('work', 'family', 'key', schedule: false);
         $cache->invalidate([['work' => 'work', 'tag' => 'x']]);
         $handler = $this->createMock(TargetedRefresh::class);
-        $executor = new RefreshExecutor($cache, 'family', 'key', $handler);
+        $executor = new RefreshExecutor($cache, new RefreshInstance('family', 'key', 'work'), $handler);
         $handler
             ->method('refreshScopes')
             ->willReturnCallback(static function () use ($cache, $executor): ScopeResult {

@@ -6,8 +6,6 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\CacheRefresh\RefreshWaitResult;
-use Ultra\EventStore\Checkpoint;
-use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\InMemory\InMemoryProjectionRefresh;
@@ -42,8 +40,8 @@ final class ProjectionWorkTest extends ProjectionTestCase
             $refresh->worker()->drain();
             self::assertEqualsCanonicalizing(
                 [
-                    ['family' => 'orders', 'work_key' => 'all'],
-                    ['family' => $nestedId, 'work_key' => 'all'],
+                    ['family' => 'orders', 'work_key' => '[]'],
+                    ['family' => $nestedId, 'work_key' => '[]'],
                 ],
                 $fixture->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work'),
             );
@@ -66,7 +64,7 @@ final class ProjectionWorkTest extends ProjectionTestCase
         $fixture->store->append([self::courseCreatedEvent('A', 'history')]);
         $refresh->activate('orders');
         self::assertSame(
-            [['family' => 'orders', 'work_key' => 'all']],
+            [['family' => 'orders', 'work_key' => '[]']],
             $fixture->connection->fetchAllAssociative('SELECT family, work_key FROM cache_refresh_work'),
         );
         self::assertTrue($refresh->worker()->processOne());
@@ -92,14 +90,13 @@ final class ProjectionWorkTest extends ProjectionTestCase
         self::assertEqualsCanonicalizing(['one', 'two', 'three'], $f->projection->names());
     }
 
-    public function test_an_existing_full_range_work_keeps_its_progress_and_pending_receipt(): void
+    public function test_registration_preserves_existing_progress_and_a_pending_receipt(): void
     {
         $f = new CourseProjectionFixture($this->fixture('postgres'));
         $id = $f->runtime->projectionId();
         $f->store->append([self::courseCreatedEvent('A', 'before')]);
         $f->worker()->drain();
         $db = $f->fixture->connection;
-        $db->executeStatement("UPDATE cache_refresh_work SET work_key = '0-255'");
         $tracking = $f->refresh->tracking();
         $capture = $tracking->capture(fn() => $f->store->append([self::courseCreatedEvent(
             'B',
@@ -111,63 +108,7 @@ final class ProjectionWorkTest extends ProjectionTestCase
         $f->worker()->drain();
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($capture->receipt, 0));
         self::assertSame(['before', 'after'], $f->projection->names());
-        self::assertSame(['0-255'], $db->fetchFirstColumn('SELECT work_key FROM cache_refresh_work'));
-    }
-
-    #[DataProvider('legacyLayouts')]
-    public function test_incompatible_progress_rejects_an_append_before_writing(string $key, ?string $cursor): void
-    {
-        $f = new CourseProjectionFixture($this->fixture('postgres'));
-        $db = $f->fixture->connection;
-        self::installLegacyWork($f, $key, $cursor);
-        try {
-            $f->store->append([self::courseCreatedEvent('A', 'must roll back')]);
-            self::fail('Incompatible progress requires a rebuild.');
-        } catch (\LogicException $failure) {
-            self::assertStringContainsString('Rebuild', $failure->getMessage());
-        }
-        self::assertSame([], $f->fixture->store->load(StreamQuery::all())->events);
-        self::assertSame(0, (int) $db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
-    }
-
-    #[DataProvider('legacyLayouts')]
-    public function test_worker_defers_incompatible_progress_without_consuming_history(
-        string $key,
-        ?string $cursor,
-    ): void {
-        $f = new CourseProjectionFixture($this->fixture('postgres'));
-        $db = $f->fixture->connection;
-        $f->fixture->store->append([self::courseCreatedEvent('A', 'history')]);
-        self::installLegacyWork($f, $key, $cursor);
-        $db->executeStatement("INSERT INTO cache_refresh_request (work) VALUES ('legacy')");
-
-        self::assertTrue($f->worker()->processOne());
-        self::assertSame([], $f->projection->names());
-        self::assertSame(1, (int) $db->fetchOne('SELECT failures FROM cache_refresh_request'));
-        self::assertStringContainsString('Rebuild', $db->fetchOne('SELECT last_error FROM cache_refresh_request'));
-        self::assertSame($cursor, $db->fetchOne("SELECT convert_from(cursor, 'UTF8') FROM cache_refresh_work"));
-    }
-
-    private static function installLegacyWork(CourseProjectionFixture $f, string $key, ?string $cursor): void
-    {
-        $f->fixture->connection->executeStatement("INSERT INTO cache_refresh_work (id, family, work_key, cursor) VALUES (?, ?, ?, convert_to(?, 'UTF8'))", [
-            'legacy',
-            $f->runtime->projectionId(),
-            $key,
-            $cursor,
-        ]);
-    }
-
-    public static function legacyLayouts(): iterable
-    {
-        yield 'split' => ['0-127', null];
-        yield 'merged with different checkpoints' => [
-            '0-255',
-            json_encode([
-                [0, 127, null],
-                [128, 255, Checkpoint::beginning()->serialize()],
-            ], JSON_THROW_ON_ERROR),
-        ];
+        self::assertSame(['[]'], $db->fetchFirstColumn('SELECT work_key FROM cache_refresh_work'));
     }
 }
 

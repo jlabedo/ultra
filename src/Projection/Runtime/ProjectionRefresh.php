@@ -6,6 +6,7 @@ namespace Ultra\Projection;
 
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshExecutor;
+use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
@@ -48,43 +49,12 @@ readonly class ProjectionRefresh
     public function activate(string $id): void
     {
         $this->catalog->definition($id);
-        $this->transactions->transactional(function () use ($id): void {
-            $this->ensureWorks([$id], schedule: true);
-        }, TransactionMode::JoinOrStart);
-    }
-
-    /**
-     * @param list<string> $families
-     * @return array<array-key, ProjectionWork>
-     */
-    private function ensureWorks(array $families, bool $schedule): array
-    {
-        $works = [];
-        foreach ($this->cache->registeredWorks($families) as $row) {
-            $family = $row['family'];
-            ProjectionWork::assertKey($row['work_key']);
-            if (isset($works[$family])) {
-                throw new \LogicException('Expected one work for projection ' . $family);
-            }
-            // A legacy merge can leave several checkpoints behind one full-range key.
-            if (ProjectionWork::LEGACY_KEY === $row['work_key']) {
-                ProjectionWork::checkpoint($this->cache->loadCursor($row['id']));
-            }
-            $works[$family] = new ProjectionWork($row['id'], false);
-        }
-        foreach ($families as $family) {
-            if (isset($works[$family])) {
-                continue;
-            }
-            $id = json_encode(['projection', $family], JSON_THROW_ON_ERROR);
-            $works[$family] = new ProjectionWork($id, $this->cache->activate(
-                $id,
-                $family,
-                ProjectionWork::KEY,
-                $schedule,
-            ));
-        }
-        return $works;
+        $instance = new RefreshInstance($id);
+        $this->transactions->transactional(fn() => $this->cache->activate(
+            $instance->id,
+            $instance->family,
+            $instance->key,
+        ), TransactionMode::JoinOrStart);
     }
 
     /** @param list<Event> $events */
@@ -111,14 +81,15 @@ readonly class ProjectionRefresh
         $append = function () use ($persist, $partitions, $queue): void {
             ksort($partitions, SORT_STRING);
             $families = array_map(strval(...), array_keys($partitions));
-            $works = $this->ensureWorks($families, schedule: false);
+            $works = array_map(static fn(string $family): RefreshInstance => new RefreshInstance($family), $families);
+            $created = $this->cache->ensureWorks($works);
             $locks = [];
             $executors = [];
-            foreach ($families as $family) {
+            foreach ($works as $work) {
+                $family = $work->family;
                 $executor = new RefreshExecutor(
                     $this->cache,
-                    $family,
-                    ProjectionWork::KEY,
+                    $work,
                     $this->replay($this->catalog->definition($family)),
                 );
                 $executors[$family] = $executor;
@@ -127,14 +98,14 @@ readonly class ProjectionRefresh
             // Sequence assignment and refreshes of the same partition share this lock.
             $this->cache->lockTags($locks);
             $persist();
-            foreach ($families as $family) {
-                $work = $works[$family];
+            foreach ($works as $work) {
+                $family = $work->family;
                 $queue->enqueue(
                     $work->id,
                     array_values($partitions[$family]),
                     $this->catalog->definition($family)->synchronous ? $executors[$family] : null,
                     locked: true,
-                    scheduleTraversal: $work->created,
+                    scheduleTraversal: isset($created[$work->id]),
                 );
             }
         };

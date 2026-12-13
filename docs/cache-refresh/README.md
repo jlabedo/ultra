@@ -2,11 +2,11 @@
 
 A work has an ID, a family, a key interpreted by that family and one nullable binary cursor. One worker executes one batch for a work at a time. Different works can advance independently. Producers resolve the affected works and supply optional text tags. A whole-work invalidation starts a traversal. A tagged invalidation brings only the scopes named by its tags up to date.
 
-The pair `(family, work_key)` identifies a work. Families choose their key format. A producer calls `routingWorks($families)` inside its source transaction and interprets the returned work keys to choose its invalidation targets. PostgreSQL takes shared family locks, then reads the layout in a second statement. A producer waiting for a split or merge sees the committed successor works. To change the layout, acquire the exclusive lock on the same family and call `replace()` with the retiring IDs. Its callback receives opaque cursors indexed by their work keys and supplies the successor keys and cursors. If the retiring works have pending tags, supply a callback that maps each tag to one successor key. Those requests carry their receipts and retry information to that successor. Each successor receives a fresh ID and an initial traversal in the same transaction.
-
-For a family whose works are never replaced, `registeredWorks($families)` reads
-their identities without acquiring layout locks. Projections use this lookup
-for their single work. Continue to use `routingWorks()` for changeable layouts.
+The pair `(family, work_key)` identifies a fixed [RefreshInstance](../../src/CacheRefresh/Runtime/RefreshInstance.php).
+Projections and [typed families](#typed-invalidations) use the same registration path.
+A projection owns one instance. A business key can select an independent instance,
+such as an account and qualification. Repeated registration preserves the cursor,
+outstanding requests, retry deadlines and receipts.
 
 ## PostgreSQL setup
 
@@ -40,9 +40,9 @@ bin/console ultra:cache-refresh:drain
 bin/console ultra:cache-refresh:drain daily-counts
 ```
 
-A staged deployment can register a work and drain just its family before starting regular processing. Once older producers have stopped, record a final whole-work invalidation if they could write source changes without recording invalidations. The handler must be able to reconcile those changes from its source. Use tagged invalidations for specific scopes when the source provides those tags.
-
-To upgrade from queue-driven refresh, stop the old producers and consumers before migrating. Preserve `cache_refresh_work` and `cache_refresh_request`, including cursors and retry deadlines. Drop `cache_refresh_wake` (it references work IDs) and the obsolete `offline` column on `cache_refresh_work`. Retire pending deliveries addressed to the former refresh handler in the `cache-refresh` queue. Start the new producers and invoke the worker against the preserved requests.
+Start with a fresh schema and empty materializations. This version changes work
+identities and the local cursor primary key. Rebuild views from the source when
+switching from an experimental layout. Seed targeted-only families explicitly.
 
 The [Compliance example](../../examples/compliance/README.md) registers one work per account and qualification and routes subject tags to those works.
 
@@ -136,13 +136,14 @@ these routes for its scopes.
 
 ```php
 $queue = $cache->pending();
-$executor = new RefreshExecutor($cache, $family, $key, $handler);
+$instance = new RefreshInstance($family, $key, $workId);
+$executor = new RefreshExecutor($cache, $instance, $handler);
 $queue->enqueue($workId, [$subject], synchronous: $executor);
 ```
 
 Omit the executor to persist a tagged worker request. Use the same backend, registered
 family and key for the executor and the work ID. Reuse one executor per work during
-a wave. Keep the work layout stable until commit. Direct calls to `invalidate()`
+a wave. Direct calls to `invalidate()`
 still record asynchronous requests immediately.
 
 When routing depends on rows being written, use `$queue->afterWrites($resolve)`.
@@ -182,12 +183,9 @@ During `traverse($pass)`, call `$pass->lockScopes($scopes)` to read progress for
 discovered on the page. Return local changes alongside the global cursor and continuation
 flag in [TraversalResult](../../src/CacheRefresh/Runtime/TraversalResult.php).
 
-By default, locks and local progress belong to `(family, work key, scope)`. The storage
-tag encodes the JSON pair `[key, scope]`. Replacing a key leaves its progress behind.
-If a scope must follow layout changes, implement [FamilyWideScopes](../../src/CacheRefresh/Runtime/FamilyWideScopes.php).
-This uses the raw scope as the storage tag across the family. Existing handlers with
-raw cursors must opt into this convention or migrate their cursor rows before switching.
-Stop writers using the old lock identity before changing conventions.
+Each lock and local cursor belongs to `(work, tag)`. The work ID already identifies
+the family and instance key, so the tag is the exact scope identifier. Scoped
+progress references its registered work through a foreign key.
 
 Set `scheduleTraversal: true` to request a traversal. The worker schedules it if
 none is pending for that work. A receipt for the tag becomes ready when the targeted
@@ -242,8 +240,7 @@ no committed receipt returns `Unknown`. `TimedOut` means selected work is still 
 including work deferred for retry. A timeout of zero checks once. Wait outside the source
 transaction and read the view from a connection that can see the worker's commit.
 
-Workers carry receipt associations through traversal continuations and transfer them to
-successor works on replacement. The selected family is ready when its last associated
+Workers carry receipt associations through traversal continuations. The selected family is ready when its last associated
 request commits its materialized output. Other requests can remain pending in that family.
 PostgreSQL receipts survive process restarts and remain reusable while their rows are retained.
 The [Symfony in-memory integration](../testing/in-memory.md#running-projection-workers) shares
@@ -297,19 +294,3 @@ For tagged requests the worker takes a bounded batch, deduplicates tags and call
 A handler exception rolls the batch back to a savepoint. Failed requests retain their diagnostic, failure count and retry deadline, with exponential delays from one second to a cap of 256 seconds. Failed inputs retry individually. Other eligible scopes can proceed, and fresh invalidations of a failed scope observe its delay. `processOne()` returns true for a deferred attempt and `drain()` counts it. Infrastructure errors that prevent updating the request propagate to the caller.
 
 See the [PostgreSQL guarantee suite](../../src/CacheRefresh/Tests/PostgresCacheRefreshTest.php) for the transaction, concurrency and recovery cases.
-
-## Removing live refresh storage
-
-Stop old producers and workers before upgrading from a release that supports live writes.
-Retire the old synchronous works and their requests. Recreate those caches with fresh work
-identities and materializations so their workers can rebuild from the source. Preserve existing
-asynchronous work IDs, cursors, and requests. After retiring those works, use the existing Schema
-migration history to generate the storage changes:
-
-```bash
-bin/console ultra:schema:generate remove-live-refresh-storage --allow-destructive
-```
-
-Review the generated SQL, which drops `cache_refresh_phase` before removing `phase`. The diff also
-removes obsolete columns such as `signature` when present in the existing snapshot. See
-[Schema migration generation and application](../schema/README.md#generate-a-migration).

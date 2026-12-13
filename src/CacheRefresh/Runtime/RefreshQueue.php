@@ -33,6 +33,9 @@ final class RefreshQueue
         bool $locked = false,
         bool $scheduleTraversal = false,
     ): void {
+        if (null !== $synchronous && $synchronous->instance->id !== $work) {
+            throw new \LogicException('The refresh executor belongs to a different work.');
+        }
         if (!isset($this->pending[$work])) {
             $this->pending[$work] = [
                 'executor' => $synchronous,

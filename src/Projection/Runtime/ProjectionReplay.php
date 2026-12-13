@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\Projection;
 
-use Ultra\CacheRefresh\FamilyWideScopes;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeCursor;
@@ -17,7 +16,7 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Sequence;
 
 /** @internal */
-final readonly class ProjectionReplay implements RefreshWork, FamilyWideScopes
+final readonly class ProjectionReplay implements RefreshWork
 {
     public function __construct(
         private EventStore $events,
@@ -28,11 +27,10 @@ final readonly class ProjectionReplay implements RefreshWork, FamilyWideScopes
 
     public function traverse(TraversalContext $pass): TraversalResult
     {
-        ProjectionWork::assertKey($pass->key);
         $covered = [];
         $page = $this->events->load(
             $this->definition->streamQuery(),
-            ProjectionWork::checkpoint($pass->cursor),
+            null === $pass->cursor ? Checkpoint::beginning() : Checkpoint::deserialize($pass->cursor),
             batchSize: $this->batchSize,
         );
         if ([] !== $page->events) {
@@ -76,9 +74,10 @@ final readonly class ProjectionReplay implements RefreshWork, FamilyWideScopes
 
     public function refreshScopes(ScopeBatch $batch): ScopeResult
     {
-        ProjectionWork::assertKey($batch->key);
         $runtime = $this->catalog->runtime($this->definition->projectionId);
-        $global = ProjectionWork::checkpoint($batch->globalCursor);
+        $global = null === $batch->globalCursor
+            ? Checkpoint::beginning()
+            : Checkpoint::deserialize($batch->globalCursor);
         $cursors = [];
         foreach ($batch->scopes as $entry) {
             $id = $entry->scope;
