@@ -109,6 +109,11 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return $work['cursor'];
     }
 
+    public function loadCursors(string $id, array $tags): array
+    {
+        return [$this->loadCursor($id), $this->tagCursors($id, $tags)];
+    }
+
     public function lockTags(array $targets): void
     {
         if ([] !== $targets && !$this->transactions->isTransactionActive()) {
@@ -151,7 +156,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         }
     }
 
-    public function ensureWorks(array $instances): array
+    public function ensureWorks(array $instances, array $locks = []): array
     {
         if (!$this->transactions->isTransactionActive()) {
             throw new \LogicException('Registering refresh instances requires an active transaction.');
@@ -163,6 +168,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
             }
             $created[$instance->id] = true;
         }
+        $this->lockTags($locks);
         return $created;
     }
 

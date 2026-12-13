@@ -202,21 +202,19 @@ final readonly class RefreshWorker
         // Child requests precede the parent's follow-up traversal or continuation.
         $queue = $this->cache->pending();
         if (null !== $rows[0]['tag']) {
-            $this->connection->executeStatement(
-                'DELETE FROM cache_refresh_request WHERE id IN (?)',
-                [$ids],
-                [ArrayParameterType::STRING],
-            );
             /** @var non-empty-list<string> $tags */
             $tags = array_values(array_unique(array_column($rows, 'tag')));
-            if ($queue->isolated(static fn() => $executor->refreshScopes($tags, $cursor))) {
-                // This worker owns the work lock. An existing pass will cover the refreshed scopes.
-                $this->connection->executeStatement(
-                    'INSERT INTO cache_refresh_request (work)
-                     SELECT ? WHERE NOT EXISTS (SELECT 1 FROM cache_refresh_request WHERE work = ? AND tag IS NULL)',
-                    [$work, $work],
-                );
-            }
+            $schedule = $queue->isolated(static fn() => $executor->refreshScopes($tags, $cursor));
+            // Only tagged rows are consumed. They cannot affect the pending traversal check.
+            $this->connection->executeStatement(
+                'WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
+                 INSERT INTO cache_refresh_request (work)
+                 SELECT ? WHERE CAST(? AS boolean) AND NOT EXISTS (
+                     SELECT 1 FROM cache_refresh_request WHERE work = ? AND tag IS NULL
+                 )',
+                [$ids, $work, $schedule, $work],
+                [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN, ParameterType::STRING],
+            );
             return;
         }
         $progress = $queue->isolated(static fn() => $executor->traverse($cursor));

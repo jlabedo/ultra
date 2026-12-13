@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Tests\Benchmark;
 
+use Doctrine\DBAL\Configuration;
 use Symfony\Component\Process\Process;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\Mapper\UltraNormalizer;
@@ -13,19 +14,27 @@ use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
+use Ultra\Testing\SqlTrace;
+use Ultra\Testing\SqlTraceMiddleware;
 
 // Run the identical workload against any installed checkout supporting ProjectingEventStore.
 $checkout = realpath($argv[1] ?? dirname(__DIR__, 4));
 require $checkout . '/vendor/autoload.php';
 require_once __DIR__ . '/PartitionCounter.php';
 
-$child = isset($argv[2]);
-$schema = $argv[2] ?? 'refresh_bench_' . bin2hex(random_bytes(6));
+$trace = '--trace' === ($argv[2] ?? null) ? new SqlTrace() : null;
+$config = new Configuration();
+if (null !== $trace) {
+    $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+}
+$child = isset($argv[2]) && null === $trace;
+$schema = $child ? $argv[2] : 'refresh_bench_' . bin2hex(random_bytes(6));
 if (!preg_match('/^refresh_bench_[a-f0-9]{12}$/D', $schema)) {
     throw new \InvalidArgumentException('Invalid benchmark schema.');
 }
 $db = PostgresConnectionSupport::connection(
     getenv('ULTRA_TEST_POSTGRES_DSN') ?: 'pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test',
+    $config,
 );
 if (!$child) {
     $db->executeStatement('CREATE SCHEMA ' . $schema);
@@ -66,6 +75,7 @@ try {
     }
 
     $times = [];
+    $trace?->clear();
     $start = hrtime(true);
     foreach ([...$batch, ...$batch] as $event) {
         $before = hrtime(true);
@@ -73,6 +83,7 @@ try {
         $times[] = (hrtime(true) - $before) / 1e6;
     }
     $overlap = $process->isRunning();
+    $calls = null === $trace ? [] : ['append_postgres_calls' => count($trace->entries())];
     if (0 !== $process->wait()) {
         throw new \RuntimeException($process->getErrorOutput());
     }
@@ -91,6 +102,7 @@ try {
             'append_p95_ms' => $times[(int) ceil(count($times) * 0.95) - 1],
             'remaining_events_per_second' => (4096 + 64 - 32) / $elapsed,
             'elapsed_seconds' => $elapsed,
+            ...$calls,
         ], JSON_THROW_ON_ERROR),
         PHP_EOL;
 } finally {

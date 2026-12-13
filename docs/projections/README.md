@@ -236,6 +236,8 @@ family isolation, partition routing and idempotent registration.
 
 The [concurrent replay benchmark](../../src/Projection/Tests/Benchmark/concurrent-replay.php)
 measures synchronous append latency while a worker rebuilds the same partitions.
+Pass `. --trace` to count producer calls during the 64 measured appends
+on the current checkout. The count excludes setup, worker calls and verification.
 See the [protocol and results](../research/cache-refresh-projections.md#concurrent-replay-measurements).
 
 The [segment benchmark](../../src/Projection/Tests/Benchmark/async.php) targets historical checkouts with the segment coordinator. Select an earlier checkout with its `--checkout` option.

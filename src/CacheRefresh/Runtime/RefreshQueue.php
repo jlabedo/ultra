@@ -190,8 +190,7 @@ final class RefreshQueue
             if (null === $executor) {
                 continue;
             }
-            $cursor = $this->cache->loadCursor((string) $work);
-            if ($executor->refreshLockedScopes(array_values($request['scopes']), $cursor)) {
+            if ($executor->refreshLockedScopes(array_values($request['scopes']))) {
                 $traversals[$work] = (string) $work;
             }
         }

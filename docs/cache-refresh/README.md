@@ -187,6 +187,13 @@ Each lock and local cursor belongs to `(work, tag)`. The work ID already identif
 the family and instance key, so the tag is the exact scope identifier. Scoped
 progress references its registered work through a foreign key.
 
+Producers that lock scopes before writing can pass the lock targets to
+`ensureWorks($instances, $locks)`. PostgreSQL combines the lookup with lock
+acquisition when all instances exist. Otherwise it registers missing instances
+before locking. After acquiring the locks, `loadCursors($id, $tags)` reads
+global and local progress together in a fresh snapshot. A worker already
+holds the work lock and reads only local progress after locking the scopes.
+
 Set `scheduleTraversal: true` to request a traversal. The worker schedules it if
 none is pending for that work. A receipt for the tag becomes ready when the targeted
 writes commit. The resulting traversal carries no tag receipt. A caller that applies

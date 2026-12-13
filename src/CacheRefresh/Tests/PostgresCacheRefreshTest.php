@@ -302,6 +302,30 @@ final class PostgresCacheRefreshTest extends TestCase
         }
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_registration_locks_the_same_scopes_as_the_worker_until_commit(bool $existing): void
+    {
+        $work = new RefreshInstance('daily');
+        if ($existing) {
+            $this->cache->activate($work->id, $work->family, $work->key);
+        }
+        $targets = [['work' => $work->id, 'tag' => 'Alice'], ['work' => $work->id, 'tag' => 'Bob']];
+        $this->peer->executeStatement("SET lock_timeout = '30ms'");
+        $this->db->transactional(function () use ($work, $targets, $existing): void {
+            self::assertSame($existing ? [] : [$work->id => true], $this->cache->ensureWorks([$work], $targets));
+            foreach ($targets as $target) {
+                try {
+                    $this->peer->transactional(fn() => $this->producer->lockTags([$target]));
+                    self::fail('A competing worker acquired the producer lock.');
+                } catch (DriverException $failure) {
+                    self::assertSame('55P03', $failure->getSQLState());
+                }
+            }
+        });
+        $this->peer->transactional(fn() => $this->producer->lockTags($targets));
+    }
+
     public function test_workers_only_process_committed_invalidations_and_duplicate_targets_are_appended_once(): void
     {
         foreach (['a', 'b'] as $work) {
@@ -531,7 +555,7 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertNotNull($receipt);
         self::assertTrue($worker->processOne());
         self::assertSame([7 => "\xFF"], $this->producer->tagCursors('incremental', ['7']));
-        self::assertSame("\0start", $this->producer->loadCursor('incremental'));
+        self::assertSame(["\0start", [7 => "\xFF"]], $this->producer->loadCursors('incremental', ['7', '07']));
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
         self::assertTrue($worker->processOne());
         self::assertSame('end', $this->producer->loadCursor('incremental'));

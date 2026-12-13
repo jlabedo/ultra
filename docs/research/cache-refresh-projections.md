@@ -466,3 +466,39 @@ Median throughput fell by about 9% while append p95 stayed close to 31 ms.
 The ranges overlap. These local runs measure the combined changes under one
 workload. They cannot isolate the cost of a particular change or predict the
 benefit of parallel replay at larger volumes.
+
+## PostgreSQL round trips
+
+Compared with `3cac6959`, a registered projection combines the identity lookup
+and partition locks. Synchronous calculation reads global and local cursors
+together after taking those locks. A worker consumes targeted requests and
+conditionally schedules the next traversal in one statement after processing
+dependent invalidations.
+
+The following local PostgreSQL 18.6 measurements use QueryStreams and five
+alternating runs of each checkout. Use the same scripts from the new checkout
+with the checkout path as the first argument. Run `queue-comparison.php` with
+`backlog --trace` and `sparse --trace`, and `concurrent-replay.php` with
+`--trace`. Counts include transaction commands. Durations are medians.
+
+| Scenario and phase | Calls before | Calls after | Time before | Time after |
+| --- | ---: | ---: | ---: | ---: |
+| Backlog, 32 appends | 224 | 192 | 106.1 ms | 101.4 ms |
+| Backlog, worker | 801 | 791 | 753.8 ms | 745.8 ms |
+| Sparse, 64 appends | 400 | 352 | 122.3 ms | 113.4 ms |
+| Sparse, worker | 2,832 | 2,720 | 953.1 ms | 906.6 ms |
+| Concurrent, 64 appends (time per append at p95) | 768 | 640 | 31.10 ms | 29.45 ms |
+
+Concurrent throughput varied from run to run, with medians of 3,436 and
+3,356 events per second respectively. These samples show fewer driver calls
+and no clear gain in total concurrent throughput.
+
+The [single-partition benchmark](../../src/Projection/Tests/Benchmark/partition-append.php)
+ran three times per checkout with `query-streams 100 31`. The median of the
+three append p50 measurements fell from 3.49 to 3.17 ms after consolidation.
+With 1,000 events still to replay it went from 27.66 to 27.77 ms.
+
+A separate experiment grouped targeted reads for nearby partition checkpoints.
+It cut backlog worker calls from 801 to 408 but increased median drain time
+from 733 to 836 ms in five alternating trials. We kept independent partition
+reads to avoid the extra filtering and replay complexity.

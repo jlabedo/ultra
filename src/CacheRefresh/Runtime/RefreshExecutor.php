@@ -20,7 +20,7 @@ final readonly class RefreshExecutor
     public function refreshScopes(array $scopes, ?string $cursor): bool
     {
         $this->cache->lockTags($this->locks($scopes));
-        return $this->refreshLockedScopes($scopes, $cursor);
+        return $this->applyScopes($scopes, $cursor, $this->cache->tagCursors($this->instance->id, $scopes));
     }
 
     /**
@@ -40,14 +40,23 @@ final readonly class RefreshExecutor
      * The caller holds the locks returned by locks() until commit.
      * @param non-empty-list<string> $scopes
      */
-    public function refreshLockedScopes(array $scopes, ?string $cursor): bool
+    public function refreshLockedScopes(array $scopes): bool
+    {
+        [$cursor, $local] = $this->cache->loadCursors($this->instance->id, $scopes);
+        return $this->applyScopes($scopes, $cursor, $local);
+    }
+
+    /** @param non-empty-list<string> $scopes
+     * @param array<array-key, string> $local
+     */
+    private function applyScopes(array $scopes, ?string $cursor, array $local): bool
     {
         $handler = $this->handler;
         if (!$handler instanceof TargetedRefresh) {
             throw new \LogicException('The family does not support targeted refresh: ' . $this->instance->family);
         }
         $locked = [];
-        $entries = $this->load($scopes, $locked);
+        $entries = self::entries($scopes, $locked, $local);
         $batch = new ScopeBatch($this->instance->key, $cursor, $entries);
         $result = $this->cache->pending()->producing(
             $this->instance->family,
@@ -71,7 +80,7 @@ final readonly class RefreshExecutor
         $locked = [];
         $pass = new TraversalContext($this->instance->key, $cursor, function (array $scopes) use (&$locked): array {
             $this->cache->lockTags($this->locks($scopes));
-            return $this->load($scopes, $locked);
+            return self::entries($scopes, $locked, $this->cache->tagCursors($this->instance->id, $scopes));
         });
         $result = $this->cache->pending()->producing(
             $this->instance->family,
@@ -85,13 +94,13 @@ final readonly class RefreshExecutor
     /**
      * @param non-empty-list<string> $scopes
      * @param array<array-key, bool> $locked
+     * @param array<array-key, string> $cursors
      * @return non-empty-list<ScopeCursor>
      */
-    private function load(array $scopes, array &$locked): array
+    private static function entries(array $scopes, array &$locked, array $cursors): array
     {
         $scopes = array_values(array_unique($scopes));
         $locked += array_fill_keys($scopes, true);
-        $cursors = $this->cache->tagCursors($this->instance->id, $scopes);
         return array_map(static fn(string $id): ScopeCursor => new ScopeCursor($id, $cursors[$id] ?? null), $scopes);
     }
 

@@ -15,6 +15,12 @@ interface CacheRefresh
 
     public function loadCursor(string $id): ?string;
 
+    /** Read global and local progress together after acquiring the scope locks.
+     * @param non-empty-list<string> $tags
+     * @return array{?string, array<array-key, string>}
+     */
+    public function loadCursors(string $id, array $tags): array;
+
     /** Serialize scope updates within a work until commit.
      * @param list<array{work: string, tag: string}> $targets
      */
@@ -36,10 +42,12 @@ interface CacheRefresh
     public function scheduleTraversals(array $works): void;
 
     /** Register fixed instances without scheduling them. Return the IDs created by this call.
+     * Optionally lock all supplied scopes before returning. Read cursors in a later statement.
+     * @param list<array{work: string, tag: string}> $locks
      * @param non-empty-list<RefreshInstance> $instances
      * @return array<array-key, true>
      */
-    public function ensureWorks(array $instances): array;
+    public function ensureWorks(array $instances, array $locks = []): array;
 
     /** @param list<array{work: string, tag?: ?string}> $targets */
     public function invalidate(array $targets): void;

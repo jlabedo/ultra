@@ -49,6 +49,32 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         return null === $cursor ? null : pack('H*', $cursor);
     }
 
+    public function loadCursors(string $id, array $tags): array
+    {
+        // A null tag identifies the global row, even when its cursor is null.
+        /** @var list<array{tag: ?string, cursor: ?string}> $rows */
+        $rows = $this->connection->fetchAllAssociative(
+            "SELECT NULL AS tag, encode(cursor, 'hex') AS cursor FROM cache_refresh_work WHERE id = ?
+             UNION ALL
+             SELECT tag, encode(cursor, 'hex') FROM cache_refresh_tag_cursor WHERE work = ? AND tag IN (?)",
+            [$id, $id, $tags],
+            [ParameterType::STRING, ParameterType::STRING, ArrayParameterType::STRING],
+        );
+        if ([] === $rows) {
+            throw new \LogicException('The refresh work is not registered: ' . $id);
+        }
+        $global = null;
+        $local = [];
+        foreach ($rows as $row) {
+            if (null === $row['tag']) {
+                $global = null === $row['cursor'] ? null : pack('H*', $row['cursor']);
+            } else {
+                $local[$row['tag']] = pack('H*', (string) $row['cursor']);
+            }
+        }
+        return [$global, $local];
+    }
+
     public function lockTags(array $targets): void
     {
         if ([] === $targets) {
@@ -57,11 +83,15 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Tag locks require an active transaction.');
         }
-        $this->connection->executeQuery("SELECT pg_advisory_xact_lock(lock_id) FROM (
-                SELECT DISTINCT hashtextextended(jsonb_build_array('cache-refresh-tag', work, tag)::text, 0) AS lock_id
-                FROM jsonb_to_recordset(CAST(? AS jsonb)) AS targets(work text, tag text) ORDER BY lock_id
-            ) locks", [json_encode($targets, JSON_THROW_ON_ERROR)]);
+        $this->connection->executeQuery(self::LOCK_TAGS, [json_encode($targets, JSON_THROW_ON_ERROR)]);
     }
+
+    private const string LOCK_TAGS = <<<'SQL'
+        SELECT pg_advisory_xact_lock(lock_id) FROM (
+            SELECT DISTINCT hashtextextended(jsonb_build_array('cache-refresh-tag', work, tag)::text, 0) AS lock_id
+            FROM jsonb_to_recordset(CAST(? AS jsonb)) AS targets(work text, tag text) ORDER BY lock_id
+        ) locks
+        SQL;
 
     public function tagCursors(string $work, array $tags): array
     {
@@ -169,7 +199,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         });
     }
 
-    public function ensureWorks(array $instances): array
+    public function ensureWorks(array $instances, array $locks = []): array
     {
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Registering refresh instances requires an active transaction.');
@@ -182,11 +212,25 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             }
             $pending[$instance->id] = $instance;
         }
-        $existing = $this->connection->fetchAllAssociative(
-            'SELECT id, family, work_key FROM cache_refresh_work WHERE id IN (?)',
-            [array_keys($pending)],
-            [ArrayParameterType::STRING],
-        );
+        $lookup = 'SELECT id, family, work_key FROM cache_refresh_work WHERE id IN (?)';
+        $parameters = [array_keys($pending)];
+        $types = [ArrayParameterType::STRING];
+        if ([] !== $locks) {
+            // Fixed identities are immutable. Lock in the lookup only when all works already exist.
+            // Otherwise register missing works first to preserve lock order across producers.
+            $lookup =
+                'WITH registered AS MATERIALIZED ('
+                . $lookup
+                . '), acquired AS ('
+                . self::LOCK_TAGS
+                . ' WHERE (SELECT count(*) FROM registered) = ?)
+                SELECT registered.* FROM registered CROSS JOIN (SELECT count(*) FROM acquired) locked';
+            $parameters[] = json_encode($locks, JSON_THROW_ON_ERROR);
+            $parameters[] = count($pending);
+            $types[] = ParameterType::STRING;
+            $types[] = ParameterType::INTEGER;
+        }
+        $existing = $this->connection->fetchAllAssociative($lookup, $parameters, $types);
         foreach ($existing as $row) {
             $instance = $pending[$row['id']];
             if ($row['family'] !== $instance->family || $row['work_key'] !== $instance->key) {
@@ -215,6 +259,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         foreach (array_diff_key($pending, $result) as $instance) {
             $this->activate($instance->id, $instance->family, $instance->key, schedule: false);
         }
+        $this->lockTags($locks);
         return $result;
     }
 

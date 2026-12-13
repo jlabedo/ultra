@@ -82,7 +82,6 @@ readonly class ProjectionRefresh
             ksort($partitions, SORT_STRING);
             $families = array_map(strval(...), array_keys($partitions));
             $works = array_map(static fn(string $family): RefreshInstance => new RefreshInstance($family), $families);
-            $created = $this->cache->ensureWorks($works);
             $locks = [];
             $executors = [];
             foreach ($works as $work) {
@@ -96,7 +95,7 @@ readonly class ProjectionRefresh
                 array_push($locks, ...$executor->locks(array_values($partitions[$family])));
             }
             // Sequence assignment and refreshes of the same partition share this lock.
-            $this->cache->lockTags($locks);
+            $created = $this->cache->ensureWorks($works, $locks);
             $persist();
             foreach ($works as $work) {
                 $family = $work->family;
