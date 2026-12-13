@@ -18,7 +18,7 @@ services:
         autowire: false
 
     Ultra\Transaction\TransactionManager:
-        class: Ultra\UnitOfWork\DbalTransactionManager
+        class: Ultra\Transaction\DbalTransactionManager
 
     Ultra\MappedTable\MappedTableAdapter:
         class: Ultra\MappedTable\PostgresMappedTableAdapter

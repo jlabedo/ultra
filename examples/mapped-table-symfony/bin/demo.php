@@ -8,7 +8,7 @@ use MappedTableSymfonyExample\DemoDatabase;
 use MappedTableSymfonyExample\WorkshopContainer;
 use MappedTableSymfonyExample\WorkshopRegistration;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
@@ -25,7 +25,7 @@ try {
     $webContainer = $compiled->using($database->connection);
     $web = $webContainer->get(WorkshopRegistration::class);
     $desk = $compiled->using($deskConnection)->get(WorkshopRegistration::class);
-    $webRunner = $webContainer->get(UnitOfWorkRunner::class);
+    $webRunner = $webContainer->get(UnitOfWork::class);
 
     $workshop = 'intro-woodwork';
     $web->publish($workshop, 'Initiation au travail du bois', 6, ['club-local' => 2]);

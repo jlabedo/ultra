@@ -15,7 +15,7 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\StateStore\StateStore;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /**
  * @internal
@@ -52,7 +52,7 @@ final class StateStoreBookingTest extends BookingScenarioTestCase
         $connection = self::getContainer()->get(Connection::class);
         try {
             self::getContainer()
-                ->get(UnitOfWorkRunner::class)
+                ->get(UnitOfWork::class)
                 ->run(function () use ($connection): void {
                     $this->driver()->book('b1', 'blue', 'ada', Slot::of('2026-09-10 10:00', '2026-09-10 11:00'));
                     self::assertFalse($connection->isTransactionActive());
@@ -72,7 +72,7 @@ final class StateStoreBookingTest extends BookingScenarioTestCase
     public function test_related_states_can_be_created_and_booked_in_one_flush(): void
     {
         self::getContainer()
-            ->get(UnitOfWorkRunner::class)
+            ->get(UnitOfWork::class)
             ->run(function (): void {
                 $this->driver()->registerCompany('acme', 'Acme', 60);
                 $this->driver()->registerMember('ada', 'acme', 'ada@example.test');

@@ -10,10 +10,10 @@
         }
     ],
     "require": {
-        "php": ">=8.5",
-        "ultra/unit-of-work": "*"
+        "php": ">=8.5"
     },
     "suggest": {
+        "ultra/unit-of-work": "Required by EventStoreUnitOfWork for buffered appends.",
         "ultra/in-memory-storage": "Required to use InMemoryEventStore."
     },
     "autoload": {

@@ -7,7 +7,8 @@
         "php": ">=8.5",
         "doctrine/dbal": "^4.0",
         "ultra/cache-refresh": "self.version",
-        "ultra/schema": "self.version"
+        "ultra/schema": "self.version",
+        "ultra/unit-of-work": "self.version"
     },
     "suggest": {
         "symfony/console": "Provides the cache refresh drain command."

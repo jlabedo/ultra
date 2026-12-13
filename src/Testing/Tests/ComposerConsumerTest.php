@@ -73,6 +73,7 @@ final class ComposerConsumerTest extends TestCase
             'require' => [
                 'symfony/dependency-injection' => '8.1.*',
                 'ultra/testing-in-memory' => '*',
+                'ultra/stateful-message-handling' => '*',
             ],
         ], 'testing-in-memory.php');
     }

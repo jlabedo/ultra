@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling\Async;
 
 use Ultra\Time\Duration;
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /**
  * Buffers async acknowledgements so they are flushed with the surrounding unit-of-work transaction.
  */
-final class AsyncReceiverUnitOfWork implements AsyncMessageReceiver, UnitOfWork
+final class AsyncReceiverUnitOfWork implements AsyncMessageReceiver, UnitOfWorkParticipant
 {
     /** @var list<AsyncDelivery> */
     private array $pendingAcknowledgements = [];

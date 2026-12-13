@@ -21,8 +21,8 @@ use Ultra\Projection_Postgres\PostgresProjectionRefresh;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 final class PartitionProjectionTest extends ProjectionTestCase
 {
@@ -103,7 +103,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
             ->withService($fixture->connection, Connection::class)
             ->withService($fixture->transactions, TransactionManager::class)
             ->withService($model)
-            ->withAlias('test.runner', UnitOfWorkRunner::class)
+            ->withAlias('test.runner', UnitOfWork::class)
             ->boot();
         $runner = $container->get('test.runner');
         $fixture->store->append([self::courseCreatedEvent('A', 'History')]);

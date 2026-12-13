@@ -27,8 +27,8 @@ use Ultra\Projection\Tests\Support\StubProjection;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\SymfonyBundle\UltraBundle;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 require_once __DIR__ . '/Support/Fixtures.php';

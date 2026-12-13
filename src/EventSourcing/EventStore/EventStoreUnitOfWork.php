@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore;
 
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /**
  * Buffers event-store appends while preserving read-your-own-pending-writes semantics through the EventStore API.
@@ -12,7 +12,7 @@ use Ultra\UnitOfWork\UnitOfWork;
  * The visible event list includes pending writes, while the checkpoint comes from the wrapped store so optimistic
  * concurrency stays aligned with the underlying transaction resource.
  */
-final class EventStoreUnitOfWork implements EventStore, UnitOfWork
+final class EventStoreUnitOfWork implements EventStore, UnitOfWorkParticipant
 {
     /** @var list<Event> */
     private array $bufferedEvents = [];

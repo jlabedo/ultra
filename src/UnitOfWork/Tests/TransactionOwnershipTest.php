@@ -10,10 +10,11 @@ use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\Transaction\NoTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\NoTransactionManager;
+use Ultra\UnitOfWork\DbalUnitOfWork;
 
 final class TransactionOwnershipTest extends TestCase
 {
@@ -176,6 +177,31 @@ final class TransactionOwnershipTest extends TestCase
             TransactionMode::JoinOrStart,
         ));
         self::assertFalse($manager->isTransactionActive());
+    }
+
+    public function test_lazy_transaction_survives_flush_and_rolls_back_caught_nested_failures(): void
+    {
+        $this->connect();
+        $unit = new DbalUnitOfWork([], new DbalTransactionManager($this->connection));
+        $unit->run(function () use ($unit): void {
+            self::assertSame($this->connection, $unit->connection());
+            self::assertFalse($this->connection->isTransactionActive());
+            $unit->ensureTransaction();
+            $unit->connection()->insert('unit_of_work_values', ['value' => 'abandoned']);
+            $unit->flush();
+            self::assertSame(1, $this->connection->getTransactionNestingLevel());
+            try {
+                $unit->run(static fn() => throw new \RuntimeException());
+            } catch (\RuntimeException) {
+                self::assertTrue($unit->isRollbackOnly());
+            }
+        });
+        self::assertFalse($this->connection->isTransactionActive());
+        $unit->run(static function () use ($unit): void {
+            $unit->ensureTransaction();
+            $unit->connection()->insert('unit_of_work_values', ['value' => 'next']);
+        });
+        self::assertSame(['next'], $this->connection->fetchFirstColumn('SELECT value FROM unit_of_work_values'));
     }
 
     private function connect(): void

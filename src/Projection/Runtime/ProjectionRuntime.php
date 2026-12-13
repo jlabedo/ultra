@@ -6,8 +6,6 @@ namespace Ultra\Projection;
 
 use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\UnitOfWork\NoTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class ProjectionRuntime
@@ -15,23 +13,13 @@ final class ProjectionRuntime
     private bool $applying = false;
     private readonly ProjectionDefinition $definition;
 
-    private readonly ?TransactionalUnitOfWorkRunner $runner;
-
     public function __construct(
         private readonly object $projection,
         private readonly UltraNormalizer $normalizer,
         ?ProjectionDefinition $definition = null,
-        ?TransactionalUnitOfWorkRunner $runner = null,
-        private readonly ?TransactionalUnitOfWorkRunner $batchRunner = null,
+        private readonly ?UnitOfWork $unitOfWork = null,
     ) {
         $this->definition = $definition ?? ProjectionDefinition::fromProjection($projection);
-        $this->runner =
-            $runner
-            ?? (
-                $projection instanceof UnitOfWork
-                    ? new TransactionalUnitOfWorkRunner($projection, new NoTransactionManager())
-                    : null
-            );
     }
 
     /** @param list<Event> $events */
@@ -49,11 +37,10 @@ final class ProjectionRuntime
                 }
                 $this->flush();
             };
-            $batch = fn() => null === $this->runner ? $apply() : $this->runner->runInTransaction($apply);
-            if (null === $this->batchRunner) {
-                $batch();
+            if (null === $this->unitOfWork || $this->unitOfWork->isActive()) {
+                $apply();
             } else {
-                $this->batchRunner->runInTransaction($batch);
+                $this->unitOfWork->runInTransaction($apply);
             }
         } finally {
             $this->applying = false;

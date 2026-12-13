@@ -14,10 +14,10 @@ use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 $container = new ContainerBuilder();
 
@@ -38,6 +38,6 @@ $container
 
 $container->register(WorkshopSchema::class)->setAutoconfigured(true);
 $container->register(WorkshopRegistration::class)->setAutowired(true)->setPublic(true);
-$container->getAlias(UnitOfWorkRunner::class)->setPublic(true);
+$container->getDefinition(UnitOfWork::class)->setPublic(true);
 
 return $container;

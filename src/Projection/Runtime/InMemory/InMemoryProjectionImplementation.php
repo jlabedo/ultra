@@ -17,6 +17,7 @@ use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRefresh;
 use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final readonly class InMemoryProjectionImplementation implements ProjectionImplementationInterface
 {
@@ -33,6 +34,11 @@ final readonly class InMemoryProjectionImplementation implements ProjectionImple
             ->register($transactionsId, InMemoryTransactionManager::class)
             ->setFactory([$implementation, 'transactions'])
             ->setArguments([new Reference(TransactionManager::class)]);
+
+        // Capture memory snapshots before the application opens the SQL transaction.
+        if ($container->hasDefinition(UnitOfWork::class)) {
+            $container->getDefinition(UnitOfWork::class)->setArgument(1, $transactions);
+        }
 
         if (!$container->has(InMemoryCacheRefresh::class)) {
             $container

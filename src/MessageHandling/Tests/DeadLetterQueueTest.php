@@ -20,6 +20,7 @@ use Ultra\MessageHandling_PostgresQueue\AsyncEnvelopeCodecInterface;
 use Ultra\MessageHandling_PostgresQueue\EncodedAsyncEnvelope;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\Duration;
+use Ultra\UnitOfWork\UnitOfWork;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
@@ -48,7 +49,7 @@ final class DeadLetterQueueTest extends QueueTestCase
             });
         $container = new Container();
         $container->set('test.route', $handler);
-        $worker = new QueueWorker($f->queue, $container);
+        $worker = new QueueWorker($f->queue, $container, new UnitOfWork([]));
 
         $this->assertWorkerFailure($worker, $failure);
         static::assertSame(0, $f->queue->countFailed());

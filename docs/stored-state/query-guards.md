@@ -89,7 +89,7 @@ replay after the lock statements finish. See the [flush benchmark](mapped-table-
 
 Direct SQL, independently flushed row sets and other external writers need to follow the same protocol for
 the invariant to hold. Acquisition is cooperative. The database remains responsible for its constraints.
-The coordinator consumes the guards and query expectations on successful flush. The runner clears pending
+The coordinator consumes the guards and query expectations on successful flush. The unit of work clears pending
 work after rollback or when the decision itself fails.
 
 ## StateStore writes and errors

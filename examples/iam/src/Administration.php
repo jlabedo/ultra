@@ -20,14 +20,14 @@ use IamExample\State\TenantState;
 use Psr\Clock\ClockInterface;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\StateStore\StateStore;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** Command boundary. The actor is a verified identity supplied by the transport, never by a request body. */
 final readonly class Administration
 {
     public function __construct(
         private StateStore $states,
-        private TransactionalUnitOfWorkRunner $runner,
+        private UnitOfWork $unitOfWork,
         private Authorization $authorization,
         private QueryGuard $authorizationGuard,
         private ClockInterface $clock,
@@ -117,10 +117,10 @@ final readonly class Administration
     private function write(LocalId $actor, string $operation, object $target, callable $change): void
     {
         // SQL reads committed data. Enforce one command per unit of work so a queued revocation cannot be ignored.
-        if ($this->runner->hasActiveTransaction()) {
+        if ($this->unitOfWork->isActive() || $this->unitOfWork->isTransactionActive()) {
             throw new \LogicException('IAM commands cannot be batched inside another unit of work.');
         }
-        $this->runner->run(function () use ($actor, $operation, $target, $change): void {
+        $this->unitOfWork->run(function () use ($actor, $operation, $target, $change): void {
             $this->requireExisting(TenantState::class, $actor->tenantId);
             // An earlier successful check must not let an administrator recreate access after their revocation.
             $allowed = $this->authorizationGuard->observe($actor->tenantId, fn(): bool => $this->authorization->allows(

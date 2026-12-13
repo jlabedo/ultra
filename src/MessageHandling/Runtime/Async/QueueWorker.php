@@ -7,7 +7,7 @@ namespace Ultra\MessageHandling\Async;
 use Psr\Container\ContainerInterface;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
 use Ultra\Time\Duration;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** Reserves, dispatches and acknowledges a delivery on its originating queue. */
 final readonly class QueueWorker
@@ -16,7 +16,7 @@ final readonly class QueueWorker
     public function __construct(
         private AsyncMessageReceiver $receiver,
         private ContainerInterface $container,
-        private ?UnitOfWorkRunner $unitOfWorkRunner = null,
+        private UnitOfWork $unitOfWork,
         private ?array $queueNames = null,
     ) {}
 
@@ -87,16 +87,14 @@ final readonly class QueueWorker
             /** @var MessageHandlerInterface $handler */
             $handler = $this->container->get($route);
 
-            $work = function () use ($handler, $envelope, $delivery): void {
+            // The handler must not flush before its acknowledgement has been buffered.
+            $this->unitOfWork->run(function () use ($handler, $envelope, $delivery): void {
                 $handler->__invoke($envelope->message, $envelope->messageContext);
+                if ($this->unitOfWork->isRollbackOnly()) {
+                    throw new \LogicException('Cannot acknowledge a delivery marked rollback-only.');
+                }
                 $this->receiver->acknowledge($delivery);
-            };
-
-            if (null !== $this->unitOfWorkRunner) {
-                $this->unitOfWorkRunner->run($work);
-            } else {
-                $work();
-            }
+            });
         } catch (\Throwable $e) {
             $this->receiver->release($delivery, reason: $e);
 

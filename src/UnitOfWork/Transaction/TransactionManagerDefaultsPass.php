@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Ultra\UnitOfWork;
+namespace Ultra\Transaction;
 
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Ultra\Transaction\TransactionManager;
 
 /** @internal Supplies the shared default after the application and bundle configuration has loaded. */
 final class TransactionManagerDefaultsPass implements CompilerPassInterface

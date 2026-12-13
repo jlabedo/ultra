@@ -10,15 +10,17 @@ use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\UnitOfWork\DbalUnitOfWork;
 
-final class PostgresProjectionImplementation implements ProjectionImplementationInterface
+final readonly class PostgresProjectionImplementation implements ProjectionImplementationInterface
 {
-    private ?PostgresCacheRefresh $cache = null;
+    private DbalTransactionManager $transactions;
 
-    public function __construct(
-        private readonly Connection $connection,
-    ) {}
+    public function __construct(Connection $connection)
+    {
+        $this->transactions = new DbalTransactionManager($connection);
+    }
 
     public static function registerServices(ContainerBuilder $container): void
     {
@@ -27,12 +29,7 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
 
     public function transactions(): DbalTransactionManager
     {
-        return new DbalTransactionManager($this->connection);
-    }
-
-    public function createCache(): PostgresCacheRefresh
-    {
-        return $this->cache ??= new PostgresCacheRefresh($this->connection);
+        return $this->transactions;
     }
 
     public function createRefresh(
@@ -41,7 +38,7 @@ final class PostgresProjectionImplementation implements ProjectionImplementation
         int $batchSize = 100,
     ): PostgresProjectionRefresh {
         return new PostgresProjectionRefresh(
-            $this->createCache(),
+            new PostgresCacheRefresh(new DbalUnitOfWork([], $this->transactions)),
             $this->transactions(),
             $events,
             $catalog,

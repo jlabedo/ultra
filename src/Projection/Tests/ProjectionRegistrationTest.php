@@ -55,7 +55,35 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         static::assertSame('app:worker', $commands->get('app:worker')->getName());
     }
 
-    public function test_two_projections_use_the_same_named_unit_of_work(): void
+    public function test_sql_appends_and_in_memory_projection_work_share_rollback_and_retry(): void
+    {
+        require_once __DIR__ . '/Support/ProjectionFixtures.php';
+        $fixture = $this->fixture('postgres');
+        $container = $this
+            ->projectionUltraLight($fixture->store, new InMemoryProjectionImplementation())
+            ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
+            ->withService($fixture->transactions, \Ultra\Transaction\TransactionManager::class)
+            ->withClass(\Ultra\Projection\Tests\Support\BufferedCourseProjection::class)
+            ->withAlias('test.model', \Ultra\Projection\Tests\Support\BufferedCourseProjection::class)
+            ->withAlias('test.unit', \Ultra\UnitOfWork\UnitOfWork::class)
+            ->boot();
+        $unit = $container->get('test.unit');
+        $store = $container->eventStore();
+        $worker = $container->get('ultra.projection.refresh.consumer');
+        $worker->drain();
+
+        $unit->run(static function () use ($unit, $store): void {
+            $store->append([self::courseCreatedEvent('c', 'discarded')]);
+            $unit->flush();
+            $unit->markRollbackOnly();
+        });
+        static::assertFalse($worker->processOne());
+        $unit->run(static fn() => $store->append([self::courseCreatedEvent('c', 'committed')]));
+        $worker->drain();
+        static::assertSame(['committed'], $container->get('test.model')->names());
+    }
+
+    public function test_two_projections_use_the_application_unit_of_work(): void
     {
         require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $container = $this
@@ -66,11 +94,11 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
                 \Ultra\Projection\Tests\Support\BufferedRowsProjection::class,
                 \Ultra\Projection\Tests\Support\SecondBufferedRowsProjection::class,
             )
-            ->withAlias('projection', \Ultra\Projection\Tests\Support\BufferedProjectionRows::class)
-            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
+            ->withAlias('test.rows', \Ultra\Projection\Tests\Support\BufferedProjectionRows::class)
+            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWork::class)
             ->boot();
         $runner = $container->get('test.uow_runner');
-        $rows = $container->get('projection');
+        $rows = $container->get('test.rows');
         $flushes = $rows->flushes;
         $store = $container->eventStore();
         static::assertInstanceOf(\Ultra\EventStore\EventStoreUnitOfWork::class, $store);
@@ -79,14 +107,12 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             static::assertSame([], $rows->stored);
         });
         static::assertSame([], $rows->stored);
-        static::assertSame($flushes, $rows->flushes);
+        static::assertSame($flushes + 1, $rows->flushes);
         $worker = $container->get('ultra.projection.refresh.consumer');
-        $runner->run(static function () use ($rows, $worker): void {
-            static::assertSame(4, $worker->drain());
-            static::assertSame(['projected', 'second:projected'], $rows->stored);
-        });
+        static::assertSame(4, $worker->drain());
+        static::assertSame(['projected', 'second:projected'], $rows->stored);
         static::assertSame([], $rows->pending);
-        static::assertSame($flushes + 2, $rows->flushes);
+        static::assertSame($flushes + 3, $rows->flushes);
     }
 
     public function test_a_projection_implementing_unit_of_work_is_flushed_once_per_batch(): void
@@ -97,7 +123,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             ->withExtension(new \Ultra\UnitOfWork\UnitOfWorkExtension())
             ->withClass(\Ultra\Projection\Tests\Support\BufferedCourseProjection::class)
             ->withAlias('test.model', \Ultra\Projection\Tests\Support\BufferedCourseProjection::class)
-            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
+            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWork::class)
             ->boot();
         $model = $container->get('test.model');
         $clears = $model->clears;
@@ -105,15 +131,15 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             $container->eventStore()->append([self::courseCreatedEvent('c', 'projected')]);
         });
         static::assertSame([], $model->names());
-        static::assertSame($clears, $model->clears);
+        static::assertSame($clears + 1, $model->clears);
         static::assertSame(2, $container->get('ultra.projection.refresh.consumer')->drain());
         static::assertSame(['projected'], $model->names());
-        static::assertSame($clears + 1, $model->clears);
+        static::assertSame($clears + 2, $model->clears);
     }
 
     #[TestWith([false], 'explicitly synchronous')]
     #[TestWith([true], 'synchronous by default')]
-    public function test_a_synchronous_projection_flushes_its_private_unit_of_work_during_the_application_flush(bool $inherited): void
+    public function test_a_synchronous_projection_joins_the_application_flush(bool $inherited): void
     {
         require_once __DIR__ . '/Support/ProjectionFixtures.php';
         $modelClass = $inherited
@@ -137,18 +163,23 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
             })
             ->withClass($modelClass)
             ->withAlias('test.model', $modelClass)
-            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWorkRunner::class)
+            ->withAlias('test.uow_runner', \Ultra\UnitOfWork\UnitOfWork::class)
             ->boot();
         $model = $container->get('test.model');
         $clears = $model->clears;
         $container->get('test.uow_runner')->run(function () use ($container, $model): void {
-            $container->eventStore()->append([self::courseCreatedEvent('c', 'projected')]);
+            $container
+                ->eventStore()
+                ->append([
+                    self::courseCreatedEvent('c', 'projected'),
+                    self::courseCreatedEvent('d', 'also projected'),
+                ]);
             self::assertSame([], $model->names());
         });
-        self::assertSame(['projected'], $model->names());
+        self::assertSame(['projected', 'also projected'], $model->names());
         self::assertSame($clears + 1, $model->clears);
         $container->get('ultra.projection.refresh.consumer')->drain();
-        self::assertSame(['projected'], $model->names());
+        self::assertSame(['projected', 'also projected'], $model->names());
         self::assertSame($clears + 1, $model->clears);
     }
 

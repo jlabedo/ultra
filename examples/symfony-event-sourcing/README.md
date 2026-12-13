@@ -51,7 +51,7 @@ n'intervient pas dans les décisions. Voir les contrats
 
 `UltraBundle` découvre les extensions des packages installés. L'extension UnitOfWork
 décore l'event store et entoure les handlers compilés d'un travail transactionnel.
-Un appel englobant à `UnitOfWorkRunner` permet de regrouper plusieurs commandes :
+Un appel englobant à `UnitOfWork` permet de regrouper plusieurs commandes :
 
 ```php
 $work->run(function () use ($mediator): void {
@@ -69,9 +69,9 @@ et la même connexion DBAL, fournie par DoctrineBundle et configurée dans
 
 [OrderSummary](src/Projection/OrderSummary.php) reçoit son [dépôt](src/Projection/OrderSummaryRepository.php)
 par constructeur. L’attribut `#[MapTable]` sur la définition dans
-[OrderSummarySchema](src/Projection/OrderSummarySchema.php) rattache le buffer au
-coordinateur nommé `projection` avec `unitOfWork: 'projection'`. L’extension de
-projection relie ce coordinateur à l’exécution des lots.
+[OrderSummarySchema](src/Projection/OrderSummarySchema.php) rattache la table au
+même coordinateur que les écritures de l’application. Le worker réutilise ce
+coordinateur pour chaque lot dans sa propre transaction.
 L’adaptateur PostgreSQL utilise la même connexion DBAL que l’event store et le worker.
 
 Les handlers traitent `OrderPlaced` et `OrderShipped` dans l'ordre de chaque

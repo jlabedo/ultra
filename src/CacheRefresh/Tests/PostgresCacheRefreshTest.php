@@ -15,6 +15,8 @@ use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\UnitOfWork\DbalUnitOfWork;
 
 final class PostgresCacheRefreshTest extends TestCase
 {
@@ -25,6 +27,28 @@ final class PostgresCacheRefreshTest extends TestCase
     private PostgresCacheRefresh $cache;
     private PostgresCacheRefresh $producer;
     private RefreshWorker $worker;
+
+    public function test_routing_locks_survive_intermediate_flush_until_the_scope_commits(): void
+    {
+        $unit = new DbalUnitOfWork([], new DbalTransactionManager($this->db));
+        $cache = new PostgresCacheRefresh($unit);
+        $lock = function (): void {
+            $this->peer->executeStatement("SET LOCAL lock_timeout = '20ms'");
+            $this->producer->lockRouting(['counts'], true);
+        };
+        $unit->run(function () use ($cache, $unit, $lock): void {
+            $cache->lockRouting(['counts']);
+            $unit->flush();
+            try {
+                $this->peer->transactional($lock);
+                self::fail('The routing lock was released before commit.');
+            } catch (DriverException $failure) {
+                self::assertSame('55P03', $failure->getSQLState());
+            }
+        });
+        $this->peer->transactional($lock);
+        self::assertFalse($this->db->isTransactionActive());
+    }
 
     protected function setUp(): void
     {
@@ -48,8 +72,8 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->db->executeStatement(
             'CREATE TABLE daily_total (username text, day date, total bigint, PRIMARY KEY (username, day))',
         );
-        $this->cache = new PostgresCacheRefresh($this->db);
-        $this->producer = new PostgresCacheRefresh($this->peer);
+        $this->cache = new PostgresCacheRefresh(new DbalUnitOfWork([], new DbalTransactionManager($this->db)));
+        $this->producer = new PostgresCacheRefresh(new DbalUnitOfWork([], new DbalTransactionManager($this->peer)));
         $this->counts = new DailyCounts($this->db);
         $this->worker = $this->cache->worker(['counts' => $this->counts]);
     }
@@ -314,6 +338,49 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->producer->invalidate($targets);
         self::assertSame(2, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_request'));
         self::assertSame(2, $this->worker->drain());
+    }
+
+    public function test_failed_buffered_refresh_keeps_the_request_and_clears_work_before_retry(): void
+    {
+        $participant = new class implements \Ultra\UnitOfWork\UnitOfWorkParticipant {
+            public bool $pending = false;
+            public bool $fail = true;
+
+            public function hasPendingChanges(): bool
+            {
+                return $this->pending;
+            }
+
+            public function flush(): void
+            {
+                if ($this->fail) {
+                    throw new \RuntimeException('flush failed');
+                }
+                $this->pending = false;
+            }
+
+            public function clear(): void
+            {
+                $this->pending = false;
+            }
+        };
+        $unit = new DbalUnitOfWork($participant, new DbalTransactionManager($this->db));
+        $cache = new PostgresCacheRefresh($unit);
+        $worker = $cache->worker(['counts' => $this->counts]);
+        $cache->activate('daily', 'counts', 'all', false);
+        $cache->invalidate([$this->alice()]);
+        $this->counts->afterRead = static function () use ($participant): void {
+            $participant->pending = true;
+        };
+        self::assertTrue($worker->processOne());
+        self::assertFalse($participant->pending);
+        self::assertFalse($this->db->fetchOne('SELECT total FROM daily_total'));
+        self::assertSame('flush failed', $this->db->fetchOne('SELECT last_error FROM cache_refresh_request'));
+        $participant->fail = false;
+        $this->db->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
+        self::assertTrue($worker->processOne());
+        self::assertSame(0, $this->aliceCount());
+        self::assertFalse($worker->processOne());
     }
 
     public function test_failed_tag_rolls_back_its_writes_and_retries_without_blocking_another_tag(): void

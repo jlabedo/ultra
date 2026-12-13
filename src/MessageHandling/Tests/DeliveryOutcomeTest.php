@@ -12,16 +12,58 @@ use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaderNames;
 use Ultra\MessageHandling\Async\AsyncHeaders;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
+use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\Time\Duration;
+use Ultra\UnitOfWork\UnitOfWork;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 final class DeliveryOutcomeTest extends QueueTestCase
 {
+    #[DataProvider('acknowledgements')]
+    public function test_a_caught_nested_failure_releases_the_delivery_before_acknowledgement(bool $buffered): void
+    {
+        $fixture = $this->fixture();
+        $fixture->queue->enqueue($this->envelope('first'));
+        $receiver = $buffered ? new AsyncReceiverUnitOfWork($fixture->queue) : $fixture->queue;
+        $unit = new UnitOfWork($receiver instanceof AsyncReceiverUnitOfWork ? [$receiver] : []);
+        $handler = $this->createStub(MessageHandlerInterface::class);
+        $handler
+            ->method('__invoke')
+            ->willReturnCallback(static function () use ($unit): void {
+                try {
+                    $unit->run(static fn() => throw new \RuntimeException('nested failure'));
+                } catch (\RuntimeException) {
+                    // A handler can recover locally while the delivery still has to be retried.
+                }
+            });
+        $worker = new QueueWorker($receiver, new DeliveryContainer($handler, null), $unit);
+
+        try {
+            $worker->processOne();
+            self::fail('A rolled-back delivery must not count as processed.');
+        } catch (\LogicException $failure) {
+            self::assertStringContainsString('rollback-only', $failure->getMessage());
+        }
+
+        self::assertFalse($unit->isActive());
+        self::assertFalse($unit->hasPendingChanges());
+        $retry = $fixture->queue->reserve();
+        self::assertNotNull($retry);
+        self::assertSame(2, $retry->attempts);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function acknowledgements(): iterable
+    {
+        yield 'immediate' => [false];
+        yield 'buffered' => [true];
+    }
+
     /** @return iterable<string, array{string}> */
     public static function failures(): iterable
     {
@@ -52,7 +94,7 @@ final class DeliveryOutcomeTest extends QueueTestCase
         $handler = new RecordingDeliveryHandler('handler' === $stage ? $failure : null);
         $container = new DeliveryContainer($handler, 'lookup' === $stage ? $failure : null);
         $receiver = new AcknowledgementReceiver($f->queue, 'acknowledge' === $stage ? $failure : null);
-        $worker = new QueueWorker($receiver, $container);
+        $worker = new QueueWorker($receiver, $container, new UnitOfWork([]));
 
         try {
             $worker->drain();

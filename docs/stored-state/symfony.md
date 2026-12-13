@@ -35,8 +35,8 @@ services:
             $connection: '@doctrine.dbal.default_connection'
 ```
 
-The transaction manager used by `TransactionalUnitOfWorkRunner`, the shared mapped table adapter and query
-callbacks must all use the same connection. For an in-memory runner, use the adapter's `InMemoryRowDatabase`
+The transaction manager used by `UnitOfWork`, the shared mapped table adapter and query
+callbacks must all use the same connection. For an in-memory unit of work, use the adapter's `InMemoryRowDatabase`
 as the `TransactionManager`.
 
 See the [state mapping contract](mapping.md) for mappings and the [coworking service

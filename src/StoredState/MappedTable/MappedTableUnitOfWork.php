@@ -9,10 +9,10 @@ use Ultra\MappedTable\Guard\QueryGuardWork;
 use Ultra\MappedTable\Plan\RowSetDependencies;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /** Coordinates the defined row sets that persist in one transaction. */
-final readonly class MappedTableUnitOfWork implements UnitOfWork
+final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
 {
     /** @var array<string, MappedRowSet> */
     private array $rowSets;

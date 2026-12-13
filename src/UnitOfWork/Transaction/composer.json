@@ -6,6 +6,10 @@
     "require": {
         "php": ">=8.4"
     },
+    "suggest": {
+        "doctrine/dbal": "Required for DbalTransactionManager.",
+        "symfony/dependency-injection": "Required for TransactionManagerDefaultsPass."
+    },
     "autoload": {
         "psr-4": {
             "Ultra\\Transaction\\": ""

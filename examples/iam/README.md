@@ -2,7 +2,7 @@
 
 Cet exemple construit un contexte d'autorisation RBAC multi-tenant avec les
 composants existants d'Ultra. Les commandes passent par `StateStore`,
-`MappedRowSet` et `TransactionalUnitOfWorkRunner`. La vérification d'accès utilise
+`MappedRowSet` et `UnitOfWork`. La vérification d'accès utilise
 une seule requête Postgres, sans hydratation d'agrégats ni cache de permissions.
 Il est indépendant de Symfony et de l'event sourcing.
 
@@ -113,7 +113,7 @@ ci-dessous sur la même transaction, comme le fait l'administration IAM.
 ## Concurrence : une garde par tenant
 
 Les commandes décident avant l'ouverture de la transaction, conformément au
-runner Ultra. `Runtime` déclare le query guard `iam_authorization` sur les row sets
+UnitOfWork Ultra. `Runtime` déclare le query guard `iam_authorization` sur les row sets
 MappedTable et l'injecte dans `Administration`. La commande observe son autorisation via
 `QueryGuard::observe($actor->tenantId, ...)`, avant de préparer ses écritures.
 Au flush, les gardes sont acquises, l'autorisation est relue à l'heure courante,
@@ -146,10 +146,10 @@ déjà préparée sont rejetées. Les gardes restent **par tenant** : les mutati
 affectant l'autorisation d'un même tenant se sérialisent, les readers peuvent
 partager leur garde et les autres tenants restent indépendants. Les vérifications
 ordinaires via `Authorization::allows()` restent des lectures SQL sans garde. Le
-`Ultra\UnitOfWork\DbalTransactionManager` possède sa transaction et est
+`Ultra\Transaction\DbalTransactionManager` possède sa transaction et est
 configuré ici à `READ COMMITTED`, afin que
 la relecture voie les révocations validées pendant l'attente de la garde. Les
-commandes ne peuvent pas être imbriquées dans un autre runner : une requête SQL
+commandes ne peuvent pas être imbriquées dans un autre appel à UnitOfWork : une requête SQL
 ne verrait pas les révocations encore bufferisées dans la même unité de travail.
 
 Des écritures SQL directes ou via des row sets indépendants de ce coordinateur,
@@ -163,7 +163,7 @@ applicative normale reste `Administration`.
 Les primitives existantes suffisent à ce RBAC : identifiants composites,
 collections, états readonly, observation d'absence, contrôle optimiste, gardes
 coopératives, relecture SQL et flush transactionnel commun avec l'audit.
-Le transaction manager DBAL a été extrait dans `UnitOfWork`, avec isolation
+Le transaction manager DBAL a été extrait dans `Ultra\Transaction`, avec isolation
 configurable et restauration de l'isolation précédente. `observeExists()` a été
 ajouté à StateStore pour exprimer une dépendance à l'existence sans observer tout
 l'état.

@@ -21,7 +21,7 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\Projection_Postgres\PostgresProjectionRefresh;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** @internal */
 final class OrderFlowTest extends KernelTestCase
@@ -50,7 +50,7 @@ final class OrderFlowTest extends KernelTestCase
     public function test_commands_share_pending_history_and_projection_resumes_and_rebuilds(): void
     {
         self::getContainer()
-            ->get(UnitOfWorkRunner::class)
+            ->get(UnitOfWork::class)
             ->run(function (): void {
                 $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
                 $this->mediator->send(new ShipOrder('order-1'));
@@ -138,7 +138,7 @@ final class OrderFlowTest extends KernelTestCase
     {
         try {
             self::getContainer()
-                ->get(UnitOfWorkRunner::class)
+                ->get(UnitOfWork::class)
                 ->run(function (): void {
                     $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
                     $this->mediator->send(new PlaceOrder('order-1', 'Duplicate'));

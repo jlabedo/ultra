@@ -16,7 +16,7 @@ use Psr\Container\ContainerInterface;
 use Ultra\EventSourcedState\EventSourcedStateStore;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\StateStore\StateStore;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /**
  * Races are simulated deterministically: the first decision is loaded and buffered inside an open unit of work,
@@ -174,7 +174,7 @@ final class ConcurrentDecisionsTest extends CoworkingKernelTestCase
         $first->registerMember('hank', 'globex', 'hank@example.test');
 
         self::getContainer()
-            ->get(UnitOfWorkRunner::class)
+            ->get(UnitOfWork::class)
             ->run(function () use ($first, $second): void {
                 $first->book('b1', 'blue', 'ada', Slot::of('2026-09-10 10:00', '2026-09-10 11:00'));
                 $second->book('b2', 'red', 'hank', Slot::of('2026-09-10 10:00', '2026-09-10 11:00'));
@@ -188,7 +188,7 @@ final class ConcurrentDecisionsTest extends CoworkingKernelTestCase
     {
         try {
             self::getContainer()
-                ->get(UnitOfWorkRunner::class)
+                ->get(UnitOfWork::class)
                 ->run(function () use ($loser, $winner): void {
                     $loser();
                     $winner();

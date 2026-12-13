@@ -13,12 +13,12 @@
         "php": ">=8.5",
         "symfony/uid": "7.*|8.*",
         "ultra/container": "*",
-        "ultra/time": "self.version"
+        "ultra/time": "self.version",
+        "ultra/unit-of-work": "self.version"
     },
     "suggest": {
         "symfony/console": "Provides the queue drain command.",
-        "ultra/in-memory-storage": "Required to use InMemoryQueue.",
-        "ultra/unit-of-work": "Buffer async queue enqueues and flush them transactionally with the surrounding unit of work."
+        "ultra/in-memory-storage": "Required to use InMemoryQueue."
     },
     "autoload": {
         "psr-4": {

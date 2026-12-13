@@ -8,7 +8,7 @@ use ComplianceExample\Refresh\SubjectBatchSize;
 use Doctrine\DBAL\Connection;
 use Symfony\Component\Console\CommandLoader\CommandLoaderInterface;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** Boots the application and exposes the entry points used by the demo and tests. */
 final readonly class Runtime
@@ -16,7 +16,7 @@ final readonly class Runtime
     public Compliance $compliance;
     public ReferenceQueries $reference;
     public EligibilityQueries $queries;
-    public UnitOfWorkRunner $work;
+    public UnitOfWork $work;
     public CommandLoaderInterface $commands;
     public RefreshWorker $worker;
 
@@ -30,7 +30,7 @@ final readonly class Runtime
         $this->compliance = $container->get(Compliance::class);
         $this->reference = $container->get(ReferenceQueries::class);
         $this->queries = $container->get(EligibilityQueries::class);
-        $this->work = $container->get(UnitOfWorkRunner::class);
+        $this->work = $container->get(UnitOfWork::class);
         $this->commands = $container->get('console.command_loader');
         $this->worker = $container->get(RefreshWorker::class);
     }

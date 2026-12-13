@@ -17,8 +17,8 @@ use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
@@ -44,9 +44,9 @@ function execute_workload(
     Connection $connection,
     MappedRowSet $rows,
     MappedTableUnitOfWork $unit,
-    TransactionalUnitOfWorkRunner $runner,
+    UnitOfWork $unitOfWork,
 ): void {
-    $runner->run(static function () use ($workload, $connection, $rows, $unit): void {
+    $unitOfWork->run(static function () use ($workload, $connection, $rows, $unit): void {
         if ('guarded-100' === $workload) {
             $guard = $unit->queryGuard('mapped-table-benchmark');
             $table = BENCHMARK_TABLE;
@@ -151,7 +151,7 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
                 new QueryGuardDependency(BENCHMARK_TABLE, 'owner'),
             ])] : [],
     );
-    $runner = new TransactionalUnitOfWorkRunner($unit, new DbalTransactionManager($connection));
+    $unitOfWork = new UnitOfWork($unit, new DbalTransactionManager($connection));
     $milliseconds = [];
     $peakBytes = [];
     $statements = [];
@@ -162,7 +162,7 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
         memory_reset_peak_usage();
         $memoryBefore = memory_get_usage();
         $started = hrtime(true);
-        execute_workload($workload, $connection, $rows, $unit, $runner);
+        execute_workload($workload, $connection, $rows, $unit, $unitOfWork);
         $elapsed = (hrtime(true) - $started) / 1_000_000;
         if ($iteration >= $warmups) {
             $milliseconds[] = $elapsed;

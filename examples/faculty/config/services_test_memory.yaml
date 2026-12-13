@@ -2,8 +2,8 @@ services:
     Ultra\EventStore\EventStore: '@Ultra\EventStore\InMemoryEventStore'
     Ultra\Projection\Bundle\ProjectionImplementationInterface: '@Ultra\Projection\InMemory\InMemoryProjectionImplementation'
 
-    Ultra\UnitOfWork\NoTransactionManager: ~
-    Ultra\Transaction\TransactionManager: '@Ultra\UnitOfWork\NoTransactionManager'
+    Ultra\Transaction\NoTransactionManager: ~
+    Ultra\Transaction\TransactionManager: '@Ultra\Transaction\NoTransactionManager'
 
     App\Faculty\Read\FacultyReadModelProjection:
         autoconfigure: true

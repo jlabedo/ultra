@@ -9,6 +9,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\UnitOfWork\DbalUnitOfWork;
 
 final readonly class RefreshWorker
 {
@@ -36,13 +37,16 @@ final readonly class RefreshWorker
               )
           ))';
 
+    private Connection $connection;
+
     /** @param array<array-key, RefreshWork> $families */
     public function __construct(
-        private Connection $connection,
+        private DbalUnitOfWork $unitOfWork,
         private array $families,
         private RefreshTracking $tracking,
         private int $batchSize = 100,
     ) {
+        $this->connection = $unitOfWork->connection();
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
@@ -101,6 +105,9 @@ final readonly class RefreshWorker
         ?string $receipt = null,
         ?float $deadline = null,
     ): RefreshBatchOutcome {
+        if ($this->unitOfWork->isActive()) {
+            throw new \LogicException('Drain cache refreshes outside application work.');
+        }
         $parameters = [$families];
         $types = [ArrayParameterType::STRING];
         $receiptCondition = '';
@@ -200,7 +207,8 @@ final readonly class RefreshWorker
             );
             /** @var non-empty-list<string> $tags */
             $tags = array_values(array_unique(array_column($rows, 'tag')));
-            if ($handler->refreshTags($key, $tags, $cursor)) {
+            $refresh = static fn() => $handler->refreshTags($key, $tags, $cursor);
+            if ($this->unitOfWork->runInTransaction($refresh)) {
                 // This worker owns the work lock. An existing pass will cover the refreshed scopes.
                 $this->connection->executeStatement(
                     'INSERT INTO cache_refresh_request (work)
@@ -210,7 +218,8 @@ final readonly class RefreshWorker
             }
             return;
         }
-        $progress = $handler->refresh($key, $cursor);
+        $refresh = static fn() => $handler->refresh($key, $cursor);
+        $progress = $this->unitOfWork->runInTransaction($refresh);
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
         $this->connection->executeStatement(<<<'SQL'
             WITH consumed AS (

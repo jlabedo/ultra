@@ -79,13 +79,7 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             }
             /** @var array<string, MappedRowSetMapping> $mappings */
             $mappings = $container->getParameter(MappedRowSetCompilerPass::MAPPINGS);
-            /** @var array<string, string> $coordinators */
-            $coordinators = $container->getParameter(MappedRowSetCompilerPass::COORDINATORS);
-            $applicationMappings = array_intersect_key($mappings, array_filter(
-                $coordinators,
-                static fn(string $id): bool => MappedTableUnitOfWork::class === $id,
-            ));
-            $rowSets = new StateRowSetBindings($applicationMappings, $identityShapes, $normalizers);
+            $rowSets = new StateRowSetBindings($mappings, $identityShapes, $normalizers);
             $bindings = $rowSets->compile($rootMetadata);
         }
         if (!$container->has(MappedTableUnitOfWork::class) && $container->has(MappedTableAdapter::class)) {
@@ -93,7 +87,7 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             $container
                 ->register(MappedTableUnitOfWork::class, MappedTableUnitOfWork::class)
                 ->setArguments([[], new Reference(MappedTableAdapter::class)])
-                ->addTag(UnitOfWorkTagNames::UNIT_OF_WORK);
+                ->addTag(UnitOfWorkTagNames::UNIT_OF_WORK, ['priority' => 0]);
         }
         $container
             ->register(StateRowSets::class, StateRowSets::class)

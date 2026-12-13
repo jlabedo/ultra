@@ -31,9 +31,9 @@ use Ultra\StateStore\StateMetadataFactory;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateRowSets;
 use Ultra\StateStore\StateStore;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** Composes StateStore views and MappedTable row sets on one connection. */
 final readonly class Runtime
@@ -43,7 +43,7 @@ final readonly class Runtime
     public QueryGuard $authorizationGuard;
     public Provisioning $provisioning;
     public StateStore $states;
-    public TransactionalUnitOfWorkRunner $runner;
+    public UnitOfWork $unitOfWork;
 
     public function __construct(Connection $connection, ClockInterface $clock, ?TransactionManager $transactions = null)
     {
@@ -83,7 +83,7 @@ final readonly class Runtime
             $rowSets[$id] = $row;
             $tables[$table->name] = $row;
         }
-        $unitOfWork = new MappedTableUnitOfWork(
+        $mappedTables = new MappedTableUnitOfWork(
             $rowSets,
             $adapter,
             queryGuards: [new QueryGuardDefinition('iam_authorization', [
@@ -97,22 +97,22 @@ final readonly class Runtime
         );
         $this->states = new StateStore(
             new StateMetadataRegistry($metadata),
-            new StateRowSets($tables, $unitOfWork),
+            new StateRowSets($tables, $mappedTables),
             new UltraNormalizer(__DIR__ . '/../../var/normalizers'),
         );
-        $this->authorizationGuard = $unitOfWork->queryGuard('iam_authorization');
-        $this->runner = new TransactionalUnitOfWorkRunner(
-            $unitOfWork,
+        $this->authorizationGuard = $mappedTables->queryGuard('iam_authorization');
+        $this->unitOfWork = new UnitOfWork(
+            $mappedTables,
             $transactions ?? new DbalTransactionManager($connection, TransactionIsolationLevel::READ_COMMITTED),
         );
         $this->authorization = new Authorization($connection, $clock);
         $this->administration = new Administration(
             $this->states,
-            $this->runner,
+            $this->unitOfWork,
             $this->authorization,
             $this->authorizationGuard,
             $clock,
         );
-        $this->provisioning = new Provisioning($this->states, $this->runner, $clock);
+        $this->provisioning = new Provisioning($this->states, $this->unitOfWork, $clock);
     }
 }

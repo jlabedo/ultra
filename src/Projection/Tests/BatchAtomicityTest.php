@@ -13,8 +13,8 @@ use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\BufferedProjectionRows;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Testing\PostgresConnectionSupport;
-use Ultra\UnitOfWork\NoTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\Transaction\NoTransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 
 require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
@@ -30,7 +30,7 @@ final class BatchAtomicityTest extends ProjectionTestCase
         $runtime = new ProjectionRuntime(
             $projection,
             new UltraNormalizer(),
-            runner: new TransactionalUnitOfWorkRunner($rows, new NoTransactionManager()),
+            unitOfWork: new UnitOfWork($rows, new NoTransactionManager()),
         );
         $outer = new \Fiber(fn() => $runtime->applyBatch([]));
         $outer->start();
@@ -75,11 +75,15 @@ final class BatchAtomicityTest extends ProjectionTestCase
 
     #[TestWith(['apply'])]
     #[TestWith(['buffer'])]
-    public function test_projection_owned_unit_of_work_flushes_atomically_and_clears_after_failure(string $stage): void
+    public function test_explicit_runner_flushes_atomically_and_clears_after_failure(string $stage): void
     {
         $fixture = $this->fixture('postgres');
         $projection = $fixture->bufferedProjection();
-        $runtime = new ProjectionRuntime($projection, new UltraNormalizer());
+        $runtime = new ProjectionRuntime(
+            $projection,
+            new UltraNormalizer(),
+            unitOfWork: new UnitOfWork($projection, $fixture->transactions),
+        );
         $refresh = $fixture->refresh(new \Ultra\Projection\ProjectionCatalog($runtime));
         $refresh->activate($runtime->projectionId());
         $projection->failAt = $stage;

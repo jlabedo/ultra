@@ -8,8 +8,8 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
 
 /** @internal */
 final class PostgresProjectionConfiguration

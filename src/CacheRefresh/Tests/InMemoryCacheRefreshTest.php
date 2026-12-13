@@ -12,7 +12,7 @@ use Ultra\CacheRefresh\RefreshProgress;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\Transaction\DbalTransactionManager;
 
 final class InMemoryCacheRefreshTest extends TestCase
 {

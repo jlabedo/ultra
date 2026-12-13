@@ -45,7 +45,7 @@ use Ultra\Time\Duration;
 use Ultra\Time\StatickClock;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** @internal */
 #[CoversNamespace('Ultra\\Testing\\InMemory')]
@@ -114,7 +114,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->kernel->boot();
 
         $store = $this->service(EventStore::class);
-        $this->service(UnitOfWorkRunner::class)->run(function () use ($store): void {
+        $this->service(UnitOfWork::class)->run(function () use ($store): void {
             $store->append([
                 new Event('testing.session.event', ['name' => 'inline'], ['course' => 'ddd']),
                 $this->transactionalEvent('deferred'),
@@ -133,7 +133,7 @@ final class InMemoryTestSessionTest extends TestCase
     {
         $event = new Event('testing.session.event', ['name' => 'first'], ['course' => 'ddd']);
         $firstContainer = $this->kernel->getContainer();
-        $this->service(UnitOfWorkRunner::class)->run(function () use ($event): void {
+        $this->service(UnitOfWork::class)->run(function () use ($event): void {
             $this->service(EventStore::class)->append([$event]);
         });
         $this->reboot();
@@ -173,7 +173,7 @@ final class InMemoryTestSessionTest extends TestCase
         $cache->activate($workId, $applicationFamily, 'workspace');
         $receipt = $tracking->capture(function () use ($cache, $workId): void {
             $this->service(TransactionManager::class)->transactional(function () use ($cache, $workId): void {
-                $this->service(UnitOfWorkRunner::class)->run(function (): void {
+                $this->service(UnitOfWork::class)->run(function (): void {
                     $this->service(EventStore::class)->append([
                         new Event('testing.session.event', ['name' => 'projected'], ['course' => 'ddd']),
                     ]);
@@ -209,7 +209,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->service(ProjectionRefresh::class)->activate($projectionId);
         InMemoryTestBundle::disableProjections($projectionId);
         $event = new Event('testing.session.event', ['name' => 'stored'], ['course' => 'ddd']);
-        $this->service(UnitOfWorkRunner::class)->run(function () use ($event): void {
+        $this->service(UnitOfWork::class)->run(function () use ($event): void {
             $this->service(EventStore::class)->append([$event, $this->transactionalEvent('enabled projection')]);
         });
         $this->reboot();
@@ -267,7 +267,7 @@ final class InMemoryTestSessionTest extends TestCase
         $queue->enqueue(new AsyncEnvelope(new \stdClass(), MessageContext::empty()));
 
         $flush = function (?\RuntimeException $failure) use ($store, $rows, $key, $model, $queue): void {
-            $this->service(UnitOfWorkRunner::class)->run(function () use (
+            $this->service(UnitOfWork::class)->run(function () use (
                 $failure,
                 $store,
                 $rows,
@@ -367,7 +367,7 @@ final class InMemoryTestSessionTest extends TestCase
             )');
         $model = $this->transactionalProjection()->readModel;
         $append = function (): void {
-            $this->service(UnitOfWorkRunner::class)->run(function (): void {
+            $this->service(UnitOfWork::class)->run(function (): void {
                 $this->service(EventStore::class)->append([$this->transactionalEvent('new')]);
                 $this->service(AsyncMessageSender::class)->enqueue(
                     new AsyncEnvelope(new \stdClass(), MessageContext::empty()),
@@ -463,7 +463,7 @@ final class InMemoryTestSessionTest extends TestCase
         $event = new Event('testing.session.event', ['name' => 'custom'], ['course' => 'ddd']);
         $first = $this->kernel->getContainer()->get(SessionRecordingEventStore::class);
         self::assertInstanceOf(SessionRecordingEventStore::class, $first);
-        $this->service(UnitOfWorkRunner::class)->run(function () use ($event): void {
+        $this->service(UnitOfWork::class)->run(function () use ($event): void {
             $this->service(EventStore::class)->append([$event]);
         });
         self::assertSame(1, $first->appends);
@@ -520,7 +520,7 @@ final class InMemoryTestSessionTest extends TestCase
 
     private function appendTransactionalEvent(string $name): void
     {
-        $this->service(UnitOfWorkRunner::class)->run(function () use ($name): void {
+        $this->service(UnitOfWork::class)->run(function () use ($name): void {
             $this->service(EventStore::class)->append([$this->transactionalEvent($name)]);
         });
     }

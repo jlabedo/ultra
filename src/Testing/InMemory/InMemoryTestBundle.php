@@ -94,10 +94,12 @@ final class InMemoryTestBundle implements BundleInterface, ContainerExtension
         ] as $adapter) {
             $container->register($adapter, $adapter)->setAutowired(true)->setArgument('$storage', $storage);
         }
-        $container
-            ->register(InMemoryRowDatabase::class, InMemoryRowDatabase::class)
-            ->setFactory([self::class, 'rowDatabase'])
-            ->setArguments([$storage]);
+        if (class_exists(InMemoryRowDatabase::class)) {
+            $container
+                ->register(InMemoryRowDatabase::class, InMemoryRowDatabase::class)
+                ->setFactory([self::class, 'rowDatabase'])
+                ->setArguments([$storage]);
+        }
         $container
             ->register(InMemoryTransactionManager::class)
             ->setDecoratedService(

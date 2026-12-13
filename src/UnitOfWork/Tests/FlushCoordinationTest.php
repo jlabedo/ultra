@@ -7,14 +7,12 @@ namespace Ultra\UnitOfWork\Tests;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Ultra\UnitOfWork\CompositeUnitOfWork;
 use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\RecordingTransactionManager;
 use Ultra\UnitOfWork\Tests\Support\RecordingUnitOfWork;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
-#[CoversClass(CompositeUnitOfWork::class)]
-#[CoversClass(TransactionalUnitOfWorkRunner::class)]
+#[CoversClass(UnitOfWork::class)]
 final class FlushCoordinationTest extends TestCase
 {
     #[DataProvider('componentCollections')]
@@ -29,7 +27,7 @@ final class FlushCoordinationTest extends TestCase
                 }
             })()
             : ['events' => $children[0], 'rows' => $children[1]];
-        $composite = new CompositeUnitOfWork($components);
+        $composite = new UnitOfWork($components);
 
         $composite->flush();
         $composite->clear();
@@ -66,7 +64,7 @@ final class FlushCoordinationTest extends TestCase
             $children[] = $child;
         }
 
-        static::assertSame($expected, new CompositeUnitOfWork($children)->hasPendingChanges());
+        static::assertSame($expected, new UnitOfWork($children)->hasPendingChanges());
     }
 
     /** @return iterable<string, array{list<bool>, bool}> */
@@ -88,7 +86,7 @@ final class FlushCoordinationTest extends TestCase
         $unitOfWork = new RecordingUnitOfWork($log);
         $failure = new \RuntimeException('failed ' . $outcome);
         $unitOfWork->flushFailure = 'flush failure' === $outcome ? $failure : null;
-        $runner = new TransactionalUnitOfWorkRunner($unitOfWork, new RecordingTransactionManager($log));
+        $runner = new UnitOfWork($unitOfWork, new RecordingTransactionManager($log));
         $caught = null;
         $result = null;
         try {
@@ -109,7 +107,7 @@ final class FlushCoordinationTest extends TestCase
         static::assertSame(null === $caught ? 'result' : null, $result);
         static::assertSame($expected, $log->entries);
         static::assertFalse($unitOfWork->hasPendingChanges());
-        static::assertFalse($runner->hasActiveTransaction());
+        static::assertFalse($runner->isActive());
         static::assertFalse($runner->isRollbackOnly());
     }
 

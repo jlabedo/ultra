@@ -10,15 +10,25 @@ use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWork;
+use Ultra\UnitOfWork\DbalUnitOfWork;
 
 final readonly class PostgresCacheRefresh implements CacheRefresh
 {
     private RefreshTracking $tracking;
+    private Connection $connection;
 
     public function __construct(
-        private Connection $connection,
+        private DbalUnitOfWork $unitOfWork,
     ) {
-        $this->tracking = new RefreshTracking($this->receiptStatus(...), $connection->isTransactionActive(...));
+        $this->connection = $unitOfWork->connection();
+        $this->tracking = new RefreshTracking($this->receiptStatus(...), $this->connection->isTransactionActive(...));
+    }
+
+    private function joinWork(): void
+    {
+        if ($this->unitOfWork->isActive()) {
+            $this->unitOfWork->ensureTransaction();
+        }
     }
 
     public function tracking(): RefreshTracking
@@ -45,6 +55,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if ([] === $targets) {
             return;
         }
+        $this->joinWork();
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Tag locks require an active transaction.');
         }
@@ -70,6 +81,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if ([] === $cursors) {
             return;
         }
+        $this->joinWork();
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Saving tag cursors requires an active transaction.');
         }
@@ -97,6 +109,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if ([] === $works) {
             return;
         }
+        $this->joinWork();
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Scheduling traversal requires an active transaction.');
         }
@@ -137,6 +150,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     /** Registering the same work again preserves its cursor and pending work. */
     public function activate(string $id, string $family, string $key, bool $schedule = true): bool
     {
+        $this->joinWork();
         return $this->connection->transactional(function () use ($id, $family, $key, $schedule): bool {
             $this->lockRouting([$family]);
             $created = $this->connection->executeStatement('INSERT INTO cache_refresh_work (id, family, work_key) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [
@@ -176,6 +190,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
 
     public function lockRouting(array $families, bool $exclusive = false): void
     {
+        $this->joinWork();
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Routing locks require an active transaction.');
         }
@@ -191,6 +206,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
 
     public function replace(string $family, array $ids, callable $plan, ?callable $routeTag = null): void
     {
+        $this->joinWork();
         $this->connection->transactional(function () use ($family, $ids, $plan, $routeTag): void {
             $rows = $this->connection->fetchAllAssociative(
                 "SELECT work_key, encode(cursor, 'hex') AS cursor FROM cache_refresh_work
@@ -286,6 +302,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             return;
         }
 
+        $this->joinWork();
         $this->connection->transactional(fn() => $this->invalidateInTransaction($targets));
     }
 
@@ -294,6 +311,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if ([] === $targets) {
             return;
         }
+        $this->joinWork();
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Invalidating in the source transaction requires an active transaction.');
         }
@@ -354,6 +372,6 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     /** @param array<array-key, RefreshWork> $families */
     public function worker(array $families, int $batchSize = 100): RefreshWorker
     {
-        return new RefreshWorker($this->connection, $families, $this->tracking, $batchSize);
+        return new RefreshWorker($this->unitOfWork, $families, $this->tracking, $batchSize);
     }
 }

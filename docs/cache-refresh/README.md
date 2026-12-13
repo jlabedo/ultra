@@ -15,7 +15,8 @@ Implement [RefreshWork](../../src/CacheRefresh/Runtime/RefreshWork.php) for each
 ```php
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 
-$cache = new PostgresCacheRefresh($connection);
+$unitOfWork = new \Ultra\UnitOfWork\DbalUnitOfWork([], new \Ultra\Transaction\DbalTransactionManager($connection));
+$cache = new PostgresCacheRefresh($unitOfWork);
 $cache->activate('daily', 'daily-counts', 'all');
 $worker = $cache->worker(['daily-counts' => $dailyCounts]);
 
@@ -37,6 +38,18 @@ A staged deployment can register a work and drain just its family before startin
 To upgrade from queue-driven refresh, stop the old producers and consumers before migrating. Preserve `cache_refresh_work` and `cache_refresh_request`, including cursors and retry deadlines. Drop `cache_refresh_wake` (it references work IDs) and the obsolete `offline` column on `cache_refresh_work`. Retire pending deliveries addressed to the former refresh handler in the `cache-refresh` queue. Start the new producers and invoke the worker against the preserved requests.
 
 The [Compliance example](../../examples/compliance/README.md) registers one work per account and qualification and routes subject tags to those works.
+
+## Transaction lifetime
+
+Inject the application's `DbalUnitOfWork` into `PostgresCacheRefresh`. The cache and worker
+obtain their connection from that instance. Inside `run()`, the cache requests a transaction
+before locking or writing. Locks last through intermediate flushes until the transaction
+owner commits or rolls back. Outside `run()`, open a transaction before requesting locks.
+
+Run the worker outside application work. It holds the work row lock in an outer transaction
+and applies each batch inside a savepoint. The unit of work flushes there
+and clears after each attempt. A failed flush rolls back the batch and leaves the worker
+able to record the retry on the same connection.
 
 ## Producer
 

@@ -43,7 +43,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         $mediator->send(new CreateCourseCommand('course-1', 'Event Sourcing', 2));
         $mediator->send(new EnrollStudentInFacultyCommand('student-1', 'Ada', 'Lovelace'));
         $mediator->send(new SubscribeStudentToCourseCommand('course-1', 'student-1'));
-        $this->drainQueue();
+        $this->drainWorkers();
 
         $course = $mediator->send(new GetCourseStatsByIdQuery('course-1'));
         $student = $mediator->send(new GetStudentProfileByIdQuery('student-1'));
@@ -135,7 +135,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         $mediator->send(new SubscribeStudentToCourseCommand('course-b', 'student-b'));
         $mediator->send(new SubscribeStudentToCourseCommand('course-a', 'student-a'));
         $mediator->send(new UnsubscribeStudentFromCourseCommand('course-b', 'student-b'));
-        $this->drainQueue();
+        $this->drainWorkers();
 
         $courses = $mediator->send(new ListCourseStatsQuery());
         $students = $mediator->send(new ListStudentProfilesQuery());
@@ -229,7 +229,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
             ),
         ]);
         self::getContainer()->get(UnitOfWork::class)->flush();
-        $this->drainQueue();
+        $this->drainWorkers();
 
         $student = $mediator->send(new GetStudentProfileByIdQuery('student-1'));
 
@@ -239,10 +239,11 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         self::assertSame(['course-1'], $student->subscribedCourseIds);
     }
 
-    private function drainQueue(): void
+    private function drainWorkers(): void
     {
         /** @var QueueWorker $worker */
         $worker = self::getContainer()->get('test.queue_worker');
         $worker->drain();
+        self::getContainer()->get('ultra.projection.refresh.consumer')->drain();
     }
 }

@@ -16,15 +16,15 @@ use App\Booking\StateStoreDirect\State\Room;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\StateStore\StateStore;
 use Ultra\Time\ClockInterface;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
-/** Decisions run outside a transaction; the runner flushes all expectations and writes in one transaction. */
+/** Decisions run outside a transaction; the unit of work flushes all expectations and writes in one transaction. */
 final readonly class BookingService
 {
     public function __construct(
         private StateStore $states,
         private BookingRepository $bookings,
-        private UnitOfWorkRunner $unitOfWork,
+        private UnitOfWork $unitOfWork,
         private ClockInterface $clock,
     ) {}
 

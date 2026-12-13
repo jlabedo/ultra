@@ -2,10 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ultra\UnitOfWork;
-
-use Ultra\Transaction\TransactionManager;
-use Ultra\Transaction\TransactionMode;
+namespace Ultra\Transaction;
 
 final readonly class NoTransactionManager implements TransactionManager
 {
@@ -13,6 +10,14 @@ final readonly class NoTransactionManager implements TransactionManager
     {
         return false;
     }
+
+    public function beginTransaction(): void {}
+
+    public function commit(): void {}
+
+    public function rollBack(): void {}
+
+    public function setRollbackOnly(): void {}
 
     public function transactional(callable $callback, TransactionMode $mode = TransactionMode::Own): mixed
     {

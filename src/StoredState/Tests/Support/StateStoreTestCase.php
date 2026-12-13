@@ -9,6 +9,7 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\StateStore\StateStore;
+use Ultra\UnitOfWork\UnitOfWork;
 
 require_once __DIR__ . '/States.php';
 
@@ -49,8 +50,10 @@ abstract class StateStoreTestCase extends TestCase
         ];
     }
 
-    protected function flush(InMemoryRowDatabase $database, \Ultra\UnitOfWork\UnitOfWork $unitOfWork): void
-    {
+    protected function flush(
+        InMemoryRowDatabase $database,
+        UnitOfWork|\Ultra\UnitOfWork\UnitOfWorkParticipant $unitOfWork,
+    ): void {
         $database->transactional($unitOfWork->flush(...));
     }
 

@@ -11,7 +11,7 @@ use MappedTableSymfonyExample\WorkshopRegistration;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Container;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class WorkshopRegistrationTest extends TestCase
 {
@@ -55,7 +55,7 @@ final class WorkshopRegistrationTest extends TestCase
     public function test_the_last_seat_cannot_be_sold_twice_under_distinct_references(): void
     {
         $web = $this->web->get(WorkshopRegistration::class);
-        $webRunner = $this->web->get(UnitOfWorkRunner::class);
+        $webRunner = $this->web->get(UnitOfWork::class);
         $web->publish('woodwork', 'Woodwork', 3, ['club' => 2]);
         $deskConnection = $this->database->newSession();
 

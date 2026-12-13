@@ -17,11 +17,11 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 #[Projection(name: self::NAME, partitionBy: 'account')]
 #[AsTaggedItem(priority: -100)]
-final class SourceProjection implements UnitOfWork
+final class SourceProjection implements UnitOfWorkParticipant
 {
     public const string NAME = 'compliance_sources';
 

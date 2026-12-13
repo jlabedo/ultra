@@ -17,6 +17,7 @@ use Ultra\Projection\ProjectionDefinition;
 use Ultra\Projection\ProjectionExecutionFilter;
 use Ultra\Projection\ProjectionHandlerDefinition;
 use Ultra\Projection\ProjectionRuntime;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class ProjectionCompilerPass implements CompilerPassInterface
 {
@@ -53,6 +54,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                     new Reference($serviceId),
                     new Reference(UltraNormalizer::class),
                     new Reference($metadataId),
+                    new Reference(UnitOfWork::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                 ]);
 
             $definitions[$metadata->projectionId] = new Reference($metadataId);

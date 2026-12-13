@@ -82,7 +82,7 @@ When it adds a column, include its `ColumnDefinition` in the scenario's `extraCo
 
 The example creates a fresh temporary table with `id TEXT PRIMARY KEY`, `status TEXT` and `note TEXT` on a
 dedicated connection. Reads and decisions run before the flush transaction; success commits and failure
-rolls back through `TransactionalUnitOfWorkRunner`. Cleanup drops the temporary table and closes the
+rolls back through `UnitOfWork`. Cleanup drops the temporary table and closes the
 connection. The example addresses one row set with the default `id` key. For different keys, owner
 collections or column codecs, reuse the collector below in a PHP script assembling the corresponding row set.
 Use the scenario's `tablePolicy` to enable
@@ -105,8 +105,8 @@ $configuration = new Configuration();
 $configuration->setMiddlewares([new SqlTraceMiddleware($trace)]);
 $connection = PostgresConnectionSupport::connection($dsn, $configuration);
 
-$trace->during('scenario', function () use ($runner): void {
-    $runner->run(static function (): void {
+$trace->during('scenario', function () use ($unitOfWork): void {
+    $unitOfWork->run(static function (): void {
         // Read and buffer application work here.
     });
 });
