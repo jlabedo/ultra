@@ -58,6 +58,50 @@ $cache->invalidateInTransaction([
 
 One SQL statement appends the distinct pairs. A worker can discover those requests as soon as the source transaction commits.
 
+## Refresh after source writes
+
+With the standard Symfony Projection and UnitOfWork extensions, the application
+runner flushes its ordered source group, then [RefreshUnitOfWork](../../src/CacheRefresh/Runtime/RefreshUnitOfWork.php)
+in the same transaction. Source priorities apply within the first group. A pending
+refresh alone triggers the flush. For standalone use, place this adapter last in
+the [application composite](../transactions/README.md) or call `$cache->pending()->flush()`
+in the source transaction and clear the queue on abandonment.
+
+The [queue](../../src/CacheRefresh/Runtime/RefreshQueue.php) accepts resolved work IDs.
+For example, given an already registered work and a targeted handler, choose one of
+these routes for its scopes.
+
+```php
+$queue = $cache->pending();
+$executor = new RefreshExecutor($cache, $family, $key, $handler);
+$queue->enqueue($workId, [$subject], synchronous: $executor);
+```
+
+Omit the executor to persist a tagged worker request. Use the same backend, registered
+family and key for the executor and the work ID. Reuse one executor per work during
+a wave. Keep the work layout stable until commit. Direct calls to `invalidate()`
+still record asynchronous requests immediately.
+
+When routing depends on rows being written, use `$queue->afterWrites($resolve)`.
+Capture the changed identifiers by value. The callback runs after the producing
+writes and can enqueue the scopes found by a lookup, as in
+[Compliance](../../examples/compliance/src/SourceProjection.php). A handler must finish
+its writes in the current transaction before returning. Use separate buffers for
+materialization and application writes.
+
+Each wave resolves callbacks, deduplicates scopes per work, persists asynchronous
+requests and locks synchronous scopes before calculation. A handler's own requests
+run in the next wave. The same scope can be refreshed again there. Keep dependencies
+acyclic. The queue aborts after 64 waves in one flush. This limit cannot detect cycles
+across durable worker requests.
+
+Direct projection appends and worker batches drain isolated queues before returning.
+A worker records child requests before scheduling its own continuation or follow-up
+traversal. An error in a synchronous child rolls back the chain with its source.
+PostgreSQL workers defer the original request for retry when the savepoint recovers.
+A receipt captured around an application operation must include the flush. It does
+not extend to asynchronous requests emitted by a later worker.
+
 ## Incremental refresh by tag
 
 [RefreshExecutor](../../src/CacheRefresh/Runtime/RefreshExecutor.php) locks the requested

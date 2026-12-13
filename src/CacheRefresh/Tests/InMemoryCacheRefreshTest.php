@@ -8,6 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
+use Ultra\CacheRefresh\RefreshExecutor;
+use Ultra\CacheRefresh\RefreshUnitOfWork;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeCursor;
@@ -19,6 +21,7 @@ use Ultra\CacheRefresh\TraversalResult;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 final class InMemoryCacheRefreshTest extends TestCase
 {
@@ -102,5 +105,71 @@ final class InMemoryCacheRefreshTest extends TestCase
         foreach (['a', 'b'] as $key) {
             self::assertSame([['1' => null, '01' => null], ['1' => $key . "\0", '01' => '']], $handler->seen[$key]);
         }
+    }
+
+    public function test_a_scope_can_be_deduplicated_in_one_wave_and_invalidated_again_in_the_next(): void
+    {
+        $storage = new InMemoryStorage();
+        $transactions = new InMemoryTransactionManager($storage);
+        $cache = new InMemoryCacheRefresh($storage, $transactions);
+        $cache->activate('work', 'family', 'key', schedule: false);
+        $runner = new TransactionalUnitOfWorkRunner(new RefreshUnitOfWork($cache), $transactions);
+        $queue = $cache->pending();
+        $handler = $this->createMock(TargetedRefresh::class);
+        $executor = new RefreshExecutor($cache, 'family', 'key', $handler);
+        $seen = [];
+        $handler
+            ->expects(self::exactly(2))
+            ->method('refreshScopes')
+            ->willReturnCallback(static function (ScopeBatch $batch) use ($queue, $executor, &$seen): ScopeResult {
+                $seen[] = $batch->scopes;
+                if (1 === count($seen)) {
+                    $queue->afterWrites(static fn() => $queue->enqueue('work', ['x'], $executor));
+                }
+                return new ScopeResult([new ScopeCursor('x', 'first')]);
+            });
+        $runner->run(static function () use ($queue, $executor): void {
+            $queue->enqueue('work', ['x', 'x'], $executor);
+            $queue->afterWrites(static fn() => $queue->enqueue('work', ['x', 'y'], $executor));
+        });
+        self::assertEquals(
+            [
+                [new ScopeCursor('x', null), new ScopeCursor('y', null)],
+                [new ScopeCursor('x', 'first')],
+            ],
+            $seen,
+        );
+        self::assertFalse($queue->hasPendingChanges());
+    }
+
+    public function test_a_cycle_aborts_the_whole_worker_batch_and_discards_all_waves(): void
+    {
+        $storage = new InMemoryStorage();
+        $cache = new InMemoryCacheRefresh($storage, new InMemoryTransactionManager($storage));
+        $cache->activate('work', 'family', 'key', schedule: false);
+        $cache->invalidate([['work' => 'work', 'tag' => 'x']]);
+        $handler = $this->createMock(TargetedRefresh::class);
+        $executor = new RefreshExecutor($cache, 'family', 'key', $handler);
+        $handler
+            ->method('refreshScopes')
+            ->willReturnCallback(static function () use ($cache, $executor): ScopeResult {
+                $cache->pending()->enqueue('work', ['x'], $executor);
+                return new ScopeResult([new ScopeCursor('x', 'partial')]);
+            });
+        try {
+            $cache->processOne(['family' => $handler]);
+            self::fail('A cycle must not commit partial progress.');
+        } catch (\LogicException $failure) {
+            self::assertStringContainsString('cyclic invalidations', $failure->getMessage());
+        }
+        self::assertFalse($cache->pending()->hasPendingChanges());
+        $retry = $this->createMock(TargetedRefresh::class);
+        $retry
+            ->expects(self::once())
+            ->method('refreshScopes')
+            ->with(self::equalTo(new ScopeBatch('key', null, [new ScopeCursor('x', null)])))
+            ->willReturn(new ScopeResult());
+        self::assertTrue($cache->processOne(['family' => $retry]));
+        self::assertFalse($cache->processOne(['family' => $retry]));
     }
 }

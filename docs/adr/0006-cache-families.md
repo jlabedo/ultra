@@ -2,7 +2,7 @@
 
 **Pilot in progress.** The single projection work and [shared calculation contracts](../cache-refresh/README.md#incremental-refresh-by-tag) are implemented.
 The executor uses existing text keys and scope identifiers. Each handler chooses its traversal page size.
-Typed routing and the common flush coordinator remain proposed. [ADR 0005](0005-asynchronous-refresh.md) remains in force.
+The [common flush coordinator](../cache-refresh/README.md#refresh-after-source-writes) handles resolved requests. Typed routing remains proposed. [ADR 0005](0005-asynchronous-refresh.md) remains in force.
 For deployed behavior see [Cache refresh](../cache-refresh/README.md) and
 [Projections](../projections/README.md). The [design notebook](../research/cache-refresh-projections.md)
 compares the two execution paths and works through the PHP examples.
@@ -195,7 +195,7 @@ traversal. A targeted-only cache needs explicit seeding for pre-existing rows.
    (family, key, scope) within one wave. Keep requests from distinct commits
    and their receipt associations. Flush each materialization batch before
    saving its progress. Drain emitted tags in the next wave. Never re-enter
-   the application runner. See [the full sequence](../research/cache-refresh-projections.md#proposed-flush-orchestration).
+   the application runner. See [the full sequence](../research/cache-refresh-projections.md#flush-orchestration).
 3. Serialize worker batches per instance. Synchronous writes bypass the work
    reservation, so protect shared output by scope in both paths. Acquire known
    locks in stable order. For mutable rows, discover candidate keys, lock them

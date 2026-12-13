@@ -6,7 +6,10 @@ namespace Ultra\Projection\Tests;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\DependencyInjection\Attribute\AsTaggedItem;
+use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\ProjectingEventStore;
@@ -20,6 +23,7 @@ use Ultra\Projection_Postgres\PostgresProjectionRefresh;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 use Ultra\UnitOfWork\UnitOfWorkRunner;
 
@@ -101,11 +105,20 @@ final class PartitionProjectionTest extends ProjectionTestCase
             ->withService($fixture->connection, Connection::class)
             ->withService($fixture->transactions, TransactionManager::class)
             ->withService($model)
+            ->withClass(LateProjectionSource::class)
+            ->withAlias('test.late', LateProjectionSource::class)
+            ->withAlias('test.cache', CacheRefresh::class)
+            ->withAlias('test.direct', EventStoreUnitOfWork::class . '.inner')
             ->withAlias('test.runner', UnitOfWorkRunner::class)
             ->boot();
         $runner = $container->get('test.runner');
         $fixture->store->append([self::courseCreatedEvent('A', 'History')]);
 
+        $source = $container->get('test.late');
+        $source->write = static function () use ($fixture, $model): void {
+            self::assertCount(2, $fixture->store->load(StreamQuery::all())->events);
+            self::assertSame([], self::applied($model));
+        };
         $fixture->transactions->transactional(function () use ($runner, $container, $model, $fixture): void {
             $runner->run(function () use ($container, $model): void {
                 $container->eventStore()->append([self::courseCreatedEvent('A', 'Buffered')]);
@@ -115,6 +128,22 @@ final class PartitionProjectionTest extends ProjectionTestCase
             self::assertNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
         });
         self::assertSame(['History', 'Buffered'], self::applied($model));
+        self::assertTrue($source->flushed);
+
+        // A direct append and a worker can run while the caller has pending application work.
+        $cache = $container->get('test.cache');
+        $cache->activate('other', 'other', 'key', schedule: false);
+        $queue = $cache->pending();
+        $runner->run(function () use ($queue, $container, $model, $fixture): void {
+            $queue->enqueue('other', ['x']);
+            $container->get('test.direct')->append([self::courseCreatedEvent('A', 'Direct')]);
+            self::assertSame(['History', 'Buffered', 'Direct'], self::applied($model));
+            $container->projectionRefresh()->worker()->drain();
+            self::assertTrue($queue->hasPendingChanges());
+            self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+        });
+        self::assertFalse($queue->hasPendingChanges());
+        self::assertSame(['x'], $fixture->connection->fetchFirstColumn('SELECT tag FROM cache_refresh_request'));
     }
 
     public function test_a_worker_page_applies_uncovered_partitions_in_a_single_batch(): void
@@ -244,5 +273,31 @@ final class PartitionProjectionTest extends ProjectionTestCase
             array_filter($model->rows(), static fn(array $row): bool => 'apply' === $row['action']),
             'name',
         ));
+    }
+}
+
+#[AsTaggedItem(priority: -10000)]
+final class LateProjectionSource implements UnitOfWork
+{
+    public ?\Closure $write = null;
+    public bool $flushed = false;
+
+    public function hasPendingChanges(): bool
+    {
+        return null !== $this->write;
+    }
+
+    public function flush(): void
+    {
+        if (null !== $this->write) {
+            ($this->write)();
+            $this->flushed = true;
+            $this->clear();
+        }
+    }
+
+    public function clear(): void
+    {
+        $this->write = null;
     }
 }

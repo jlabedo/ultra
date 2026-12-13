@@ -199,6 +199,8 @@ final readonly class RefreshWorker
         );
         $cursor = null === $record['cursor'] ? null : pack('H*', (string) $record['cursor']);
         $ids = array_column($rows, 'id');
+        // Child requests precede the parent's follow-up traversal or continuation.
+        $queue = $this->cache->pending();
         if (null !== $rows[0]['tag']) {
             $this->connection->executeStatement(
                 'DELETE FROM cache_refresh_request WHERE id IN (?)',
@@ -207,7 +209,7 @@ final readonly class RefreshWorker
             );
             /** @var non-empty-list<string> $tags */
             $tags = array_values(array_unique(array_column($rows, 'tag')));
-            if ($executor->refreshScopes($tags, $cursor)) {
+            if ($queue->isolated(static fn() => $executor->refreshScopes($tags, $cursor))) {
                 // This worker owns the work lock. An existing pass will cover the refreshed scopes.
                 $this->connection->executeStatement(
                     'INSERT INTO cache_refresh_request (work)
@@ -217,7 +219,7 @@ final readonly class RefreshWorker
             }
             return;
         }
-        $progress = $executor->traverse($cursor);
+        $progress = $queue->isolated(static fn() => $executor->traverse($cursor));
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
         $this->connection->executeStatement(<<<'SQL'
             WITH consumed AS (

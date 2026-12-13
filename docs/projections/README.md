@@ -161,8 +161,11 @@ catches up before switching traffic.
 ## Synchronous projections
 
 Set `#[Projection(name: 'account_balance', partitionBy: 'accountId', synchronous: true)]`
-to refresh touched partitions inside the append transaction. After the application
-flushes buffered events, its transaction can read the fresh projection. Other
+to refresh touched partitions inside the append transaction. The standard Symfony
+application flush locks partitions before persisting events, then runs replay after
+all source participants have flushed. A direct append finishes replay before it
+returns. Both use [the same queue](../cache-refresh/README.md#refresh-after-source-writes)
+and make the result visible inside the source transaction. Other
 transactions see the result after commit. Synchronous appends schedule traversal for
 checkpoint consolidation. The synchronous family adds no pending work to a freshness
 receipt captured around the append.

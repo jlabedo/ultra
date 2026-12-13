@@ -35,12 +35,13 @@ in different families. Buffered appends reach this point at application flush.
                  Open or join the source transaction
                  Resolve the work and lock A
                  Persist the credit in the EventStore
+                 Finish any remaining source writes
                                    |
                +-------------------+-------------------+
                |                                       |
           SYNCHRONOUS                          ASYNCHRONOUS (default)
                |                                       |
-       refreshScopes(A) now                          Record request (work, A)
+       refreshScopes(A)                        Record request (work, A)
        Write balance + local progress          If new work, request traversal
        Request traversal                               |
                |                                       |
@@ -209,7 +210,7 @@ the final page returns null, so the next pass starts at the beginning.
 For projections the retained checkpoint resumes journal replay. Resetting that
 checkpoint against a populated model could apply events twice.
 
-## Proposed flush orchestration
+## Flush orchestration
 
 Keep the [ordered application flush](../adr/0003-defer-transactions-to-ordered-flush.md)
 and one application runner. Assemble a root [composite](../../src/UnitOfWork/Runtime/CompositeUnitOfWork.php)
@@ -231,9 +232,9 @@ Application runner                         Direct append          Worker batch
                                  same refresh executor, caller's transaction
 ```
 
-The existing [append integration](../../src/Projection/Runtime/ProjectionRefresh.php)
-executes synchronous replay inside append. In this pilot the buffered path
-retains pre-append locks and hands resolved targets to the enclosing flush.
+The [append integration](../../src/Projection/Runtime/ProjectionRefresh.php)
+retains pre-append locks and hands resolved targets to the enclosing flush
+on the buffered path. See [the queue contract](../cache-refresh/README.md#refresh-after-source-writes).
 A direct append has no later flush and drains its own targets before returning.
 Make this ownership explicit when wiring the two paths. An active transaction
 alone cannot tell them apart. A worker or direct append must never drain or clear

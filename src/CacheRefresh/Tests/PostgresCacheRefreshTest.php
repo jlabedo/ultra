@@ -8,12 +8,14 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\FamilyWideScopes;
+use Ultra\CacheRefresh\RefreshExecutor;
 use Ultra\CacheRefresh\RefreshReceipt;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeCursor;
 use Ultra\CacheRefresh\ScopeResult;
+use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
@@ -647,5 +649,52 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertTrue($worker->processOne());
         self::assertSame('done', $this->cache->loadCursor('daily'));
         self::assertSame(1, $this->aliceCount());
+    }
+
+    public function test_a_child_failure_rolls_back_the_worker_chain_and_retries_the_original_request(): void
+    {
+        $this->cache->activate('parent', 'source', 'key', schedule: false);
+        $this->cache->activate('child', 'derived', 'key', schedule: false);
+        $child = $this->createMock(TargetedRefresh::class);
+        $child
+            ->expects(self::exactly(2))
+            ->method('refreshScopes')
+            ->willReturnCallback(function (): ScopeResult {
+                $this->db->executeStatement("INSERT INTO daily_total VALUES ('Alice', '2026-12-03', 1)");
+                return new ScopeResult();
+            });
+        $this->db->executeStatement('ALTER TABLE daily_total ADD CONSTRAINT unavailable CHECK (false)');
+        $executor = new RefreshExecutor($this->cache, 'derived', 'key', $child);
+        $parent = $this->createMock(TargetedRefresh::class);
+        $parent
+            ->expects(self::exactly(2))
+            ->method('refreshScopes')
+            ->willReturnCallback(function (ScopeBatch $batch) use ($executor): ScopeResult {
+                $this->db->executeStatement("INSERT INTO action VALUES ('Alice', '2026-12-03')");
+                $this->cache->pending()->enqueue('child', $batch->identifiers(), $executor);
+                return new ScopeResult([new ScopeCursor('Alice', 'complete')]);
+            });
+        $tracking = $this->cache->tracking();
+        $receipt = $tracking->capture(fn() => $this->cache->invalidate([[
+            'work' => 'parent',
+            'tag' => 'Alice',
+        ]]), expect: ['source'])->receipt;
+        self::assertNotNull($receipt);
+        self::assertTrue($this->cache->worker(['source' => $parent])->processOne());
+        self::assertSame(
+            ['parent'],
+            $this->db->fetchFirstColumn('SELECT work FROM cache_refresh_request WHERE failures = 1'),
+        );
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM action'));
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM cache_refresh_tag_cursor'));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        self::assertFalse($this->cache->pending()->hasPendingChanges());
+
+        $this->db->executeStatement('ALTER TABLE daily_total DROP CONSTRAINT unavailable');
+        $this->db->executeStatement("UPDATE cache_refresh_request SET retry_at = '-infinity'");
+        self::assertTrue($this->cache->worker(['source' => $parent])->processOne());
+        self::assertSame(1, $this->aliceCount());
+        self::assertSame(1, (int) $this->db->fetchOne('SELECT count(*) FROM action'));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
     }
 }

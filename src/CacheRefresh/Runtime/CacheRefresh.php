@@ -6,6 +6,8 @@ namespace Ultra\CacheRefresh;
 
 interface CacheRefresh
 {
+    public function pending(): RefreshQueue;
+
     public function tracking(): RefreshTracking;
 
     /** Register a work and optionally record its initial refresh request. */

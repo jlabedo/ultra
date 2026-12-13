@@ -17,7 +17,14 @@ final readonly class ProjectingEventStore implements EventStore
     public function __construct(
         private EventStore $inner,
         private ProjectionRefresh $refresh,
+        private bool $buffered = false,
     ) {}
+
+    /** @internal For EventStoreUnitOfWork when the application flush owns the queue. */
+    public function buffered(): self
+    {
+        return new self($this->inner, $this->refresh, true);
+    }
 
     public function load(
         StreamQuery $query,
@@ -31,6 +38,6 @@ final readonly class ProjectingEventStore implements EventStore
     /** @param list<Event> $events */
     public function append(array $events, AppendCondition ...$appendConditions): void
     {
-        $this->refresh->append($events, fn() => $this->inner->append($events, ...$appendConditions));
+        $this->refresh->append($events, fn() => $this->inner->append($events, ...$appendConditions), $this->buffered);
     }
 }

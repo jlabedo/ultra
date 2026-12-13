@@ -13,6 +13,7 @@
         }
     },
     "suggest": {
+        "ultra/unit-of-work": "Drain resolved requests after the application source flush.",
         "ultra/in-memory-storage": "Provides transactional in-memory work storage."
     }
 }

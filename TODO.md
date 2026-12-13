@@ -22,7 +22,7 @@ Chaque étape doit conserver les garanties des parcours déjà en service.
 - [x] Partager le calcul ciblé et le parcours global par famille, clé et scope. Vérifier en mémoire
   et sous PostgreSQL l’isolation des clés, les curseurs binaires, les continuations,
   les reçus et la reprise après échec.
-- [ ] Brancher le moteur commun au flush, à l’append direct et au worker.
+- [x] Brancher le moteur commun au flush, à l’append direct et au worker.
   Couvrir les transactions rejointes, les buffers isolés, le rollback d’une
   deuxième matérialisation et le redémarrage du worker.
 - [ ] Compiler les routes typées et adapter Projection. Vérifier les deux modes,

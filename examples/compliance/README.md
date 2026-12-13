@@ -69,9 +69,10 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
 2. Le tour de projection traite les événements persistés.
    [SourceProjection](src/SourceProjection.php) est partitionnée par
    compte et reçoit les Mapped Tables des justificatifs et des exigences par injection.
-   Ces tables utilisent l’Unit of Work `projection`. Au début de son `flush()`, la projection
-   écrit les lignes de référence pour que la recherche des habilitations voie aussi les
-   créations du lot. Les écritures, les invalidations et le checkpoint restent dans la même
+   Ces tables utilisent l’Unit of Work `projection`. La projection mémorise les
+   identifiants modifiés et confie la recherche des habilitations à
+   [`afterWrites()`](../../docs/cache-refresh/README.md#refresh-after-source-writes).
+   La recherche voit ainsi les créations du lot après écriture des lignes de référence. Les écritures, les invalidations et le checkpoint restent dans la même
    transaction.
 3. Le worker traite un lot du travail identifié par le compte et l’habilitation.
    Le [handler](src/Refresh/EligibilityRefresh.php) utilise la même
@@ -82,7 +83,7 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
 | Définition d’une habilitation | Enregistrer le couple compte et habilitation | Parcourir les sujets par pages. Le dernier lot rend l’habilitation visible. |
 | Ajout ou retrait d’un justificatif | Invalider le tag du sujet sur chaque habilitation du compte | Recalculer les sujets du lot pour cette seule habilitation. |
 
-La projection regroupe les cibles de son lot dans un appel à `invalidate()`.
+La projection appelle `enqueue()` pour chaque habilitation. CacheRefresh regroupe les demandes du lot.
 Les habilitations en construction reçoivent aussi les invalidations. Un retrait
 derrière le curseur est ainsi corrigé après un redémarrage. CacheRefresh enregistre
 le curseur avec les lignes du lot. Deux workers peuvent traiter des habilitations

@@ -34,8 +34,6 @@ final class SourceProjection implements UnitOfWork
         private readonly MappedRowSet $evidence,
         #[Autowire(service: ComplianceSchema::QUALIFICATIONS)]
         private readonly MappedRowSet $qualifications,
-        #[Autowire(service: 'projection')]
-        private readonly UnitOfWork $sourceRows,
         private readonly Connection $connection,
         private readonly CacheRefresh $cache,
     ) {}
@@ -70,27 +68,31 @@ final class SourceProjection implements UnitOfWork
 
     public function flush(): void
     {
-        // Routing must see every evidence change and qualification in this batch.
-        $this->sourceRows->flush();
-        foreach ($this->newQualifications as [$account, $qualification]) {
-            $key = EligibilityRefresh::key($account, $qualification);
-            $this->cache->activate(EligibilityRefresh::id($key), ComplianceSchema::ELIGIBILITY, $key);
-        }
-        if ([] !== $this->subjects) {
-            $qualifications = $this->connection->fetchAllAssociative(
-                'SELECT account_id, qualification_id FROM compliance_qualifications WHERE account_id IN (?)',
-                [array_keys($this->subjects)],
-                [ArrayParameterType::STRING],
-            );
-            $targets = [];
-            foreach ($qualifications as $row) {
-                $key = EligibilityRefresh::key($row['account_id'], $row['qualification_id']);
-                foreach (array_keys($this->subjects[$row['account_id']]) as $subject) {
-                    $targets[] = ['work' => EligibilityRefresh::id($key), 'tag' => (string) $subject];
+        $qualifications = $this->newQualifications;
+        $subjects = $this->subjects;
+        $this->cache
+            ->pending()
+            ->afterWrites(function () use ($qualifications, $subjects): void {
+                foreach ($qualifications as [$account, $qualification]) {
+                    $key = EligibilityRefresh::key($account, $qualification);
+                    $this->cache->activate(EligibilityRefresh::id($key), ComplianceSchema::ELIGIBILITY, $key);
                 }
-            }
-            $this->cache->invalidate($targets);
-        }
+                if ([] === $subjects) {
+                    return;
+                }
+                $rows = $this->connection->fetchAllAssociative(
+                    'SELECT account_id, qualification_id FROM compliance_qualifications WHERE account_id IN (?)',
+                    [array_keys($subjects)],
+                    [ArrayParameterType::STRING],
+                );
+                foreach ($rows as $row) {
+                    $key = EligibilityRefresh::key($row['account_id'], $row['qualification_id']);
+                    $this->cache->pending()->enqueue(
+                        EligibilityRefresh::id($key),
+                        array_map(strval(...), array_keys($subjects[$row['account_id']])),
+                    );
+                }
+            });
         $this->clear();
     }
 

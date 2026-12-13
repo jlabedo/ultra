@@ -23,6 +23,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
     private InMemoryArray $tagCursors;
     /** @var InMemoryArray<array<string, non-empty-list<string>>> */
     private InMemoryArray $receipts;
+    private RefreshQueue $pending;
     private RefreshTracking $tracking;
 
     public function __construct(
@@ -41,7 +42,13 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         /** @var array<string, non-empty-list<string>> $receipts */
         $receipts = [];
         $this->receipts = $storage->array(self::class . '.receipts', $receipts);
+        $this->pending = new RefreshQueue($this);
         $this->tracking = new RefreshTracking($this->receiptStatus(...), $transactions->isTransactionActive(...));
+    }
+
+    public function pending(): RefreshQueue
+    {
+        return $this->pending;
     }
 
     public function tracking(): RefreshTracking
@@ -309,7 +316,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 unset($this->requests->values[$id]);
                 $this->requests->values[$id] = $remaining;
                 if (null === $first['tag']) {
-                    $progress = $executor->traverse($work['cursor']);
+                    $progress = $this->pending->isolated(static fn() => $executor->traverse($work['cursor']));
                     $this->works->values[$id]['cursor'] = $progress->cursor;
                     if ($progress->more) {
                         $receipts = [];
@@ -326,7 +333,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                     /** @var non-empty-list<string> $tags */
                     $tags = array_values(array_unique(array_column($requests, 'tag')));
                     if (
-                        $executor->refreshScopes($tags, $work['cursor'])
+                        $this->pending->isolated(static fn() => $executor->refreshScopes($tags, $work['cursor']))
                         && !in_array(null, array_column($this->requests->values[$id], 'tag'), true)
                     ) {
                         $this->scheduleTraversals([(string) $id]);

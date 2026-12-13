@@ -8,18 +8,26 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\CacheRefresh;
+use Ultra\CacheRefresh\RefreshQueue;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 
 final readonly class PostgresCacheRefresh implements CacheRefresh
 {
+    private RefreshQueue $pending;
     private RefreshTracking $tracking;
 
     public function __construct(
         private Connection $connection,
     ) {
+        $this->pending = new RefreshQueue($this);
         $this->tracking = new RefreshTracking($this->receiptStatus(...), $connection->isTransactionActive(...));
+    }
+
+    public function pending(): RefreshQueue
+    {
+        return $this->pending;
     }
 
     public function tracking(): RefreshTracking

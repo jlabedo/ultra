@@ -88,7 +88,7 @@ readonly class ProjectionRefresh
     }
 
     /** @param list<Event> $events */
-    public function append(array $events, callable $persist): void
+    public function append(array $events, callable $persist, bool $buffered = false): void
     {
         /** @var array<array-key, non-empty-array<array-key, string>> $partitions */
         $partitions = [];
@@ -107,54 +107,42 @@ readonly class ProjectionRefresh
             $this->transactions->transactional($persist, TransactionMode::JoinIfActive);
             return;
         }
-        $this->transactions->transactional(
-            function () use ($persist, $partitions): void {
-                ksort($partitions, SORT_STRING);
-                $families = array_map(strval(...), array_keys($partitions));
-                $works = $this->ensureWorks($families, schedule: false);
-                $locks = [];
-                $executors = [];
-                foreach ($families as $family) {
-                    $executor = new RefreshExecutor(
-                        $this->cache,
-                        $family,
-                        ProjectionWork::KEY,
-                        $this->replay($this->catalog->definition($family)),
-                    );
-                    $executors[$family] = $executor;
-                    array_push($locks, ...$executor->locks(array_values($partitions[$family])));
-                }
-                // Sequence assignment and refreshes of the same partition share this lock.
-                $this->cache->lockTags($locks);
-                $persist();
-                $targets = [];
-                $traversals = [];
-                foreach ($families as $family) {
-                    $definition = $this->catalog->definition($family);
-                    $work = $works[$family]->id;
-                    $schedule = $works[$family]->created;
-                    if ($definition->synchronous) {
-                        $schedule =
-                            $executors[$family]->refreshLockedScopes(
-                                array_values($partitions[$family]),
-                                $this->cache->loadCursor($work),
-                            ) || $schedule;
-                    }
-                    if ($schedule) {
-                        $traversals[] = $work;
-                    }
-                    if ($definition->synchronous) {
-                        continue;
-                    }
-                    foreach ($partitions[$family] as $tag) {
-                        $targets[] = ['work' => $work, 'tag' => $tag];
-                    }
-                }
-                $this->cache->invalidateInTransaction($targets);
-                $this->cache->scheduleTraversals($traversals);
-            },
-            TransactionMode::JoinOrStart,
-        );
+        $queue = $this->cache->pending();
+        $append = function () use ($persist, $partitions, $queue): void {
+            ksort($partitions, SORT_STRING);
+            $families = array_map(strval(...), array_keys($partitions));
+            $works = $this->ensureWorks($families, schedule: false);
+            $locks = [];
+            $executors = [];
+            foreach ($families as $family) {
+                $executor = new RefreshExecutor(
+                    $this->cache,
+                    $family,
+                    ProjectionWork::KEY,
+                    $this->replay($this->catalog->definition($family)),
+                );
+                $executors[$family] = $executor;
+                array_push($locks, ...$executor->locks(array_values($partitions[$family])));
+            }
+            // Sequence assignment and refreshes of the same partition share this lock.
+            $this->cache->lockTags($locks);
+            $persist();
+            foreach ($families as $family) {
+                $work = $works[$family];
+                $queue->enqueue(
+                    $work->id,
+                    array_values($partitions[$family]),
+                    $this->catalog->definition($family)->synchronous ? $executors[$family] : null,
+                    locked: true,
+                    scheduleTraversal: $work->created,
+                );
+            }
+        };
+        if ($buffered) {
+            $append();
+            return;
+        }
+        $this->transactions->transactional(static fn() => $queue->isolated($append), TransactionMode::JoinOrStart);
     }
 
     private function replay(ProjectionDefinition $definition): ProjectionReplay
