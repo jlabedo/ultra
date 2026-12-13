@@ -253,6 +253,12 @@ final class PostgresEventStoreQueryStreams implements EventStore
      */
     private function queryPredicate(StreamQuery $query): array
     {
+        if (count($query->branches) > 1) {
+            $partitions = $this->partitionPredicate($query);
+            if (null !== $partitions) {
+                return $partitions;
+            }
+        }
         $clauses = [];
         $params = [];
         $types = [];
@@ -307,6 +313,45 @@ final class PostgresEventStoreQueryStreams implements EventStore
         }
 
         return [implode(' OR ', $clauses), $params, $types];
+    }
+
+    /** Collapse homogeneous alternatives into one semi-join against the identifier index.
+     * @return null|array{string, list<string>, list<ParameterType>}
+     */
+    private function partitionPredicate(StreamQuery $query): ?array
+    {
+        $first = $query->branches[0];
+        $name = array_key_first($first->domainIdentifiers);
+        if (null === $name) {
+            return null;
+        }
+        $values = [];
+        foreach ($query->branches as $branch) {
+            if (
+                null !== $branch->requiredDimension
+                || $first->eventTypes !== $branch->eventTypes
+                || 1 !== count($branch->domainIdentifiers)
+                || !isset($branch->domainIdentifiers[$name])
+            ) {
+                return null;
+            }
+            $values[] = $branch->domainIdentifiers[$name];
+        }
+        $types = $first->eventTypes;
+        $filter = [] === $types
+            ? ''
+            : 'e.event_type IN (' . implode(', ', array_fill(0, count($types), '?')) . ') AND ';
+        $sql = sprintf(
+            '%sEXISTS (
+            SELECT 1 FROM %s d WHERE d.sequence = e.sequence
+              AND d.identifier_name = ? AND d.identifier_value IN (%s)
+        )',
+            $filter,
+            $this->eventDomainIdsTable(),
+            implode(', ', array_fill(0, count($values), '?')),
+        );
+        $params = [...$types, $name, ...$values];
+        return [$sql, $params, array_fill(0, count($params), ParameterType::STRING)];
     }
 
     /**

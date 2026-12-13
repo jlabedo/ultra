@@ -52,6 +52,15 @@ final class EventSelectionTest extends StorageTestCase
         ]), $values));
         $store->append([self::event(domainIds: ['student' => 'one'], payload: ['id' => 'missing'])]);
 
+        $selected = StreamQuery::anyOf(
+            StreamQuery::forStream(new DomainIdentifier($dimension, $values[1])),
+            StreamQuery::forStream(new DomainIdentifier($dimension, $values[2])),
+        );
+        static::assertSame(
+            array_slice($values, 1),
+            array_column(array_column($store->load($selected)->events, 'payload'), 'id'),
+        );
+
         $query = StreamQuery::forDimension($dimension);
         static::assertSame(
             $dimension,
@@ -152,6 +161,19 @@ final class EventSelectionTest extends StorageTestCase
             new DomainIdentifier('course', 'c1'),
         );
         $other = StreamQuery::forStream(new DomainIdentifier('course', 'c2'))->ofTypes('unsubscribed');
+
+        $courses = StreamQuery::anyOf(
+            StreamQuery::forStream(new DomainIdentifier('course', 'c1'))->ofTypes('subscribed'),
+            $other,
+        );
+        static::assertSame(
+            [1, 3, 4, 5, 6],
+            array_column(array_column($store->load($courses)->events, 'payload'), 'slot'),
+        );
+        static::assertSame(
+            [2, 6],
+            array_column(array_column($store->load($courses->ofTypes('unsubscribed'))->events, 'payload'), 'slot'),
+        );
 
         static::assertSame([1, 2, 4], array_column(array_column($store->load($pair)->events, 'payload'), 'slot'));
         static::assertSame([1, 2], array_column(array_column($store->load($triple)->events, 'payload'), 'slot'));
