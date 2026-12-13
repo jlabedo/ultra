@@ -16,23 +16,23 @@ use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
 use Psr\Clock\ClockInterface;
 use Ultra\StateStore\StateStore;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** Trusted provisioning port, kept separate from the authenticated administration API. */
 final readonly class Provisioning
 {
     public function __construct(
         private StateStore $states,
-        private TransactionalUnitOfWorkRunner $runner,
+        private UnitOfWork $unitOfWork,
         private ClockInterface $clock,
     ) {}
 
     public function createTenant(LocalId $initialAdministrator): void
     {
-        if ($this->runner->hasActiveTransaction()) {
+        if ($this->unitOfWork->isActive() || $this->unitOfWork->isTransactionActive()) {
             throw new \LogicException('Provisioning requires its own unit of work.');
         }
-        $this->runner->run(function () use ($initialAdministrator): void {
+        $this->unitOfWork->run(function () use ($initialAdministrator): void {
             $tenantId = $initialAdministrator->tenantId;
             if (null !== $this->states->observe(TenantState::class, $tenantId)) {
                 throw new \DomainException('The tenant already exists.');

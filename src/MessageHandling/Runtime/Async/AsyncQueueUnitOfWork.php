@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling\Async;
 
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /**
  * Buffers async enqueues so they can be flushed inside the surrounding unit-of-work transaction.
  */
-final class AsyncQueueUnitOfWork implements AsyncMessageSender, UnitOfWork
+final class AsyncQueueUnitOfWork implements AsyncMessageSender, UnitOfWorkParticipant
 {
     /**
      * @var list<array{envelope: AsyncEnvelope, options: AsyncEnqueueOptions}>

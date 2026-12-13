@@ -32,19 +32,17 @@ use Ultra\UnitOfWork\TagNames;
 final class MappedRowSetCompilerPass implements CompilerPassInterface
 {
     public const string MAPPINGS = 'ultra.mapped_table.compiling.mappings';
-    public const string COORDINATORS = 'ultra.mapped_table.compiling.coordinators';
     public const string TABLE_TAG = 'ultra.mapped_table.table';
 
     public function process(ContainerBuilder $container): void
     {
         $configured = [];
         foreach ($container->findTaggedServiceIds(self::TABLE_TAG, throwOnAbstract: true) as $tags) {
-            /** @var list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $tags */
+            /** @var list<array{id: string, table: string, singleWriter: bool}> $tags */
             array_push($configured, ...$tags);
         }
         if ([] === $configured) {
             $container->setParameter(self::MAPPINGS, []);
-            $container->setParameter(self::COORDINATORS, []);
 
             return;
         }
@@ -64,7 +62,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         }
         $postgres = is_a($adapterClass, PostgresMappedTableAdapter::class, true);
 
-        $coordinators = [];
         $mappings = [];
         $rowSets = [];
         foreach ($selections as $id => $selection) {
@@ -72,7 +69,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 throw new \LogicException(sprintf('Mapped row set "%s" conflicts with another service.', $id));
             }
             $table = $schema->table($selection['table']);
-            $coordinator = $selection['coordinator'];
             $services = [];
             $references = [];
             foreach ($table->columns as $column) {
@@ -94,7 +90,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $services,
                 $selection['owner'],
             );
-            $coordinators[$id] = $coordinator;
             $mappings[$id] = $mapping;
             $rowSets[$id] = new Reference($id);
             $columns = [];
@@ -132,69 +127,50 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             $container->setDefinition($id, $rowSet);
         }
 
-        $groups = [MappedTableUnitOfWork::class => []];
-        foreach ($mappings as $rowSet => $mapping) {
-            $coordinator = $coordinators[$rowSet];
-            $groups[$coordinator][$rowSet] = $mapping;
+        if ($container->has(MappedTableUnitOfWork::class)) {
+            throw new \LogicException('The mapped table coordinator conflicts with an existing service.');
         }
         $container->setParameter(self::MAPPINGS, $mappings);
-        $container->setParameter(self::COORDINATORS, $coordinators);
-        foreach ($groups as $id => $group) {
-            $schedule = RowSetDependencies::compile($group);
-            if ($container->has($id)) {
-                throw new \LogicException(sprintf(
-                    'Mapped table coordinator "%s" conflicts with an existing service.',
-                    $id,
-                ));
-            }
-            $unit = $container->register($id, MappedTableUnitOfWork::class);
-            if (MappedTableUnitOfWork::class === $id) {
-                $unit->addTag(TagNames::UNIT_OF_WORK);
-            }
-            if ($postgres) {
-                $unit->addTag(TagNames::DBAL_CONNECTION_PROVIDER, ['service' => MappedTableAdapter::class]);
-            }
-            $unit->setArguments([
-                array_intersect_key($rowSets, $schedule),
+        $container
+            ->register(MappedTableUnitOfWork::class, MappedTableUnitOfWork::class)
+            ->addTag(TagNames::UNIT_OF_WORK, ['priority' => 0])
+            ->setArguments([
+                $rowSets,
                 new Reference(MappedTableAdapter::class),
-                $schedule,
+                RowSetDependencies::compile($mappings),
             ]);
+        if ($postgres) {
+            $adapter->addTag('ultra.transaction.connection_provider');
         }
     }
 
     /**
-     * @param list<array{id: string, table: string, coordinator: string, singleWriter: bool}> $configured
-     * @return array<string, array{table: string, coordinator: string, singleWriter: bool, owner: ?string}>
+     * @param list<array{id: string, table: string, singleWriter: bool}> $configured
+     * @return array<string, array{table: string, singleWriter: bool, owner: ?string}>
      */
     private function selectWithOwners(array $configured, SchemaDefinition $schema): array
     {
         $selections = [];
-        $byCoordinator = [];
-        $activated = [];
+        $byTable = [];
         $queue = [];
         foreach ($configured as $selection) {
             [
                 'id' => $id,
                 'table' => $table,
-                'coordinator' => $coordinator,
                 'singleWriter' => $singleWriter,
             ] = $selection;
-            if ('' === $id || is_numeric($id) || '' === $coordinator || is_numeric($coordinator)) {
-                throw new \InvalidArgumentException(
-                    'Row sets and their coordinators need non-empty, non-numeric service IDs.',
-                );
+            if ('' === $id || is_numeric($id)) {
+                throw new \InvalidArgumentException('Row sets need non-empty, non-numeric service IDs.');
             }
-            if (isset($selections[$id]) || isset($byCoordinator[$coordinator][$table])) {
+            if (isset($selections[$id]) || isset($byTable[$table])) {
                 throw new \LogicException(sprintf('Duplicate activation of row set "%s" for table "%s".', $id, $table));
             }
             $selections[$id] = [
                 'table' => $table,
-                'coordinator' => $coordinator,
                 'singleWriter' => $singleWriter,
                 'owner' => null,
             ];
-            $byCoordinator[$coordinator][$table] = $id;
-            $activated[$table] = true;
+            $byTable[$table] = $id;
             $queue[] = $id;
         }
 
@@ -208,16 +184,8 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             }
 
             $parent = $reference->table;
-            $coordinator = $selection['coordinator'];
-            $owner = $byCoordinator[$coordinator][$parent] ?? null;
+            $owner = $byTable[$parent] ?? null;
             if (null === $owner) {
-                if (isset($activated[$parent])) {
-                    throw new \LogicException(sprintf(
-                        'Mapped row set "%s" and its owner "%s" must use the same coordinator.',
-                        $id,
-                        $parent,
-                    ));
-                }
                 if (isset($selections[$parent])) {
                     throw new \LogicException(sprintf(
                         'Implicit owner row set "%s" conflicts with an activated service ID.',
@@ -227,12 +195,10 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $owner = $parent;
                 $selections[$owner] = [
                     'table' => $parent,
-                    'coordinator' => $coordinator,
                     'singleWriter' => false,
                     'owner' => null,
                 ];
-                $activated[$parent] = true;
-                $byCoordinator[$coordinator][$parent] = $owner;
+                $byTable[$parent] = $owner;
                 $queue[] = $owner;
             }
             $selections[$id]['owner'] = $owner;

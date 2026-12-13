@@ -17,6 +17,8 @@ use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\Tests\Support\QueueMessage;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\Time\Duration;
+use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 #[CoversClass(QueueWorker::class)]
 final class QueueWorkerTest extends QueueTestCase
@@ -24,15 +26,24 @@ final class QueueWorkerTest extends QueueTestCase
     public function test_standalone_queue_extension_consumes_without_a_message_router(): void
     {
         $container = new ContainerBuilder();
+        new UnitOfWorkExtension()->build($container);
         new QueueExtension()->build($container);
+        $container->getDefinition(UnitOfWork::class)->setPublic(true);
         $container->setAlias('test.sender', AsyncMessageSender::class)->setPublic(true);
         $container->register('test.route', MessageHandlerInterface::class)->setSynthetic(true)->setPublic(true);
         $container->compile();
         $handler = $this->createMock(MessageHandlerInterface::class);
-        $handler->expects(self::once())->method('__invoke');
+        $unit = $container->get(UnitOfWork::class);
+        $handler
+            ->expects(self::once())
+            ->method('__invoke')
+            ->willReturnCallback(static function () use ($unit): void {
+                self::assertTrue($unit->isActive());
+            });
         $container->set('test.route', $handler);
-        $container->get('test.sender')->enqueue($this->envelope('standalone'));
+        $unit->run(fn() => $container->get('test.sender')->enqueue($this->envelope('standalone')));
         self::assertSame(1, $container->get(QueueWorker::class)->drain('default'));
+        self::assertFalse($unit->isActive());
     }
 
     #[DataProvider('backends')]
@@ -59,7 +70,7 @@ final class QueueWorkerTest extends QueueTestCase
             });
         $handlers = new Container();
         $handlers->set('test.route', $handler);
-        $worker = new QueueWorker($f->queue, $handlers);
+        $worker = new QueueWorker($f->queue, $handlers, new UnitOfWork([]));
         self::assertTrue($worker->processOne('first', 'second'));
         self::assertSame(['produce'], $handled);
         self::assertSame(3, $worker->drain('first', 'second', 'second'));

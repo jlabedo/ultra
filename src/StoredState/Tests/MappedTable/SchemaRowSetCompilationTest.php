@@ -119,6 +119,19 @@ final class SchemaRowSetCompilationTest extends TestCase
         $container->compile();
     }
 
+    public function test_one_buffer_cannot_be_enrolled_in_two_coordinators(): void
+    {
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+        $rows = $adapter->compileRowSet(
+            new TableDefinition('records', columns: [new ColumnDefinition('id', type: 'integer')], primaryKey: ['id']),
+        )();
+        new MappedTableUnitOfWork(['records' => $rows], $adapter);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('already has a flush coordinator');
+        new MappedTableUnitOfWork(['records' => $rows], $adapter);
+    }
+
     public function test_symfony_discovers_the_row_set_and_its_owners_in_the_same_coordinator(): void
     {
         $container = self::container(MappedCollectionsSchema::class);

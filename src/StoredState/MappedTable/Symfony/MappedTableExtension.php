@@ -32,7 +32,6 @@ final readonly class MappedTableExtension implements ContainerExtension
                 $definition->addTag(MappedRowSetCompilerPass::TABLE_TAG, [
                     'id' => $attribute->serviceId ?? $attribute->table,
                     'table' => $attribute->table,
-                    'coordinator' => $attribute->unitOfWork,
                     'singleWriter' => $attribute->singleWriter,
                 ]);
             });

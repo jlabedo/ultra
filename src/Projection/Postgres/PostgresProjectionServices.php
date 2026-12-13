@@ -18,8 +18,10 @@ use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRefresh;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\DbalUnitOfWork;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** @internal Wiring for the PostgreSQL projection entry points. */
 final class PostgresProjectionServices
@@ -36,9 +38,17 @@ final class PostgresProjectionServices
                 ->register(TransactionManager::class, DbalTransactionManager::class)
                 ->setFactory([$implementation, 'transactions']);
         }
+        if (!$container->has(UnitOfWork::class)) {
+            $container
+                ->register(UnitOfWork::class, DbalUnitOfWork::class)
+                ->setArguments([[], new Reference(TransactionManager::class)]);
+        } else {
+            $container->findDefinition(UnitOfWork::class)->setClass(DbalUnitOfWork::class);
+        }
+        $container->setAlias(DbalUnitOfWork::class, UnitOfWork::class);
         $container
             ->register(CacheRefresh::class, PostgresCacheRefresh::class)
-            ->setFactory([$implementation, 'createCache']);
+            ->setArguments([new Reference(DbalUnitOfWork::class)]);
         $container
             ->register(RefreshTracking::class, RefreshTracking::class)
             ->setFactory([new Reference(CacheRefresh::class), 'tracking']);

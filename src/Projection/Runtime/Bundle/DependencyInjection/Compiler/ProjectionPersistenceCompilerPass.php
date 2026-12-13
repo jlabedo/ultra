@@ -10,12 +10,10 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
-use Ultra\Projection\Bundle\TagNames;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
 
 /** @internal Checks references once Symfony has resolved autowiring, aliases and decorators. */
 final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
@@ -30,19 +28,9 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
                 PostgresEventStoreHStore::class,
             ],
         ];
-        foreach (array_keys($container->findTaggedServiceIds(TagNames::CONNECTION_PROVIDER)) as $provider) {
+        foreach (array_keys($container->findTaggedServiceIds('ultra.transaction.connection_provider')) as $provider) {
             $services[$provider] = [];
         }
-        foreach (array_keys($container->findTaggedServiceIds(TagNames::UNIT_OF_WORK)) as $id) {
-            $participant = $container->getDefinition($id);
-            foreach ($participant->getTag(UnitOfWorkTags::DBAL_CONNECTION_PROVIDER) as $provider) {
-                if (!is_string($provider['service'] ?? null)) {
-                    throw new \LogicException(sprintf('Participant "%s" must name its DBAL connection provider.', $id));
-                }
-                $services[$provider['service']] = [];
-            }
-        }
-
         $firstConnection = null;
         $firstService = null;
         foreach ($services as $id => $classes) {

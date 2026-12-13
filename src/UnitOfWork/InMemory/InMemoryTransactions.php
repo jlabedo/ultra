@@ -34,59 +34,47 @@ final class InMemoryTransactions
         return null !== $this->restorers;
     }
 
-    /**
-     * @internal
-     * @template T
-     * @param callable(): T $operation
-     * @return T
-     */
-    public function withSnapshots(callable $operation): mixed
+    public function beginTransaction(): void
     {
         $this->restorers = [];
         try {
             foreach ($this->participants as $snapshot) {
                 $this->restorers[] = $snapshot();
             }
-
-            return $operation();
-        } catch (\Throwable $exception) {
-            $rollbackFailure = null;
-            foreach (array_reverse($this->restorers) as $restore) {
-                try {
-                    $restore();
-                } catch (\Throwable $failure) {
-                    $rollbackFailure ??= $failure;
-                }
-            }
-            if (null !== $rollbackFailure) {
-                throw new \RuntimeException(
-                    'An in-memory rollback could not restore every participant: ' . $rollbackFailure->getMessage(),
-                    previous: $exception,
-                );
-            }
-
-            throw $exception;
-        } finally {
-            $this->restorers = null;
-            $this->rollbackOnly = false;
+        } catch (\Throwable $failure) {
+            $this->rollBack();
+            throw $failure;
         }
     }
 
-    /**
-     * @internal
-     * @template T
-     * @param callable(): T $operation
-     * @return T
-     */
-    public function join(callable $operation): mixed
+    public function clear(): void
     {
-        try {
-            return $operation();
-        } catch (\Throwable $exception) {
-            $this->rollbackOnly = true;
+        $this->restorers = null;
+        $this->rollbackOnly = false;
+    }
 
-            throw $exception;
+    public function rollBack(): void
+    {
+        $failure = null;
+        foreach (array_reverse($this->restorers ?? []) as $restore) {
+            try {
+                $restore();
+            } catch (\Throwable $exception) {
+                $failure ??= $exception;
+            }
         }
+        $this->clear();
+        if (null !== $failure) {
+            throw new \RuntimeException(
+                'An in-memory rollback could not restore every participant.',
+                previous: $failure,
+            );
+        }
+    }
+
+    public function setRollbackOnly(): void
+    {
+        $this->rollbackOnly = true;
     }
 
     /** @internal */

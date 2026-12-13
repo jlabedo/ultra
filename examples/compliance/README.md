@@ -85,8 +85,8 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
 | Définition d’une habilitation | Enregistrer le couple compte et habilitation | Parcourir les sujets par pages. Le dernier lot rend l’habilitation visible. |
 | Ajout ou retrait d’un justificatif | Invalider le tag du sujet sur chaque habilitation du compte | Recalculer les sujets du lot pour cette seule habilitation. |
 
-CacheRefresh regroupe les demandes du lot. Les trois tables utilisent le tampon
-`projection`, vidé et réinitialisé entre les calculs. Le parcours découvre les
+CacheRefresh regroupe les demandes du lot. Les trois tables partagent la même unité de travail.
+Le worker écrit les lignes avant de résoudre les tags du lot. Le parcours découvre les
 sujets de sa page, les verrouille puis relit leur éligibilité avant de l’écrire.
 Les habilitations en construction reçoivent aussi les invalidations. Un retrait
 derrière le curseur est ainsi corrigé après un redémarrage. CacheRefresh enregistre

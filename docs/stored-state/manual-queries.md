@@ -6,7 +6,7 @@ Read when a set-based invariant needs explicit query expectations or locks witho
 For rules expressed as SQL queries, record the guards and the observed results during the decision:
 
 ```php
-$unitOfWorkRunner->run(function () use ($stateStore, $repository, $company, $room, $slot, $booking): void {
+$unitOfWork->run(function () use ($stateStore, $repository, $company, $room, $slot, $booking): void {
     $stateStore->expect($company);
     $stateStore->expect($room);
     $stateStore->lock($company);
@@ -43,8 +43,8 @@ The MappedTable coordinator flushes StateStore work in **one transaction**:
 The coordinator acquires cooperative guards through the [mapped table adapter](mapped-table.md#adapter-contract).
 The adapter is required for query-only and guard-only units of work, including when they contain no row sets.
 
-With `TransactionalUnitOfWorkRunner`, application work runs before the transaction is opened. Configure its
-`TransactionManager` for the same connection used by the mapped table adapter and query callbacks. The runner commits
+With `UnitOfWork`, application work normally runs before the transaction is opened. Configure its
+`TransactionManager` for the same connection used by the mapped table adapter and query callbacks. The unit of work commits
 or rolls back the entire flush and clears the queues on success or failure. Calling the coordinator's `flush()` directly requires the caller to provide that transaction and call `clear()` when the unit of work ends. Query-only
 and guard-only work also counts as pending. This mechanism uses no `SERIALIZABLE` isolation and does not prelock
 every row that will be written. Ordered manual guards do not remove every possible database deadlock, particularly

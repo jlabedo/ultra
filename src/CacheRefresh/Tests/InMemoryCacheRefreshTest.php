@@ -21,8 +21,8 @@ use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class InMemoryCacheRefreshTest extends TestCase
 {
@@ -114,7 +114,7 @@ final class InMemoryCacheRefreshTest extends TestCase
         $transactions = new InMemoryTransactionManager($storage);
         $cache = new InMemoryCacheRefresh($storage, $transactions);
         $cache->activate('work', 'family', 'key', schedule: false);
-        $runner = new TransactionalUnitOfWorkRunner(new RefreshUnitOfWork($cache), $transactions);
+        $runner = new UnitOfWork(new RefreshUnitOfWork($cache), $transactions);
         $queue = $cache->pending();
         $handler = $this->createMock(TargetedRefresh::class);
         $executor = new RefreshExecutor($cache, new RefreshInstance('family', 'key', 'work'), $handler);

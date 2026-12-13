@@ -204,6 +204,8 @@ final class QueueTransactionTest extends QueueTestCase
 
         static::assertSame(1, $container->queueWorker()->drain());
         static::assertTrue($executed);
+        static::assertSame(0, $container->get('test.queue')->count());
+        static::assertFalse($container->unitOfWork()->hasPendingChanges());
     }
 
     /**
@@ -224,6 +226,7 @@ final class QueueTransactionTest extends QueueTestCase
             ->withContainerFactory($containerFactory)
             ->withBundle(new UnitOfWorkExtension(), new MessageHandlingExtension(), new QueueExtension())
             ->withAlias('test.mediator', MediatorInterface::class)
+            ->withAlias('test.queue', InMemoryQueue::class)
             ->withAlias('test.queue_worker', QueueWorker::class)
             ->withAlias('test.unit_of_work', UnitOfWork::class);
     }

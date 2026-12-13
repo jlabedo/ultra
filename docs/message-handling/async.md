@@ -32,7 +32,7 @@ with `ultra.message_async_sender` and use its logical queue name for the `channe
 A reservation carries its originating queue and lease token through acknowledgement,
 renewal and release. A separate store or codec requires its own deployment of the worker.
 
-UltraBundle loads `QueueExtension` automatically. In a standalone container, install this extension to register the receiver, worker and command. Install `MessageHandlingExtension` when the application also uses compiled message routes.
+UltraBundle loads `QueueExtension` and `UnitOfWorkExtension` automatically. In a standalone container, register both extensions to supply the receiver, worker, command and shared unit of work. Install `MessageHandlingExtension` when the application also uses compiled message routes.
 
 With Symfony Console, `bin/console ultra:queue:drain` calls the same worker.
 Pass queue names as positional arguments to restrict consumption, for example
@@ -86,7 +86,15 @@ when it requeues the message and `false` if the ID is absent from the queue's de
 
 ## Outbox and external effects
 
-AsyncQueueUnitOfWork buffers enqueues and AsyncReceiverUnitOfWork buffers acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `#[Asynchronous]` alone does not establish this configuration.
+MessageHandling provides `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` for enqueues and `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` for acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `#[Asynchronous]` alone does not establish this configuration.
+`QueueWorker` requires the same `UnitOfWork` as the compiled handlers. It runs each
+handler and its acknowledgement in a single `run()` call, including with an in-memory queue.
+A failed handler or flush releases the delivery for retry. If the handler catches a nested
+failure and the unit of work remains rollback-only, the worker releases the delivery and
+throws before acknowledging it. The worker can run without
+a message router. When dispatching through a buffered sender outside a handler, wrap
+the send in `run()` or flush explicitly before draining the queue.
+
 Both buffers consume completed operations after a successful flush, following the
 [unit-of-work lifecycle](../transactions/README.md#core-contract).
 

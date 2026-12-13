@@ -18,11 +18,11 @@
         "ultra/event-store": "self.version",
         "ultra/mapper": "self.version",
         "ultra/time": "self.version",
-        "ultra/transaction": "self.version",
-        "ultra/unit-of-work": "self.version"
+        "ultra/transaction": "self.version"
     },
     "suggest": {
-        "ultra/in-memory-storage": "Provides the in-memory projection backend."
+        "ultra/in-memory-storage": "Provides the in-memory projection backend.",
+        "ultra/unit-of-work": "Flush buffered projection writes with the application unit of work."
     },
     "autoload": {
         "psr-4": {

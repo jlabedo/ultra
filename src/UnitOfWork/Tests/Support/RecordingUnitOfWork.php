@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\UnitOfWork\Tests\Support;
 
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
-final class RecordingUnitOfWork implements UnitOfWork
+final class RecordingUnitOfWork implements UnitOfWorkParticipant
 {
     public bool $pending = false;
     public ?\Throwable $flushFailure = null;

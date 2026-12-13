@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Symfony\Component\DependencyInjection\Attribute\AsTaggedItem;
 use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
@@ -12,7 +13,7 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRuntime;
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 abstract class CourseProjectionBase
 {
@@ -65,7 +66,7 @@ abstract class CourseProjectionBase
 }
 
 #[Projection(name: 'course_projection', partitionBy: 'courseId')]
-class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWork
+class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWorkParticipant
 {
     /** @var list<array{courseId: string, name: string}> */
     public array $pending = [];
@@ -86,6 +87,7 @@ class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWor
         foreach ($this->pending as $row) {
             $this->persist($row);
         }
+        $this->pending = [];
     }
 
     public function clear(): void
@@ -96,6 +98,7 @@ class BufferedCourseProjection extends CourseProjectionBase implements UnitOfWor
 }
 
 #[Projection(name: 'synchronous_buffered_course_projection', partitionBy: 'courseId', synchronous: true)]
+#[AsTaggedItem(priority: 5)]
 final class SynchronousBufferedCourseProjection extends BufferedCourseProjection {}
 
 #[Projection(name: 'course_projection', partitionBy: 'courseId')]
@@ -134,7 +137,7 @@ final readonly class CourseProjectionFixture
     }
 }
 
-final class BufferedProjectionRows implements UnitOfWork
+final class BufferedProjectionRows implements UnitOfWorkParticipant
 {
     public array $pending = [];
     public array $stored = [];
@@ -149,6 +152,7 @@ final class BufferedProjectionRows implements UnitOfWork
     {
         ++$this->flushes;
         array_push($this->stored, ...$this->pending);
+        $this->pending = [];
     }
 
     public function clear(): void

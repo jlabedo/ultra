@@ -23,7 +23,8 @@ A request for an unsupported operation fails the batch.
 ```php
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 
-$cache = new PostgresCacheRefresh($connection);
+$unitOfWork = new \Ultra\UnitOfWork\DbalUnitOfWork([], new \Ultra\Transaction\DbalTransactionManager($connection));
+$cache = new PostgresCacheRefresh($unitOfWork);
 $cache->activate('daily', 'daily-counts', 'all');
 $worker = $cache->worker(['daily-counts' => $dailyCounts]);
 
@@ -109,6 +110,18 @@ Compilation rejects cycles across typed families, including asynchronous ones.
 An undeclared emission from such a family fails its batch. Low-level calls to the
 request store remain the caller's responsibility.
 
+## Transaction lifetime
+
+Inject the application's `DbalUnitOfWork` into `PostgresCacheRefresh`. The cache and worker
+obtain their connection from that instance. Inside `run()`, the cache requests a transaction
+before locking or writing. Locks last through intermediate flushes until the transaction
+owner commits or rolls back. Outside `run()`, open a transaction before requesting locks.
+
+Run the worker outside application work. It holds the work row lock in an outer transaction
+and applies each batch inside a savepoint. The unit of work flushes there
+and clears after each attempt. A failed flush rolls back the batch and leaves the worker
+able to record the retry on the same connection.
+
 ## Producer
 
 Submit all affected work/tag pairs in one call. Use `invalidateInTransaction()` inside the source transaction and let failures roll back that transaction. Use `invalidate()` for a standalone operation or to isolate an invalidation failure with a savepoint inside an existing PostgreSQL transaction. Tags are canonical UTF-8 PostgreSQL text values. The family chooses the encoding. Omitting the tag or passing null invalidates the whole work.
@@ -123,12 +136,14 @@ One SQL statement appends the distinct pairs. A worker can discover those reques
 
 ## Refresh after source writes
 
-With the standard Symfony Projection and UnitOfWork extensions, the application
-runner flushes its ordered source group, then [RefreshUnitOfWork](../../src/CacheRefresh/Runtime/RefreshUnitOfWork.php)
-in the same transaction. Source priorities apply within the first group. A pending
-refresh alone triggers the flush. For standalone use, place this adapter last in
-the [application composite](../transactions/README.md) or call `$cache->pending()->flush()`
-in the source transaction and clear the queue on abandonment.
+With the standard Symfony Projection and UnitOfWork extensions,
+[RefreshUnitOfWork](../../src/CacheRefresh/Runtime/RefreshUnitOfWork.php) runs last
+in the [shared unit of work](../transactions/README.md#priority). It sees all source
+writes, including those from low-priority participants. Pending tags alone trigger
+a flush. For standalone use, register this participant last and pass the ordered
+source participants as its second argument if calculations buffer writes.
+Alternatively, call `$cache->pending()->flush()` inside the source transaction
+and clear the queue on abandonment.
 
 The [queue](../../src/CacheRefresh/Runtime/RefreshQueue.php) accepts resolved work IDs.
 For example, given an already registered work and a targeted handler, choose one of
@@ -149,10 +164,11 @@ still record asynchronous requests immediately.
 When routing depends on rows being written, use `$queue->afterWrites($resolve)`.
 Capture the changed identifiers by value. The callback runs after the producing
 writes and can enqueue the scopes found by a lookup. With the standard Symfony
-integration, [mapped tables assigned to `projection`](../projections/README.md#mapped-row-sets-in-symfony)
-flush and clear after each cache calculation, before saving progress. The same buffer
-is reused sequentially by projections and families. Standalone handlers must finish
-their writes in the caller's transaction or register a runner with `materializeWith()`.
+integration, calculations use the [shared mapped row sets](../projections/README.md#mapped-row-sets-in-symfony).
+After each synchronous calculation, the refresh participant flushes participants
+with pending changes in source order. The enclosing unit clears them when the
+scope ends. Standalone handlers must finish their writes in the caller's
+transaction or register a callback with `materializeWith()`.
 
 Each wave resolves callbacks, deduplicates scopes per work, persists asynchronous
 requests and locks synchronous scopes before calculation. A handler's own requests

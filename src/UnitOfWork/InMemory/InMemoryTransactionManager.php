@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Ultra\InMemory;
 
+use Ultra\Transaction\ManagesTransactions;
 use Ultra\Transaction\TransactionManager;
-use Ultra\Transaction\TransactionMode;
 
 /** Manages a shared memory transaction and can join it to another transaction manager. */
 final readonly class InMemoryTransactionManager implements TransactionManager
 {
+    use ManagesTransactions;
+
     public function __construct(
         private InMemoryStorage $storage,
         private ?TransactionManager $inner = null,
@@ -17,46 +19,47 @@ final readonly class InMemoryTransactionManager implements TransactionManager
 
     public function isTransactionActive(): bool
     {
-        return $this->storage->transactions()->isActive() || ($this->inner?->isTransactionActive() ?? false);
-    }
-
-    public function transactional(callable $callback, TransactionMode $mode = TransactionMode::Own): mixed
-    {
-        $transactions = $this->storage->transactions();
-        if ($transactions->isActive()) {
-            if (TransactionMode::Own === $mode) {
-                throw new \LogicException('The in-memory transaction manager must own its transaction.');
-            }
-
-            return $transactions->join(fn(): mixed => $this->delegate($callback, $mode));
-        }
-
-        if ($this->inner?->isTransactionActive()) {
+        if (!$this->storage->transactions()->isActive() && $this->inner?->isTransactionActive()) {
             throw new \LogicException('Open transactions through the shared in-memory transaction manager.');
         }
 
-        if (TransactionMode::JoinIfActive === $mode) {
-            return $this->delegate($callback, $mode);
-        }
-
-        return $transactions->withSnapshots(fn(): mixed => $this->delegate(static function () use (
-            $transactions,
-            $callback,
-        ): mixed {
-            $result = $callback();
-            $transactions->assertCommittable();
-
-            return $result;
-        }, $mode));
+        return $this->storage->transactions()->isActive();
     }
 
-    /**
-     * @template T
-     * @param callable(): T $callback
-     * @return T
-     */
-    private function delegate(callable $callback, TransactionMode $mode): mixed
+    public function beginTransaction(): void
     {
-        return null === $this->inner ? $callback() : $this->inner->transactional($callback, $mode);
+        if ($this->isTransactionActive()) {
+            throw new \LogicException('The in-memory transaction manager must own its transaction.');
+        }
+        $this->storage->transactions()->beginTransaction();
+        try {
+            $this->inner?->beginTransaction();
+        } catch (\Throwable $failure) {
+            $this->storage->transactions()->rollBack();
+            throw $failure;
+        }
+    }
+
+    public function commit(): void
+    {
+        $this->storage->transactions()->assertCommittable();
+        $this->inner?->commit();
+        $this->storage->transactions()->clear();
+    }
+
+    public function rollBack(): void
+    {
+        try {
+            if ($this->inner?->isTransactionActive()) {
+                $this->inner->rollBack();
+            }
+        } finally {
+            $this->storage->transactions()->rollBack();
+        }
+    }
+
+    public function setRollbackOnly(): void
+    {
+        $this->storage->transactions()->setRollbackOnly();
     }
 }

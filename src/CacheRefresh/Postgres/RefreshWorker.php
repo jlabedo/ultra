@@ -12,6 +12,7 @@ use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
+use Ultra\UnitOfWork\DbalUnitOfWork;
 
 final readonly class RefreshWorker
 {
@@ -39,13 +40,16 @@ final readonly class RefreshWorker
               )
           ))';
 
+    private Connection $connection;
+
     /** @param array<array-key, TargetedRefresh|Traversal> $families */
     public function __construct(
-        private Connection $connection,
+        private DbalUnitOfWork $unitOfWork,
         private array $families,
         private PostgresCacheRefresh $cache,
         private int $batchSize = 100,
     ) {
+        $this->connection = $unitOfWork->connection();
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
@@ -104,6 +108,9 @@ final readonly class RefreshWorker
         ?string $receipt = null,
         ?float $deadline = null,
     ): RefreshBatchOutcome {
+        if ($this->unitOfWork->isActive()) {
+            throw new \LogicException('Drain cache refreshes outside application work.');
+        }
         $parameters = [$families];
         $types = [ArrayParameterType::STRING];
         $receiptCondition = '';
@@ -204,7 +211,9 @@ final readonly class RefreshWorker
         if (null !== $rows[0]['tag']) {
             /** @var non-empty-list<string> $tags */
             $tags = array_values(array_unique(array_column($rows, 'tag')));
-            $schedule = $queue->isolated(static fn() => $executor->refreshScopes($tags, $cursor));
+            $schedule = $queue->isolated(fn() => $this->unitOfWork->runInTransaction(
+                static fn() => $executor->refreshScopes($tags, $cursor),
+            ));
             // Only tagged rows are consumed. They cannot affect the pending traversal check.
             $this->connection->executeStatement(
                 'WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
@@ -217,7 +226,9 @@ final readonly class RefreshWorker
             );
             return;
         }
-        $progress = $queue->isolated(static fn() => $executor->traverse($cursor));
+        $progress = $queue->isolated(fn() => $this->unitOfWork->runInTransaction(
+            static fn() => $executor->traverse($cursor),
+        ));
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
         $this->connection->executeStatement(<<<'SQL'
             WITH consumed AS (

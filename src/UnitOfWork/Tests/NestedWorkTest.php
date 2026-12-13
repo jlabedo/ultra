@@ -10,9 +10,9 @@ use PHPUnit\Framework\TestCase;
 use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\RecordingTransactionManager;
 use Ultra\UnitOfWork\Tests\Support\RecordingUnitOfWork;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
-#[CoversClass(TransactionalUnitOfWorkRunner::class)]
+#[CoversClass(UnitOfWork::class)]
 final class NestedWorkTest extends TestCase
 {
     #[DataProvider('nestedOutcomes')]
@@ -22,7 +22,7 @@ final class NestedWorkTest extends TestCase
     ): void {
         $log = new CallLog();
         $unitOfWork = new RecordingUnitOfWork($log);
-        $runner = new TransactionalUnitOfWorkRunner($unitOfWork, new RecordingTransactionManager($log));
+        $runner = new UnitOfWork($unitOfWork, new RecordingTransactionManager($log));
         $failure = new \RuntimeException('inner failed');
         $caught = null;
         try {
@@ -31,7 +31,7 @@ final class NestedWorkTest extends TestCase
                 $log->entries[] = 'outer';
                 try {
                     $result = $runner->run(static function () use ($runner, $log, $failure, $fails): string {
-                        self::assertTrue($runner->hasActiveTransaction());
+                        self::assertTrue($runner->isActive());
                         $log->entries[] = 'inner';
                         if ($fails) {
                             throw $failure;
@@ -48,7 +48,7 @@ final class NestedWorkTest extends TestCase
                     }
                     $log->entries[] = 'caught';
                 }
-                self::assertTrue($runner->hasActiveTransaction());
+                self::assertTrue($runner->isActive());
             });
         } catch (\RuntimeException $exception) {
             $caught = $exception;
@@ -63,7 +63,7 @@ final class NestedWorkTest extends TestCase
         }
         static::assertSame([...$expected, 'unit_of_work:clear'], $log->entries);
         static::assertSame($fails && !$swallow ? $failure : null, $caught);
-        static::assertFalse($runner->hasActiveTransaction());
+        static::assertFalse($runner->isActive());
         static::assertFalse($runner->isRollbackOnly());
 
         $log->entries = [];
@@ -89,7 +89,7 @@ final class NestedWorkTest extends TestCase
         $log = new CallLog();
         $unitOfWork = new RecordingUnitOfWork($log);
         $transactions = new RecordingTransactionManager($log);
-        $runner = new TransactionalUnitOfWorkRunner($unitOfWork, $transactions);
+        $runner = new UnitOfWork($unitOfWork, $transactions);
 
         try {
             $transactions->transactional(fn() => $runner->runInTransaction(static function () use (
@@ -106,14 +106,14 @@ final class NestedWorkTest extends TestCase
 
         static::assertSame(['transaction:begin', 'unit_of_work:clear', 'transaction:rollback'], $log->entries);
         static::assertFalse($unitOfWork->pending);
-        static::assertFalse($runner->hasActiveTransaction());
+        static::assertFalse($runner->isActive());
     }
 
     public function test_explicit_rollback_only_applies_to_an_active_run(): void
     {
         $log = new CallLog();
         $unitOfWork = new RecordingUnitOfWork($log);
-        $runner = new TransactionalUnitOfWorkRunner($unitOfWork, new RecordingTransactionManager($log));
+        $runner = new UnitOfWork($unitOfWork, new RecordingTransactionManager($log));
 
         $runner->markRollbackOnly();
         static::assertFalse($runner->isRollbackOnly());

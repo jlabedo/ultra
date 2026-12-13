@@ -13,7 +13,7 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\StateStore\StateStore;
 use Ultra\SymfonyBundle\UltraBundle;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** @internal */
 #[CoversClass(UltraBundle::class)]
@@ -59,7 +59,7 @@ final class ContainerAssemblyTest extends TestCase
         static::assertTrue($container->hasDefinition(UltraNormalizer::class));
         static::assertTrue($container->hasDefinition(MediatorInterface::class));
         static::assertTrue($container->hasDefinition(StateStore::class));
-        static::assertTrue($container->hasAlias(UnitOfWorkRunner::class));
+        static::assertTrue($container->hasDefinition(UnitOfWork::class));
     }
 
     /** @return iterable<string, array{bool}> */

@@ -14,7 +14,7 @@ use Ultra\Projection\InMemory\InMemoryProjectionImplementation;
 
 require __DIR__ . '/vendor/autoload.php';
 
-foreach (['symfony/console', 'symfony/http-kernel', 'ultra/symfony-bundle'] as $package) {
+foreach (['ultra/unit-of-work', 'symfony/console', 'symfony/http-kernel', 'ultra/symfony-bundle'] as $package) {
     if (InstalledVersions::isInstalled($package)) {
         throw new LogicException(sprintf('Projection must assemble without %s.', $package));
     }

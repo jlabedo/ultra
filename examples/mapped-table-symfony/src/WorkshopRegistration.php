@@ -9,14 +9,14 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\QueryGuard;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final readonly class WorkshopRegistration
 {
     public const string CAPACITY_GUARD = 'mapped_table_example_workshop_capacity';
 
     public function __construct(
-        private UnitOfWorkRunner $runner,
+        private UnitOfWork $unitOfWork,
         #[Autowire(service: WorkshopSchema::WORKSHOPS)]
         private MappedRowSet $workshops,
         #[Autowire(service: WorkshopSchema::RESERVATIONS)]
@@ -44,7 +44,7 @@ final readonly class WorkshopRegistration
             ]);
         }
 
-        $this->runner->run(function () use ($id, $title, $capacity, $owner, $initial): void {
+        $this->unitOfWork->run(function () use ($id, $title, $capacity, $owner, $initial): void {
             $this->workshops->withKey($id)->insert()->setColumns(['title' => $title, 'capacity' => $capacity]);
             $this->reservations->reconcileForOwner($owner, $initial);
         });
@@ -52,7 +52,7 @@ final readonly class WorkshopRegistration
 
     public function reserve(string $workshop, string $reference, int $seats): void
     {
-        $this->runner->run(function () use ($workshop, $reference, $seats): void {
+        $this->unitOfWork->run(function () use ($workshop, $reference, $seats): void {
             $row = $this->workshops->withKey($workshop)->observe(['capacity']);
             if (null === $row) {
                 throw new \DomainException(sprintf('Workshop "%s" is unavailable.', $workshop));
@@ -69,7 +69,7 @@ final readonly class WorkshopRegistration
 
     public function withdraw(string $workshop): void
     {
-        $this->runner->run(function () use ($workshop): void {
+        $this->unitOfWork->run(function () use ($workshop): void {
             $owner = ['workshop_id' => $workshop];
             $this->reservations->observeKeysForOwner($owner);
             $this->reservations->reconcileForOwner($owner, []);

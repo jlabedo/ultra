@@ -48,14 +48,14 @@ stay within the entry point's transaction. No handler commits independently.
 | CacheRefresh runtime | Collect invalidations, group targets, choose timing, run batches and carry progress and receipts. Keep storage identities private. |
 | In-memory and PostgreSQL backends | Coordinate work, lock scopes, store opaque cursors and durable requests where supported, preserve retry and receipt state. |
 | Projection | Extract event routes, lock partitions before sequence assignment, replay persisted events in partition order and interpret checkpoints including gaps. |
-| UnitOfWork integration | Compose the existing ordered source group followed by the invalidation drain. Isolate materialization buffers from application buffers. |
+| UnitOfWork integration | Drain invalidations after source writes. Reuse shared participants to persist calculation results. |
 | Symfony integration | Compile subscriptions, validate identifiers, family names and mode overrides, and assemble handlers. Dynamic routes may query flushed data. |
 | Proposed MappedTable tag producer | Derive source tags from final plans where the key is sufficient. Keep explicit invalidation available independently. |
 
 Keep the generic transaction runner unaware of cache policy. Use a batch
 execution port in CacheRefresh so standalone SQL handlers can participate
 without installing a container or Mapper. An integration can supply the
-[existing transaction runner](../../src/UnitOfWork/Runtime/TransactionalUnitOfWorkRunner.php)
+[shared unit of work](../../src/UnitOfWork/Runtime/UnitOfWork.php)
 for buffered writes. A tag producer never needs work IDs or a worker.
 
 ## Calculation and routing
@@ -82,8 +82,8 @@ See [the correction behind the cursor](../research/cache-refresh-projections.md#
    input directly. Each entry point owns a separate pending tag buffer.
 2. Resolve dynamic routes after the producing batch flushes. Deduplicate
    (family, key, scope) within one wave. Keep requests from distinct commits
-   and their receipt associations. Flush each materialization batch before
-   saving its progress. Drain emitted tags in the next wave. Never re-enter
+   and their receipt associations. Persist output and progress in the same
+   transaction before resolving downstream routes. Drain emitted tags in the next wave. Never re-enter
    the application runner. See [the full sequence](../research/cache-refresh-projections.md#flush-orchestration).
 3. Serialize worker batches per instance. Synchronous writes bypass the work
    reservation, so protect shared output by scope in both paths. Acquire known

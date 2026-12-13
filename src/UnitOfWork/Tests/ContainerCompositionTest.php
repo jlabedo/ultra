@@ -12,16 +12,14 @@ use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
-use Ultra\UnitOfWork\CompositeUnitOfWork;
-use Ultra\UnitOfWork\NoTransactionManager;
+use Ultra\Transaction\NoTransactionManager;
 use Ultra\UnitOfWork\TagNames;
 use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\ContainerTestCase;
 use Ultra\UnitOfWork\Tests\Support\RecordingEventStore;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 #[CoversClass(UnitOfWorkExtension::class)]
 final class ContainerCompositionTest extends ContainerTestCase
@@ -52,7 +50,7 @@ final class ContainerCompositionTest extends ContainerTestCase
         $event = new Event('unit_of_work.created', [], ['id' => 'composition']);
 
         static::assertInstanceOf(EventStoreUnitOfWork::class, $eventStore);
-        static::assertInstanceOf(CompositeUnitOfWork::class, $unitOfWork);
+        static::assertInstanceOf(UnitOfWork::class, $unitOfWork);
         $eventStore->append([$event]);
         $unitOfWork->flush();
         static::assertSame([[$event]], $inner->appendCalls);
@@ -80,7 +78,7 @@ final class ContainerCompositionTest extends ContainerTestCase
     {
         $container = $this->ultraLight($withEventStore)->boot();
         static::assertInstanceOf(NoTransactionManager::class, $container->get('test.transactions'));
-        static::assertInstanceOf(TransactionalUnitOfWorkRunner::class, $container->get('test.runner'));
+        static::assertInstanceOf(UnitOfWork::class, $container->get('test.runner'));
     }
 
     /** @return iterable<string, array{bool}> */
@@ -98,7 +96,7 @@ final class ContainerCompositionTest extends ContainerTestCase
             ->withService($log)
             ->withClass(AutoconfiguredParticipant::class)
             ->boot();
-        /** @var UnitOfWorkRunner $runner */
+        /** @var UnitOfWork $runner */
         $runner = $container->get('test.runner');
 
         $runner->run(static function () use ($log): void {
@@ -139,7 +137,7 @@ final class ContainerCompositionTest extends ContainerTestCase
         $store = $container->get('test.event_store');
         /** @var RecordingEventStore $inner */
         $inner = $container->get('test.inner_event_store');
-        /** @var UnitOfWorkRunner $runner */
+        /** @var UnitOfWork $runner */
         $runner = $container->get('test.runner');
         $event = new Event('unit_of_work.created', [], ['id' => 'late-store']);
 
@@ -159,7 +157,7 @@ final class ContainerCompositionTest extends ContainerTestCase
     }
 }
 
-abstract class OrderedParticipant implements UnitOfWork
+abstract class OrderedParticipant implements UnitOfWorkParticipant
 {
     protected const string NAME = '';
 

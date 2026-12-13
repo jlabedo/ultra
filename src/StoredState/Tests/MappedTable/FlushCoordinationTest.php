@@ -24,10 +24,10 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
@@ -77,7 +77,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         $line = $owner->mergedWith(new MappedKey(['id' => 'line']));
         $parent->seed([...$order->values, 'status' => 'actual']);
         $child->seed([...$line->values, 'status' => 'exists']);
-        $runner = new TransactionalUnitOfWorkRunner($flush, $this->transactions($parent->storage));
+        $runner = new UnitOfWork($flush, $this->transactions($parent->storage));
 
         try {
             $runner->run(static function () use ($orders, $lines, $order, $owner, $line): void {

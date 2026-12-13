@@ -29,9 +29,9 @@ services:
                     arguments:
                         $allowAbsentObservations: true
 
-    Ultra\UnitOfWork\DbalTransactionManager:
+    Ultra\Transaction\DbalTransactionManager:
         arguments: ['@doctrine.dbal.default_connection']
-    Ultra\Transaction\TransactionManager: '@Ultra\UnitOfWork\DbalTransactionManager'
+    Ultra\Transaction\TransactionManager: '@Ultra\Transaction\DbalTransactionManager'
 
     Ultra\Time\ClockInterface:
         class: Ultra\Time\SystemClock

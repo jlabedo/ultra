@@ -251,8 +251,8 @@ The comparison is not one-sided:
 ## 10. Direct StateStore: a closer comparison with Doctrine
 
 `StateStoreDirect/BookingService` exposes the same nine operations as the Doctrine service. It calls
-`UnitOfWorkRunner::run()` explicitly; there are no messages, `SelfHandler`, `DecisionHandler`, bindings or decision
-aspects in this variant. The runner owns one transaction covering the entire flush. The service prepares its work
+`UnitOfWork::run()` explicitly; there are no messages, `SelfHandler`, `DecisionHandler`, bindings or decision
+aspects in this variant. The unit of work owns one transaction covering the entire flush. The service prepares its work
 outside that transaction, and a weekly series has no intermediate flush.
 
 Both services use typed `company()` and `booking()` helpers to load required objects and report the same domain
@@ -281,7 +281,7 @@ operations; it does not impose a global operation-type order.
 per changed booking rather than three synchronized state copies. StateStore's readonly snapshots and optimistic
 checks remain available without adopting message dispatch. Runtime fan-out is a plain loop. For an AI, the path
 from an operation to its loads, guards and SQL is visible through ordinary method calls; the framework phases are
-now documented beside the public APIs. The runner and MappedTableUnitOfWork own writes and cleanup; the repository
+now documented beside the public APIs. The unit of work and MappedTableUnitOfWork own writes and cleanup; the repository
 has no separate unit-of-work participation.
 
 **Costs:** correctness of set-based rules depends on complete dependency declarations. The framework enrolls

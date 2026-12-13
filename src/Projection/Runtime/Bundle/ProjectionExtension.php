@@ -19,8 +19,7 @@ use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionPersistenceCo
 use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionUnitOfWorkCompilerPass;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionRefresh;
-use Ultra\UnitOfWork\TransactionManagerDefaultsPass;
-use Ultra\UnitOfWork\UnitOfWorkExtension;
+use Ultra\Transaction\TransactionManagerDefaultsPass;
 
 final class ProjectionExtension implements ContainerExtension
 {
@@ -50,10 +49,7 @@ final class ProjectionExtension implements ContainerExtension
 
         $container->addCompilerPass(new ProjectionEntryPointCompilerPass(), priority: 75);
         $container->addCompilerPass(new ProjectionCompilerPass(), priority: -20);
-        if (class_exists(UnitOfWorkExtension::class)) {
-            $container->addCompilerPass(new ProjectionUnitOfWorkCompilerPass(), priority: -25);
-        }
-
+        $container->addCompilerPass(new ProjectionUnitOfWorkCompilerPass(), priority: -22);
         $container->addCompilerPass(new TransactionManagerDefaultsPass());
         $container->addCompilerPass(new ProjectionPersistenceCompilerPass(), PassConfig::TYPE_BEFORE_REMOVING);
     }

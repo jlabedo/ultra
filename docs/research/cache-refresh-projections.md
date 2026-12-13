@@ -213,11 +213,9 @@ checkpoint against a populated model could apply events twice.
 ## Flush orchestration
 
 Keep the [ordered application flush](../adr/0003-defer-transactions-to-ordered-flush.md)
-and one application runner. Assemble a root [composite](../../src/UnitOfWork/Runtime/CompositeUnitOfWork.php)
-with two children in fixed order. The first is the existing ordered group of
-source participants. The second drains pending invalidations. Keep configurable
-priorities inside the source group so even the last source is visible to a cache
-query. A low priority on a refresh listener alone cannot guarantee this order.
+and one [unit of work](../../src/UnitOfWork/Runtime/UnitOfWork.php).
+Reserve the lowest priority for draining pending invalidations so even late
+source writes are visible to dynamic routes.
 
 ```text
 Application runner                         Direct append          Worker batch
@@ -255,19 +253,17 @@ flush without new inputs has no effects. No changes to the general
 3. For each synchronous batch, acquire the relevant scope locks in stable
    order before reading current values and cursors. Keep any earlier append
    locks. Execute the calculation in the caller's transaction.
-4. Flush and clear isolated materialization buffers for that batch. Save the
-   returned cursor changes only after the writes succeed. Capture new tags in
-   the next wave. Complete all batches in this wave before resolving those tags.
+4. Persist pending calculation writes and cursor changes in the same transaction.
+   Capture new tags in the next wave. Complete all batches in this wave before resolving those tags.
 5. Repeat while new inputs exist. Leave commit to the caller. A worker consumes
    its reserved input atomically with the whole chain.
 
-Use sequential calls to
-[runInTransaction()](../../src/UnitOfWork/Runtime/TransactionalUnitOfWorkRunner.php)
-on a dedicated materialization runner. Return from one call before starting
-the next. The pending tags for the next wave live outside its cleared row
-buffers. There is no recursive flush of application participants and no need
-for a runner per family. A family that reads another view must depend on tags
-emitted after changes to that view. Ordering siblings by name cannot establish
+The PostgreSQL worker uses
+[runInTransaction()](../../src/UnitOfWork/Runtime/UnitOfWork.php)
+inside its savepoint. Application flushes reuse the same participants
+for synchronous calculations and clear buffers at the end of the scope.
+A family that reads another view must depend on tags emitted after changes
+to that view. Ordering siblings by name cannot establish
 a data dependency.
 
 ### Failure and reprocessing boundaries

@@ -12,7 +12,6 @@ use Ultra\Testing\UltraLightContainer;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 abstract class ContainerTestCase extends TestCase
 {
@@ -36,7 +35,7 @@ abstract class ContainerTestCase extends TestCase
             ->withBundle(new UnitOfWorkExtension())
             ->withAlias('test.unit_of_work', UnitOfWork::class)
             ->withAlias('test.transactions', TransactionManager::class)
-            ->withAlias('test.runner', UnitOfWorkRunner::class);
+            ->withAlias('test.runner', UnitOfWork::class);
 
         if (!$withEventStore) {
             return $application;

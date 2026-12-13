@@ -25,7 +25,7 @@ use Ultra\Testing\PostgresTestSupport;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 final class PartitionProjectionTest extends ProjectionTestCase
 {
@@ -157,7 +157,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
             ->withAlias('test.late', LateProjectionSource::class)
             ->withAlias('test.cache', CacheRefresh::class)
             ->withAlias('test.direct', EventStoreUnitOfWork::class . '.inner')
-            ->withAlias('test.runner', UnitOfWorkRunner::class)
+            ->withAlias('test.runner', UnitOfWork::class)
             ->boot();
         $runner = $container->get('test.runner');
         $fixture->store->append([self::courseCreatedEvent('A', 'History')]);
@@ -178,7 +178,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
         self::assertSame(['History', 'Buffered'], self::applied($model));
         self::assertTrue($source->flushed);
 
-        // A direct append and a worker can run while the caller has pending application work.
+        // A direct append isolates the caller’s pending work. Workers require a clean scope.
         $cache = $container->get('test.cache');
         $cache->activate('other', 'other', 'key', schedule: false);
         $queue = $cache->pending();
@@ -186,10 +186,16 @@ final class PartitionProjectionTest extends ProjectionTestCase
             $queue->enqueue('other', ['x']);
             $container->get('test.direct')->append([self::courseCreatedEvent('A', 'Direct')]);
             self::assertSame(['History', 'Buffered', 'Direct'], self::applied($model));
-            $container->projectionRefresh()->worker()->drain();
+            try {
+                $container->projectionRefresh()->worker()->drain();
+                self::fail('A worker must not consume application buffers.');
+            } catch (\LogicException $exception) {
+                self::assertSame('Drain cache refreshes outside application work.', $exception->getMessage());
+            }
             self::assertTrue($queue->hasPendingChanges());
-            self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
+            self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(tag) FROM cache_refresh_request'));
         });
+        $container->projectionRefresh()->worker()->drain();
         self::assertFalse($queue->hasPendingChanges());
         self::assertSame(['x'], $fixture->connection->fetchFirstColumn('SELECT tag FROM cache_refresh_request'));
     }
@@ -328,7 +334,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
 }
 
 #[AsTaggedItem(priority: -10000)]
-final class LateProjectionSource implements UnitOfWork
+final class LateProjectionSource implements UnitOfWorkParticipant
 {
     public ?\Closure $write = null;
     public bool $flushed = false;

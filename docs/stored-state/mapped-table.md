@@ -86,7 +86,7 @@ after assembling the schema. UltraBundle registers `MappedTableExtension` when M
 installed. Register the extension explicitly when assembling a standalone Symfony container.
 
 The stable table ID is also the default Symfony service ID. Use `serviceId:` to give the shared
-`MappedRowSet` a different ID and `unitOfWork:` to put it in a named coordinator. Bind
+`MappedRowSet` a different ID. Activate each physical table once. Bind
 `MappedTableAdapter` to a shared service for the chosen storage and declare its concrete class,
 including for synthetic services. Tables used only for migrations need no activation.
 
@@ -120,12 +120,10 @@ the order when creating the unit of work.
 
 With Symfony, `MappedTableExtension` enrolls one application `MappedTableUnitOfWork` in the composite
 registered by `UnitOfWorkExtension`. That coordinator also flushes row sets used in
-[projection batches](../projections/README.md#mapped-row-sets-in-symfony). A named coordinator is flushed by
-its caller. Inject row sets by their Symfony service IDs to prepare operations. In manual assembly, create
+[projection batches](../projections/README.md#mapped-row-sets-in-symfony). Inject row sets by their Symfony service IDs to prepare operations. In manual assembly, create
 the row sets through one adapter and pass them with that adapter to `MappedTableUnitOfWork`. For declared
-dependencies and guards, key the map by row set ID. Each buffer belongs to one coordinator. Distinct
-buffers can map the same physical table in different coordinators. Their pending changes are independent.
-Call the coordinator through the runner or explicitly inside a transaction active on the adapter's resource.
+dependencies and guards, key the map by row set ID. Each buffer belongs to one coordinator.
+Call the coordinator through the unit of work or explicitly inside a transaction active on the adapter's resource.
 
 For each flush, the coordinator takes a snapshot of every pending plan, validates the combined plan and
 acquires the query guards before replaying observed queries. It calls its adapter with the complete ordered
@@ -143,7 +141,7 @@ on mutable columns are outside this model.
 
 A successful flush consumes all applied plans together and clears any cancelled insertions from the local view,
 including when no storage work was needed. A later rollback undoes durable changes. If the flush fails partway,
-the caller rolls back and clears the pending buffers. The transactional runner handles both.
+the caller rolls back and clears the pending buffers. The transactional unit of work handles both.
 
 ## Reading and observing rows
 
@@ -666,7 +664,6 @@ same scenario exercises the in-memory and Postgres adapters.
 | Guarantee | Suite | Cases |
 | --- | --- | --- |
 | Definitions compile to shared, adapter-backed row sets with inferred representations | [DefinedRowSetsTest](../../src/StoredState/Tests/MappedTable/DefinedRowSetsTest.php) | Dumped container, shared adapter and schema-derived SQL. |
-| Dedicated coordinators flush independent buffers | [NamedCoordinatorTest](../../src/StoredState/Tests/MappedTable/NamedCoordinatorTest.php) | Native discovery, shared database table, isolated flush and cleanup, parent and guard validation. |
 | Symfony discovers mapped Schema tables and activates their owners | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Attribute discovery, an overridden service ID, transitive owner activation, duplicate activations and invalid key declarations. |
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |

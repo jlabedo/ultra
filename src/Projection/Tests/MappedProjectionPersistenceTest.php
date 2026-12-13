@@ -39,10 +39,11 @@ use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\UnitOfWork\DbalUnitOfWork;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** @internal */
 #[CoversNamespace('Ultra\\Projection')]
@@ -59,7 +60,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
 
     /** @param class-string<CompiledMappedProjection> $projection */
     #[DataProvider('projectionModes')]
-    public function test_named_projection_work_flushes_and_clears_its_buffers_after_failure(
+    public function test_shared_projection_work_flushes_and_clears_its_buffers_after_failure(
         string $projection,
         bool $synchronous,
     ): void {
@@ -103,12 +104,16 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             )
             ->withAlias('test.application_rows', ProjectionTablesSchema::APPLICATION)
             ->withAlias('test.projection_rows', ProjectionTablesSchema::COURSES)
-            ->withAlias('test.runner', UnitOfWorkRunner::class)
+            ->withAlias('test.runner', UnitOfWork::class)
+            ->withAlias('test.dbal', DbalUnitOfWork::class)
             ->withAlias('test.direct_store', EventStoreUnitOfWork::class . '.inner')
             ->boot();
         $applicationRows = $container->get('test.application_rows');
         $projectionRows = $container->get('test.projection_rows');
         $runner = $container->get('test.runner');
+        static::assertSame($runner, $container->get('test.dbal'));
+        static::assertInstanceOf(DbalUnitOfWork::class, $runner);
+        static::assertSame($connection, $runner->connection());
         $worker = $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
         $store = $container->eventStore();
 
@@ -123,11 +128,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             ]);
         });
         static::assertSame($synchronous ? ['history'] : [], $names());
-        $applicationRows->withKey('pending')->insert();
         $worker->drain();
-        static::assertTrue($applicationRows->hasPendingChanges());
-        static::assertSame(['app'], $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application'));
-        $applicationRows->clear();
         static::assertSame(['history'], $names());
 
         $runner->run(static fn() => $store->append([self::courseCreatedEvent('b', 'buffered')]));
@@ -148,7 +149,10 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $retry = self::courseCreatedEvent('d', 'retry');
         if ($synchronous) {
             try {
-                $runner->run(static fn() => $store->append([$retry]));
+                $runner->run(static function () use ($store, $retry, $applicationRows): void {
+                    $applicationRows->withKey('must-roll-back')->insert();
+                    $store->append([$retry]);
+                });
                 self::fail('Expected the projection flush to fail.');
             } catch (DriverException $failure) {
                 static::assertSame('23514', $failure->getSQLState());
@@ -160,6 +164,8 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             static::assertSame(1, (int) $connection->fetchOne('SELECT failures FROM cache_refresh_request'));
             static::assertCount(5, $fixture->store->load(StreamQuery::all())->events);
         }
+        static::assertFalse($applicationRows->hasPendingChanges());
+        static::assertSame(['app'], $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application'));
         static::assertSame($beforeFailure, $checkpoint());
         static::assertFalse($projectionRows->hasPendingChanges());
         static::assertSame(['history', 'buffered', 'direct'], $names());
@@ -299,7 +305,7 @@ final readonly class ProjectionCourseRows
     ) {}
 }
 
-#[MapTable(ProjectionTablesSchema::DETAILS, unitOfWork: 'projection')]
+#[MapTable(ProjectionTablesSchema::DETAILS)]
 final class ProjectedDetailsRows {}
 
 final class ProjectionTablesSchema
@@ -309,7 +315,7 @@ final class ProjectionTablesSchema
     public const string APPLICATION = 'mapped_projection_application';
 
     #[DefineSchema]
-    #[MapTable(self::COURSES, unitOfWork: 'projection')]
+    #[MapTable(self::COURSES)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

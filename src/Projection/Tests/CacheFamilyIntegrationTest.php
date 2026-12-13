@@ -24,8 +24,8 @@ use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\RunnerCourseCreated;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
@@ -44,7 +44,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
             ->withAlias('projection', BufferedProjectionRows::class)
             ->withAlias('summary', CourseSummary::class)
             ->withAlias('search', CourseSearch::class)
-            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('work', UnitOfWork::class)
             ->boot();
         $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
         $rows = $container->get('projection');
@@ -57,11 +57,12 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
                 self::courseCreatedEvent('01', 'second'),
             ]));
         self::assertSame([], $summary->batches);
+        $before = $rows->flushes;
         self::assertTrue($worker->processOne());
         self::assertSame([['01']], $summary->batches);
         self::assertSame(['first', 'second', 'summary:01'], $rows->stored);
         self::assertSame([], $rows->pending);
-        self::assertSame(2, $rows->flushes);
+        self::assertSame($before + 2, $rows->flushes);
         self::assertSame([], $search->batches);
         $worker->drain();
         self::assertSame([['01']], $summary->batches);
@@ -76,7 +77,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
             ->withExtension(new UnitOfWorkExtension())
             ->withClass($search)
             ->withAlias('search', $search)
-            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('work', UnitOfWork::class)
             ->withAlias('tags', Invalidations::class)
             ->withAlias('tracking', RefreshTracking::class)
             ->boot();
@@ -112,7 +113,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
             })
             ->withClass(CourseSearch::class)
             ->withAlias('search', CourseSearch::class)
-            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('work', UnitOfWork::class)
             ->withAlias('tags', Invalidations::class)
             ->boot();
         $tags = $container->get('tags');
@@ -136,7 +137,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
             ->projectionUltraLight()
             ->withExtension(new UnitOfWorkExtension())
             ->withClass(UndeclaredProducer::class)
-            ->withAlias('work', UnitOfWorkRunner::class)
+            ->withAlias('work', UnitOfWork::class)
             ->withAlias('tags', Invalidations::class)
             ->boot();
         $container->get('work')->run(static fn() => $container->get('tags')->invalidate(new CourseChanged('id')));

@@ -26,10 +26,9 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\SymfonyBundle\UltraBundle;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class Kernel extends BaseKernel
 {
@@ -90,7 +89,7 @@ final class Kernel extends BaseKernel
             ] as $class) {
                 $container->register($class)->setAutowired(true)->setPublic(true);
             }
-            $container->setAlias(UnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class)->setPublic(true);
+            $container->getDefinition(UnitOfWork::class)->setPublic(true);
             $container->register(SetupCommand::class)->setAutowired(true)->addTag('console.command');
             $container->addCompilerPass(new AddConsoleCommandPass());
         });

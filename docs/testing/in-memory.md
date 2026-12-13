@@ -9,6 +9,7 @@ checkpoints. Each container builds the adapters, their dependencies, handlers an
 
 The bundle and fixture are included in `ultra/ultra`. When installing individual packages, add
 `ultra/testing-in-memory` as a development dependency alongside the application's Ultra packages.
+Install `ultra/mapped-table` to share an `InMemoryRowDatabase` across kernels.
 The bundle uses the DependencyInjection kernel and bundle API introduced in Symfony 8.1.
 Register it in `config/bundles.php` for the in-memory test environment.
 
@@ -217,4 +218,4 @@ successive instances of the same compiled Symfony container, persisted projectio
 checkpoints, and isolation when a new session begins. It also checks receipts that cover both projection and
 application work across reboots. It exercises an application-defined
 Event Store, rollback after a failed flush, and rollback when PostgreSQL fails at commit
-with either the runner or the application owning the transaction.
+with either the unit of work or the application owning the transaction.

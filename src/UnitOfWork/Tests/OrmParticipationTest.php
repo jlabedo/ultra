@@ -12,15 +12,13 @@ use Doctrine\ORM\Mapping\Driver\AttributeDriver;
 use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
-use Ultra\UnitOfWork\CompositeUnitOfWork;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\DoctrineUnitOfWork;
 use Ultra\UnitOfWork\Tests\Support\ContainerTestCase;
 use Ultra\UnitOfWork\Tests\Support\Orm\Record;
 use Ultra\UnitOfWork\Tests\Support\Orm\Registry;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 use Ultra\UnitOfWork\UnitOfWork;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 final class OrmParticipationTest extends ContainerTestCase
 {
@@ -57,7 +55,7 @@ final class OrmParticipationTest extends ContainerTestCase
             ->withService($participant, 'test.ultra_participant')
             ->withAlias('test.orm', DoctrineUnitOfWork::class)
             ->boot();
-        /** @var UnitOfWorkRunner $runner */
+        /** @var UnitOfWork $runner */
         $runner = $container->get('test.runner');
         $record = new Record('one', 'initial');
         $result = $runner->run(function () use ($record): string {
@@ -98,10 +96,10 @@ final class OrmParticipationTest extends ContainerTestCase
     #[TestWith([false])]
     public function test_the_application_can_commit_or_roll_back_a_joined_flush(bool $commit): void
     {
-        $runner = new TransactionalUnitOfWorkRunner(new CompositeUnitOfWork([
+        $runner = new UnitOfWork([
             new DoctrineUnitOfWork($this->registry),
             $this->ultraParticipant(),
-        ]), new DbalTransactionManager($this->connection));
+        ], new DbalTransactionManager($this->connection));
         $record = new Record('one', 'joined');
         $this->connection->beginTransaction();
         $this->connection->insert('ultra_records', ['value' => 'application']);
@@ -135,10 +133,7 @@ final class OrmParticipationTest extends ContainerTestCase
         $participant = $this->ultraParticipant('work' === $stage ? null : $failure);
         $orm = new DoctrineUnitOfWork($this->registry);
         $participants = 'before orm' === $stage ? [$participant, $orm] : [$orm, $participant];
-        $runner = new TransactionalUnitOfWorkRunner(
-            new CompositeUnitOfWork($participants),
-            new DbalTransactionManager($this->connection),
-        );
+        $runner = new UnitOfWork($participants, new DbalTransactionManager($this->connection));
         $record = new Record('one', 'abandoned');
         if ($applicationOwnsTransaction) {
             $this->connection->beginTransaction();
@@ -253,16 +248,17 @@ final class OrmParticipationTest extends ContainerTestCase
         return new EntityManager($this->connection, $configuration);
     }
 
-    private function runner(?string $managerName = null): TransactionalUnitOfWorkRunner
+    private function runner(?string $managerName = null): UnitOfWork
     {
-        $unitOfWork = new CompositeUnitOfWork([new DoctrineUnitOfWork($this->registry, $managerName)]);
-
-        return new TransactionalUnitOfWorkRunner($unitOfWork, new DbalTransactionManager($this->connection));
+        return new UnitOfWork([new DoctrineUnitOfWork(
+            $this->registry,
+            $managerName,
+        )], new DbalTransactionManager($this->connection));
     }
 
-    private function ultraParticipant(?\Throwable $failure = null): UnitOfWork
+    private function ultraParticipant(?\Throwable $failure = null): UnitOfWorkParticipant
     {
-        return new class($this->connection, $failure) implements UnitOfWork {
+        return new class($this->connection, $failure) implements UnitOfWorkParticipant {
             public function __construct(
                 private Connection $connection,
                 private ?\Throwable $failure,

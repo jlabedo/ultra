@@ -13,7 +13,7 @@ use Doctrine\DBAL\Connection;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StateStore\StateStore;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /**
  * @internal
@@ -26,7 +26,7 @@ final class StateStoreDirectBookingTest extends BookingScenarioTestCase
         $connection = self::getContainer()->get(Connection::class);
         $this->assertPendingQueryChanges('company_usage', function () use ($connection): void {
             self::getContainer()
-                ->get(UnitOfWorkRunner::class)
+                ->get(UnitOfWork::class)
                 ->run(function () use ($connection): void {
                     $this->driver()->book('b1', 'blue', 'ada', Slot::of('2026-09-10 10:00', '2026-09-10 11:00'));
                     self::assertFalse($connection->isTransactionActive());
@@ -46,7 +46,7 @@ final class StateStoreDirectBookingTest extends BookingScenarioTestCase
         $this->driver()->book('b1', 'blue', 'ada', $slot);
         $this->assertPendingQueryChanges('room_bookings', function () use ($slot): void {
             self::getContainer()
-                ->get(UnitOfWorkRunner::class)
+                ->get(UnitOfWork::class)
                 ->run(function () use ($slot): void {
                     $this->driver()->cancel('b1', 'ada');
                     $this->driver()->book('b2', 'blue', 'grace', $slot);
@@ -67,7 +67,7 @@ final class StateStoreDirectBookingTest extends BookingScenarioTestCase
         $this->driver()->book('b1', 'blue', 'ada', Slot::of('2026-09-10 10:00', '2026-09-10 11:00'));
         $this->assertPendingQueryChanges('room_bookings', function (): void {
             self::getContainer()
-                ->get(UnitOfWorkRunner::class)
+                ->get(UnitOfWork::class)
                 ->run(function (): void {
                     $this->driver()->reschedule('b1', 'ada', 'red', Slot::of('2026-10-01 10:00', '2026-10-01 11:00'));
                     $this->driver()->reschedule('b1', 'ada', 'blue', Slot::of('2026-09-11 10:00', '2026-09-11 11:00'));
@@ -82,7 +82,7 @@ final class StateStoreDirectBookingTest extends BookingScenarioTestCase
     public function test_related_states_can_be_created_and_booked_in_one_flush(): void
     {
         self::getContainer()
-            ->get(UnitOfWorkRunner::class)
+            ->get(UnitOfWork::class)
             ->run(function (): void {
                 $this->driver()->registerCompany('acme', 'Acme', 60);
                 $this->driver()->registerMember('ada', 'acme', 'ada@example.test');

@@ -9,9 +9,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
-use Ultra\UnitOfWork\DbalTransactionManager;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class RewriteScenariosTest extends RowSetTestCase
 {
@@ -32,7 +32,7 @@ final class RewriteScenariosTest extends RowSetTestCase
         [$fixture, $rows] = $this->ownedRows($backend);
         $storage = $fixture->storage;
         $unit = $fixture->unit($rows);
-        $runner = new TransactionalUnitOfWorkRunner(
+        $runner = new UnitOfWork(
             $unit,
             $storage instanceof Connection ? new DbalTransactionManager($storage) : $storage,
         );

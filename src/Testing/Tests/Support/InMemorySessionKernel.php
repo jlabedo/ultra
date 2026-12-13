@@ -35,11 +35,11 @@ use Ultra\Testing\InMemory\InMemoryTestBundle;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\StatickClock;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
 use Ultra\UnitOfWork\UnitOfWork;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
@@ -137,7 +137,7 @@ final class InMemorySessionKernel extends AbstractKernel
             AsyncMessageSender::class,
             MediatorInterface::class,
             TransactionManager::class,
-            UnitOfWorkRunner::class,
+            UnitOfWork::class,
             QueueWorker::class,
             \Ultra\Projection\ProjectionRefresh::class,
             InMemoryRowDatabase::class,
@@ -272,7 +272,7 @@ final class SessionRecordingEventStore implements EventStore
     }
 }
 
-final class SessionFlushCheck implements UnitOfWork
+final class SessionFlushCheck implements UnitOfWorkParticipant
 {
     /** @var (\Closure(): void)|null */
     private ?\Closure $check = null;

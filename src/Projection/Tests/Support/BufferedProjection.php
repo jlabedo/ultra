@@ -12,10 +12,10 @@ use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
-use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 #[Projection(name: 'buffered_projection', partitionBy: 'courseId')]
-final class BufferedProjection implements UnitOfWork
+final class BufferedProjection implements UnitOfWorkParticipant
 {
     private readonly MappedRowSet $courses;
     private readonly MappedRowSet $index;

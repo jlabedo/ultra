@@ -25,9 +25,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\StatickClock;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\Transaction\ManagesTransactions;
 use Ultra\Transaction\TransactionManager;
-use Ultra\Transaction\TransactionMode;
-use Ultra\UnitOfWork\DbalTransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** Tests use an isolated Postgres schema, including a second connection for competing decisions. */
@@ -486,13 +486,13 @@ final class IamFlowTest extends TestCase
             [Permission::EditDocument],
         );
         $this->expectException(ConcurrencyException::class);
-        $this->runtime->runner->run(static fn() => null);
+        $this->runtime->unitOfWork->run(static fn() => null);
     }
 
     public function test_commands_cannot_be_batched_over_stale_sql_authorization(): void
     {
         $this->expectException(\LogicException::class);
-        $this->runtime->runner->run(fn() => $this->runtime->administration->setSubject($this->admin, 'batched'));
+        $this->runtime->unitOfWork->run(fn() => $this->runtime->administration->setSubject($this->admin, 'batched'));
     }
 
     public function test_commands_reject_an_external_database_transaction(): void
@@ -530,7 +530,7 @@ final class IamFlowTest extends TestCase
         $this->runtime->administration->setMembership($this->admin, new MembershipId('acme', 'staff', 'ada'), true);
         $writer = new Runtime($this->other, $this->clock);
         $write = function () use ($writer, $mutation): void {
-            $writer->runner->run(function () use ($writer, $mutation): void {
+            $writer->unitOfWork->run(function () use ($writer, $mutation): void {
                 [$class, $id] = match ($mutation) {
                     'subject' => [SubjectState::class, $this->ada],
                     'group' => [GroupState::class, new LocalId('acme', 'staff')],
@@ -584,7 +584,7 @@ final class IamFlowTest extends TestCase
             },
             true,
         );
-        $this->runtime->runner->run(static fn() => null);
+        $this->runtime->unitOfWork->run(static fn() => null);
         // Completion releases the reader's guard; retrying the direct writer can commit.
         $write();
         self::assertFalse($this->other->isTransactionActive());
@@ -605,30 +605,48 @@ final class IamFlowTest extends TestCase
             self::assertSame('iam_authorization', $exception->guardName);
             self::assertSame('acme', $exception->guardValue);
         }
-        $this->runtime->runner->run(static fn() => null);
+        $this->runtime->unitOfWork->run(static fn() => null);
         self::assertFalse($this->runtime->authorization->allows($this->admin, Permission::ManageIam, Scope::tenant()));
     }
 
     private function runtimeBeforeFlush(callable $beforeFlush): Runtime
     {
         $transactions = new class($this->connection, $beforeFlush) implements TransactionManager {
+            use ManagesTransactions;
+
+            private DbalTransactionManager $manager;
+
             public function __construct(
-                private Connection $connection,
+                Connection $connection,
                 private mixed $beforeFlush,
-            ) {}
+            ) {
+                $this->manager = new DbalTransactionManager($connection, TransactionIsolationLevel::READ_COMMITTED);
+            }
 
             public function isTransactionActive(): bool
             {
-                return $this->connection->isTransactionActive();
+                return $this->manager->isTransactionActive();
             }
 
-            public function transactional(callable $callback, TransactionMode $mode = TransactionMode::Own): mixed
+            public function beginTransaction(): void
             {
                 ($this->beforeFlush)();
-                return new DbalTransactionManager(
-                    $this->connection,
-                    TransactionIsolationLevel::READ_COMMITTED,
-                )->transactional($callback, $mode);
+                $this->manager->beginTransaction();
+            }
+
+            public function commit(): void
+            {
+                $this->manager->commit();
+            }
+
+            public function rollBack(): void
+            {
+                $this->manager->rollBack();
+            }
+
+            public function setRollbackOnly(): void
+            {
+                $this->manager->setRollbackOnly();
             }
         };
         return new Runtime($this->connection, $this->clock, $transactions);

@@ -50,6 +50,7 @@ final class FacultyHttpTest extends WebTestCase
         /** @var QueueWorker $worker */
         $worker = self::getContainer()->get('test.queue_worker');
         $worker->drain();
+        self::getContainer()->get('ultra.projection.refresh.consumer')->drain();
 
         $client->request('GET', '/faculty/students/ada');
         self::assertResponseIsSuccessful();

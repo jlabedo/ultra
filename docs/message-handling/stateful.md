@@ -10,6 +10,9 @@ on a separate handler marked with #[Handles]. Both organizations are supported;
 
 Event-sourced state and stored state are peer approaches. Neither requires a state to represent a complete domain entity or an aggregate root. See the [glossary](../../GLOSSARY.md) and the [architectural rationale](../adr/0001-decision-specific-states.md).
 
+Install `ultra/state-store` for stored-state decisions and readers. Event-sourced decisions
+can run without StoredState or a unit of work.
+
 The signature can declare event-sourced states, stored states, or neither. An event-sourced state is reconstructed from relevant events, even when no events match. A missing stored state is represented by null when the parameter allows it, or causes a `StateNotFoundException` otherwise. The aspect applies returned effects independently of which states it loads.
 
 ## Consistency responsibilities

@@ -15,10 +15,10 @@
         "ultra/container": "*",
         "ultra/mapper": "*",
         "ultra/message-handling": "*",
-        "ultra/state-store": "*",
         "ultra/time": "self.version"
     },
     "suggest": {
+        "ultra/state-store": "Required for decisions and readers using stored states.",
         "symfony/dependency-injection": "Required to use Ultra\\StatefulMessageHandling\\StatefulMessageHandlingExtension.",
         "ultra/event-sourced-state": "Required for decisions that load event-sourced states.",
         "ultra/event-sourced-state-compiler": "Compiles event-sourced entity loaders for the Symfony bundle.",

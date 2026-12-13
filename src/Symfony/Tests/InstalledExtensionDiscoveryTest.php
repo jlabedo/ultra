@@ -18,14 +18,13 @@ use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
-use Ultra\Projection\Bundle\DependencyInjection\Compiler\ProjectionUnitOfWorkCompilerPass;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\StatefulMessageHandling\StatefulMessageHandlingExtension;
 use Ultra\StateStore_Bundle\StateStoreExtension;
 use Ultra\SymfonyBundle\UltraBundle;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
-use Ultra\UnitOfWork\UnitOfWorkRunner;
 
 /** @internal */
 #[CoversClass(UltraBundle::class)]
@@ -72,16 +71,7 @@ final class InstalledExtensionDiscoveryTest extends TestCase
 
         static::assertSame(
             in_array(UnitOfWorkExtension::class, $available, true),
-            $container->hasAlias(UnitOfWorkRunner::class),
-        );
-        static::assertSame(
-            in_array(UnitOfWorkExtension::class, $available, true)
-            && in_array(ProjectionExtension::class, $available, true),
-            in_array(
-                ProjectionUnitOfWorkCompilerPass::class,
-                array_map(get_class(...), $container->getCompilerPassConfig()->getBeforeOptimizationPasses()),
-                true,
-            ),
+            $container->hasDefinition(UnitOfWork::class),
         );
     }
 

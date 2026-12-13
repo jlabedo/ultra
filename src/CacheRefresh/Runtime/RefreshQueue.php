@@ -16,6 +16,8 @@ final class RefreshQueue
     private ?PendingTags $tags = null;
     private ?string $producer = null;
     private bool $draining = false;
+    /** @var (\Closure(): void)|null */
+    private ?\Closure $flushWrites = null;
 
     public function __construct(
         private readonly CacheRefresh $cache,
@@ -88,6 +90,9 @@ final class RefreshQueue
             $result = $materialize && isset($this->materializers[$family])
                 ? $this->materializers[$family]($operation)
                 : $operation();
+            if ($materialize) {
+                $this->flushWrites?->__invoke();
+            }
         } finally {
             $this->producer = $outer;
         }
@@ -124,25 +129,36 @@ final class RefreshQueue
      */
     public function isolated(callable $operation): mixed
     {
-        $outer = [$this->pending, $this->routes, $this->draining, $this->tags];
+        $outer = [$this->pending, $this->routes, $this->draining, $this->tags, $this->flushWrites];
         $this->clear();
         $this->draining = false;
+        $this->flushWrites = null;
         try {
             $result = $operation();
             $this->flush();
             return $result;
         } finally {
-            [$this->pending, $this->routes, $this->draining, $this->tags] = $outer;
+            [$this->pending, $this->routes, $this->draining, $this->tags, $this->flushWrites] = $outer;
         }
     }
 
-    /** Drain successive waves within the caller's transaction. */
-    public function flush(): void
+    /** @internal A direct append can own the drain while a calculation flushes its buffers. */
+    public function isDraining(): bool
+    {
+        return $this->draining;
+    }
+
+    /**
+     * Drain successive waves within the caller's transaction.
+     * @param (\Closure(): void)|null $flushWrites Persist buffered calculations before recording their progress.
+     */
+    public function flush(?\Closure $flushWrites = null): void
     {
         if ($this->draining) {
             throw new \LogicException('Cannot recursively flush cache refreshes.');
         }
         $this->draining = true;
+        $this->flushWrites = $flushWrites;
         try {
             for ($wave = 0; $this->hasPendingChanges(); ++$wave) {
                 if ($wave >= 64) {
@@ -153,6 +169,7 @@ final class RefreshQueue
         } finally {
             $this->clear();
             $this->draining = false;
+            $this->flushWrites = null;
         }
     }
 

@@ -14,6 +14,7 @@ use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainerFactoryInterface;
+use Ultra\UnitOfWork\UnitOfWork;
 
 abstract class MessageHandlingFunctionalTestCase extends TestCase
 {
@@ -33,6 +34,7 @@ abstract class MessageHandlingFunctionalTestCase extends TestCase
         return new UltraLight()
             ->withBuildDir(dirname(__DIR__, 5) . '/var/message_handling_compiler_tests')
             ->withContainerFactory($containerFactory)
+            ->withService(new UnitOfWork([]))
             ->withBundle(new MessageHandlingExtension(), new QueueExtension())
             ->withAlias('test.event_bus', EventBusInterface::class)
             ->withAlias('test.mediator', MediatorInterface::class)

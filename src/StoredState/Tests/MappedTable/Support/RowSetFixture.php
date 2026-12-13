@@ -23,6 +23,7 @@ use Ultra\Schema\SqlType;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /** Storage setup and independent committed reads; assertions stay in the guarantee suites. */
 final class RowSetFixture
@@ -153,9 +154,9 @@ final class RowSetFixture
         return $this->units[$rows] ??= new MappedTableUnitOfWork([$this->tableName => $rows], $this->adapter);
     }
 
-    public function flush(UnitOfWork|MappedRowSet|null $rows = null): void
+    public function flush(UnitOfWork|UnitOfWorkParticipant|MappedRowSet|null $rows = null): void
     {
-        $unit = $rows instanceof UnitOfWork ? $rows : $this->unit($rows);
+        $unit = null === $rows || $rows instanceof MappedRowSet ? $this->unit($rows) : $rows;
         $this->storage->beginTransaction();
         try {
             $unit->flush();

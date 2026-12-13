@@ -10,47 +10,48 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
+use Ultra\MessageHandling\Async\AsyncMessageReceiver;
+use Ultra\MessageHandling\Async\AsyncMessageSender;
+use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
+use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
+use Ultra\MessageHandling\TagNames as MessageTags;
 use Ultra\Transaction\TransactionManager;
+use Ultra\Transaction\TransactionManagerDefaultsPass;
 
 final class UnitOfWorkExtension implements ContainerExtension
 {
     public function build(ContainerBuilder $container): void
     {
-        $container->registerForAutoconfiguration(UnitOfWork::class)->addTag(TagNames::UNIT_OF_WORK);
+        $container->registerForAutoconfiguration(UnitOfWorkParticipant::class)->addTag(TagNames::UNIT_OF_WORK);
 
-        if (interface_exists(EventStore::class) && class_exists(EventStoreUnitOfWork::class)) {
-            $container
-                ->register(EventStoreUnitOfWork::class, EventStoreUnitOfWork::class)
-                ->setDecoratedService(EventStore::class, invalidBehavior: ContainerBuilder::IGNORE_ON_INVALID_REFERENCE)
-                ->setArguments([
-                    new Reference(EventStoreUnitOfWork::class . '.inner'),
-                ])
-                ->addTag(TagNames::UNIT_OF_WORK);
+        if (interface_exists(EventStore::class)) {
+            $this->decorate($container, EventStore::class, EventStoreUnitOfWork::class, 10);
+        }
+        if (interface_exists(AsyncMessageSender::class)) {
+            $this->decorate($container, AsyncMessageSender::class, AsyncQueueUnitOfWork::class, -100);
+            $this->decorate($container, AsyncMessageReceiver::class, AsyncReceiverUnitOfWork::class, -90);
         }
 
+        $container->addCompilerPass(new TransactionManagerDefaultsPass());
         $container
-            ->register(CompositeUnitOfWork::class, CompositeUnitOfWork::class)
+            ->register(UnitOfWork::class, UnitOfWork::class)
             ->setArguments([
                 new TaggedIteratorArgument(TagNames::UNIT_OF_WORK),
-            ]);
-
-        $container->setAlias(UnitOfWork::class, CompositeUnitOfWork::class);
-
-        $container->addCompilerPass(new TransactionManagerDefaultsPass());
-
-        $container
-            ->register(TransactionalUnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class)
-            ->setArguments([
-                new Reference(UnitOfWork::class),
                 new Reference(TransactionManager::class),
             ]);
 
-        $container->setAlias(UnitOfWorkRunner::class, TransactionalUnitOfWorkRunner::class);
-
-        if (class_exists('Ultra\\MessageHandling\\TagNames')) {
-            $container
-                ->getDefinition(TransactionalUnitOfWorkRunner::class)
-                ->addTag((string) constant('Ultra\\MessageHandling\\TagNames::ASPECT'));
+        if (class_exists(MessageTags::class)) {
+            $container->getDefinition(UnitOfWork::class)->addTag(MessageTags::ASPECT);
         }
+    }
+
+    /** @param class-string<UnitOfWorkParticipant> $decorator */
+    private function decorate(ContainerBuilder $container, string $service, string $decorator, int $priority): void
+    {
+        $container
+            ->register($decorator)
+            ->setDecoratedService($service, invalidBehavior: ContainerBuilder::IGNORE_ON_INVALID_REFERENCE)
+            ->setArguments([new Reference($decorator . '.inner')])
+            ->addTag(TagNames::UNIT_OF_WORK, ['priority' => $priority]);
     }
 }

@@ -424,11 +424,11 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $this->createContainer(schema: ScopeOnlyStateStoreSchema::class);
     }
 
-    public function test_states_cannot_bind_projection_owned_tables(): void
+    public function test_states_require_a_mapped_table(): void
     {
         $this->expectException(InvalidStateConfigurationException::class);
         $this->expectExceptionMessage('needs a mapped row set definition');
-        $this->createContainer(schema: ProjectionOwnedStateStoreSchema::class);
+        $this->createContainer(schema: UnmappedStateStoreSchema::class);
     }
 
     public function test_bundle_autoconfiguration_marks_states_as_normalizable_resources(): void
@@ -523,7 +523,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         }
         $container->register(MappedTableAdapter::class, $factory)->setArguments([new Reference($storage)]);
         $container->setAlias('test.state_store', StateStore::class)->setPublic(true);
-        $container->getAlias(UnitOfWork::class)->setPublic(true);
+        $container->getDefinition(UnitOfWork::class)->setPublic(true);
 
         return $container;
     }
@@ -721,10 +721,9 @@ final class ScopeOnlyStateStoreSchema
     }
 }
 
-final class ProjectionOwnedStateStoreSchema
+final class UnmappedStateStoreSchema
 {
     #[DefineSchema]
-    #[MapTable(StateStoreSchema::ORDER_LINES, unitOfWork: 'test.private')]
     public static function definition(): SchemaDefinition
     {
         return StateStoreSchema::schema();

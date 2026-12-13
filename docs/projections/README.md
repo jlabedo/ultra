@@ -1,6 +1,6 @@
 # Projection
 
-A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application, persistence participants and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns pending refresh requests and batch exclusion. PostgreSQL and in-memory deployments use the same projection runtime.
+A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns pending refresh requests and batch exclusion. PostgreSQL and in-memory deployments use the same projection runtime.
 
 ## Declaring a projection
 
@@ -111,30 +111,25 @@ together. [ProjectionRuntime::applyBatch()](../../src/Projection/Runtime/Project
 applies each event and calls the optional `ProjectionFlush` hook. Projection handlers must
 avoid appending domain events or performing irreversible external effects.
 
-Handlers can write SQL through the worker's connection or buffer writes through the
-unit of work named `projection`. When UnitOfWork is installed, [`ProjectionExtension`](../../src/Projection/Runtime/Bundle/ProjectionExtension.php)
-adds the compiler pass that wires this unit of work to synchronous and asynchronous batches.
+Handlers can write SQL directly on the transaction's connection. The PostgreSQL worker uses the shared
+`DbalUnitOfWork`. For buffered writes, [UnitOfWorkExtension](../transactions/symfony.md)
+registers participants in that unit of work. During an [ordered flush](../transactions/README.md#priority),
+the event store locks partitions and enqueues replay. The final refresh participant
+runs synchronous calculations after source writes and persists their buffered
+changes before resolving downstream invalidations.
 
-The compiler pass uses an empty unit of work if no service named `projection` is configured.
-It keeps that service outside the application's default composite. After the handlers
-and optional hook run, the projection runner flushes pending writes in the current
-transaction and clears the unit of work on success or failure.
+A worker starts a fresh scope in its existing transaction. Run it outside application work
+with clean buffers. The unit of work flushes before the checkpoint commits and clears the shared
+participants on success or failure.
 
-Standalone callers can pass a `TransactionalUnitOfWorkRunner` to `ProjectionRuntime` for buffered
-repositories. If the projection itself implements `UnitOfWork`, the runtime can manage it directly.
+In standalone code, pass `unitOfWork: $unitOfWork` to `ProjectionRuntime`
+to enroll buffered writes. Include the projection itself as a participant if it buffers
+its own changes. Without a unit of work, the runtime only invokes handlers and the optional hook.
 
 ### Mapped row sets in Symfony
 
-Declare write buffers with [`#[MapTable]`](../stored-state/mapped-table.md#compile-row-sets-from-schema)
-using `unitOfWork: 'projection'`. Inject the row set by service ID into the projection or its
-repository as usual.
-
-```php
-#[MapTable('account_balance', unitOfWork: 'projection')]
-```
-
-MappedTable creates a named coordinator from these mappings. The projection runner
-reuses that coordinator and clears its buffers after each batch.
+Declare the read model with [`#[MapTable('account_balance')]`](../stored-state/mapped-table.md#compile-row-sets-from-schema).
+Inject the shared row set by service ID into the projection or its repository.
 
 Use the EventStore history as the source for replay. A projection can read its own read
 model while applying events. Reserve writes to that model for the projection and use a
@@ -172,8 +167,6 @@ This mode works while the traversal is still at zero. The first refresh of a par
 can replay its entire history in the append transaction. Choose it for projections
 whose callers need the resulting view at commit. Under Symfony, use the projection
 mapped tables described above or write SQL directly on the transaction's connection.
-A projection can also implement `UnitOfWork` for its own buffers. Standalone callers can
-supply a dedicated runner with projection-owned participants.
 Synchronous and asynchronous handlers must keep their writes within the partition
 identified by the event.
 
@@ -216,7 +209,7 @@ for a new read model over existing history.
 
 ## In-memory execution
 
-`InMemoryProjectionImplementation` uses the session’s in-memory work store. Call `ultra.projection.refresh.consumer`’s `processOne()` or `drain()` to run scheduled batches. Sharing an `InMemoryStorage` preserves cursors and pending work across container reboots in the same process. See the [test profile](../testing/in-memory.md#running-projection-workers).
+`InMemoryProjectionImplementation` uses the session’s in-memory work store. With a SQL event store, the application unit of work starts the shared in-memory transaction before SQL writes so a rollback also discards pending refresh requests. Call `ultra.projection.refresh.consumer`’s `processOne()` or `drain()` to run scheduled batches. Sharing an `InMemoryStorage` preserves cursors and pending work across container reboots in the same process. See the [test profile](../testing/in-memory.md#running-projection-workers).
 
 ## Partition ordering
 
@@ -235,7 +228,7 @@ generated dispatch does not justify its additional complexity.
 
 [Batch atomicity](../../src/Projection/Tests/BatchAtomicityTest.php) covers buffered persistence, rollback and retries.
 [Mapped projection persistence](../../src/Projection/Tests/MappedProjectionPersistenceTest.php) covers
-named coordinator isolation, connection validation, and retry after a failed flush in both modes.
+shared application and projection writes, connection validation, and retry after a failed flush in both modes.
 [PostgreSQL replay](../../src/Projection/Tests/PostgresProjectionRefreshTest.php) covers deferred execution,
 late commits and worker restarts. [Projection work](../../src/Projection/Tests/ProjectionWorkTest.php) covers
 family isolation, partition routing and idempotent registration.

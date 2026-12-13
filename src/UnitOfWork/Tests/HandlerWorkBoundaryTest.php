@@ -21,7 +21,6 @@ use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\ContainerTestCase;
 use Ultra\UnitOfWork\Tests\Support\RecordingTransactionManager;
 use Ultra\UnitOfWork\Tests\Support\RecordingUnitOfWork;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class HandlerWorkBoundaryTest extends ContainerTestCase
@@ -164,21 +163,21 @@ final class WorkHooks
     public function __construct(
         private CallLog $log,
         private RecordingUnitOfWork $unitOfWork,
-        private TransactionalUnitOfWorkRunner $runner,
+        private UnitOfWork $runner,
     ) {}
 
     #[Before]
     public function before(object $message, MessageContext $context): void
     {
         $this->log->entries[] =
-            'before:' . ($this->runner->hasActiveTransaction() ? 'active' : 'idle') . ':' . $context->get('trace');
+            'before:' . ($this->runner->isActive() ? 'active' : 'idle') . ':' . $context->get('trace');
     }
 
     #[AfterReturning]
     public function after(object $message, MessageContext $context, mixed $returnValue): void
     {
         $this->log->entries[] =
-            'after:' . ($this->runner->hasActiveTransaction() ? 'active' : 'idle') . ':' . $context->get('trace');
+            'after:' . ($this->runner->isActive() ? 'active' : 'idle') . ':' . $context->get('trace');
         $this->unitOfWork->pending = $this->unitOfWork->pending || $this->writes;
     }
 }

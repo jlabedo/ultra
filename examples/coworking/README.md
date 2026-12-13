@@ -32,8 +32,8 @@ The decision-based booking table enables [check-only absence observations](../..
 so that check mode can protect booking identifiers without saving the bookings.
 
 The direct variant uses four normalized tables (company, member, room, booking), like Doctrine. It has no schedule
-or usage copies to maintain. `BookingService` calls `UnitOfWorkRunner::run()` explicitly, without the mediator,
-`SelfHandler` or `DecisionHandler`. The runner prepares the decision outside a transaction and flushes once in one
+or usage copies to maintain. `BookingService` calls `UnitOfWork::run()` explicitly, without the mediator,
+`SelfHandler` or `DecisionHandler`. The unit of work prepares the decision outside a transaction and flushes once in one
 transaction: acquire the query guards, replay the SQL expectations, then check and write the row plans.
 `MappedTableUnitOfWork` owns guard requests. `PostgresMappedTableAdapter` acquires the locks and applies the row
 plans on the connection used by the repository queries. `MappedRowSet` buffers row changes and optimistic expectations.

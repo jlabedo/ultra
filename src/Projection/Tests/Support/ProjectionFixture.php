@@ -63,7 +63,7 @@ final class ProjectionFixture
                 $eventPrefix,
                 $eventStoreImplementation,
             );
-            $this->transactions = new \Ultra\UnitOfWork\DbalTransactionManager($this->connection);
+            $this->transactions = new \Ultra\Transaction\DbalTransactionManager($this->connection);
         }
         if (null !== $this->connection) {
             $this->installRefreshStorage();

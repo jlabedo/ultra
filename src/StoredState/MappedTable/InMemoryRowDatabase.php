@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\Transaction\ManagesTransactions;
 use Ultra\Transaction\TransactionManager;
-use Ultra\Transaction\TransactionMode;
 
 /**
  * In-memory backing store for `InMemoryMappedTableAdapter`.
@@ -16,6 +16,8 @@ use Ultra\Transaction\TransactionMode;
  */
 final class InMemoryRowDatabase implements TransactionManager
 {
+    use ManagesTransactions;
+
     /** @var array<string, list<array<string, mixed>>> */
     private array $tables = [];
 
@@ -47,38 +49,10 @@ final class InMemoryRowDatabase implements TransactionManager
         $this->transactionSnapshots[] = ['tables' => $this->tables, 'rollbackOnly' => false];
     }
 
-    public function transactional(callable $callback, TransactionMode $mode = TransactionMode::Own): mixed
+    public function setRollbackOnly(): void
     {
-        $active = array_key_last($this->transactionSnapshots);
-        if (null !== $active) {
-            if (TransactionMode::Own === $mode) {
-                throw new \LogicException('The transaction manager must own its row database transaction.');
-            }
-
-            try {
-                return $callback();
-            } catch (\Throwable $exception) {
-                $this->transactionSnapshots[$active]['rollbackOnly'] = true;
-
-                throw $exception;
-            }
-        }
-
-        if (TransactionMode::JoinIfActive === $mode) {
-            return $callback();
-        }
-
-        $this->beginTransaction();
-        try {
-            $result = $callback();
-            $this->commit();
-        } catch (\Throwable $exception) {
-            $this->rollBack();
-
-            throw $exception;
-        }
-
-        return $result;
+        $active = array_key_last($this->transactionSnapshots) ?? throw new \LogicException('No active transaction.');
+        $this->transactionSnapshots[$active]['rollbackOnly'] = true;
     }
 
     public function commit(): void

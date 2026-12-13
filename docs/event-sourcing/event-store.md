@@ -127,7 +127,8 @@ This matters when using the unit of work wrapper.
 
 ## EventStoreUnitOfWork
 
-`EventStoreUnitOfWork` implements both `EventStore` and `Ultra\UnitOfWork\UnitOfWork`.
+`ultra/event-store` supplies `Ultra\EventStore\EventStoreUnitOfWork`. Install `ultra/unit-of-work`
+to use this decorator. It implements `EventStore` and `Ultra\UnitOfWork\UnitOfWorkParticipant`.
 
 It gives read-your-own-writes semantics while still keeping optimistic concurrency aligned with the wrapped store:
 

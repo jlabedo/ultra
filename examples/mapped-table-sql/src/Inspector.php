@@ -12,8 +12,8 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\SqlTrace;
-use Ultra\UnitOfWork\DbalTransactionManager;
-use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 
 /** Runs one row-set scenario on a dedicated, already instrumented connection. */
 final readonly class Inspector
@@ -45,7 +45,7 @@ final readonly class Inspector
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table($tableName))();
-        $runner = new TransactionalUnitOfWorkRunner(new MappedTableUnitOfWork([
+        $unitOfWork = new UnitOfWork(new MappedTableUnitOfWork([
             $tableName => $rows,
         ], $adapter), new DbalTransactionManager($this->connection));
         $plan = null;
@@ -63,8 +63,8 @@ final readonly class Inspector
                 }
             });
 
-            $this->trace->during('scenario', function () use ($runner, $scenario, $rows, $tableName, &$plan): void {
-                $runner->run(function () use ($scenario, $rows, $tableName, &$plan): void {
+            $this->trace->during('scenario', function () use ($unitOfWork, $scenario, $rows, $tableName, &$plan): void {
+                $unitOfWork->run(function () use ($scenario, $rows, $tableName, &$plan): void {
                     try {
                         ($scenario->work)($rows, $this->connection, $tableName);
                     } finally {
