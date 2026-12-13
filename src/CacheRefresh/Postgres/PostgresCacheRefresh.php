@@ -124,6 +124,23 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Saving tag cursors requires an active transaction.');
         }
+        if (1 === count($cursors)) {
+            $tag = array_key_first($cursors);
+            $cursor = $cursors[$tag];
+            if (null === $cursor) {
+                $this->connection->executeStatement('DELETE FROM cache_refresh_tag_cursor WHERE work = ? AND tag = ?', [
+                    $work,
+                    (string) $tag,
+                ]);
+            } else {
+                $this->connection->executeStatement(
+                    "INSERT INTO cache_refresh_tag_cursor (work, tag, cursor) VALUES (?, ?, decode(?, 'hex'))
+                     ON CONFLICT (work, tag) DO UPDATE SET cursor = EXCLUDED.cursor",
+                    [$work, (string) $tag, bin2hex($cursor)],
+                );
+            }
+            return;
+        }
         $values = array_map(static fn(?string $cursor): ?string => null === $cursor
             ? null
             : bin2hex($cursor), $cursors);

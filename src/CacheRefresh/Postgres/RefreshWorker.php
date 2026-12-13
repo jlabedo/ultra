@@ -119,8 +119,8 @@ final readonly class RefreshWorker
             $parameters[] = $receipt;
             $types[] = ParameterType::STRING;
         }
-        $work = $this->connection->fetchAssociative(
-            "SELECT w.id, w.family, w.work_key, encode(w.cursor, 'hex') AS cursor
+        $selection =
+            "SELECT first.id AS request_id, w.id, w.family, w.work_key, encode(w.cursor, 'hex') AS cursor
             FROM cache_refresh_work w
             JOIN LATERAL (
                 SELECT r.id FROM cache_refresh_request r
@@ -131,16 +131,31 @@ final readonly class RefreshWorker
             ) first ON true
             WHERE w.family IN (?)'
             . $receiptCondition
-            . ' ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED',
-            $parameters,
-            $types,
-        );
+            . ' ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED';
+        if (null === $receipt) {
+            // Lock the work first. Locking its sole request rechecks deletion and retry
+            // after a concurrent attempt. Larger batches need a fresh snapshot.
+            $selection = 'WITH picked AS MATERIALIZED (' . $selection . ')
+                SELECT p.*, sole.id AS sole_id, sole.tag FROM picked p
+                LEFT JOIN LATERAL (
+                    SELECT r.id, r.tag FROM cache_refresh_request r
+                    WHERE r.id = p.request_id AND r.retry_at <= statement_timestamp()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cache_refresh_request other
+                          WHERE other.work = p.id AND other.id <> p.request_id
+                      )
+                    FOR NO KEY UPDATE OF r
+                ) sole ON true';
+        }
+        $work = $this->connection->fetchAssociative($selection, $parameters, $types);
         if (false === $work) {
             return RefreshBatchOutcome::Idle;
         }
 
         $id = (string) $work['id'];
-        $rows = $this->batch($id, $receipt);
+        $rows = isset($work['sole_id'])
+            ? [['id' => (string) $work['sole_id'], 'tag' => null === $work['tag'] ? null : (string) $work['tag']]]
+            : $this->batch($id, $receipt);
         if ([] === $rows) {
             // A previous worker may have consumed the selected request before we locked the work.
             return RefreshBatchOutcome::StaleSelection;
@@ -230,24 +245,31 @@ final readonly class RefreshWorker
             static fn() => $executor->traverse($cursor),
         ));
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
-        $this->connection->executeStatement(<<<'SQL'
-            WITH consumed AS (
-                DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING receipts
-            ), advanced AS (
-                UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
-                WHERE id = ? RETURNING id
-            )
-            INSERT INTO cache_refresh_request (work, continuation, receipts)
-            SELECT id, true, (
-                SELECT jsonb_agg(DISTINCT receipt)
-                FROM consumed CROSS JOIN LATERAL jsonb_array_elements_text(consumed.receipts) AS receipt
-            ) FROM advanced
-            WHERE CAST(? AS boolean) AND EXISTS (SELECT 1 FROM consumed)
-            SQL, [
-            $ids,
-            null === $progress->cursor ? null : bin2hex($progress->cursor),
-            $work,
-            $progress->more,
-        ], [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN]);
+        $sql = $progress->more ? <<<'SQL'
+                WITH consumed AS (
+                    DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING receipts
+                ), advanced AS (
+                    UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
+                    WHERE id = ? RETURNING id
+                )
+                INSERT INTO cache_refresh_request (work, continuation, receipts)
+                SELECT id, true, (
+                    SELECT jsonb_agg(DISTINCT receipt)
+                    FROM consumed CROSS JOIN LATERAL jsonb_array_elements_text(consumed.receipts) AS receipt
+                ) FROM advanced
+                WHERE EXISTS (SELECT 1 FROM consumed)
+                SQL : <<<'SQL'
+                WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
+                UPDATE cache_refresh_work SET cursor = decode(?, 'hex') WHERE id = ?
+                SQL;
+        $this->connection->executeStatement(
+            $sql,
+            [
+                $ids,
+                null === $progress->cursor ? null : bin2hex($progress->cursor),
+                $work,
+            ],
+            [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
+        );
     }
 }

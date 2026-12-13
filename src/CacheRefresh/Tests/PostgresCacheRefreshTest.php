@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\CacheRefresh\Tests;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -24,11 +25,14 @@ use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\SqlTrace;
+use Ultra\Testing\SqlTraceMiddleware;
 use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\DbalUnitOfWork;
 
 final class PostgresCacheRefreshTest extends TestCase
 {
+    private SqlTrace $trace;
     private Connection $db;
     private Connection $peer;
     private string $schema;
@@ -65,7 +69,10 @@ final class PostgresCacheRefreshTest extends TestCase
         if (!$dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN for the cache refresh guarantees.');
         }
-        $this->db = PostgresConnectionSupport::connection($dsn);
+        $this->trace = new SqlTrace();
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([new SqlTraceMiddleware($this->trace)]);
+        $this->db = PostgresConnectionSupport::connection($dsn, $configuration);
         $this->peer = PostgresConnectionSupport::connection($dsn);
         $this->schema = 'refresh_test_' . bin2hex(random_bytes(6));
         $this->db->executeStatement('CREATE SCHEMA ' . $this->schema);
@@ -96,6 +103,26 @@ final class PostgresCacheRefreshTest extends TestCase
             }
             $this->db->executeStatement('DROP SCHEMA ' . $this->schema . ' CASCADE');
             $this->db->close();
+        }
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_a_single_request_needs_only_selection_and_acknowledgement_on_the_queue(bool $tagged): void
+    {
+        $this->cache->activate('daily', 'counts', 'all', false);
+        $this->cache->invalidate([$tagged ? $this->alice() : ['work' => 'daily']]);
+        $this->trace->clear();
+
+        self::assertTrue($this->worker->processOne());
+        $queueStatements = array_filter(
+            array_column($this->trace->entries(), 'sql'),
+            static fn(?string $sql): bool => str_contains($sql ?? '', 'cache_refresh_request'),
+        );
+        self::assertCount(2, $queueStatements);
+        self::assertFalse($this->worker->processOne());
+        if ($tagged) {
+            self::assertSame(0, $this->aliceCount());
         }
     }
 

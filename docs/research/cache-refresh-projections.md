@@ -659,3 +659,30 @@ warmup per version, the median of 15 alternating samples was 55.4 vs
 56.5 ms for the producer and 84.3 vs 82.5 ms for the worker. End-to-end
 medians were 139.4 and 139.1 ms with overlapping ranges. This workload
 shows fewer round trips and essentially unchanged total time.
+
+## Single pending requests
+
+Compared with `c4712b24`, the PostgreSQL worker can lock a work and
+retrieve its only pending request in one statement. The request lock
+rechecks deletion and the retry deadline. Multiple pending requests and
+receipt-driven waits still use a fresh snapshot after locking the work.
+Saving one tag cursor uses a direct upsert or delete. A completed traversal
+skips preparing a continuation and aggregating receipts.
+
+We ran the [direct PostgreSQL benchmarks](../development.md#direct-postgresql-benchmarks)
+with PostgreSQL 18.6, PHP 8.5, QueryStreams and driver tracing. Two series
+of 8 and 16 pairs alternated checkout order, each after one warmup per
+checkout. Counts include transaction commands. Times are medians across
+all 24 measured runs per checkout.
+
+| Worker workload | Batches | Calls before | Calls after | Time before | Time after | Faster runs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sparse, drain after each of 64 appends | 224 | 2,720 | 2,496 | 408.1 ms | 300.5 ms | 23/24 |
+| Backlog, drain after 32 appends of 16 events | 38 | 394 | 366 | 96.1 ms | 82.0 ms | 21/24 |
+
+Producer calls stayed at 256 and 160 respectively. In concurrent replay,
+the median append p95 went from 3.84 to 3.67 ms, with 576 producer calls
+in both versions. Median replay throughput fell from 9,793 to 9,490 events
+per second and was lower in 16 of 24 pairs. The ranges overlapped widely
+(3,048–11,096 and 3,792–10,741 events per second). The queue savings are
+repeatable, while concurrent replay may incur a small throughput cost.
