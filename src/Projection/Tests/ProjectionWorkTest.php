@@ -15,6 +15,7 @@ use Ultra\Projection\ProjectionRuntime;
 use Ultra\Projection\Tests\Support\CourseProjectionBase;
 use Ultra\Projection\Tests\Support\CourseProjectionFixture;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
+use Ultra\Projection\Tests\Support\SynchronousBufferedCourseProjection;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 
 require_once __DIR__ . '/Support/ProjectionFixtures.php';
@@ -48,6 +49,23 @@ final class ProjectionWorkTest extends ProjectionTestCase
         }
         self::assertSame(['created'], $orders->names());
         self::assertSame(['created'], $nested->names());
+    }
+
+    #[DataProvider('backends')]
+    public function test_grouped_replay_keeps_each_partition_current_across_pages(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $model = new SynchronousBufferedCourseProjection();
+        $refresh = $fixture->refresh(new ProjectionCatalog(new ProjectionRuntime($model, new UltraNormalizer())));
+        $store = new ProjectingEventStore($fixture->store, $refresh);
+        $history = [];
+        for ($i = 1; $i <= 1001; ++$i) {
+            $history[] = self::courseCreatedEvent(0 === ($i % 2) ? '1' : '01', (string) $i);
+        }
+        $fixture->store->append($history);
+        $store->append([self::courseCreatedEvent('1', 'A'), self::courseCreatedEvent('01', 'B')]);
+        $store->append([self::courseCreatedEvent('1', 'C'), self::courseCreatedEvent('01', 'D')]);
+        self::assertSame([...array_map(strval(...), range(1, 1001)), 'A', 'B', 'C', 'D'], $model->names());
     }
 
     public function test_a_default_postgres_family_dispatches_history_only_to_its_own_projection(): void

@@ -70,6 +70,35 @@ For operation latency percentiles, collect many iterations with `--revs=1`. Memo
 reference data; timed calls exclude setup, validation and cleanup. Use a stable measurement host for performance
 budgets and the context's guarantee suites for correctness.
 
+### Direct PostgreSQL benchmarks
+
+For reference projection timings, run PHP on the same Docker network as PostgreSQL.
+Docker Desktop's published port can [delay the command following a large result](research/cache-refresh-projections.md#why-grouped-reads-were-slower-through-the-published-port).
+Report host-port timings separately. Keep the same PHP image across revisions.
+
+After Composer setup, set `ULTRA_PHP_IMAGE` to a Linux CLI image with PHP 8.5,
+PDO PostgreSQL and process spawning enabled. From the repository root, run
+
+```sh
+docker compose up -d --wait postgres
+mkdir -p var
+network=$(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(docker compose ps -q postgres)")
+docker run --rm --network "$network" --entrypoint sh \
+  -v "$PWD:/app:ro" --tmpfs /app/var -w /app \
+  -e ULTRA_TEST_POSTGRES_DSN=pdo-pgsql://ultra:ultra@postgres:5432/ultra_test \
+  "$ULTRA_PHP_IMAGE" -ec '
+    php src/Projection/Tests/Benchmark/queue-comparison.php . backlog --trace
+    php src/Projection/Tests/Benchmark/queue-comparison.php . sparse --trace
+    php src/Projection/Tests/Benchmark/concurrent-replay.php . --trace
+  '
+```
+
+For another installed checkout, create its `var` directory and add
+`-v "$CHECKOUT:/baseline:ro" --tmpfs /baseline/var` to the same container.
+Use `/baseline` as the first script argument in place of `.`. Run the scripts
+from the current checkout for all revisions. Warm up each scenario before
+recording alternating samples.
+
 ## Mago
 
 The repository's [Mago wrapper](../bin/mago) uses [mago.toml](../mago.toml). Run it from the repository root:

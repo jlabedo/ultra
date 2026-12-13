@@ -180,8 +180,20 @@ identified by the event.
 ## Partition and traversal checkpoints
 
 A targeted refresh resumes from both the projection's published checkpoint and any local
-checkpoint for that partition. It reads the exact identifier and uses the event store's
-default page size. The traversal worker loads a journal page once, then uses its persisted
+checkpoint for that partition. It can read several exact identifiers in one query.
+The runtime groups up to 32 locked partitions whose stable floors fall in the
+same 32-position journal window. It starts at the earliest floor and excludes
+individual sequences already observed, including the other local floors. It
+checks intervening events against their own partition's progress before delivery.
+The window bounds potential rereads. Each partition still advances only through
+its own events and keeps its own gaps.
+
+The event store's default page size applies to the combined read. One handler
+flush can cover several partitions. Depend on ordering within a partition and
+keep the handler independent of flush boundaries. Custom EventStore adapters
+must supply persisted sequences for targeted and traversal pages.
+
+The traversal worker loads a journal page once, then uses its persisted
 sequences to exclude events already applied by targeted refresh. It commits the page's
 effects and the new traversal checkpoint together. When it visits a partition whose
 local checkpoint is covered by the traversal, it can remove that local checkpoint.
@@ -233,6 +245,9 @@ family isolation, partition routing and idempotent registration.
 [CacheFamilyIntegrationTest](../../src/Projection/Tests/CacheFamilyIntegrationTest.php) covers typed dependencies, mode overrides, buffer reuse and worker restart.
 
 ## Asynchronous projection benchmarks
+
+Use the [direct Docker network](../development.md#direct-postgresql-benchmarks)
+for reference measurements. See the [grouped replay comparison](../research/cache-refresh-projections.md#grouped-replay-on-the-direct-docker-network).
 
 The [concurrent replay benchmark](../../src/Projection/Tests/Benchmark/concurrent-replay.php)
 measures synchronous append latency while a worker rebuilds the same partitions.

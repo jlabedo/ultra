@@ -500,8 +500,8 @@ With 1,000 events still to replay it went from 27.66 to 27.77 ms.
 
 A separate experiment grouped targeted reads for nearby partition checkpoints.
 It cut backlog worker calls from 801 to 408 but increased median drain time
-from 733 to 836 ms in five alternating trials. The runtime still reads each partition independently.
-The follow-up below isolates the reversal in timing.
+from 733 to 836 ms in five alternating trials. We initially retained independent reads.
+The follow-up below isolates the reversal in timing. See [current measurements](#grouped-replay-on-the-direct-docker-network) for the refined algorithm.
 
 ### Why grouped reads were slower through the published port
 
@@ -539,3 +539,42 @@ remains unverified.
 Use the direct bridge for comparisons of replay algorithms and report
 published-port measurements separately. Check returned row counts alongside
 round trips to quantify the cost of reading from a shared checkpoint.
+
+## Grouped replay on the direct Docker network
+
+The [current replay algorithm](../projections/README.md#partition-and-traversal-checkpoints)
+uses a narrower window and excludes observed positions in the EventStore query.
+The window and group size are local read optimizations. Neither changes work
+identity, scheduling or the number of workers.
+
+We ran the three [reference scenarios](../development.md#direct-postgresql-benchmarks)
+on a direct Docker bridge with PHP 8.5.13 and PostgreSQL 18.6, QueryStreams and
+tracing enabled. The table shows medians of seven samples after one warmup,
+reversing checkout order on each round. We measured the two historical
+revisions in the first series and repeated the final pair together after
+optimizing stable single-partition pages. Each run checked the read models.
+
+| Metric | Original `ba1c7d55` | Fixed instances `3cac6959` | Before grouping `2ef752ec` | Grouped |
+| --- | ---: | ---: | ---: | ---: |
+| Backlog worker calls | 801 | 801 | 791 | 408 |
+| Backlog event queries | 395 | 395 | 395 | 52 |
+| Backlog event rows returned | 1,817 | 1,817 | 1,817 | 1,817 |
+| Backlog drain (ms) | 140.7 | 140.4 | 141.3 | 88.6 |
+| Sparse drain (ms) | 349.3 | 351.2 | 345.0 | 353.7 |
+| Concurrent append p95 (ms) | 3.37 | 3.23 | 3.27 | 3.29 |
+| Concurrent remaining events/s | 10,829 | 10,871 | 10,723 | 10,869 |
+
+Backlog event counts come from `pg_stat_statements` on an isolated database
+during worker drain, including lookahead rows. The grouped worker completed
+the same 38 batches in 37% less time than the preceding version. No extra
+event rows were returned on this dataset. Other distributions can still
+require bounded rereads. Sparse and concurrent scenarios append one event
+at a time. Sparse drain took 2.5% longer at the median with overlapping
+ranges (298–358 ms before and 342–365 ms after). Concurrent throughput ranges overlapped (10,467–10,990 before
+grouping and 10,568–10,968 after). These runs establish a gain for batched
+replay only.
+
+For the [single-partition scenario](../../src/Projection/Tests/Benchmark/partition-append.php)
+we ran `query-streams 100 31` five times per version. The median of the five
+append p50 values moved from 4.27 to 4.24 ms with 1,000 historical events
+to apply and from 1.19 to 1.18 ms after consolidation.

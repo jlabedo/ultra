@@ -70,6 +70,53 @@ final class PartitionProjectionTest extends ProjectionTestCase
         );
     }
 
+    #[DataProvider('stores')]
+    public function test_targeted_replay_batches_nearby_partitions_and_retires_each_cursor_separately(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        [$projection, $model, $refresh] = $this->register($fixture);
+        $fixture->store->append([self::courseCreatedEvent('01', 'History')]);
+        $projection->append([self::courseCreatedEvent('1', 'Already applied')]);
+        $projection->append([
+            self::courseCreatedEvent('01', 'Updated'),
+            self::courseCreatedEvent('1', 'Latest'),
+        ]);
+        self::assertSame(['Already applied', 'History', 'Updated', 'Latest'], self::applied($model));
+        self::assertSame(
+            ['apply', 'flush', 'apply', 'apply', 'apply', 'flush'],
+            array_column($model->rows(), 'action'),
+        );
+
+        $worker = $refresh->worker();
+        for ($i = 0; $i < 3; ++$i) {
+            self::assertTrue($worker->processOne());
+        }
+        self::assertSame(['1'], $fixture->connection->fetchFirstColumn('SELECT tag FROM cache_refresh_tag_cursor'));
+        $worker->drain();
+        self::assertSame([], $fixture->connection->fetchFirstColumn('SELECT tag FROM cache_refresh_tag_cursor'));
+        self::assertCount(4, self::applied($model));
+    }
+
+    #[DataProvider('stores')]
+    public function test_grouped_replay_skips_covered_history_between_different_local_floors(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        [$projection, $model, $refresh] = $this->register($fixture);
+        $fixture->store->append([
+            self::courseCreatedEvent('A', 'Earlier'),
+            self::courseCreatedEvent('B', 'Covered'),
+            self::courseCreatedEvent('A', 'Between'),
+            self::courseCreatedEvent('B', 'Latest stable'),
+        ]);
+        $projection->append([self::courseCreatedEvent('B', 'First append')]);
+        $projection->append([self::courseCreatedEvent('A', 'New A'), self::courseCreatedEvent('B', 'New B')]);
+        $refresh->worker()->drain();
+        self::assertSame(
+            ['Covered', 'Latest stable', 'First append', 'Earlier', 'Between', 'New A', 'New B'],
+            self::applied($model),
+        );
+    }
+
     public function test_a_failed_synchronous_refresh_rolls_back_the_source_and_can_be_retried(): void
     {
         $fixture = $this->fixture('postgres');
@@ -235,15 +282,18 @@ final class PartitionProjectionTest extends ProjectionTestCase
                 1,
             ));
             $peer->beginTransaction();
-            $late->append([self::courseCreatedEvent('A', 'Late')]);
-            $projection->append([self::courseCreatedEvent('B', 'Visible')]);
+            $late->append([self::courseCreatedEvent('A', 'Late'), self::courseCreatedEvent('D', 'Also late')]);
+            $projection->append([
+                self::courseCreatedEvent('B', 'Visible'),
+                self::courseCreatedEvent('C', 'Also visible'),
+            ]);
             $worker->drain();
-            self::assertSame(['Visible'], self::applied($model));
+            self::assertSame(['Visible', 'Also visible'], self::applied($model));
             self::assertNotNull($fixture->connection->fetchOne('SELECT cursor FROM cache_refresh_work'));
 
             $peer->commit();
             $worker->drain();
-            self::assertSame(['Visible', 'Late'], self::applied($model));
+            self::assertSame(['Visible', 'Also visible', 'Late', 'Also late'], self::applied($model));
             self::assertFalse($worker->processOne());
         } finally {
             $peer->close();
