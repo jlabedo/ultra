@@ -686,3 +686,14 @@ in both versions. Median replay throughput fell from 9,793 to 9,490 events
 per second and was lower in 16 of 24 pairs. The ranges overlapped widely
 (3,048–11,096 and 3,792–10,741 events per second). The queue savings are
 repeatable, while concurrent replay may incur a small throughput cost.
+
+A second comparison of `c4712b24` and `82253b51` ran after other PostgreSQL
+work on the host had reportedly ended. With the same setup, one warmup
+and 24 alternating pairs, median sparse drain time fell from 341.9 to
+264.9 ms (24 wins) and backlog drain time from 83.8 to 75.5 ms (22 wins).
+Driver call counts were unchanged from the table above.
+
+The worker was still active at the last append in every concurrent run.
+Median append p95 went from 3.20 to 3.24 ms. Median replay throughput
+fell from 10,913 to 10,506 events per second (3.7% lower), with lower
+throughput in 20 of 24 pairs. The slowdown persisted under lighter load.
