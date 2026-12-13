@@ -500,5 +500,42 @@ With 1,000 events still to replay it went from 27.66 to 27.77 ms.
 
 A separate experiment grouped targeted reads for nearby partition checkpoints.
 It cut backlog worker calls from 801 to 408 but increased median drain time
-from 733 to 836 ms in five alternating trials. We kept independent partition
-reads to avoid the extra filtering and replay complexity.
+from 733 to 836 ms in five alternating trials. The runtime still reads each partition independently.
+The follow-up below isolates the reversal in timing.
+
+### Why grouped reads were slower through the published port
+
+We reran the [backlog workload](../../src/Projection/Tests/Benchmark/queue-comparison.php)
+with tracing on an isolated PostgreSQL 18.6 server. The baseline was `3cac6959`,
+before the round-trip changes above. The experimental variant combined up to
+32 partitions in a 128-position journal window, read from the earliest floor
+and filtered already covered sequences in PHP. Both variants processed 38
+batches and passed the read model checks.
+
+| Client and route to the same server | Alternating runs per variant | Independent reads, median drain | Grouped reads, median drain |
+| --- | ---: | ---: | ---: |
+| macOS, Docker Desktop published port | 7 | 723 ms | 861 ms |
+| Linux PHP container, published port via host.docker.internal | 5 | 802 ms | 820 ms |
+| Same Linux image, direct Docker bridge | 5 | 145 ms | 88 ms |
+| Same Linux image, database network namespace | 7 | 141 ms | 89 ms |
+
+Grouping reduced event reads from 395 to 42 and increased returned rows from
+1,817 to 2,172. On the macOS runs, median PostgreSQL planning plus execution
+time fell from 71 to 61 ms according to `pg_stat_statements` with planning
+tracking enabled. PHP process CPU time fell from 67 to 61 ms. A separate
+measurement of response sizes found 28 event responses of at least 8 KiB
+with independent reads and 39 with grouping. The **next** command often
+stalled, which made the advisory lock query look expensive in driver traces.
+PostgreSQL spent about 2 ms executing all those lock queries per run.
+
+To isolate the effect, use one PDO connection and fetch the entire result
+of `SELECT repeat('x', 8192)`. Then time `SELECT 1` through result fetching.
+Repeat 15 times and compare with a payload of 8,000 bytes. On Linux PHP 8.5.13
+through the published port the median for the second query rose from about
+0.25 ms to 17 ms. In the database network namespace both took about 0.02 ms.
+This reproduces the delay without Ultra. The precise transport mechanism
+remains unverified.
+
+Use the direct bridge for comparisons of replay algorithms and report
+published-port measurements separately. Check returned row counts alongside
+round trips to quantify the cost of reading from a shared checkpoint.
