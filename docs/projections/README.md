@@ -234,6 +234,10 @@ family isolation, partition routing and idempotent registration.
 
 ## Asynchronous projection benchmarks
 
+The [concurrent replay benchmark](../../src/Projection/Tests/Benchmark/concurrent-replay.php)
+measures synchronous append latency while a worker rebuilds the same partitions.
+See the [protocol and results](../research/cache-refresh-projections.md#concurrent-replay-measurements).
+
 The [segment benchmark](../../src/Projection/Tests/Benchmark/async.php) targets historical checkouts with the segment coordinator. Select an earlier checkout with its `--checkout` option.
 
 The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php) runs the same inventory workload against either the last Coordination implementation (`b7d7ab1e`) or CacheRefresh. Pass a checkout with its own installed dependencies and a scenario. Add `--trace` to count database calls by phase, including transaction commands. Both use a single worker, three initialized projections, the query-streams event store and 32-event refresh pages. The runner uses the worker API of the selected checkout. Each invocation creates and drops its own schema in the test database selected by `ULTRA_TEST_POSTGRES_DSN`.

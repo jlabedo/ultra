@@ -435,3 +435,34 @@ The fixed-work lookup saves one routing lock call per append on registered
 families. The timings are local observations. This scenario drains after all
 appends, so it cannot establish concurrent throughput or the effect of retiring
 parallel replay of a previously split projection.
+
+## Concurrent replay measurements
+
+The [concurrent replay benchmark](../../src/Projection/Tests/Benchmark/concurrent-replay.php)
+compares the original unsplit projection at `ba1c7d55` with fixed instances at
+`a254a6f3`. Install dependencies in each checkout. Run the same script from the
+new checkout, alternating the two commands seven times.
+
+```sh
+php src/Projection/Tests/Benchmark/concurrent-replay.php /path/to/ba1c7d55
+php src/Projection/Tests/Benchmark/concurrent-replay.php .
+```
+
+On local PostgreSQL 18.6 with QueryStreams, seed 4,096 events across 32 partitions.
+One worker signals after committing the first 32-event page. Start timing and
+append 64 synchronous events individually, twice through the same partitions.
+The worker process was still running at the last append in every sample. Include
+worker exit and the final drain in elapsed time. Check that the queue is empty
+and all 32 counters reached 130.
+
+| Median across seven runs | Original | Fixed instances |
+| --- | ---: | ---: |
+| Within-run append p95 | 31.23 ms | 31.08 ms |
+| Elapsed time | 1.121 s | 1.230 s |
+| Remaining events per second (4,128 / elapsed time) | 3,683 | 3,356 |
+| Throughput range across all runs | 3,477–3,876 | 3,191–3,910 |
+
+Median throughput fell by about 9% while append p95 stayed close to 31 ms.
+The ranges overlap. These local runs measure the combined changes under one
+workload. They cannot isolate the cost of a particular change or predict the
+benefit of parallel replay at larger volumes.
