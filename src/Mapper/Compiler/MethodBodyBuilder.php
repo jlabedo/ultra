@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\Mapper_Compiler;
 
+use Ultra\Mapper\Exception\DenormalizationException;
+use Ultra\Mapper\Path;
+
 class MethodBodyBuilder
 {
     /**
@@ -23,6 +26,16 @@ class MethodBodyBuilder
     public function addStatement(string $code): void
     {
         $this->statements[] = rtrim($code, '; ') . ';';
+    }
+
+    public function requireArray(string $dataVar, Path $path): void
+    {
+        $exception = DenormalizationException::class;
+        $this->addStatement(<<<PHP
+            if (!is_array({$dataVar})) {
+                throw \\{$exception}::atPath('Expected array', {$path->generateRuntimeContextCall()});
+            }
+            PHP);
     }
 
     public function newVariable(): string

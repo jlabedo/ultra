@@ -6,6 +6,7 @@ namespace Ultra\Mapper_Bundle;
 
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Mapper\GeneratedNormalizerName;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
@@ -39,6 +40,13 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
         $classes = $this->collectTaggedClasses($container);
 
         $runtimeTypes = $this->collectRuntimeNormalizedTypes($container);
+
+        if ($container->hasDefinition(UltraSerializerAdapter::class)) {
+            $container->getDefinition(UltraSerializerAdapter::class)->setArgument(
+                1,
+                array_fill_keys($classes, true) + $runtimeTypes,
+            );
+        }
 
         $this->generateNormalizers($classes, $runtimeTypes);
     }
@@ -98,6 +106,12 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
                     RuntimeNormalizerInterface::class,
                 ));
             }
+            if ($container->hasDefinition(UltraNormalizer::class)) {
+                $container->getDefinition(
+                    UltraNormalizer::class,
+                )->addMethodCall('registerRuntimeNormalizer', [new Reference($id)]);
+            }
+
             // @mago-expect analyser:possibly-static-access-on-interface
             foreach ($class::handledTypes() as $type) {
                 $types[$type] = true;

@@ -75,7 +75,7 @@ class DateTimeCodeGeneratorBuilder implements CodeGeneratorBuilder
                         {$date} = null;
                     }
                     if (null === {$date} || false !== \\{$this->class}::getLastErrors()) {
-                        throw new \\{$exception}("Invalid date for {$this->class} at path {{$path->generateRuntimeContextCall()}}");
+                        throw \\{$exception}::atPath("Invalid date for {$this->class}", {$path->generateRuntimeContextCall()});
                     }
                     PHP);
 

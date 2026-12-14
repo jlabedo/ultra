@@ -68,7 +68,6 @@ final class ContainerCompilationTest extends MapperTestCase
         static::assertNotEmpty($compiled);
         $normalizer = $container->get(UltraNormalizer::class);
         static::assertInstanceOf(UltraNormalizer::class, $normalizer);
-        $normalizer->registerRuntimeNormalizer($container->get('email_normalizer'));
         $record = new AssemblyRecord(
             new RuntimeEmail('primary@example.test'),
             new SecondaryRuntimeEmail('secondary@example.test'),

@@ -6,6 +6,8 @@ namespace Ultra\Mapper_Bundle;
 
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
+use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
 use Ultra\Container\ContainerExtension;
 use Ultra\Mapper\Attribute\AsValue;
 use Ultra\Mapper\GeneratedNormalizerName;
@@ -31,6 +33,13 @@ final class MapperExtension implements ContainerExtension
                 '$allowRuntimeGeneration' => $this->allowRuntimeGeneration,
                 '$defaultContext' => $this->defaultContext,
             ]);
+
+        if (interface_exists(NormalizerInterface::class)) {
+            $container
+                ->register(UltraSerializerAdapter::class, UltraSerializerAdapter::class)
+                ->setArguments([new Reference(UltraNormalizer::class), []])
+                ->addTag('serializer.normalizer', ['priority' => 100]);
+        }
 
         $container
             ->registerForAutoconfiguration(RuntimeNormalizerInterface::class)

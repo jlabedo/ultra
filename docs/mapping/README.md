@@ -38,6 +38,39 @@ Generated class names escape underscores as `__` and namespace separators as `_s
 names such as `Acme\A_sB` also remain distinct from `Acme\A\B`. Precompiled artifacts must use
 the naming scheme of the runtime version loading them.
 
+## Symfony Serializer
+
+With `symfony/serializer` installed and Symfony Serializer enabled, `MapperExtension` registers
+[UltraSerializerAdapter](../../src/Mapper/Symfony/UltraSerializerAdapter.php) for both directions.
+The container supplies the exact classes tagged as `ultra_mapper.normalizable` resources and the
+types declared by services tagged `ultra_mapper.runtime_normalizer`. It also registers these services
+on `UltraNormalizer`. Symfony caches the choice by type and format. Other classes, including unregistered
+subclasses and types only encountered inside another DTO, remain available to other Symfony normalizers.
+
+For example, register a DTO during container assembly with
+`$container->register(Search::class, Search::class)->addResourceTag(TagNames::NORMALIZABLE)`
+using `Ultra\Mapper_Bundle\TagNames`. Use the usual controller arguments
+`#[MapQueryString] Search $query` or `#[MapRequestPayload] Search $payload`.
+The same registration applies to responses serialized through Symfony. Symfony handles decoding,
+empty requests, validation and the HTTP status configured on each attribute.
+
+Symfony HttpKernel uses the Serializer's `csv` format for query strings and string-only form data.
+In this format, generated normalizers accept strings for integer, finite float and boolean fields
+using PHP's validation filters. This includes typed scalar collection items and nullable fields.
+For example, `page=2&active=false&code=007` maps to `2`, `false` and `"007"` for fields declared as
+`int`, `bool` and `string`. Unions with several scalar representations keep the usual type selection.
+JSON and direct calls to `fromScalar()` remain strict by default. Rebuild generated normalizers
+after upgrading to enable these conversions and structured error paths.
+
+The adapter converts a Mapper `DenormalizationException` to a Symfony `NotNormalizableValueException`
+with the Mapper path when available. It reports the first failure per mapped object to Symfony's
+error collection. Missing compiled normalizers and application exceptions propagate as server errors.
+
+**Choose DTOs whose entire Mapper representation is suitable for the caller.** The adapter forwards
+normalization context to `toScalar()` and uses Mapper's field selection in both directions. Symfony
+Serializer metadata such as `#[Ignore]` does not filter these fields. An explicit `groups` context
+raises a `LogicException`. Symfony Validator groups are independent.
+
 ## Unions with collections
 
 Unions such as `string|array|null` and `string|list<Item>|null` can contain one array collection alongside
@@ -154,6 +187,7 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files and shared source files, missing artifacts with runtime generation disabled and generated class names. |
 | Compilation identities preserve independent configurations and types | [GenerationIdentityTest](../../src/Mapper/Tests/GenerationIdentityTest.php) | Different runtime configurations in one process and artifact directory; types with colliding flattened names or literal escape-like names through first-use generation and precompilation; moved precompiled artifacts retain their namespace. |
 | Shapes describe usable representations for storage compilation | [NormalizationShapeTest](../../src/Mapper/Tests/NormalizationShapeTest.php) | Stored fields, value wrappers, enums, property shapes, precise runtime return types and closed array shapes; rejection of ambiguous shapes. |
+| Symfony Serializer delegates registered types to Mapper | [SymfonySerializerTest](../../src/Mapper/Tests/SymfonySerializerTest.php) | Controller arguments, JSON responses, query conversion, rejection paths, exact runtime types and context. |
 | Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource tags, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
 
 Add cases to the suite owning their guarantee. Representation cases run once through UltraNormalizer;

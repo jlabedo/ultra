@@ -20,6 +20,7 @@ Source code and documentation follow functional contexts. Use the task table to 
 | Designing cache families and projection refresh | [Architecture](adr/0006-cache-families.md), then [execution diagrams and examples](research/cache-refresh-projections.md) | [Projection](../src/Projection), [CacheRefresh](../src/CacheRefresh) | Projection, CacheRefresh |
 | Register or consume an asynchronous PostgreSQL projection | [PostgreSQL asynchronous projections](projections/README.md#postgresql-asynchronous-projections) | [Projection](../src/Projection), [CacheRefresh](../src/CacheRefresh) | Projection_Postgres, CacheRefresh_Postgres |
 | Projection handlers, ordering, checkpoints or replay | [Projections](projections/README.md) | [Projection](../src/Projection) | Projection, Projection_Postgres |
+| Symfony Serializer, MapQueryString or MapRequestPayload | [Symfony Serializer](mapping/README.md#symfony-serializer) | [Mapper](../src/Mapper) | Mapper_Bundle |
 | Normalization, custom types or generated normalizers | [Mapping](mapping/README.md) | [Mapper](../src/Mapper) | Mapper, Mapper_Compiler, Mapper_Bundle |
 | Schema comparison, renames or migration generation | [Schema](schema/README.md) | [Schema](../src/Schema) | Schema |
 | Cache invalidation, tagged batches or resumable refresh work | [Cache refresh](cache-refresh/README.md) | [CacheRefresh](../src/CacheRefresh) | CacheRefresh, CacheRefresh_Postgres |

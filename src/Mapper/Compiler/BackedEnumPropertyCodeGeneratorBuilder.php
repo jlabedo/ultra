@@ -8,6 +8,7 @@ use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\EnumType;
 use Symfony\Component\TypeInfo\Type\NullableType;
 use Symfony\Component\TypeInfo\Type\ObjectType;
+use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\Path;
 
 class BackedEnumPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
@@ -69,11 +70,18 @@ class BackedEnumPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
 
             public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string
             {
-                if ($this->isNullable) {
-                    return "{$dataVar} !== null ? \\{$this->enumClass}::from({$dataVar}) : null";
-                }
+                $value = new IdentityCodeGenerator($this->denormalizedType, true)->generateDenormalization(
+                    $dataVar,
+                    $bodyBuilder,
+                    $path,
+                );
+                $exception = DenormalizationException::class;
+                $enum = <<<PHP
+                    (\\{$this->enumClass}::tryFrom({$value})
+                        ?? throw \\{$exception}::atPath('Invalid enum value', {$path->generateRuntimeContextCall()}))
+                    PHP;
 
-                return "\\{$this->enumClass}::from({$dataVar})";
+                return $this->isNullable ? "({$dataVar} !== null ? {$enum} : null)" : $enum;
             }
 
             public function getExpectedDenormalizedType(): Type

@@ -352,7 +352,7 @@ class RuntimeEmailNormalizer implements RuntimeNormalizerInterface
         DenormalizationContext $context,
     ): mixed {
         if (!is_string($value) || !str_starts_with($value, 'runtime-email:')) {
-            throw new DenormalizationException('expected runtime email at path ' . $context->path);
+            throw DenormalizationException::atPath('expected runtime email', $context->path);
         }
 
         return new RuntimeEmail(substr($value, strlen('runtime-email:')));

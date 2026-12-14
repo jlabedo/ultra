@@ -15,6 +15,9 @@
         "ultra/container": "*",
         "ultra/mapper": "*"
     },
+    "suggest": {
+        "symfony/serializer": "Use compiled and runtime normalizers with Symfony Serializer"
+    },
     "autoload": {
         "psr-4": {
             "Ultra\\Mapper_Bundle\\": ""

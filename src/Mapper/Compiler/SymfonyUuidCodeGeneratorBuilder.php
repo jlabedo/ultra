@@ -47,8 +47,9 @@ class SymfonyUuidCodeGeneratorBuilder implements CodeGeneratorBuilder
                 return <<<PHP
                     (is_string({$dataVar}) && \\{$this->class}::isValid({$dataVar})
                         ? \\{$this->class}::fromString({$dataVar})
-                        : throw new \\{$denormalizationException}(
-                            "Invalid UUID for {$this->class} at path {{$path->generateRuntimeContextCall()}}: expected a canonical UUID string"
+                        : throw \\{$denormalizationException}::atPath(
+                            "Invalid UUID for {$this->class}: expected a canonical UUID string",
+                            {$path->generateRuntimeContextCall()},
                         )
                     )
                     PHP;

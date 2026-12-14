@@ -42,7 +42,7 @@ class UltraNormalizer
      * Converts an object to an array using generated code for high performance.
      * @param array<array-key, mixed> $context
      */
-    public function toScalar(object $object, array $context = []): mixed
+    public function toScalar(object $object, array $context = []): array|bool|float|int|string|null
     {
         $oid = spl_object_id($object);
         if (isset($this->activeOids[$oid])) {

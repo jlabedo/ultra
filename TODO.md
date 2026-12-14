@@ -7,6 +7,11 @@
   Étudier le backoff progressif et le renouvellement automatique des leases
   pendant les traitements longs.
 
+## Mapper et Symfony
+
+- [ ] Prendre en charge les groupes de sérialisation en lecture et en écriture
+  dans [l’adaptateur Symfony Serializer](docs/mapping/README.md#symfony-serializer).
+
 ## Cache et projections
 
 Architecture décrite dans l’[ADR 0006](docs/adr/0006-cache-families.md).

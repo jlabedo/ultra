@@ -129,12 +129,24 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                 $competingArrays =
                     count(array_filter($expectedTypes, static fn(Type $type): bool => $type instanceof CollectionType))
                     > 1;
+                $scalarTypes = array_filter(
+                    $expectedTypes,
+                    static fn(Type $type): bool => $type instanceof BuiltinType
+                    && !$type->isIdentifiedBy(TypeIdentifier::NULL),
+                );
                 $branches = [];
                 $fallbacks = [];
                 foreach ($this->typeCodeGens as $index => $entry) {
                     $codegen = $entry['codegen'];
                     $type = $expectedTypes[$index];
                     $condition = $this->getDiscriminatorCondition($dataVar, $type);
+                    if (
+                        1 === count($scalarTypes)
+                        && $type instanceof BuiltinType
+                        && in_array($type->getTypeIdentifier()->value, ['int', 'float', 'bool'], true)
+                    ) {
+                        $condition .= " || (\$context->coerceStrings && is_string({$dataVar}))";
+                    }
                     $branchBody = $bodyBuilder->newScope();
                     $value = $codegen->generateDenormalization($dataVar, $branchBody, $path);
                     $branchBody->addStatement("{$result} = {$value}");
@@ -159,7 +171,7 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                 $denormalizationException = DenormalizationException::class;
                 $statements[] = <<<PHP
                     else {
-                        throw new \\{$denormalizationException}('Data does not match any type in union at path ' . {$path->generateRuntimeContextCall()});
+                        throw \\{$denormalizationException}::atPath('Data does not match any type in union', {$path->generateRuntimeContextCall()});
                     }
                     PHP;
                 $bodyBuilder->addStatement(implode(' ', $statements));

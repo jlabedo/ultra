@@ -57,6 +57,7 @@ final class DenormalizationErrorsTest extends MapperTestCase
         } catch (DenormalizationException $exception) {
             static::assertStringContainsString($reason, $exception->getMessage());
             static::assertStringContainsString($path, $exception->getMessage());
+            static::assertSame($path, (string) $exception->path);
         }
     }
 

@@ -6,7 +6,7 @@ namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\BuiltinType;
-use Ultra\Mapper\Exception\DenormalizationException;
+use Symfony\Component\TypeInfo\Type\CollectionType;
 use Ultra\Mapper\Path;
 
 readonly class IdentityCodeGenerator implements CodeGenerator
@@ -23,6 +23,20 @@ readonly class IdentityCodeGenerator implements CodeGenerator
 
     public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string
     {
+        if ($this->typeCheck && $this->type instanceof CollectionType) {
+            $item = $this->type->getCollectionValueType();
+            if (
+                $item instanceof BuiltinType
+                && in_array($item->getTypeIdentifier()->value, ['int', 'float', 'bool', 'string'], true)
+            ) {
+                return new CollectionCodeGenerator(new self($item, true))->generateDenormalization(
+                    $dataVar,
+                    $bodyBuilder,
+                    $path,
+                );
+            }
+            $bodyBuilder->requireArray($dataVar, $path);
+        }
         if ($this->typeCheck && $this->type instanceof BuiltinType) {
             $typeName = $this->type->getTypeIdentifier()->value;
             $typeCheck = match ($typeName) {
@@ -32,15 +46,11 @@ readonly class IdentityCodeGenerator implements CodeGenerator
                 'bool' => "is_bool({$dataVar})",
                 default => '',
             };
-            $expected = $typeName;
-            $denormalizationException = DenormalizationException::class;
             if ($typeCheck) {
                 return <<<PHP
                     ({$typeCheck}
                         ? {$dataVar}
-                        : throw new \\{$denormalizationException}(
-                            "Type mismatch at path {{$path->generateRuntimeContextCall()}}: expected {$expected}, got " . gettype({$dataVar})
-                        )
+                        : \$context->resolveTypeMismatch({$dataVar}, '{$typeName}', {$path->generateRuntimeContextCall()})
                     )
                     PHP;
             }

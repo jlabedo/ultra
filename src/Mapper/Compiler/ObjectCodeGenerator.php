@@ -32,6 +32,7 @@ class ObjectCodeGenerator implements CodeGenerator
 
     public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string
     {
+        $bodyBuilder->requireArray($dataVar, $path);
         $constructor = $this->refClass->getConstructor();
 
         $hasNonPromotedProperties = false;

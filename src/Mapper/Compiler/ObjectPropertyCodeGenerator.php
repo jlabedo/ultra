@@ -27,10 +27,11 @@ class ObjectPropertyCodeGenerator implements CodeGenerator
     {
         if ($this->typeCheck && !$this->optional) {
             $denormalizationException = DenormalizationException::class;
+            $propertyPath = $path->add($this->name)->generateRuntimeContextCall();
             $bodyBuilder->addStatement(<<<PHP
                 // ObjectPropertyCodeGenerator for {$this->name} (\$dataVar = {$dataVar}) ({$path})
                 if (! \\array_key_exists('{$this->name}', {$dataVar})) {
-                    throw new \\{$denormalizationException}("Missing required property '{$this->name}' at path {{$path->generateRuntimeContextCall(["'{$this->name}'"])}}");
+                    throw \\{$denormalizationException}::atPath("Missing required property '{$this->name}'", {$propertyPath});
                 }
                 PHP);
         }
