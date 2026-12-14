@@ -24,8 +24,9 @@ class CodeGeneratorBuilderRegistry
 
     /**
      * @param array<class-string, true> $runtimeNormalizers
+     * @param array<class-string, bool> $asValue
      */
-    public function __construct(array $runtimeNormalizers = [])
+    public function __construct(array $runtimeNormalizers = [], array $asValue = [])
     {
         $this->typeResolver = TypeResolver::create();
         // Register default builders in order of specificity
@@ -33,7 +34,7 @@ class CodeGeneratorBuilderRegistry
         $this->registerBuilder(new DateTimeCodeGeneratorBuilder());
         $this->registerBuilder(new SymfonyUuidCodeGeneratorBuilder());
         $this->registerBuilder(new BackedEnumPropertyCodeGeneratorBuilder());
-        $this->registerBuilder(new ValueObjectPropertyCodeGeneratorBuilder());
+        $this->registerBuilder(new ValueObjectPropertyCodeGeneratorBuilder($asValue));
         $this->registerBuilder(new ObjectCodeGeneratorBuilder());
         $this->registerBuilder(new NormalizerCallCodeGeneratorBuilder());
         $this->registerBuilder(new CollectionCodeGeneratorBuilder());

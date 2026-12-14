@@ -82,6 +82,24 @@ final readonly class BundleOrderStatusView
     }
 }
 
+final readonly class BundleOrderValue
+{
+    public function __construct(
+        public string $value,
+    ) {}
+}
+
+#[State(table: 'orders')]
+final readonly class BundleValueOrderState
+{
+    public function __construct(
+        #[StateId(column: 'order_id')]
+        public BundleOrderValue $id,
+        #[StateColumn('status')]
+        public BundleOrderValue $status,
+    ) {}
+}
+
 /** @internal */
 final class ContainerIntegrationTest extends StateStoreTestCase
 {
@@ -219,6 +237,35 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         );
         $this->expectException(\Ultra\StateStore\Exception\UnknownStateException::class);
         $store->load(OrderLineState::class, 'one');
+    }
+
+    public function test_mapper_value_tag_drives_both_identifier_and_column_representation(): void
+    {
+        $builder = $this->stateStoreContainer();
+        new SchemaExtension()->build($builder);
+        new MappedTableExtension()->build($builder);
+        $builder->register(BundleOrdersSchema::class)->setAutoconfigured(true);
+        $builder->register(BundleValueOrderState::class)->setAutoconfigured(true);
+        $builder->register(
+            BundleOrderValue::class,
+            BundleOrderValue::class,
+        )->addResourceTag(MapperTagNames::NORMALIZABLE, ['as_value' => true]);
+        $builder->compile();
+
+        $class = 'ValueOrderContainer_' . bin2hex(random_bytes(4));
+        $php = new PhpDumper($builder)->dump(['class' => $class]);
+        eval(substr($php, 5));
+        $container = new $class();
+        $container->get(InMemoryRowDatabase::class)->seedRow('orders', 'order_id', [
+            'order_id' => 'one',
+            'status' => 'pending',
+            'note' => null,
+        ]);
+        $id = new BundleOrderValue('one');
+        self::assertEquals(
+            new BundleValueOrderState($id, new BundleOrderValue('pending')),
+            $container->get('test.state_store')->load(BundleValueOrderState::class, $id),
+        );
     }
 
     public function test_state_store_and_direct_access_share_the_buffer_of_a_discovered_schema_row_set(): void

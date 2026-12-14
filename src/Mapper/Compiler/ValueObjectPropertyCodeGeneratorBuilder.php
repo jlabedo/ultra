@@ -10,6 +10,11 @@ use Ultra\Mapper\Attribute\AsValue;
 
 class ValueObjectPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
 {
+    /** @param array<class-string, bool> $asValue */
+    public function __construct(
+        private readonly array $asValue = [],
+    ) {}
+
     public function supports(Type $type, CodeGeneratorContext $context): bool
     {
         if (!$type instanceof ObjectType) {
@@ -17,7 +22,7 @@ class ValueObjectPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
         }
         $ref = new \ReflectionClass($type->getClassName());
 
-        return [] !== $ref->getAttributes(AsValue::class) && 1 === \count(self::storedProperties($ref));
+        return $this->asValue[$type->getClassName()] ?? [] !== $ref->getAttributes(AsValue::class);
     }
 
     public function build(
@@ -32,7 +37,7 @@ class ValueObjectPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
         $ref = new \ReflectionClass($className);
         $props = self::storedProperties($ref);
         if (1 !== \count($props)) {
-            throw new \RuntimeException('AsValue classes should have exactly one property');
+            throw new \LogicException(sprintf('AsValue class %s must have exactly one instance property.', $className));
         }
         $property = $props[0];
         $next = $registry->getCodeGenerator($property, $context);
@@ -47,7 +52,7 @@ class ValueObjectPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
     {
         return array_values(array_filter(
             $ref->getProperties(),
-            static fn(\ReflectionProperty $property): bool => !$property->isVirtual(),
+            static fn(\ReflectionProperty $property): bool => !$property->isStatic() && !$property->isVirtual(),
         ));
     }
 }

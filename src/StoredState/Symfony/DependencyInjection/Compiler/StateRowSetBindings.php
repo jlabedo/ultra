@@ -35,18 +35,23 @@ final readonly class StateRowSetBindings
      * @param array<string, MappedRowSetMapping> $mappings
      * @param array<class-string, Shape> $identities
      * @param array<class-string, class-string<RuntimeNormalizerInterface>> $runtimeNormalizers
+     * @param array<class-string, bool> $asValue
      */
     public function __construct(
         private array $mappings,
         private array $identities,
         private array $runtimeNormalizers,
+        array $asValue = [],
     ) {
         $byTable = [];
         foreach ($mappings as $definition => $mapping) {
             $byTable[$mapping->table] = $definition;
         }
         $this->byTable = $byTable;
-        $this->generators = new CodeGeneratorBuilderRegistry(array_fill_keys(array_keys($runtimeNormalizers), true));
+        $this->generators = new CodeGeneratorBuilderRegistry(
+            array_fill_keys(array_keys($runtimeNormalizers), true),
+            $asValue,
+        );
         $this->typeResolver = TypeResolver::create();
     }
 

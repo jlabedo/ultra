@@ -7,6 +7,12 @@ namespace Ultra\Mapper;
 use Ultra\Mapper\Exception\CircularReferenceException;
 use Ultra\Mapper_Compiler\NormalizerGenerator;
 
+/**
+ * @phpstan-type TypeOptions array{
+ *     as_value?: array<class-string, bool>,
+ *     collect_denormalization_errors?: array<class-string, bool>,
+ * }
+ */
 class UltraNormalizer
 {
     private string $cacheDir;
@@ -24,12 +30,16 @@ class UltraNormalizer
      */
     private array $activeOids = [];
 
-    /** @param array<array-key, mixed> $defaultContext */
+    /**
+     * @param array<array-key, mixed> $defaultContext
+     * @param TypeOptions $typeOptions
+     */
     public function __construct(
         string $cacheDir = __DIR__ . '/../../../var/normalizer_cache',
         private string $generationNamespace = GeneratedNormalizerName::DEFAULT_NAMESPACE,
         private readonly bool $allowRuntimeGeneration = true,
         public readonly array $defaultContext = [],
+        private readonly array $typeOptions = [],
     ) {
         $this->cacheDir = $cacheDir;
         if ($this->allowRuntimeGeneration && !is_dir($this->cacheDir)) {
@@ -109,7 +119,7 @@ class UltraNormalizer
                     );
                 }
                 $runtimeTypes = array_fill_keys(array_keys($this->runtimeNormalizers), true);
-                $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeTypes);
+                $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeTypes, $this->typeOptions);
                 file_put_contents($cacheFile, $fileGen->generate());
             }
 

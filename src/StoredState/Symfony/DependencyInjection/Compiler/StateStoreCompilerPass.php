@@ -14,6 +14,7 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Symfony\MappedRowSetCompilerPass;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\TagNames as MapperTagNames;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
 use Ultra\StateStore\Attribute\StateCollection;
@@ -35,7 +36,11 @@ final class StateStoreCompilerPass implements CompilerPassInterface
     {
         $stateClasses = $this->collectStateClasses($container);
         $normalizers = $this->collectRuntimeNormalizers($container);
-        $shapeAnalyzer = new NormalizationShapeAnalyzer($normalizers);
+        /** @var array<class-string, bool> $asValue */
+        $asValue = $container->hasParameter(MapperCompilerPass::AS_VALUE_PARAMETER)
+            ? $container->getParameter(MapperCompilerPass::AS_VALUE_PARAMETER)
+            : [];
+        $shapeAnalyzer = new NormalizationShapeAnalyzer($normalizers, $asValue);
         $identityShapes = $this->identityShapes($stateClasses, $shapeAnalyzer);
         $metadataFactory = $this->metadataFactory ?? new StateMetadataFactory($identityShapes);
         $allMetadata = [];
@@ -79,7 +84,7 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             }
             /** @var array<string, MappedRowSetMapping> $mappings */
             $mappings = $container->getParameter(MappedRowSetCompilerPass::MAPPINGS);
-            $rowSets = new StateRowSetBindings($mappings, $identityShapes, $normalizers);
+            $rowSets = new StateRowSetBindings($mappings, $identityShapes, $normalizers, $asValue);
             $bindings = $rowSets->compile($rootMetadata);
         }
         if (!$container->has(MappedTableUnitOfWork::class) && $container->has(MappedTableAdapter::class)) {

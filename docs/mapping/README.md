@@ -19,7 +19,7 @@ An explicit bundle setting takes precedence over the `MapperExtension` construct
 normalizers, already loaded generated classes and registered runtime normalizers remain available.
 If a normalizer is missing, both `toScalar()` and `fromScalar()` throw a `RuntimeException` that names the class.
 To find types missing from compilation, rebuild in a clean directory and run the relevant tests in a fresh PHP
-process. Use the `ultra_mapper.normalizable` resource tag to include a type in the Symfony compilation.
+process. Use the [`ultra_mapper.normalizable` resource tag](#symfony-resource-options) to include a type in the Symfony compilation.
 
 When a nested mapped type shares the root type's source file, the compiler emits a `class_exists()` check
 for the root type. PHP executes the check when the normalizer file is first loaded, so classes from the same
@@ -37,6 +37,35 @@ Generated class names escape underscores as `__` and namespace separators as `_s
 `Acme\A_B` and `Acme_A\B` remain distinct within the same generation namespace. Literal escape-like
 names such as `Acme\A_sB` also remain distinct from `Acme\A\B`. Precompiled artifacts must use
 the naming scheme of the runtime version loading them.
+
+## Symfony resource options
+
+Use `resource_tags` in Symfony's `config/services.yaml` to configure the generated representation
+without adding PHP attributes to the class. In PHP, pass the same options as the second argument
+to `addResourceTag(TagNames::NORMALIZABLE, $options)`.
+
+```yaml
+services:
+    App\Dto\CreateIncident:
+        resource_tags:
+            - { name: ultra_mapper.normalizable, collect_denormalization_errors: true }
+
+    App\Value\IncidentType:
+        resource_tags:
+            - { name: ultra_mapper.normalizable, as_value: true }
+```
+
+- `collect_denormalization_errors` controls whether the root normalizer supports
+  [collecting multiple errors](#collecting-denormalization-errors), like `#[CollectDenormalizationErrors]`.
+- `as_value` applies the same mapping as `#[AsValue]`. A wrapper with a single stored instance
+  property such as `public string $value` uses that property's representation directly.
+  The setting follows the wrapper at the root and inside other objects, including normalizers
+  generated on first use and [StateStore mappings](../stored-state/mapping.md).
+
+Each option accepts a boolean or a container parameter resolving to a boolean. Explicit values
+including `false` override the corresponding class attribute. Omitted options preserve the attribute
+defaults. Multiple tags for the same class can supply different options. Contradictory values for
+one option fail container compilation. Rebuild the container and normalizer cache after changes.
 
 ## Symfony Serializer
 
@@ -68,7 +97,7 @@ collection keys from property names in error paths.
 The adapter converts a Mapper `DenormalizationException` to a Symfony `NotNormalizableValueException`
 with the [Mapper path](#denormalization-paths) when available, preserving Symfony's `deserialization_path`
 prefix. `MapQueryString` and `MapRequestPayload` request error collection through Symfony Serializer.
-For [annotated DTOs](#collecting-denormalization-errors), Symfony receives all collected errors.
+For [DTOs compiled with collection support](#collecting-denormalization-errors), Symfony receives all collected errors.
 For other generated DTOs, it receives the first error. In both cases the Serializer raises a
 `PartialDenormalizationException` and an invalid DTO contributes `null` as its result.
 Missing compiled normalizers and application exceptions propagate as server errors.
@@ -87,8 +116,8 @@ with `$context->path->add('name')` or a collection key with `$context->path->add
 
 ## Collecting denormalization errors
 
-Add `#[CollectDenormalizationErrors]` to the root class to compile support for reporting multiple
-errors in one pass. Symfony autoconfiguration registers the annotated DTO as a normalizable resource.
+Use the [resource option](#symfony-resource-options) or add `#[CollectDenormalizationErrors]` to the
+root class to compile support for reporting multiple errors in one pass. Symfony autoconfiguration registers the annotated DTO as a normalizable resource.
 
 ```php
 use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
@@ -103,11 +132,11 @@ final readonly class CreateIncident
 }
 ```
 
-The root setting applies to all inlined objects and collection items. An unmarked root always stops
-at the first error, even if a nested class is marked. Its generated code omits collection logic.
+The root setting applies to all inlined objects and collection items. A root compiled without this support
+stops at the first error, even if a nested class enables collection. Its generated code omits collection logic.
 Rebuild the normalizer cache after adding or removing the attribute.
 
-For a marked root, request collection with Symfony's
+For a root with collection support, request collection with Symfony's
 `DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS` or pass
 `new DenormalizationContext(collectErrors: true)` as the third argument to `fromScalar()`.
 Without a request, processing stops at the first error. In direct Mapper calls, catch
@@ -235,7 +264,7 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Compilation identities preserve independent configurations and types | [GenerationIdentityTest](../../src/Mapper/Tests/GenerationIdentityTest.php) | Different runtime configurations in one process and artifact directory; types with colliding flattened names or literal escape-like names through first-use generation and precompilation; moved precompiled artifacts retain their namespace. |
 | Shapes describe usable representations for storage compilation | [NormalizationShapeTest](../../src/Mapper/Tests/NormalizationShapeTest.php) | Stored fields, value wrappers, enums, property shapes, precise runtime return types and closed array shapes; rejection of ambiguous shapes. |
 | Symfony Serializer delegates registered types to Mapper | [SymfonySerializerTest](../../src/Mapper/Tests/SymfonySerializerTest.php) | Controller arguments, JSON responses, query conversion, rejection paths, attribute autoconfiguration, multiple violations, exact runtime types and context. |
-| Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource tags, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
+| Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource options and attribute overrides, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
 
 Add cases to the suite owning their guarantee. Representation cases run once through UltraNormalizer;
 the compilation and container suites use a few focused scenarios rather than replaying every conversion.

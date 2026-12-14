@@ -7,22 +7,27 @@ namespace Ultra\Mapper_Compiler;
 use Symfony\Component\TypeInfo\Type;
 use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
 use Ultra\Mapper\Path;
+use Ultra\Mapper\UltraNormalizer;
 
 /**
  * Generates high-performance normalizer classes for objects and value objects.
+ *
+ * @phpstan-import-type TypeOptions from UltraNormalizer
  */
 class NormalizerGenerator
 {
     /**
      * @param class-string $originClassname
      * @param array<class-string, true> $availableRuntimeNormalizer
+     * @param TypeOptions $typeOptions
      */
     public static function for(
         string $originClassname,
         string $normalizerClass,
         array $availableRuntimeNormalizer,
+        array $typeOptions = [],
     ): GeneratedNormalizerFile {
-        $registry = new CodeGeneratorBuilderRegistry($availableRuntimeNormalizer);
+        $registry = new CodeGeneratorBuilderRegistry($availableRuntimeNormalizer, $typeOptions['as_value'] ?? []);
         $codeGen = $registry->getCodeGenerator(
             Type::object($originClassname),
             CodeGeneratorContext::new(inline: true, typeCheck: true),
@@ -32,9 +37,9 @@ class NormalizerGenerator
             ? $originClassname
             : null;
 
-        $collectErrors = [] !== new \ReflectionClass($originClassname)->getAttributes(
-            CollectDenormalizationErrors::class,
-        );
+        $collectErrors =
+            $typeOptions['collect_denormalization_errors'][$originClassname]
+            ?? [] !== new \ReflectionClass($originClassname)->getAttributes(CollectDenormalizationErrors::class);
 
         return self::generate($codeGen, $normalizerClass, $classToAutoload, $collectErrors);
     }

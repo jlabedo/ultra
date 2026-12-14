@@ -15,9 +15,11 @@ final readonly class NormalizationShapeAnalyzer
 {
     /**
      * @param array<class-string, class-string<RuntimeNormalizerInterface>> $runtimeNormalizersByType
+     * @param array<class-string, bool> $asValue
      */
     public function __construct(
         private array $runtimeNormalizersByType = [],
+        private array $asValue = [],
     ) {}
 
     /**
@@ -113,7 +115,7 @@ final readonly class NormalizationShapeAnalyzer
         }
 
         $reflection = new \ReflectionClass($class);
-        if ([] !== $reflection->getAttributes(AsValue::class)) {
+        if ($this->asValue[$class] ?? [] !== $reflection->getAttributes(AsValue::class)) {
             $properties = $this->instanceProperties($reflection);
             if (1 !== count($properties)) {
                 throw new \LogicException(sprintf('AsValue class %s must have exactly one instance property.', $class));

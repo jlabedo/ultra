@@ -93,7 +93,9 @@ final readonly class AcceptanceState
 }
 ```
 
-Mapper Compiler resolves whether the identifier normalizes to one scalar or a flat object shape. `column` and `columns` only override conventional column names. Composite components must normalize to `int|string`.
+Mapper Compiler resolves whether the identifier normalizes to one scalar or a flat object shape.
+Symfony compilation respects the Mapper [`as_value` resource option](../mapping/README.md#symfony-resource-options)
+for identifiers and column values. `column` and `columns` only override conventional column names. Composite components must normalize to `int|string`.
 
 Date properties use [Mapper's date representation](../mapping/README.md#dates). For native PostgreSQL timestamps,
 use a temporal codec on the mapped column, or derive the [default codec from Schema](mapped-table.md#column-types).

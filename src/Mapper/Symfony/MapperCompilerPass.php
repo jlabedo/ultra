@@ -12,9 +12,11 @@ use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizerGenerator;
 
+/** @phpstan-import-type TypeOptions from UltraNormalizer */
 final readonly class MapperCompilerPass implements CompilerPassInterface
 {
     public const string ALLOW_RUNTIME_GENERATION_PARAMETER = 'ultra.mapper.allow_runtime_generation';
+    public const string AS_VALUE_PARAMETER = 'ultra.mapper.as_value';
     public const string DEFAULT_CONTEXT_PARAMETER = 'ultra.mapper.default_context';
 
     public function __construct(
@@ -24,8 +26,15 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
+        [$classes, $typeOptions] = $this->collectTaggedClasses($container);
+        $container->setParameter(self::AS_VALUE_PARAMETER, $typeOptions['as_value'] ?? []);
+
         if ($container->hasDefinition(UltraNormalizer::class)) {
             $normalizer = $container->getDefinition(UltraNormalizer::class);
+            if ([] !== $typeOptions) {
+                $normalizer->setArgument('$typeOptions', $typeOptions);
+            }
+
             foreach ([
                 self::ALLOW_RUNTIME_GENERATION_PARAMETER => '$allowRuntimeGeneration',
                 self::DEFAULT_CONTEXT_PARAMETER => '$defaultContext',
@@ -37,8 +46,6 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
             }
         }
 
-        $classes = $this->collectTaggedClasses($container);
-
         $runtimeTypes = $this->collectRuntimeNormalizedTypes($container);
 
         if ($container->hasDefinition(UltraSerializerAdapter::class)) {
@@ -48,21 +55,24 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
             );
         }
 
-        $this->generateNormalizers($classes, $runtimeTypes);
+        $this->generateNormalizers($classes, $runtimeTypes, $typeOptions);
     }
 
     /**
-     * @return list<string>
+     * @return array{list<class-string>, TypeOptions}
      */
     private function collectTaggedClasses(ContainerBuilder $container): array
     {
         $classes = [];
+        $options = [];
 
         /** @var array<string, list<array<string, mixed>>> $resources */
         $resources = $container->findTaggedResourceIds(TagNames::NORMALIZABLE);
         foreach ($resources as $id => $tags) {
             foreach ($tags as $tag) {
-                $class = $tag['class'] ?? $container->findDefinition($id)->getClass();
+                $class = $container
+                    ->getParameterBag()
+                    ->resolveValue($tag['class'] ?? $container->findDefinition($id)->getClass());
                 if (!is_string($class)) {
                     throw new \LogicException(sprintf(
                         'Service "%s" tagged "%s" has no class; use tag attribute "class" to specify one.',
@@ -70,14 +80,36 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
                         TagNames::NORMALIZABLE,
                     ));
                 }
-                $classes[] = $class;
+                if (!class_exists($class)) {
+                    throw new \RuntimeException(sprintf(
+                        'Cannot compile mapper normalizer for missing class "%s".',
+                        $class,
+                    ));
+                }
+                $classes[$class] = true;
+                foreach (['as_value', 'collect_denormalization_errors'] as $option) {
+                    if (!array_key_exists($option, $tag)) {
+                        continue;
+                    }
+                    $value = $container->getParameterBag()->resolveValue($tag[$option]);
+                    if (!is_bool($value)) {
+                        throw new \LogicException(sprintf(
+                            'Mapper option "%s" for "%s" must be a boolean.',
+                            $option,
+                            $class,
+                        ));
+                    }
+                    if (isset($options[$option][$class]) && $options[$option][$class] !== $value) {
+                        throw new \LogicException(sprintf('Conflicting Mapper option "%s" for "%s".', $option, $class));
+                    }
+                    $options[$option][$class] = $value;
+                }
             }
         }
 
-        $classes = array_values(array_unique($classes));
-        sort($classes);
+        ksort($classes);
 
-        return $classes;
+        return [array_keys($classes), $options];
     }
 
     /**
@@ -124,10 +156,11 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
     }
 
     /**
-     * @param list<string>        $classes
+     * @param list<class-string> $classes
+     * @param TypeOptions $typeOptions
      * @param array<class-string, true> $runtimeNormalizedTypes
      */
-    private function generateNormalizers(array $classes, array $runtimeNormalizedTypes): void
+    private function generateNormalizers(array $classes, array $runtimeNormalizedTypes, array $typeOptions): void
     {
         if ([] === $classes) {
             return;
@@ -144,16 +177,9 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
         }
 
         foreach ($classes as $className) {
-            if (!class_exists($className)) {
-                throw new \RuntimeException(sprintf(
-                    'Cannot compile mapper normalizer for missing class "%s".',
-                    $className,
-                ));
-            }
-
             $normalizerClass = GeneratedNormalizerName::forType($className, $this->generationNamespace);
             $cacheFile = rtrim($this->outputDir, '/') . '/' . GeneratedNormalizerName::cacheFileName($normalizerClass);
-            $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeNormalizedTypes);
+            $fileGen = NormalizerGenerator::for($className, $normalizerClass, $runtimeNormalizedTypes, $typeOptions);
 
             file_put_contents($cacheFile, $fileGen->generate());
         }

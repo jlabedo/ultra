@@ -9,11 +9,15 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\Uid\UuidV4;
+use Ultra\Mapper\DenormalizationContext;
+use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\Tests\Fixtures\AssemblyRecord;
+use Ultra\Mapper\Tests\Fixtures\CustomerWithRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\InnerValue;
 use Ultra\Mapper\Tests\Fixtures\MultiTypeRuntimeEmailNormalizer;
+use Ultra\Mapper\Tests\Fixtures\PromotedAndNonPromoted;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\SecondaryRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\TemporalValue;
@@ -86,6 +90,81 @@ final class ContainerCompilationTest extends MapperTestCase
         static::assertSame($uuidRepresentation, $normalizer->toScalar($uuidRecord));
         static::assertEquals($uuidRecord, $normalizer->fromScalar($uuidRepresentation, UuidRecord::class));
         static::assertSame($compiled, $this->generatedFiles($cache));
+    }
+
+    #[DataProvider('generationModes')]
+    public function test_resource_options_apply_to_roots_and_inlined_types(bool $precompileParent): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory);
+        $container->setParameter('email.as_value', true);
+        new MapperExtension($this->generationNamespace, allowRuntimeGeneration: !$precompileParent)->build($container);
+        $container->getDefinition(UltraNormalizer::class)->setPublic(true);
+        $container->register('email', \stdClass::class)->addResourceTag(TagNames::NORMALIZABLE, [
+            'class' => RuntimeEmail::class,
+            'as_value' => '%email.as_value%',
+        ]);
+        if ($precompileParent) {
+            $container
+                ->register(CustomerWithRuntimeEmail::class, CustomerWithRuntimeEmail::class)
+                ->addResourceTag(TagNames::NORMALIZABLE, ['collect_denormalization_errors' => true])
+                ->addResourceTag(TagNames::NORMALIZABLE);
+        }
+        $container->compile();
+        $mapper = $container->get(UltraNormalizer::class);
+        $email = new RuntimeEmail('alice@example.test');
+        $customer = new CustomerWithRuntimeEmail('Alice', $email, '123');
+        $data = ['name' => 'Alice', 'email' => 'alice@example.test', 'phone' => '123'];
+
+        self::assertSame($data['email'], $mapper->toScalar($email));
+        self::assertEquals($email, $mapper->fromScalar($data['email'], RuntimeEmail::class));
+        self::assertSame($data, $mapper->toScalar($customer));
+        self::assertEquals($customer, $mapper->fromScalar($data, CustomerWithRuntimeEmail::class));
+
+        try {
+            $mapper->fromScalar(
+                ['email' => 42],
+                CustomerWithRuntimeEmail::class,
+                new DenormalizationContext(collectErrors: true),
+            );
+            self::fail('Expected mapping errors.');
+        } catch (DenormalizationException $error) {
+            self::assertSame(
+                $precompileParent ? ['name', 'email', 'phone'] : ['name'],
+                array_map(static fn($e) => (string) $e->path, $error->errors()),
+            );
+        }
+    }
+
+    public static function generationModes(): iterable
+    {
+        yield 'tagged parent' => [true];
+        yield 'parent generated on first use' => [false];
+    }
+
+    public function test_explicit_tag_options_override_attributes(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.build_dir', $this->directory);
+        new MapperExtension($this->generationNamespace, allowRuntimeGeneration: false)->build($container);
+        $container->getDefinition(UltraNormalizer::class)->setPublic(true);
+        $container
+            ->register(InnerValue::class, InnerValue::class)
+            ->setAutoconfigured(true)
+            ->addResourceTag(TagNames::NORMALIZABLE, ['as_value' => false]);
+        $container
+            ->register(PromotedAndNonPromoted::class, PromotedAndNonPromoted::class)
+            ->setAutoconfigured(true)
+            ->addResourceTag(TagNames::NORMALIZABLE, ['collect_denormalization_errors' => false]);
+        $container->compile();
+        $mapper = $container->get(UltraNormalizer::class);
+        self::assertSame(['inner' => 42], $mapper->toScalar(new InnerValue(42)));
+        try {
+            $mapper->fromScalar([], PromotedAndNonPromoted::class, new DenormalizationContext(collectErrors: true));
+            self::fail('Expected a mapping error.');
+        } catch (DenormalizationException $error) {
+            self::assertCount(1, $error->errors());
+        }
     }
 
     /** @param array{mapper?: array{allow_runtime_generation: bool}} $bundleConfig */
@@ -171,6 +250,19 @@ final class ContainerCompilationTest extends MapperTestCase
         ];
     }
 
+    public function test_conflicting_explicit_options_for_the_same_class_are_rejected(): void
+    {
+        $container = new ContainerBuilder();
+        $container
+            ->register(InnerValue::class, InnerValue::class)
+            ->addResourceTag(TagNames::NORMALIZABLE, ['as_value' => true])
+            ->addResourceTag(TagNames::NORMALIZABLE, ['as_value' => false]);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Conflicting Mapper option "as_value"');
+        new MapperCompilerPass($this->directory, $this->generationNamespace)->process($container);
+    }
+
     #[DataProvider('invalidConfiguration')]
     public function test_invalid_tag_configuration_is_rejected(
         string $tag,
@@ -202,6 +294,22 @@ final class ContainerCompilationTest extends MapperTestCase
 
     public static function invalidConfiguration(): iterable
     {
+        foreach (['as_value', 'collect_denormalization_errors'] as $option) {
+            yield "non-boolean {$option}" => [
+                TagNames::NORMALIZABLE,
+                InnerValue::class,
+                [$option => 'false'],
+                \LogicException::class,
+                $option,
+            ];
+        }
+        yield 'invalid value wrapper' => [
+            TagNames::NORMALIZABLE,
+            Foo::class,
+            ['as_value' => true],
+            \LogicException::class,
+            'exactly one instance property',
+        ];
         yield 'normalizable service without a class' => [
             TagNames::NORMALIZABLE,
             null,
