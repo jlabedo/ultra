@@ -74,6 +74,13 @@ final class SymfonySerializerTest extends MapperTestCase
         static::assertSame('null', $this->handle(Request::create('/')));
     }
 
+    public function test_json_integer_is_accepted_for_a_float_field(): void
+    {
+        $response = $this->handle(self::jsonRequest('{"page":1,"price":12}'));
+
+        self::assertEquals(12, json_decode($response, true, flags: JSON_THROW_ON_ERROR)['price']);
+    }
+
     #[DataProvider('invalidRequests')]
     public function test_controller_uses_the_attribute_status_for_mapping_errors(
         Request $request,
@@ -97,6 +104,8 @@ final class SymfonySerializerTest extends MapperTestCase
         yield 'invalid enum' => [Request::create('/?filter[page]=1&filter[status]=unknown'), 400, '[status]'];
         yield 'list item' => [Request::create('/?filter[page]=1&filter[ids][]=x'), 400, '[ids][0]'];
         yield 'list shape' => [self::jsonRequest('{"page":1,"ids":42}'), 422, '[ids]'];
+        yield 'numeric string for float' => [self::jsonRequest('{"page":1,"price":"12"}'), 422, '[price]'];
+        yield 'float for integer' => [self::jsonRequest('{"page":1.5}'), 422, '[page]'];
         yield 'strict JSON' => [self::jsonRequest('{"page":"2"}'), 422, '[page]'];
         yield 'missing' => [self::jsonRequest('{}'), 422, '[page]'];
         yield 'scalar body' => [self::jsonRequest('42'), 422, 'Invalid value'];

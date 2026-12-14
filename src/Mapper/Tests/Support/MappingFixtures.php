@@ -42,6 +42,16 @@ readonly class ArrayOfArrays
     ) {}
 }
 
+readonly class Measurements
+{
+    /** @param list<float> $samples */
+    public function __construct(
+        public ?float $average,
+        public array $samples,
+        public int|float $reading,
+    ) {}
+}
+
 readonly class Complex
 {
     public function __construct(

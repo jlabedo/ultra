@@ -42,14 +42,15 @@ readonly class IdentityCodeGenerator implements CodeGenerator
             $typeCheck = match ($typeName) {
                 'int' => "is_int({$dataVar})",
                 'string' => "is_string({$dataVar})",
-                'float' => "is_float({$dataVar})",
+                'float' => "is_float({$dataVar}) || is_int({$dataVar})",
                 'bool' => "is_bool({$dataVar})",
                 default => '',
             };
             if ($typeCheck) {
+                $value = 'float' === $typeName ? "(float) {$dataVar}" : $dataVar;
                 return <<<PHP
                     ({$typeCheck}
-                        ? {$dataVar}
+                        ? {$value}
                         : \$context->resolveTypeMismatch({$dataVar}, '{$typeName}', {$path->generateRuntimeContextCall()})
                     )
                     PHP;

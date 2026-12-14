@@ -59,8 +59,10 @@ In this format, generated normalizers accept strings for integer, finite float a
 using PHP's validation filters. This includes typed scalar collection items and nullable fields.
 For example, `page=2&active=false&code=007` maps to `2`, `false` and `"007"` for fields declared as
 `int`, `bool` and `string`. Unions with several scalar representations keep the usual type selection.
-JSON and direct calls to `fromScalar()` remain strict by default. Rebuild generated normalizers
-after upgrading to enable these conversions and structured error paths.
+JSON and direct calls to `fromScalar()` reject numeric strings for numeric fields by default.
+An integer is accepted for a `float` field or collection item and converted to a PHP float.
+An `int|float` union preserves integers. A float is rejected for an `int` field.
+Rebuild generated normalizers after upgrading to enable these conversions and structured error paths.
 
 The adapter converts a Mapper `DenormalizationException` to a Symfony `NotNormalizableValueException`
 with the Mapper path when available. It reports the first failure per mapped object to Symfony's

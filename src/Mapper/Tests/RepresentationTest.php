@@ -34,6 +34,7 @@ use Ultra\Mapper\Tests\Fixtures\InnerValue;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MaybeEmail;
+use Ultra\Mapper\Tests\Fixtures\Measurements;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
 use Ultra\Mapper\Tests\Fixtures\MutableTemporalValue;
 use Ultra\Mapper\Tests\Fixtures\NullableRecordWithDefaults;
@@ -70,6 +71,19 @@ final class RepresentationTest extends MapperTestCase
 
         static::assertSame($representation, $normalizer->toScalar($object));
         static::assertEquals($object, $normalizer->fromScalar($representation, $object::class));
+    }
+
+    public function test_integers_widen_to_floats_only_when_no_integer_branch_exists(): void
+    {
+        $value = $this->normalizer()->fromScalar([
+            'average' => 0,
+            'samples' => [-1, 1.5],
+            'reading' => 2,
+        ], Measurements::class);
+
+        self::assertSame(0.0, $value->average);
+        self::assertSame([-1.0, 1.5], $value->samples);
+        self::assertSame(2, $value->reading);
     }
 
     public function test_date_format_configures_only_normalization(): void

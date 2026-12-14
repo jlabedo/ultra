@@ -134,12 +134,18 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                     static fn(Type $type): bool => $type instanceof BuiltinType
                     && !$type->isIdentifiedBy(TypeIdentifier::NULL),
                 );
+                $acceptsInt = array_any($scalarTypes, static fn(Type $type): bool => $type->isIdentifiedBy(
+                    TypeIdentifier::INT,
+                ));
                 $branches = [];
                 $fallbacks = [];
                 foreach ($this->typeCodeGens as $index => $entry) {
                     $codegen = $entry['codegen'];
                     $type = $expectedTypes[$index];
                     $condition = $this->getDiscriminatorCondition($dataVar, $type);
+                    if (!$acceptsInt && $type instanceof BuiltinType && $type->isIdentifiedBy(TypeIdentifier::FLOAT)) {
+                        $condition .= " || is_int({$dataVar})";
+                    }
                     if (
                         1 === count($scalarTypes)
                         && $type instanceof BuiltinType
