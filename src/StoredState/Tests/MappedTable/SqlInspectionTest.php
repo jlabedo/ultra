@@ -749,6 +749,59 @@ final class SqlInspectionTest extends TestCase
 
     public function test_keys_only_owner_reads_select_only_key_columns(): void
     {
+        $rows = $this->ownerReadRows();
+        $rows->rowsForOwner(['owner_id' => 'order'], []);
+
+        $entries = $this->trace->entries();
+        static::assertCount(1, $entries);
+        static::assertStringStartsWith('SELECT "id", "owner_id" FROM', $entries[0]->sql);
+    }
+
+    public function test_reconciled_owner_reads_skip_sql_for_known_projections(): void
+    {
+        $rows = $this->ownerReadRows();
+        $owner = ['owner_id' => 'order'];
+        $line = new MappedRow([...$owner, 'id' => 'line'], []);
+        $rows->reconcileForOwner($owner, [$line]);
+        $rows->withKey(['owner_id' => 'other', 'id' => 'line'])->updateIfPresent()->setColumn('status', 'other');
+
+        $rows->withKey([...$owner, 'id' => 'missing'])->updateIfPresent()->setColumn('status', 'ignored');
+        static::assertEquals([$line], $rows->rowsForOwner($owner, []));
+        static::assertEquals([$line->key], $rows->observeKeysForOwner($owner));
+        $rows->withKey($line->key)->setColumn('status', null);
+        static::assertSame(
+            ['id' => 'line', 'status' => null],
+            $rows->rowsForOwner($owner, ['id', 'status'])[0]->columns,
+        );
+        static::assertSame(['status' => null], $rows->rowsForOwner($owner)[0]->columns);
+
+        $rows->withKey($line->key)->delete();
+        $added = new MappedRow([...$owner, 'id' => 'added'], ['status' => 'new']);
+        $rows->withKey($added->key)->insert()->setColumns($added->columns);
+        static::assertEquals([$added], $rows->rowsForOwner($owner));
+        $rows->reconcileForOwner($owner, []);
+        static::assertSame([], $rows->rowsForOwner($owner));
+        static::assertSame([], $this->trace->entries());
+    }
+
+    public function test_reconciled_owner_reads_storage_for_unknown_values(): void
+    {
+        $rows = $this->ownerReadRows();
+        $owner = ['owner_id' => 'order'];
+        $line = new MappedRow([...$owner, 'id' => 'line'], ['status' => 'stored']);
+        $this->connection->insert('owner_read_rows', $line->key->values + $line->columns);
+        $this->trace->clear();
+
+        $rows->reconcileForOwner($owner, [new MappedRow($line->key, [])]);
+        static::assertEquals([$line], $rows->rowsForOwner($owner));
+        static::assertCount(1, $this->trace->entries());
+        $rows->withKey($line->key)->setColumn('status', 'changed');
+        static::assertSame(['status' => 'changed'], $rows->rowsForOwner($owner)[0]->columns);
+        static::assertCount(1, $this->trace->entries());
+    }
+
+    private function ownerReadRows(): MappedRowSet
+    {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE owner_read_rows (owner_id TEXT, id TEXT, status TEXT, PRIMARY KEY (owner_id, id))',
         );
@@ -768,11 +821,7 @@ final class SqlInspectionTest extends TestCase
         $rows = $adapter->compileRowSet($schema->table('owner_read_rows'))();
         $this->trace->clear();
 
-        $rows->rowsForOwner(['owner_id' => 'order'], []);
-
-        $entries = $this->trace->entries();
-        static::assertCount(1, $entries);
-        static::assertStringStartsWith('SELECT "id", "owner_id" FROM', $entries[0]->sql);
+        return $rows;
     }
 
     /** @return iterable<string, array{int, int}> */

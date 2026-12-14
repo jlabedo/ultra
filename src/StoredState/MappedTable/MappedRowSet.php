@@ -370,15 +370,8 @@ final class MappedRowSet
     private function readOwnerRows(MappedKey $owner, ?array $columns): array
     {
         $projection = $this->selectedColumns($columns);
-        $selected = [] === $projection ? $this->mapping->keyColumns : $projection;
-        if ([] !== $projection && [] !== $this->conditionalKeys) {
-            $selected = $this->withDependencies($projection, $this->conditionalDependenciesForOwner(
-                $owner,
-                $projection,
-            ));
-        }
         $rows = [];
-        foreach ($this->adapter->rows($this->mapping->table, $selected, $owner) as $row) {
+        foreach ($this->storedOwnerRows($owner, $projection) as $row) {
             $storedKey = $this->mapping->key($row->key);
             $fingerprint = $storedKey->fingerprint();
             $update = $this->updates[$fingerprint] ?? null;
@@ -409,6 +402,56 @@ final class MappedRowSet
         ksort($rows, SORT_STRING);
 
         return array_values($rows);
+    }
+
+    /**
+     * @param list<string> $projection
+     * @return list<MappedRow>
+     */
+    private function storedOwnerRows(MappedKey $owner, array $projection): array
+    {
+        if ($this->canReadOwnerFromBuffer($owner, $projection)) {
+            return [];
+        }
+
+        $selected = [] === $projection ? $this->mapping->keyColumns : $projection;
+        if ([] !== $projection && [] !== $this->conditionalKeys) {
+            $selected = $this->withDependencies($projection, $this->conditionalDependenciesForOwner(
+                $owner,
+                $projection,
+            ));
+        }
+
+        return $this->adapter->rows($this->mapping->table, $selected, $owner);
+    }
+
+    /** @param list<string> $projection */
+    private function canReadOwnerFromBuffer(MappedKey $owner, array $projection): bool
+    {
+        if (!isset($this->memberships[$owner->fingerprint()]->reconciled)) {
+            return false;
+        }
+
+        // Reconciliation buffers every retained key. Later writes can change both membership and values.
+        foreach ($this->updates as $update) {
+            if (!$this->belongsTo($update->key, $owner) || !$this->isVisible($update->key, $update)) {
+                continue;
+            }
+            if (!$update->writes() || $update->updatesIfPresent()) {
+                return false;
+            }
+            if ($update->replacesStoredRow()) {
+                continue;
+            }
+            $written = $update->writtenColumns();
+            foreach ($projection as $column) {
+                if (!$update->key->contains($column) && !array_key_exists($column, $written)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**

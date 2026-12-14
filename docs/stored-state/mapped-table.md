@@ -193,6 +193,11 @@ Omit `$columns` or pass `null` to return all mapped non-key columns. Pass `[]` f
 with empty `columns` maps. A non-empty projection can explicitly include key columns. The rows reflect
 buffered changes, omit unknown values, and preserve known nulls.
 
+After `reconcileForOwner()`, `rowsForOwner()` skips storage when buffered writes determine both
+the visible keys and the requested values. This includes an empty collection. `observeKeysForOwner()`
+uses the same optimization for keys alone. If a requested value still depends on storage, the
+row set reads the owner's rows as usual.
+
 ## Incrementing integer columns
 
 ```php
