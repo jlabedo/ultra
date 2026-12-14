@@ -20,6 +20,7 @@ use Ultra\Mapper\Tests\Fixtures\FormattedDates;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MultiUnion;
+use Ultra\Mapper\Tests\Fixtures\PromotedAndNonPromoted;
 use Ultra\Mapper\Tests\Fixtures\RecordWithDefaults;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\RuntimeFormattedDates;
@@ -215,6 +216,36 @@ final class DenormalizationErrorsTest extends MapperTestCase
             'payload.email',
             true,
         ];
+    }
+
+    public function test_error_collection_includes_constructor_and_stored_fields_and_is_scoped_to_one_call(): void
+    {
+        $normalizer = $this->normalizer();
+        $context = new DenormalizationContext(collectErrors: true);
+        $data = ['promoted' => 42, 'address' => false];
+        try {
+            $normalizer->fromScalar($data, PromotedAndNonPromoted::class, $context);
+            self::fail('Expected mapping errors.');
+        } catch (DenormalizationException $error) {
+            self::assertSame(
+                ['promoted', 'nonPromoted', 'address'],
+                array_map(static fn($e) => (string) $e->path, $error->errors()),
+            );
+        }
+
+        $valid = ['promoted' => 'ok', 'nonPromoted' => 'stored'];
+        self::assertSame(
+            'stored',
+            $normalizer->fromScalar($valid, PromotedAndNonPromoted::class, $context)->nonPromoted,
+        );
+
+        try {
+            $normalizer->fromScalar($data, PromotedAndNonPromoted::class);
+            self::fail('Expected the first mapping error.');
+        } catch (DenormalizationException $error) {
+            self::assertSame([$error], $error->errors());
+            self::assertSame('promoted', (string) $error->path);
+        }
     }
 
     public function test_paths_keep_existing_segments_and_render_runtime_variables(): void

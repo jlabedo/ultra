@@ -13,13 +13,28 @@ class DenormalizationContext
     public function __construct(
         ?Path $path = null,
         public readonly bool $coerceStrings = false,
+        public readonly bool $collectErrors = false,
     ) {
         $this->path = $path ?? Path::new();
     }
 
     public function with(?Path $path = null): self
     {
-        return new self(path: $path ?? $this->path, coerceStrings: $this->coerceStrings);
+        return new self(
+            path: $path ?? $this->path,
+            coerceStrings: $this->coerceStrings,
+            collectErrors: $this->collectErrors,
+        );
+    }
+
+    /** @param list<DenormalizationException> $errors */
+    public function collect(array &$errors, DenormalizationException $error): void
+    {
+        if (!$this->collectErrors) {
+            throw $error;
+        }
+
+        array_push($errors, ...$error->errors());
     }
 
     public function resolveTypeMismatch(mixed $value, string $expected, Path $path): int|float|bool

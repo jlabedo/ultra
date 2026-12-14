@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Mapper_Compiler;
 
+use Ultra\CodeGeneration\PhpCode;
 use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\Path;
 
@@ -18,6 +19,7 @@ class MethodBodyBuilder
 
     public function __construct(
         private VariableScope $scope = new VariableScope(),
+        public readonly bool $collectErrors = false,
     ) {}
 
     /**
@@ -26,6 +28,46 @@ class MethodBodyBuilder
     public function addStatement(string $code): void
     {
         $this->statements[] = rtrim($code, '; ') . ';';
+    }
+
+    public function beginErrorCollection(): ?string
+    {
+        if (!$this->collectErrors) {
+            return null;
+        }
+
+        $errors = $this->newVariable();
+        $this->addStatement("{$errors} = []");
+
+        return $errors;
+    }
+
+    public function catchingErrors(string $errors): string
+    {
+        $exception = DenormalizationException::class;
+        $body = PhpCode::from($this->getCode())->indent();
+
+        return <<<PHP
+            try {
+            {$body}
+            } catch (\\{$exception} \$error) {
+                \$context->collect({$errors}, \$error);
+            }
+            PHP;
+    }
+
+    public function throwCollectedErrors(?string $errors): void
+    {
+        if (null === $errors) {
+            return;
+        }
+
+        $exception = DenormalizationException::class;
+        $this->addStatement(<<<PHP
+            if ({$errors}) {
+                throw \\{$exception}::fromErrors({$errors});
+            }
+            PHP);
     }
 
     public function requireArray(string $dataVar, Path $path): void
@@ -85,6 +127,6 @@ class MethodBodyBuilder
 
     public function newScope(): self
     {
-        return new self($this->scope);
+        return new self($this->scope, $this->collectErrors);
     }
 }

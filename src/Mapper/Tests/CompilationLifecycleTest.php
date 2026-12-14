@@ -12,7 +12,9 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\Process\Process;
 use Ultra\Mapper\DenormalizationContext;
+use Ultra\Mapper\Tests\Fixtures\ArrayOfArrayOfObject;
 use Ultra\Mapper\Tests\Fixtures\Foo;
+use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\OrderWithLines;
 use Ultra\Mapper\Tests\Fixtures\RuntimeFormattedDate;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
@@ -55,6 +57,22 @@ final class CompilationLifecycleTest extends MapperTestCase
 
         static::assertEquals(new Foo(42, 'bar'), $normalizer->fromScalar(['id' => 42, 'name' => 'bar'], Foo::class));
         static::assertSame([], $this->generatedFiles($cache));
+    }
+
+    public function test_unmarked_roots_compile_without_error_collection_code(): void
+    {
+        $normalizer = $this->normalizer();
+        $context = new DenormalizationContext(collectErrors: true);
+        $normalizer->fromScalar(['matrix' => []], ArrayOfArrayOfObject::class, $context);
+        $normalizer->fromScalar(['address' => null], MaybeAddress::class, $context);
+
+        $files = $this->generatedFiles($this->directory . '/normalizers');
+        self::assertCount(2, $files);
+        foreach ($files as $code) {
+            self::assertStringNotContainsString('->collectErrors', $code);
+            self::assertStringNotContainsString('->collect(', $code);
+            self::assertStringNotContainsString('::fromErrors(', $code);
+        }
     }
 
     public function test_disabling_runtime_generation_reports_the_class_with_no_normalizer(): void

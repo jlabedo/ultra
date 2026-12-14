@@ -63,25 +63,30 @@ final readonly class UltraSerializerAdapter implements NormalizerInterface, Deno
                 throw new DenormalizationException('Expected scalar or array input.');
             }
             // HttpKernel uses the CSV format for query strings and string-only form data.
+            $collect = is_array($context['not_normalizable_value_exceptions'] ?? null);
             /** @var class-string $type */
             return $this->mapper->fromScalar(
                 $data,
                 $type,
-                'csv' === $format ? new DenormalizationContext(coerceStrings: true) : null,
+                $collect || 'csv' === $format
+                    ? new DenormalizationContext(coerceStrings: 'csv' === $format, collectErrors: $collect)
+                    : null,
             );
         } catch (DenormalizationException $exception) {
             $prefix = $context['deserialization_path'] ?? '';
             $prefix = is_string($prefix) ? $prefix : '';
-            $path = $exception->path?->toPropertyPath($prefix) ?? $prefix;
-            $error = new NotNormalizableValueException(
-                '' === $path ? 'Invalid value.' : "Invalid value at {$path}.",
-                previous: $exception,
-                path: $path,
-            );
-            if (!is_array($context['not_normalizable_value_exceptions'] ?? null)) {
-                throw $error;
+            foreach ($exception->errors() as $failure) {
+                $path = $failure->path?->toPropertyPath($prefix) ?? $prefix;
+                $error = new NotNormalizableValueException(
+                    '' === $path ? 'Invalid value.' : "Invalid value at {$path}.",
+                    previous: $failure,
+                    path: $path,
+                );
+                if (!is_array($context['not_normalizable_value_exceptions'] ?? null)) {
+                    throw $error;
+                }
+                $context['not_normalizable_value_exceptions'][] = $error;
             }
-            $context['not_normalizable_value_exceptions'][] = $error;
 
             return null;
         }

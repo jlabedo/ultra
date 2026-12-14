@@ -143,6 +143,10 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
                     $codegen = $entry['codegen'];
                     $type = $expectedTypes[$index];
                     $condition = $this->getDiscriminatorCondition($dataVar, $type);
+                    if ($bodyBuilder->collectErrors && !$competingArrays && $type instanceof ArrayShapeType) {
+                        // A single object branch can report its missing fields individually.
+                        $condition .= " || (\$context->collectErrors && is_array({$dataVar}))";
+                    }
                     if (!$acceptsInt && $type instanceof BuiltinType && $type->isIdentifiedBy(TypeIdentifier::FLOAT)) {
                         $condition .= " || is_int({$dataVar})";
                     }

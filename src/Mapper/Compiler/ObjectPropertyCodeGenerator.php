@@ -48,16 +48,21 @@ class ObjectPropertyCodeGenerator implements CodeGenerator
         string $dataVar,
         MethodBodyBuilder $bodyBuilder,
         Path $path,
+        ?string $errors,
     ): string {
-        $assignmentBody = $this->optional ? $bodyBuilder->newScope() : $bodyBuilder;
+        $assignmentBody = $this->optional || null !== $errors ? $bodyBuilder->newScope() : $bodyBuilder;
         $value = $this->generateDenormalization($dataVar, $assignmentBody, $path);
         $assignment = "{$target} = {$value}";
+        if (null === $errors && !$this->optional) {
+            return $assignment;
+        }
+        $assignmentBody->addStatement($assignment);
+        $assignment = null === $errors ? $assignmentBody->getCode() : $assignmentBody->catchingErrors($errors);
         if (!$this->optional) {
             return $assignment;
         }
 
-        $assignmentBody->addStatement($assignment);
-        $statements = PhpCode::from($assignmentBody->getCode())->indent();
+        $statements = PhpCode::from($assignment)->indent();
 
         return "if (\\array_key_exists('{$this->name}', {$dataVar})) {\n{$statements}\n}";
     }

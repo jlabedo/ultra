@@ -67,7 +67,10 @@ collection keys from property names in error paths.
 
 The adapter converts a Mapper `DenormalizationException` to a Symfony `NotNormalizableValueException`
 with the [Mapper path](#denormalization-paths) when available, preserving Symfony's `deserialization_path`
-prefix. It reports the first failure per mapped object to Symfony's error collection.
+prefix. `MapQueryString` and `MapRequestPayload` request error collection through Symfony Serializer.
+For [annotated DTOs](#collecting-denormalization-errors), Symfony receives all collected errors.
+For other generated DTOs, it receives the first error. In both cases the Serializer raises a
+`PartialDenormalizationException` and an invalid DTO contributes `null` as its result.
 Missing compiled normalizers and application exceptions propagate as server errors.
 
 **Choose DTOs whose entire Mapper representation is suitable for the caller.** The adapter forwards
@@ -81,6 +84,39 @@ Mapper uses Symfony property path notation in exception messages and when conver
 Properties use dots and collection keys use brackets, as in `incidentType`, `address.zip`, `items[0].name`
 and `addresses[primary].zip`. The root path is an empty string. In a custom normalizer, append a property
 with `$context->path->add('name')` or a collection key with `$context->path->add(new \Ultra\Mapper\CollectionKey($key))`.
+
+## Collecting denormalization errors
+
+Add `#[CollectDenormalizationErrors]` to the root class to compile support for reporting multiple
+errors in one pass. Symfony autoconfiguration registers the annotated DTO as a normalizable resource.
+
+```php
+use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
+
+#[CollectDenormalizationErrors]
+final readonly class CreateIncident
+{
+    public function __construct(
+        public string $title,
+        public int $severity,
+    ) {}
+}
+```
+
+The root setting applies to all inlined objects and collection items. An unmarked root always stops
+at the first error, even if a nested class is marked. Its generated code omits collection logic.
+Rebuild the normalizer cache after adding or removing the attribute.
+
+For a marked root, request collection with Symfony's
+`DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS` or pass
+`new DenormalizationContext(collectErrors: true)` as the third argument to `fromScalar()`.
+Without a request, processing stops at the first error. In direct Mapper calls, catch
+`DenormalizationException` and call `errors()` for a flat list of failures with their individual paths.
+
+During collection, generated normalizers check constructor arguments and stored fields before
+constructing the object. An invalid field prevents construction of its containing object. Other
+fields and collection entries are still checked. If the input cannot identify a union branch or has
+the wrong container type, the error applies to that value as a whole. Only mapping errors are collected.
 
 ## Unions with collections
 
@@ -192,13 +228,13 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Guarantee | Suite | Cases |
 | --- | --- | --- |
 | Representations preserve values in both directions | [RepresentationTest](../../src/Mapper/Tests/RepresentationTest.php) | Scalars, nested objects and value wrappers, keyed collections, unions, nulls, dates, Symfony UUIDs, enums, constructor and stored properties, virtual properties. |
-| Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid dates, invalid UUIDs and version mismatches, custom normalizers and caller context; path construction with runtime variables. |
+| Invalid data reports its origin | [DenormalizationErrorsTest](../../src/Mapper/Tests/DenormalizationErrorsTest.php) | Required properties, scalar types, collection indices, nested paths, unions, invalid dates, invalid UUIDs and version mismatches, custom normalizers, caller context, fail-fast and collected errors, path construction with runtime variables. |
 | Traversal rejects cycles and accepts shared objects | [NormalizationSafetyTest](../../src/Mapper/Tests/NormalizationSafetyTest.php) | A circular graph, shared runtime-normalized properties, recovery after failure and repeated calls. |
 | Normalizer resolution respects configuration and the generated cache | [NormalizerResolutionTest](../../src/Mapper/Tests/NormalizerResolutionTest.php) | Exact registered types at root and in nested generated code, built-in UUID overrides, optional UID component absence, subclasses and late registration. |
-| Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, instance reuse, loading precompiled files and shared source files, missing artifacts with runtime generation disabled and generated class names. |
+| Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, omission of collection code for unmarked types, instance reuse, loading precompiled files and shared source files, missing artifacts with runtime generation disabled and generated class names. |
 | Compilation identities preserve independent configurations and types | [GenerationIdentityTest](../../src/Mapper/Tests/GenerationIdentityTest.php) | Different runtime configurations in one process and artifact directory; types with colliding flattened names or literal escape-like names through first-use generation and precompilation; moved precompiled artifacts retain their namespace. |
 | Shapes describe usable representations for storage compilation | [NormalizationShapeTest](../../src/Mapper/Tests/NormalizationShapeTest.php) | Stored fields, value wrappers, enums, property shapes, precise runtime return types and closed array shapes; rejection of ambiguous shapes. |
-| Symfony Serializer delegates registered types to Mapper | [SymfonySerializerTest](../../src/Mapper/Tests/SymfonySerializerTest.php) | Controller arguments, JSON responses, query conversion, rejection paths, exact runtime types and context. |
+| Symfony Serializer delegates registered types to Mapper | [SymfonySerializerTest](../../src/Mapper/Tests/SymfonySerializerTest.php) | Controller arguments, JSON responses, query conversion, rejection paths, attribute autoconfiguration, multiple violations, exact runtime types and context. |
 | Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource tags, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
 
 Add cases to the suite owning their guarantee. Representation cases run once through UltraNormalizer;

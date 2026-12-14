@@ -7,6 +7,7 @@ namespace Ultra\Mapper\Tests\Fixtures;
 use Symfony\Component\Uid\Uuid;
 use Symfony\Component\Uid\UuidV4;
 use Ultra\Mapper\Attribute\AsValue;
+use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
 use Ultra\Mapper\Attribute\DateFormat;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Exception\DenormalizationException;
@@ -235,6 +236,7 @@ readonly class MaybeAddress
     ) {}
 }
 
+#[CollectDenormalizationErrors]
 readonly class MaybeAddressList
 {
     /** @param array<array-key, MaybeAddress|null> $addresses */
@@ -256,6 +258,7 @@ readonly class OuterValue
     ) {}
 }
 
+#[CollectDenormalizationErrors]
 class PromotedAndNonPromoted
 {
     public string $nonPromoted;

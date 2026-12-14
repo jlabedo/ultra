@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\TypeInfo\Type;
+use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
 use Ultra\Mapper\Path;
 
 /**
@@ -31,7 +32,11 @@ class NormalizerGenerator
             ? $originClassname
             : null;
 
-        return self::generate($codeGen, $normalizerClass, $classToAutoload);
+        $collectErrors = [] !== new \ReflectionClass($originClassname)->getAttributes(
+            CollectDenormalizationErrors::class,
+        );
+
+        return self::generate($codeGen, $normalizerClass, $classToAutoload, $collectErrors);
     }
 
     /**
@@ -44,11 +49,12 @@ class NormalizerGenerator
         CodeGenerator $codeGen,
         string $normalizerClass,
         ?string $classToAutoload,
+        bool $collectErrors,
     ): GeneratedNormalizerFile {
         $toScalarBody = self::encloseInReturnStatement($codeGen->generateNormalization('$value'));
         $fromScalarBody = $codeGen->generateDenormalization(
             '$value',
-            $bodyBuilder = new MethodBodyBuilder(),
+            $bodyBuilder = new MethodBodyBuilder(collectErrors: $collectErrors),
             Path::new(),
         );
         $bodyBuilder->setReturn($fromScalarBody);

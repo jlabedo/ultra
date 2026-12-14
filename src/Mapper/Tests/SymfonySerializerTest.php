@@ -21,7 +21,10 @@ use Symfony\Component\Serializer\DependencyInjection\SerializerPass;
 use Symfony\Component\Serializer\Encoder\JsonEncoder;
 use Symfony\Component\Serializer\Exception\NotNormalizableValueException;
 use Symfony\Component\Serializer\Exception\PartialDenormalizationException;
+use Symfony\Component\Serializer\Normalizer\DenormalizerInterface;
 use Symfony\Component\Serializer\Serializer;
+use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
+use Ultra\Mapper\Tests\Fixtures\Address;
 use Ultra\Mapper\Tests\Fixtures\DerivedRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
@@ -56,9 +59,10 @@ final class SymfonySerializerTest extends MapperTestCase
             ->addTag('serializer.encoder');
         $container->addCompilerPass(new SerializerPass());
         new MapperExtension($this->generationNamespace, allowRuntimeGeneration: false)->build($container);
+        $container->register(Address::class, Address::class)->addResourceTag(TagNames::NORMALIZABLE);
         $container->register(TemporalValue::class, TemporalValue::class)->addResourceTag(TagNames::NORMALIZABLE);
-        $container->register(MaybeAddressList::class, MaybeAddressList::class)->addResourceTag(TagNames::NORMALIZABLE);
-        $container->register(Search::class, Search::class)->addResourceTag(TagNames::NORMALIZABLE);
+        $container->register(MaybeAddressList::class, MaybeAddressList::class)->setAutoconfigured(true);
+        $container->register(Search::class, Search::class)->setAutoconfigured(true);
         $container
             ->register(MultiTypeRuntimeEmailNormalizer::class, MultiTypeRuntimeEmailNormalizer::class)
             ->setAutoconfigured(true);
@@ -114,6 +118,97 @@ final class SymfonySerializerTest extends MapperTestCase
         yield 'strict JSON' => [self::jsonRequest('{"page":"2"}'), 422, 'page'];
         yield 'missing' => [self::jsonRequest('{}'), 422, 'page'];
         yield 'scalar body' => [self::jsonRequest('42'), 422, ''];
+    }
+
+    #[DataProvider('multipleErrors')]
+    public function test_controller_collects_missing_fields_invalid_values_and_all_invalid_items(
+        Request $request,
+        int $status,
+    ): void {
+        try {
+            $this->handle($request);
+            self::fail('Expected mapping errors.');
+        } catch (HttpExceptionInterface $error) {
+            self::assertSame($status, $error->getStatusCode());
+            $failure = $error->getPrevious();
+            self::assertInstanceOf(PartialDenormalizationException::class, $failure);
+            self::assertNull($failure->getData());
+            self::assertSame(
+                ['page', 'active', 'price', 'ids[0]', 'ids[2]', 'status'],
+                array_map(static fn($e) => $e->getPath(), $failure->getNotNormalizableValueErrors()),
+            );
+        }
+
+        self::assertSame(1, json_decode($this->handle(self::jsonRequest('{"page":1}')), true)['page']);
+    }
+
+    public static function multipleErrors(): iterable
+    {
+        yield 'payload' => [
+            self::jsonRequest('{"active":42,"price":"bad","ids":["x",2,false],"status":"unknown"}'),
+            422,
+        ];
+        yield 'query' => [
+            Request::create('/', 'GET', [
+                'filter' => [
+                    'active' => 'maybe',
+                    'price' => 'bad',
+                    'ids' => ['x', '2', 'y'],
+                    'status' => 'unknown',
+                ],
+            ]),
+            400,
+        ];
+    }
+
+    public function test_unmarked_root_reports_only_one_error_even_when_symfony_requests_collection(): void
+    {
+        try {
+            $this->serializer->denormalize(['street' => 1, 'city' => false, 'zip' => 42], Address::class, context: [
+                DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS => true,
+            ]);
+            self::fail('Expected a mapping error.');
+        } catch (PartialDenormalizationException $error) {
+            self::assertCount(1, $error->getNotNormalizableValueErrors());
+            self::assertSame('street', $error->getNotNormalizableValueErrors()[0]->getPath());
+        }
+    }
+
+    public function test_collection_is_opt_in_and_preserves_nested_paths(): void
+    {
+        $data = [
+            'addresses' => [
+                'work' => ['address' => ['street' => 1, 'city' => false, 'zip' => '75000']],
+                'home' => ['address' => ['zip' => 42]],
+            ],
+        ];
+        $context = ['deserialization_path' => 'contacts[0]'];
+        try {
+            $this->serializer->denormalize(
+                $data,
+                MaybeAddressList::class,
+                context: $context + [DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS => true],
+            );
+            self::fail('Expected mapping errors.');
+        } catch (PartialDenormalizationException $error) {
+            self::assertSame(
+                [
+                    'contacts[0].addresses[work].address.street',
+                    'contacts[0].addresses[work].address.city',
+                    'contacts[0].addresses[home].address.street',
+                    'contacts[0].addresses[home].address.city',
+                    'contacts[0].addresses[home].address.zip',
+                ],
+                array_map(static fn($e) => $e->getPath(), $error->getNotNormalizableValueErrors()),
+            );
+        }
+
+        try {
+            $this->serializer->denormalize($data, MaybeAddressList::class, context: $context);
+            self::fail('Expected a single mapping error.');
+        } catch (NotNormalizableValueException $error) {
+            self::assertSame('contacts[0].addresses[work].address.street', $error->getPath());
+        }
     }
 
     public function test_only_registered_types_are_claimed_including_each_runtime_type(): void
@@ -191,6 +286,7 @@ final class SymfonySerializerTest extends MapperTestCase
     }
 }
 
+#[CollectDenormalizationErrors]
 final readonly class Search
 {
     /** @param list<int> $ids */

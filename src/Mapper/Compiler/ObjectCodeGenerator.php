@@ -35,17 +35,7 @@ class ObjectCodeGenerator implements CodeGenerator
         $bodyBuilder->requireArray($dataVar, $path);
         $constructor = $this->refClass->getConstructor();
 
-        $hasNonPromotedProperties = false;
-        foreach ($this->properties as $name => $generator) {
-            if ($this->refClass->getProperty($name)->isPromoted()) {
-                continue;
-            }
-
-            $hasNonPromotedProperties = true;
-
-            break;
-        }
-
+        $errors = $bodyBuilder->beginErrorCollection();
         $code = "new \\{$this->refClass->getName()}(";
         $constructorArgs = [];
         $constructorProperties = [];
@@ -70,17 +60,20 @@ class ObjectCodeGenerator implements CodeGenerator
             }
 
             $constructorProperties[$name] = true;
-            if (!$property->optional) {
+            if (null === $errors && !$property->optional) {
                 $constructorArgs[] = $property->generateDenormalization($dataVar, $bodyBuilder, $path);
                 continue;
             }
 
             if (!$hasDefault || $positionalDefaults) {
-                // Fill positions for required nullable arguments and before variadic arguments.
                 $argument = $bodyBuilder->newVariable();
-                $assignment = $property->generateAssignment($argument, $dataVar, $bodyBuilder, $path);
-                $default = $hasDefault ? $this->generateDefaultArgument($name) : 'null';
-                $bodyBuilder->addStatement("{$assignment} else {\n    {$argument} = {$default};\n}");
+                $assignment = $property->generateAssignment($argument, $dataVar, $bodyBuilder, $path, $errors);
+                if ($property->optional) {
+                    // Fill positions for required nullable arguments and before variadic arguments.
+                    $default = $hasDefault ? $this->generateDefaultArgument($name) : 'null';
+                    $assignment .= " else {\n    {$argument} = {$default};\n}";
+                }
+                $bodyBuilder->addStatement($assignment);
                 $constructorArgs[] = $argument;
                 continue;
             }
@@ -94,6 +87,7 @@ class ObjectCodeGenerator implements CodeGenerator
                 $dataVar,
                 $bodyBuilder,
                 $path,
+                $errors,
             ));
         }
         if (null !== $optionalArgs) {
@@ -101,19 +95,39 @@ class ObjectCodeGenerator implements CodeGenerator
         }
         $code .= $constructorArgs ? "\n" . implode(",\n", $constructorArgs) . "\n)" : ')';
 
-        if (!$hasNonPromotedProperties) {
-            return $code;
-        }
-
-        $objectVar = $bodyBuilder->newVariable();
+        $objectVar = null;
         $assignments = [];
         foreach ($this->properties as $name => $generator) {
             if (isset($constructorProperties[$name])) {
                 continue;
             }
 
-            $assignments[] = $generator->generateAssignment("{$objectVar}->{$name}", $dataVar, $bodyBuilder, $path);
+            $objectVar ??= $bodyBuilder->newVariable();
+            if (null === $errors) {
+                $assignments[] = $generator->generateAssignment(
+                    "{$objectVar}->{$name}",
+                    $dataVar,
+                    $bodyBuilder,
+                    $path,
+                    null,
+                );
+                continue;
+            }
+
+            // Collect stored field errors before constructing the object.
+            $value = $bodyBuilder->newVariable();
+            $bodyBuilder->addStatement($generator->generateAssignment($value, $dataVar, $bodyBuilder, $path, $errors));
+            $assignment = "{$objectVar}->{$name} = {$value}";
+            $assignments[] = $generator->optional
+                ? "if (\\array_key_exists('{$name}', {$dataVar})) { {$assignment}; }"
+                : $assignment;
         }
+
+        $bodyBuilder->throwCollectedErrors($errors);
+        if (null === $objectVar) {
+            return $code;
+        }
+
         $bodyBuilder->addStatement("{$objectVar} = {$code}");
         foreach ($assignments as $assignment) {
             $bodyBuilder->addStatement($assignment);
