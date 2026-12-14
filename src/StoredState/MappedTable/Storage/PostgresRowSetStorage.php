@@ -21,7 +21,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private const int MAX_PARAMETERS = 65_535;
     private const int MAX_CONDITIONAL_BATCH_ROWS = 256;
     private const int MAX_MIXED_INSERT_BATCH_ROWS = 256;
-    private const int MAX_RECONCILIATION_OWNERS = 256;
+    private const int MAX_RECONCILIATION_OWNERS = 1000;
     private const int MAX_MEMBERSHIP_OWNERS = 256;
 
     /** @param list<string> $keyColumns Validated and ordered by the mapping. */
@@ -153,62 +153,112 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function deleteExcludedRows(RowSetUpdatePlan $plan): void
     {
-        $branches = [];
-        $params = [];
+        $batch = [];
+        $parameterCount = 0;
         foreach ($plan->memberships as $membership) {
             if (null === $membership->retainedRowKeys) {
                 continue;
             }
-            [$predicate, $values] = $this->excludedRowPredicate($membership->retainedRowKeys, $membership->owner);
-            if (
-                count($branches) === self::MAX_RECONCILIATION_OWNERS
-                || (count($params) + count($values)) > self::MAX_PARAMETERS
-            ) {
-                $this->deleteExcludedBatch($branches, $params);
-                $branches = [];
-                $params = [];
+            if (null === $membership->owner) {
+                $this->deleteExcludedBatch([$membership]);
+                continue;
             }
-            $branches[] = $predicate;
-            array_push($params, ...$values);
+            $parameters =
+                count($this->sql->ownerColumns) + (count($membership->retainedRowKeys) * count($this->keyColumns));
+            if (
+                count($batch) === self::MAX_RECONCILIATION_OWNERS
+                || ($parameterCount + $parameters) > self::MAX_PARAMETERS
+            ) {
+                $this->deleteExcludedBatch($batch);
+                $batch = [];
+                $parameterCount = 0;
+            }
+            $batch[] = $membership;
+            $parameterCount += $parameters;
         }
-        $this->deleteExcludedBatch($branches, $params);
+        $this->deleteExcludedBatch($batch);
     }
 
-    /**
-     * @param list<MappedKey> $keys
-     * @return array{string, list<mixed>}
-     */
-    private function excludedRowPredicate(array $keys, ?MappedKey $owner): array
+    /** @param list<RowMembershipPlan> $batch */
+    private function deleteExcludedBatch(array $batch): void
     {
-        $where = null === $owner ? [] : $this->sql->ownerPredicates;
-        $params = $this->ownerParams($owner);
-        $retained = [];
-        foreach ($keys as $key) {
-            $this->assertKey($key);
-            $retained[] = '(' . $this->sql->keyPredicate . ')';
-            array_push($params, ...$this->encodedKeyValues($key));
-        }
-        if ([] !== $retained) {
-            $where[] = 'NOT (' . implode(' OR ', $retained) . ')';
-        }
-
-        return [[] === $where ? 'TRUE' : '(' . implode(' AND ', $where) . ')', $params];
-    }
-
-    /**
-     * @param list<string> $branches
-     * @param list<mixed> $params
-     */
-    private function deleteExcludedBatch(array $branches, array $params): void
-    {
-        if ([] === $branches) {
+        if ([] === $batch) {
             return;
         }
 
+        $owners = [];
+        $retained = [];
+        foreach ($batch as $position => $membership) {
+            if (null !== $membership->owner) {
+                $owners[] = [$position, $this->ownerParams($membership->owner)];
+            }
+            foreach ($membership->retainedRowKeys ?? [] as $key) {
+                $this->assertKey($key);
+                $retained[] = [$position, $this->encodedKeyValues($key)];
+            }
+        }
+
+        $ownerFilter = '';
+        $conditions = [];
+        $params = [];
+        if ([] !== $owners) {
+            [$relation, $match, $params] = $this->reconciliationKeys('owners', $this->sql->ownerColumns, $owners);
+            $ownerFilter = 'SELECT 1 FROM ' . $relation . ' WHERE ';
+            $conditions[] = $match;
+        }
+        if ([] !== $retained) {
+            [$relation, $match, $values] = $this->reconciliationKeys('retained', $this->keyColumns, $retained);
+            // Distinct mapped owner keys can match the same physical owner. Keep each retained set independent.
+            $position = [] === $owners ? '' : 'retained.position = owners.position AND ';
+            $conditions[] = sprintf('NOT EXISTS (SELECT 1 FROM %s WHERE %s%s)', $relation, $position, $match);
+            array_push($params, ...$values);
+        }
+
+        $predicate = implode(' AND ', $conditions);
+        if ('' !== $ownerFilter) {
+            // A physical row may match more than one owner scope, but it should be offered to DELETE only once.
+            $predicate = 'EXISTS (' . $ownerFilter . $predicate . ')';
+        }
         $this->connection->executeStatement(
-            sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
+            sprintf(
+                'DELETE FROM %s AS mapped_target%s',
+                $this->sql->table,
+                '' === $predicate ? '' : ' WHERE ' . $predicate,
+            ),
             $params,
         );
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param non-empty-list<array{int, list<mixed>}> $rows
+     * @return array{string, string, list<mixed>} Typed VALUES source, its key match and its parameters.
+     */
+    private function reconciliationKeys(string $alias, array $columns, array $rows): array
+    {
+        $fields = ['position'];
+        $types = ['NULL::integer'];
+        $matches = [];
+        foreach ($columns as $index => $column) {
+            $name = $this->quoteColumn($column);
+            $field = 'key_' . $index;
+            $fields[] = $field;
+            $types[] = '(NULL::' . $this->sql->table . ').' . $name;
+            $matches[] = sprintf('mapped_target.%s = %s.%s', $name, $alias, $field);
+        }
+        $tuples = ['(' . implode(', ', $types) . ')'];
+        $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+        $params = [];
+        foreach ($rows as [$position, $values]) {
+            $tuples[] = sprintf('(%d, %s)', $position, $placeholders);
+            array_push($params, ...$values);
+        }
+
+        return [
+            sprintf('(VALUES %s) AS %s (%s)', implode(', ', $tuples), $alias, implode(', ', $fields)),
+            implode(' AND ', $matches),
+            $params,
+        ];
     }
 
     private function flushOne(RowUpdatePlan $update): void

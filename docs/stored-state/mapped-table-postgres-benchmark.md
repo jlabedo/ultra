@@ -125,3 +125,28 @@ Mixed inserts use four insert statements and one advisory lock statement.
 
 In two repeat runs per revision with 51 samples each, the same-shape control stayed at two SQL executions.
 Its 1,000-row medians were 11.167–11.205 ms before and 11.014–11.847 ms after.
+
+## Set-based reconciliation cleanup
+
+Use the same comparison procedure with baseline `34c30d3`. `reconcile-owners` varies the number of owners
+with two rows each. `reconcile-retained` varies the size of one owner's retained set, with one excluded row
+per retained row. The count includes the retained rows' upsert in both workloads.
+
+```bash
+php "$benchmark" reconcile-owners reconcile-retained --rows=10,100,1000 --samples=21
+```
+
+PostgreSQL 18.6, PHP 8.5.11 and DBAL 4.6.0 with `pdo_pgsql`, using one client over loopback.
+
+| Workload | Size | SQL executions before → after | Median ms before → after |
+| --- | ---: | ---: | ---: |
+| Owner reconciliation | 10 | 2 → 2 | 0.467 → 0.572 |
+| Owner reconciliation | 100 | 2 → 2 | 2.637 → 1.912 |
+| Owner reconciliation | 1,000 | 5 → 2 | 31.352 → 14.327 |
+| Retained keys for one owner | 10 | 2 → 2 | 0.467 → 0.605 |
+| Retained keys for one owner | 100 | 2 → 2 | 2.524 → 1.924 |
+| Retained keys for one owner | 1,000 | 2 → 2 | 83.579 → 15.657 |
+
+At size 1,000, throughput rose from 31,896 to 69,796 owners/s (2.19×) and from 11,965 to 63,869 retained
+keys/s (5.34×). Owner cleanup used one `DELETE` in place of four. The single-owner workload used one
+`DELETE` in each revision and measured the cost of evaluating the retained set.
