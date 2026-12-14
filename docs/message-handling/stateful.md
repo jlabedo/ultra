@@ -54,7 +54,7 @@ with domain identifiers in a single batch, and then publishes all registered ret
 Append and publication each follow return order. The stored metadata and bus delivery share the
 same child context. For each event, Ultra takes the occurrence time from
 the DTO property marked `#[Ultra\Events\Attribute\OccurredAt]` when declared,
-or reads the configured `Ultra\Time\ClockInterface` (default `SystemClock`).
+or uses the [child context occurrence time](README.md#handler-metadata).
 Mark at most one instance property, typed as non-nullable `DateTimeImmutable` or a subclass.
 The registry supports public, protected and private properties.
 Handlers receive it in `MessageContextKeys::OCCURRED_AT` as an ISO 8601 string with

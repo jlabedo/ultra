@@ -17,11 +17,23 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageContextPropagator;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
+use Ultra\MessageHandling\MessageMetadata;
+use Ultra\MessageHandling\MessageMetadataInterface;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\RecordedEvent;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\StatickClock;
+
+final readonly class TenantMetadata extends MessageMetadata
+{
+    public function tenantId(): string
+    {
+        return $this->requiredString('tenant_id');
+    }
+}
 
 final class FixedMessageContextPropagator implements MessageContextPropagatorInterface
 {
@@ -31,15 +43,16 @@ final class FixedMessageContextPropagator implements MessageContextPropagatorInt
             return $context;
         }
 
-        return $context->with(MessageContextKeys::MESSAGE_ID, 'fixed-root')->with(
-            MessageContextKeys::CORRELATION_ID,
-            'fixed-correlation',
-        );
+        return new MessageContextPropagator()
+            ->normalizeContext($context)
+            ->with(MessageContextKeys::MESSAGE_ID, 'fixed-root')
+            ->with(MessageContextKeys::CORRELATION_ID, 'fixed-correlation');
     }
 
-    public function createChildContext(MessageContext $parentContext): MessageContext
+    public function createChildContext(MessageContext $parentContext, ?MessageContext $overrides = null): MessageContext
     {
-        return $parentContext
+        return new MessageContextPropagator()
+            ->createChildContext($parentContext, $overrides)
             ->with(MessageContextKeys::MESSAGE_ID, 'fixed-child')
             ->with(MessageContextKeys::CORRELATION_ID, 'fixed-correlation')
             ->with(MessageContextKeys::CAUSATION_ID, 'fixed-root');
@@ -71,6 +84,57 @@ final class RecordedMessageContexts
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
 final class ContextPropagationTest extends MessageHandlingCompilerTestCase
 {
+    public function test_handlers_receive_typed_metadata_for_the_current_message(): void
+    {
+        $clock = new StatickClock(new \DateTimeImmutable('2026-03-04T05:06:07.123456-03:00'));
+        $mediator = $this
+            ->ultraLight()
+            ->withService($clock, ClockInterface::class)
+            ->withService(new class {
+                /** @return array{MessageMetadataInterface, TenantMetadata} */
+                #[Handles]
+                public function handle(
+                    GreetingMessage $message,
+                    MessageMetadataInterface $metadata,
+                    MediatorInterface $mediator,
+                ): array {
+                    return [$metadata, $mediator->send(new FarewellMessage($message->name), [
+                        MessageContextKeys::OCCURRED_AT => '2025-01-02T03:04:05.000001+02:00',
+                    ])];
+                }
+
+                #[Handles]
+                public function child(FarewellMessage $message, TenantMetadata $metadata): TenantMetadata
+                {
+                    return $metadata;
+                }
+            })
+            ->boot()
+            ->mediator();
+
+        [$root, $child] = $mediator->send(new GreetingMessage('nested'), ['tenant_id' => 'acme']);
+        static::assertEquals($clock->now(), $root->occurredAt());
+        static::assertNull($root->causationId());
+        static::assertSame($root->messageId(), $child->causationId());
+        static::assertSame($root->correlationId(), $child->correlationId());
+        static::assertNotSame($root->messageId(), $child->messageId());
+        static::assertSame('acme', $child->tenantId());
+        static::assertSame(
+            '2025-01-02T03:04:05.000001+02:00',
+            $child->occurredAt()->format(MessageMetadata::DATE_FORMAT),
+        );
+    }
+
+    public function test_typed_metadata_rejects_an_invalid_occurrence_date(): void
+    {
+        $context = MessageContext::fromArray([
+            MessageContextKeys::OCCURRED_AT => '2026-02-31T12:00:00.000000+00:00',
+        ]);
+
+        $this->expectException(\UnexpectedValueException::class);
+        new MessageMetadata($context)->occurredAt();
+    }
+
     #[DataProvider('boundaryContexts')]
     public function test_it_propagates_context_through_nested_mediator_sends(bool $typed): void
     {
@@ -244,6 +308,7 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
 
         $container->mediator()->send(new GreetingMessage('context-test'), [
             'traceId' => 'my-trace-123',
+            MessageContextKeys::OCCURRED_AT => '2001-02-03T04:05:06.123456+00:00',
         ]);
 
         // Context was not yet captured (advice runs at dequeue time)
@@ -255,6 +320,7 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
         static::assertNotNull($capturedContext);
         static::assertArrayHasKey(MessageContextKeys::MESSAGE_ID, $capturedContext->all());
         static::assertArrayHasKey(MessageContextKeys::CORRELATION_ID, $capturedContext->all());
+        static::assertSame('2001-02-03T04:05:06.123456+00:00', $capturedContext->get(MessageContextKeys::OCCURRED_AT));
         static::assertSame('my-trace-123', $capturedContext->get('traceId'));
     }
 
@@ -323,6 +389,7 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
             MessageContextKeys::MESSAGE_ID => 'message-1',
             MessageContextKeys::CORRELATION_ID => 'correlation-1',
             MessageContextKeys::CAUSATION_ID => 'causation-1',
+            MessageContextKeys::OCCURRED_AT => '2001-02-03T04:05:06.123456+00:00',
         ]);
 
         static::assertSame($context->all(), $propagator->normalizeContext($context)->all());
@@ -330,12 +397,14 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
 
     public function test_child_contexts_keep_correlation_and_record_the_immediate_parent(): void
     {
-        $propagator = new MessageContextPropagator();
+        $clock = new StatickClock(new \DateTimeImmutable('2026-05-01'));
+        $propagator = new MessageContextPropagator($clock);
         $root = $propagator->normalizeContext(MessageContext::empty());
         $parent = $root->with(MessageContextKeys::OCCURRED_AT, '2026-03-04T05:06:07.123456+00:00');
         for ($depth = 0; $depth < 2; ++$depth) {
+            $clock->setNow($clock->now()->modify('+1 day'));
             $child = $propagator->createChildContext($parent);
-            static::assertFalse($child->has(MessageContextKeys::OCCURRED_AT));
+            static::assertEquals($clock->now(), new MessageMetadata($child)->occurredAt());
             static::assertNotSame(
                 $parent->get(MessageContextKeys::MESSAGE_ID),
                 $child->get(MessageContextKeys::MESSAGE_ID),

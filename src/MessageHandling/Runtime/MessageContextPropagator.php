@@ -5,40 +5,42 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling;
 
 use Symfony\Component\Uid\Uuid;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\SystemClock;
 
-final class MessageContextPropagator implements MessageContextPropagatorInterface
+final readonly class MessageContextPropagator implements MessageContextPropagatorInterface
 {
+    public function __construct(
+        private ClockInterface $clock = new SystemClock(),
+    ) {}
+
     public function normalizeContext(MessageContext $context): MessageContext
     {
-        $messageId = $this->stringOrNull($context->get(MessageContextKeys::MESSAGE_ID));
-        if (null !== $messageId) {
-            return $context->with(MessageContextKeys::MESSAGE_ID, $messageId)->with(
-                MessageContextKeys::CORRELATION_ID,
-                $this->stringOrNull($context->get(MessageContextKeys::CORRELATION_ID)) ?? $messageId,
-            );
-        }
-
-        $messageId = Uuid::v4()->toRfc4122();
+        $messageId = $this->stringOrNull($context->get(MessageContextKeys::MESSAGE_ID)) ?? Uuid::v4()->toRfc4122();
         $correlationId = $this->stringOrNull($context->get(MessageContextKeys::CORRELATION_ID)) ?? $messageId;
-
-        return $context->with(MessageContextKeys::MESSAGE_ID, $messageId)->with(
-            MessageContextKeys::CORRELATION_ID,
-            $correlationId,
+        $occurredAt = $context->get(MessageContextKeys::OCCURRED_AT) ?? $this->clock->now()->format(
+            MessageMetadata::DATE_FORMAT,
         );
-    }
 
-    public function createChildContext(MessageContext $parentContext): MessageContext
-    {
-        $parentContext = $this->normalizeContext($parentContext);
-
-        $messageId = Uuid::v4()->toRfc4122();
-        $correlationId = $this->stringOrNull($parentContext->get(MessageContextKeys::CORRELATION_ID)) ?? $messageId;
-
-        return $parentContext
-            ->without(MessageContextKeys::OCCURRED_AT)
+        return $context
             ->with(MessageContextKeys::MESSAGE_ID, $messageId)
             ->with(MessageContextKeys::CORRELATION_ID, $correlationId)
-            ->with(MessageContextKeys::CAUSATION_ID, $parentContext->get(MessageContextKeys::MESSAGE_ID));
+            ->with(MessageContextKeys::OCCURRED_AT, $occurredAt);
+    }
+
+    public function createChildContext(MessageContext $parentContext, ?MessageContext $overrides = null): MessageContext
+    {
+        $parentId = $this->stringOrNull($parentContext->get(MessageContextKeys::MESSAGE_ID)) ?? Uuid::v4()->toRfc4122();
+        $correlationId = $this->stringOrNull($parentContext->get(MessageContextKeys::CORRELATION_ID)) ?? $parentId;
+
+        return $this->normalizeContext(
+            $parentContext
+                ->without(MessageContextKeys::OCCURRED_AT)
+                ->with(MessageContextKeys::CORRELATION_ID, $correlationId)
+                ->merge($overrides ?? [])
+                ->without(MessageContextKeys::MESSAGE_ID)
+                ->with(MessageContextKeys::CAUSATION_ID, $parentId),
+        );
     }
 
     private function stringOrNull(mixed $value): ?string

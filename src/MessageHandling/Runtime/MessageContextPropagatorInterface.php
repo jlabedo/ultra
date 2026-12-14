@@ -8,5 +8,8 @@ interface MessageContextPropagatorInterface
 {
     public function normalizeContext(MessageContext $context): MessageContext;
 
-    public function createChildContext(MessageContext $parentContext): MessageContext;
+    public function createChildContext(
+        MessageContext $parentContext,
+        ?MessageContext $overrides = null,
+    ): MessageContext;
 }

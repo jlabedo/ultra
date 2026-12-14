@@ -5,23 +5,30 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling_Compiler\Handler;
 
 use Ultra\MessageHandling\MessageContext;
+use Ultra\MessageHandling\MessageMetadata;
+use Ultra\MessageHandling\MessageMetadataInterface;
 use Ultra\MessageHandling_Compiler\HandlerDependencyExpressionResolverInterface;
 
-/**
- * Resolves MessageContext dependencies to the runtime context variable.
- *
- * This is used when generating dispatch-phase handler classes that wrap the
- * AsyncHandlerProxy. The proxy's __invoke(object $message, MessageContext $context)
- * method needs the runtime context, not a service locator lookup.
- */
 final readonly class MessageContextDependencyResolver implements HandlerDependencyExpressionResolverInterface
 {
     public function resolve(string $serviceId, string $contextVar): ?string
     {
-        return MessageContext::class === $serviceId ? $contextVar : null;
+        if (MessageContext::class === $serviceId) {
+            return $contextVar;
+        }
+
+        $class = MessageMetadataInterface::class === $serviceId ? MessageMetadata::class : $serviceId;
+        if (!is_a($class, MessageMetadata::class, true)) {
+            return null;
+        }
+        if (!new \ReflectionClass($class)->isInstantiable()) {
+            throw new \LogicException(sprintf('Message metadata class "%s" must be concrete.', $class));
+        }
+
+        return sprintf('new \\%s(%s)', $class, $contextVar);
     }
 
-    public function extraServiceIds(string $serviceId): array
+    public function requiredServiceIds(string $serviceId): array
     {
         return [];
     }

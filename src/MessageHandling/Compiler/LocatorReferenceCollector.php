@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling_Compiler;
 
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling_Compiler\Handler\HandlerDescriptor;
 
 final class LocatorReferenceCollector
@@ -35,16 +34,26 @@ final class LocatorReferenceCollector
         }
 
         foreach ($handler->depServiceIds as $index => $depId) {
-            if (!isset($claimedIndices[$index]) && !$this->isRuntimeOnlyResolvedDependency($depId)) {
-                $this->addService($depId);
+            if (isset($claimedIndices[$index])) {
+                continue;
             }
 
-            if (!isset($claimedIndices[$index])) {
-                foreach ($this->extraServiceIds($depId) as $extraServiceId) {
-                    $this->addService($extraServiceId);
-                }
+            foreach ($this->requiredServiceIds($depId) as $serviceId) {
+                $this->addService($serviceId);
             }
         }
+    }
+
+    /** @return list<string> */
+    private function requiredServiceIds(string $depId): array
+    {
+        foreach ($this->expressionResolvers as $resolver) {
+            if (null !== $resolver->resolve($depId, '$c')) {
+                return $resolver->requiredServiceIds($depId);
+            }
+        }
+
+        return [$depId];
     }
 
     /**
@@ -63,34 +72,5 @@ final class LocatorReferenceCollector
     private function addService(string $serviceId): void
     {
         $this->serviceIds[$serviceId] = true;
-    }
-
-    private function isRuntimeOnlyResolvedDependency(string $serviceId): bool
-    {
-        return MessageContext::class === $serviceId && $this->isExpressionResolved($serviceId);
-    }
-
-    private function isExpressionResolved(string $serviceId): bool
-    {
-        foreach ($this->expressionResolvers as $resolver) {
-            if (null !== $resolver->resolve($serviceId, '$c')) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function extraServiceIds(string $serviceId): array
-    {
-        $extraServiceIds = [];
-        foreach ($this->expressionResolvers as $resolver) {
-            array_push($extraServiceIds, ...$resolver->extraServiceIds($serviceId));
-        }
-
-        return $extraServiceIds;
     }
 }

@@ -11,5 +11,5 @@ interface HandlerDependencyExpressionResolverInterface
     /**
      * @return list<string>
      */
-    public function extraServiceIds(string $serviceId): array;
+    public function requiredServiceIds(string $serviceId): array;
 }

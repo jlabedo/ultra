@@ -31,6 +31,8 @@ use Ultra\MessageHandling_Compiler\Handler\HandlerDescriptorFactory;
 use Ultra\MessageHandling_Compiler\Routing\ContextualRouterDependencyResolver;
 use Ultra\MessageHandling_Compiler\Routing\MessageRouterGenerator;
 use Ultra\MessageHandling_Compiler\Routing\RouterDescriptor;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\SystemClock;
 
 /**
  * Unified Symfony DI compiler pass that generates compiled router classes for
@@ -748,10 +750,11 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             return;
         }
 
-        $container->setDefinition(
-            MessageContextPropagatorInterface::class,
-            new Definition(MessageContextPropagator::class),
-        );
+        $container->setDefinition(MessageContextPropagatorInterface::class, new Definition(MessageContextPropagator::class, [
+            $container->has(ClockInterface::class)
+                ? new Reference(ClockInterface::class)
+                : new Definition(SystemClock::class),
+        ]));
     }
 
     private function methodReturnsVoid(\ReflectionMethod $method): bool

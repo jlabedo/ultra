@@ -18,8 +18,6 @@ use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\TagNames as MessageHandlingTagNames;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
-use Ultra\Time\ClockInterface;
-use Ultra\Time\SystemClock;
 
 final class StatefulMessageHandlingExtension implements ContainerExtension
 {
@@ -61,9 +59,6 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                         new Reference(EventBusInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(EventStore::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(UltraNormalizer::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        $container->has(ClockInterface::class)
-                            ? new Reference(ClockInterface::class)
-                            : new Definition(SystemClock::class),
                     ])->addTag(MessageHandlingTagNames::ASPECT),
                 );
             }

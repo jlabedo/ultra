@@ -129,8 +129,11 @@ final class MessageRouterGenerator
 
                 public function {$method}(object {$msgVar}, array|\\Ultra\\MessageHandling\\MessageContext \$context = []): {$returnType}
                 {
-                    \$merged = \$this->parentContext->propagated()->merge(\\Ultra\\MessageHandling\\MessageContext::coerce(\$context));
-                    {$returnKeyword}\$this->inner->{$method}({$msgVar}, \$this->messageContextPropagator->createChildContext(\$merged));
+                    \$child = \$this->messageContextPropagator->createChildContext(
+                        \$this->parentContext->propagated(),
+                        \\Ultra\\MessageHandling\\MessageContext::coerce(\$context),
+                    );
+                    {$returnKeyword}\$this->inner->{$method}({$msgVar}, \$child);
                 }
             }
             PHP;

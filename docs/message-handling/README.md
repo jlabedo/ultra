@@ -13,6 +13,50 @@ MessageContext is immutable. Propagated entries contain scalars, null or lists o
 
 See [MediatorInterface](../../src/MessageHandling/Runtime/MediatorInterface.php), [EventBusInterface](../../src/MessageHandling/Runtime/EventBusInterface.php) and [MessageContext](../../src/MessageHandling/Runtime/MessageContext.php).
 
+## Handler metadata
+
+A handler method can request [MessageMetadataInterface](../../src/MessageHandling/Runtime/MessageMetadataInterface.php)
+to read `messageId(): string`, `correlationId(): string`, `causationId(): ?string` and
+`occurredAt(): DateTimeImmutable`. The compiler constructs [MessageMetadata](../../src/MessageHandling/Runtime/MessageMetadata.php)
+from the current context at invocation time, including changes made by advice.
+
+For application fields, extend the readonly class and type the handler parameter with the concrete
+subclass. It inherits the constructor and needs no service registration. Use the protected
+`$this->context` for custom conversions. `requiredString()` throws `UnexpectedValueException` for a
+missing, empty or non-string value.
+
+```php
+use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\MessageHandling\MessageMetadata;
+
+final readonly class TenantMetadata extends MessageMetadata
+{
+    public function tenantId(): string
+    {
+        return $this->requiredString('tenant_id');
+    }
+}
+
+final class PlaceOrderHandler
+{
+    #[Handles]
+    public function __invoke(PlaceOrder $command, TenantMetadata $metadata): Order
+    {
+        return Order::place($command->items, $metadata->tenantId(), $metadata->occurredAt());
+    }
+}
+```
+
+[MessageContextPropagator](../../src/MessageHandling/Runtime/MessageContextPropagator.php) supplies
+`occurred_at` from the configured `Ultra\Time\ClockInterface` (default `SystemClock`) when absent or null.
+Each child gets its own occurrence time. An explicit time on the message takes precedence and
+queued delivery retains it. Supply the string in `MessageMetadata::DATE_FORMAT`, for example
+`2026-03-04T05:06:07.123456-03:00`. The typed accessor rejects malformed values.
+
+Custom [propagators](../../src/MessageHandling/Runtime/MessageContextPropagatorInterface.php) must supply
+the same metadata. The second argument to `createChildContext()` contains explicit child values.
+Apply these after removing the parent date and before defaulting the child date.
+
 ## Compiled artifacts
 
 Generated routers and handlers use class names derived from their content and output directory.

@@ -14,6 +14,8 @@ use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\MessageHandling\MessageContext;
+use Ultra\MessageHandling\MessageContextKeys;
+use Ultra\MessageHandling\MessageMetadataInterface;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\MessageHandling\Tests\Support\AdviceOrderingLog;
 use Ultra\MessageHandling\Tests\Support\OrderedHandler;
@@ -44,18 +46,21 @@ final class AdviceContextTest extends MessageHandlingCompilerTestCase
                 }
 
                 #[Handles]
-                public function handle(GreetingMessage $message, MessageContext $context): string
-                {
+                public function handle(
+                    GreetingMessage $message,
+                    MessageContext $context,
+                    MessageMetadataInterface $metadata,
+                ): string {
                     $this->seen = $context->all();
 
-                    return 'handled: ' . $context->get('executorId') . ':' . $context->get('traceId');
+                    return 'handled: ' . $context->get('executorId') . ':' . $metadata->correlationId();
                 }
             })
             ->withService(new class {
                 #[Before]
                 public function enrich(object $message, MessageContext $context): array
                 {
-                    return ['executorId' => 'user-123'];
+                    return ['executorId' => 'user-123', MessageContextKeys::CORRELATION_ID => $context->get('traceId')];
                 }
             })
             ->boot()

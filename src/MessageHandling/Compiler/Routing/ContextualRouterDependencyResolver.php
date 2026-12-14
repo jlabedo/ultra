@@ -41,8 +41,12 @@ final readonly class ContextualRouterDependencyResolver implements HandlerDepend
         );
     }
 
-    public function extraServiceIds(string $serviceId): array
+    public function requiredServiceIds(string $serviceId): array
     {
-        return isset($this->wrapperClassByServiceId[$serviceId]) ? [MessageContextPropagatorInterface::class] : [];
+        return (
+            isset($this->wrapperClassByServiceId[$serviceId])
+                ? [$serviceId, MessageContextPropagatorInterface::class]
+                : []
+        );
     }
 }

@@ -14,8 +14,7 @@
         "psr/container": "^2.0",
         "ultra/container": "*",
         "ultra/mapper": "*",
-        "ultra/message-handling": "*",
-        "ultra/time": "self.version"
+        "ultra/message-handling": "*"
     },
     "suggest": {
         "ultra/state-store": "Required for decisions and readers using stored states.",

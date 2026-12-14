@@ -13,7 +13,8 @@
         "php": ">=8.5",
         "symfony/dependency-injection": "7.*|8.*",
         "ultra/code-generation": "*",
-        "ultra/message-handling": "*"
+        "ultra/message-handling": "*",
+        "ultra/time": "self.version"
     },
     "autoload": {
         "psr-4": {
