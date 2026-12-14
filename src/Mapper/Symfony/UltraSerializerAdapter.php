@@ -71,7 +71,8 @@ final readonly class UltraSerializerAdapter implements NormalizerInterface, Deno
             );
         } catch (DenormalizationException $exception) {
             $prefix = $context['deserialization_path'] ?? '';
-            $path = (is_string($prefix) ? $prefix : '') . (string) $exception->path;
+            $prefix = is_string($prefix) ? $prefix : '';
+            $path = $exception->path?->toPropertyPath($prefix) ?? $prefix;
             $error = new NotNormalizableValueException(
                 '' === $path ? 'Invalid value.' : "Invalid value at {$path}.",
                 previous: $exception,

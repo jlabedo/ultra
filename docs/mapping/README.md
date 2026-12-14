@@ -62,16 +62,25 @@ For example, `page=2&active=false&code=007` maps to `2`, `false` and `"007"` for
 JSON and direct calls to `fromScalar()` reject numeric strings for numeric fields by default.
 An integer is accepted for a `float` field or collection item and converted to a PHP float.
 An `int|float` union preserves integers. A float is rejected for an `int` field.
-Rebuild generated normalizers after upgrading to enable these conversions and structured error paths.
+Rebuild generated normalizers after upgrading to enable these conversions and distinguish string
+collection keys from property names in error paths.
 
 The adapter converts a Mapper `DenormalizationException` to a Symfony `NotNormalizableValueException`
-with the Mapper path when available. It reports the first failure per mapped object to Symfony's
-error collection. Missing compiled normalizers and application exceptions propagate as server errors.
+with the [Mapper path](#denormalization-paths) when available, preserving Symfony's `deserialization_path`
+prefix. It reports the first failure per mapped object to Symfony's error collection.
+Missing compiled normalizers and application exceptions propagate as server errors.
 
 **Choose DTOs whose entire Mapper representation is suitable for the caller.** The adapter forwards
 normalization context to `toScalar()` and uses Mapper's field selection in both directions. Symfony
 Serializer metadata such as `#[Ignore]` does not filter these fields. An explicit `groups` context
 raises a `LogicException`. Symfony Validator groups are independent.
+
+## Denormalization paths
+
+Mapper uses Symfony property path notation in exception messages and when converting `Path` to a string.
+Properties use dots and collection keys use brackets, as in `incidentType`, `address.zip`, `items[0].name`
+and `addresses[primary].zip`. The root path is an empty string. In a custom normalizer, append a property
+with `$context->path->add('name')` or a collection key with `$context->path->add(new \Ultra\Mapper\CollectionKey($key))`.
 
 ## Unions with collections
 

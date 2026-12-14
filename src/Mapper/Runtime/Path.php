@@ -7,7 +7,7 @@ namespace Ultra\Mapper;
 readonly class Path
 {
     /**
-     * @param list<int|string|Variable> $segments
+     * @param list<int|string|Variable|CollectionKey> $segments
      */
     private function __construct(
         private array $segments,
@@ -15,13 +15,21 @@ readonly class Path
 
     public function __toString(): string
     {
-        if ([] === $this->segments) {
-            return '';
+        return $this->toPropertyPath();
+    }
+
+    public function toPropertyPath(string $prefix = ''): string
+    {
+        $path = $prefix;
+        foreach ($this->segments as $segment) {
+            if (is_string($segment)) {
+                $path .= ('' === $path ? '' : '.') . $segment;
+            } else {
+                $path .= "[{$segment}]";
+            }
         }
 
-        $path = implode('][', $this->segments);
-
-        return "[{$path}]";
+        return $path;
     }
 
     public static function new(): self
@@ -34,7 +42,7 @@ readonly class Path
         return new Variable($name);
     }
 
-    public function add(int|string|Variable ...$segments): self
+    public function add(int|string|Variable|CollectionKey ...$segments): self
     {
         return new self([...$this->segments, ...$segments]);
     }
@@ -74,14 +82,25 @@ readonly class Path
     /** @param string[] $rawSegments */
     public function generateRuntimeContextCall(array $rawSegments = []): string
     {
-        return "\$context->path->add({$this->toList($rawSegments)})";
+        $arguments = implode(', ', [...$this->toCodeSegments(runtimePath: true), ...$rawSegments]);
+
+        return "\$context->path->add({$arguments})";
     }
 
     /**
      * @return list<int|string|Variable>
      */
-    private function toCodeSegments(): array
+    private function toCodeSegments(bool $runtimePath = false): array
     {
-        return array_map(static fn($s) => \is_int($s) || $s instanceof Variable ? $s : "'{$s}'", $this->segments);
+        return array_map(static function ($segment) use ($runtimePath) {
+            if ($runtimePath && $segment instanceof Variable) {
+                return 'new \\' . CollectionKey::class . "({$segment})";
+            }
+            if ($segment instanceof CollectionKey) {
+                $segment = $segment->value;
+            }
+
+            return is_string($segment) ? var_export($segment, true) : $segment;
+        }, $this->segments);
     }
 }

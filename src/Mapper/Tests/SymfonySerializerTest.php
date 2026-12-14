@@ -20,9 +20,11 @@ use Symfony\Component\HttpKernel\HttpKernel;
 use Symfony\Component\Serializer\DependencyInjection\SerializerPass;
 use Symfony\Component\Serializer\Encoder\JsonEncoder;
 use Symfony\Component\Serializer\Exception\NotNormalizableValueException;
+use Symfony\Component\Serializer\Exception\PartialDenormalizationException;
 use Symfony\Component\Serializer\Serializer;
 use Ultra\Mapper\Tests\Fixtures\DerivedRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\Foo;
+use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MultiTypeRuntimeEmailNormalizer;
 use Ultra\Mapper\Tests\Fixtures\RuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\SecondaryRuntimeEmail;
@@ -55,6 +57,7 @@ final class SymfonySerializerTest extends MapperTestCase
         $container->addCompilerPass(new SerializerPass());
         new MapperExtension($this->generationNamespace, allowRuntimeGeneration: false)->build($container);
         $container->register(TemporalValue::class, TemporalValue::class)->addResourceTag(TagNames::NORMALIZABLE);
+        $container->register(MaybeAddressList::class, MaybeAddressList::class)->addResourceTag(TagNames::NORMALIZABLE);
         $container->register(Search::class, Search::class)->addResourceTag(TagNames::NORMALIZABLE);
         $container
             ->register(MultiTypeRuntimeEmailNormalizer::class, MultiTypeRuntimeEmailNormalizer::class)
@@ -92,23 +95,25 @@ final class SymfonySerializerTest extends MapperTestCase
             self::fail('Expected a mapping error.');
         } catch (HttpExceptionInterface $error) {
             self::assertSame($status, $error->getStatusCode());
-            self::assertStringContainsString($path, $error->getMessage());
+            $failure = $error->getPrevious();
+            self::assertInstanceOf(PartialDenormalizationException::class, $failure);
+            self::assertSame($path, $failure->getNotNormalizableValueErrors()[0]->getPath());
         }
     }
 
     public static function invalidRequests(): iterable
     {
-        yield 'integer' => [Request::create('/?filter[page]=2x'), 400, '[page]'];
-        yield 'overflow' => [Request::create('/?filter[page]=' . PHP_INT_MAX . '0'), 400, '[page]'];
-        yield 'boolean' => [Request::create('/?filter[page]=1&filter[active]=maybe'), 400, '[active]'];
-        yield 'invalid enum' => [Request::create('/?filter[page]=1&filter[status]=unknown'), 400, '[status]'];
-        yield 'list item' => [Request::create('/?filter[page]=1&filter[ids][]=x'), 400, '[ids][0]'];
-        yield 'list shape' => [self::jsonRequest('{"page":1,"ids":42}'), 422, '[ids]'];
-        yield 'numeric string for float' => [self::jsonRequest('{"page":1,"price":"12"}'), 422, '[price]'];
-        yield 'float for integer' => [self::jsonRequest('{"page":1.5}'), 422, '[page]'];
-        yield 'strict JSON' => [self::jsonRequest('{"page":"2"}'), 422, '[page]'];
-        yield 'missing' => [self::jsonRequest('{}'), 422, '[page]'];
-        yield 'scalar body' => [self::jsonRequest('42'), 422, 'Invalid value'];
+        yield 'integer' => [Request::create('/?filter[page]=2x'), 400, 'page'];
+        yield 'overflow' => [Request::create('/?filter[page]=' . PHP_INT_MAX . '0'), 400, 'page'];
+        yield 'boolean' => [Request::create('/?filter[page]=1&filter[active]=maybe'), 400, 'active'];
+        yield 'invalid enum' => [Request::create('/?filter[page]=1&filter[status]=unknown'), 400, 'status'];
+        yield 'list item' => [Request::create('/?filter[page]=1&filter[ids][]=x'), 400, 'ids[0]'];
+        yield 'list shape' => [self::jsonRequest('{"page":1,"ids":42}'), 422, 'ids'];
+        yield 'numeric string for float' => [self::jsonRequest('{"page":1,"price":"12"}'), 422, 'price'];
+        yield 'float for integer' => [self::jsonRequest('{"page":1.5}'), 422, 'page'];
+        yield 'strict JSON' => [self::jsonRequest('{"page":"2"}'), 422, 'page'];
+        yield 'missing' => [self::jsonRequest('{}'), 422, 'page'];
+        yield 'scalar body' => [self::jsonRequest('42'), 422, ''];
     }
 
     public function test_only_registered_types_are_claimed_including_each_runtime_type(): void
@@ -143,13 +148,17 @@ final class SymfonySerializerTest extends MapperTestCase
         $this->handle(Request::create('/?filter[page]=1'));
     }
 
-    public function test_direct_errors_expose_the_mapper_path(): void
+    public function test_direct_errors_preserve_the_symfony_prefix_and_distinguish_keys_from_properties(): void
     {
         try {
-            $this->serializer->denormalize(['page' => '1'], Search::class);
+            $this->serializer->denormalize(
+                ['addresses' => ['home.office' => ['address' => ['street' => 'Main', 'city' => 'Paris', 'zip' => 42]]]],
+                MaybeAddressList::class,
+                context: ['deserialization_path' => 'contacts[0]'],
+            );
             self::fail('Expected a mapping error.');
         } catch (NotNormalizableValueException $error) {
-            self::assertSame('[page]', $error->getPath());
+            self::assertSame('contacts[0].addresses[home.office].address.zip', $error->getPath());
         }
     }
 

@@ -64,105 +64,105 @@ final class DenormalizationErrorsTest extends MapperTestCase
     /** @return iterable<string, array{class-string, mixed, string, string, 4?: bool}> */
     public static function invalidRepresentations(): iterable
     {
-        yield 'scalar type' => [Foo::class, ['id' => '42', 'name' => 'bar'], 'expected int', '[id]'];
+        yield 'scalar type' => [Foo::class, ['id' => '42', 'name' => 'bar'], 'expected int', 'id'];
         yield 'unparseable date at root' => [
             \DateTimeImmutable::class,
             'not a date',
             'Invalid date',
-            '[payload]',
+            'payload',
             true,
         ];
-        yield 'blank date at root' => [\DateTime::class, '  ', 'Invalid date', '[payload]', true];
-        yield 'date at root must be a string' => [\DateTime::class, 42, 'Invalid date', '[payload]', true];
+        yield 'blank date at root' => [\DateTime::class, '  ', 'Invalid date', 'payload', true];
+        yield 'date at root must be a string' => [\DateTime::class, 42, 'Invalid date', 'payload', true];
         yield 'date at root contains a null byte' => [
             \DateTimeImmutable::class,
             "2024-06-01T12:34:56.654321+02:00\0",
             'Invalid date',
-            '[payload]',
+            'payload',
             true,
         ];
         yield 'date in a nullable property overflows the calendar' => [
             TemporalValue::class,
             ['date' => '2024-02-31T12:34:56.654321+02:00'],
             'Invalid date',
-            '[date]',
+            'date',
         ];
         $dates = ['configurable' => null, 'plain' => '2024-06-01T12:34:56.654321+02:00'];
         yield 'date in an annotated property overflows the calendar' => [
             FormattedDates::class,
             ['fixed' => '2024-02-31 12:34:56.654321+02'] + $dates,
             'Invalid date',
-            '[fixed]',
+            'fixed',
         ];
         yield 'unparseable date in a nested annotated property' => [
             RuntimeFormattedDates::class,
             ['dates' => ['start' => ['date' => 'not a date']]],
             'Invalid date',
-            '[payload][dates][start][date]',
+            'payload.dates[start].date',
             true,
         ];
-        yield 'malformed UUID at root' => [UuidV4::class, 'invalid', 'Invalid UUID', '[payload]', true];
-        yield 'non-string UUID at root' => [UuidV4::class, 42, 'Invalid UUID', '[payload]', true];
+        yield 'malformed UUID at root' => [UuidV4::class, 'invalid', 'Invalid UUID', 'payload', true];
+        yield 'non-string UUID at root' => [UuidV4::class, 42, 'Invalid UUID', 'payload', true];
         yield 'nil UUID rejects another value' => [
             NilUuid::class,
             '12345678-1234-4234-8234-123456789abc',
             'Invalid UUID',
-            '[payload]',
+            'payload',
             true,
         ];
         yield 'max UUID rejects another value' => [
             MaxUuid::class,
             '12345678-1234-4234-8234-123456789abc',
             'Invalid UUID',
-            '[payload]',
+            'payload',
             true,
         ];
         yield 'malformed UUID property' => [
             UuidRecord::class,
             ['id' => 'invalid', 'optional' => null],
             'Invalid UUID',
-            '[payload][id]',
+            'payload.id',
             true,
         ];
         yield 'UUID version mismatch' => [
             UuidRecord::class,
             ['id' => '12345678-1234-4234-8234-123456789abc', 'optional' => '12345678-1234-7234-8234-123456789abc'],
             'Invalid UUID',
-            '[optional]',
+            'optional',
         ];
         yield 'UUID collection element' => [UuidList::class, ['primary' => 'invalid'], 'Invalid UUID', '[primary]'];
         yield 'nullable UUID list element inside a keyed collection' => [
             UuidListRecords::class,
             ['records' => ['source' => ['ids' => ['12345678-1234-4234-8234-123456789abc', 'invalid']]]],
             'Invalid UUID',
-            '[payload][records][source][ids][1]',
+            'payload.records[source].ids[1]',
             true,
         ];
-        yield 'required property' => [Foo::class, ['name' => 'bar'], 'Missing required property', '[id]'];
+        yield 'required property' => [Foo::class, ['name' => 'bar'], 'Missing required property', 'id'];
         yield 'missing nullable stored property without a default' => [
             StoredNullableAddress::class,
             [],
             'Missing required property',
-            '[address]',
+            'address',
         ];
         yield 'invalid nullable constructor argument' => [
             MaybeAddress::class,
             ['address' => 42],
             'does not match any type',
-            '[address]',
+            'address',
         ];
         yield 'explicit null for a non-nullable defaulted property' => [
             RecordWithDefaults::class,
             ['id' => 42, 'region' => null],
             'expected string',
-            '[region]',
+            'region',
         ];
         yield 'collection element' => [EmailList::class, ['a@example.test', 123], 'expected string', '[1]'];
         yield 'nested nullable collection element' => [
             MaybeAddressList::class,
             ['addresses' => ['primary' => ['address' => ['street' => 'Main', 'city' => 'Paris', 'zip' => 75_000]]]],
             'expected string',
-            '[payload][addresses][primary][address][zip]',
+            'payload.addresses[primary].address.zip',
             true,
         ];
         yield 'nested object' => [
@@ -172,7 +172,7 @@ final class DenormalizationErrorsTest extends MapperTestCase
                 'address' => ['street' => 'Main', 'city' => 'Paris', 'zip' => 75_000],
             ],
             'expected string',
-            '[address][zip]',
+            'address.zip',
         ];
         yield 'deep object' => [
             DeepNest::class,
@@ -181,27 +181,27 @@ final class DenormalizationErrorsTest extends MapperTestCase
                 'emails' => ['deep@example.test'],
             ],
             'expected string',
-            '[user][address][zip]',
+            'user.address.zip',
         ];
         yield 'union with caller context' => [
             MultiUnion::class,
             ['value' => ['invalid']],
             'does not match any type',
-            '[payload][value]',
+            'payload.value',
             true,
         ];
         yield 'wrong type in a string, array and null union' => [
             StringArrayUnion::class,
             ['value' => false],
             'does not match any type',
-            '[payload][value]',
+            'payload.value',
             true,
         ];
         yield 'invalid element of a collection in a union' => [
             StringAddressCollectionUnion::class,
             ['value' => ['home' => ['street' => 'Main', 'city' => 'Paris', 'zip' => 75_000]]],
             'expected string',
-            '[payload][value][home][zip]',
+            'payload.value[home].zip',
             true,
         ];
         yield 'custom normalizer with caller context' => [
@@ -212,7 +212,7 @@ final class DenormalizationErrorsTest extends MapperTestCase
                 'phone' => '123',
             ],
             'expected runtime email',
-            '[payload][email]',
+            'payload.email',
             true,
         ];
     }
@@ -223,7 +223,7 @@ final class DenormalizationErrorsTest extends MapperTestCase
         $path = $root->add('foo', 'bar', 42);
 
         static::assertSame('', (string) $root);
-        static::assertSame('[foo][bar][42]', (string) $path);
+        static::assertSame('foo.bar[42]', (string) $path);
         static::assertSame("['foo', 'bar', 42, \$k]", $path->toArrayString(['$k']));
         static::assertSame("'foo', 'bar', 42", $path->toList());
         static::assertSame("['foo']['bar'][42][\$k]", $path->addVariable('$k')->toArrayAccess());
