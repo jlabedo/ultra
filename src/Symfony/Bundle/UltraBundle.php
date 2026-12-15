@@ -16,6 +16,7 @@ use Ultra\Container\ContainerExtension;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
+use Ultra\Mapper_Bundle\MapperValueResolverPass;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
@@ -52,6 +53,7 @@ final class UltraBundle extends AbstractBundle
         if (class_exists(MapperExtension::class)) {
             $mapper = $definition->rootNode()->children()->arrayNode('mapper')->children();
             $mapper->booleanNode('allow_runtime_generation');
+            $mapper->booleanNode('prefer_value_resolver');
             $mapper->arrayNode('default_context')->defaultValue(null)->normalizeKeys(false)->variablePrototype();
         }
         if (class_exists(PostgresEventStoreHStore::class)) {
@@ -96,6 +98,15 @@ final class UltraBundle extends AbstractBundle
         $allowRuntimeGeneration = is_array($mapper) ? $mapper['allow_runtime_generation'] ?? null : null;
         if (is_bool($allowRuntimeGeneration) || is_string($allowRuntimeGeneration)) {
             $container->setParameter(MapperCompilerPass::ALLOW_RUNTIME_GENERATION_PARAMETER, $allowRuntimeGeneration);
+        }
+        if (is_array($mapper) && isset($mapper['prefer_value_resolver'])) {
+            $prefer = $mapper['prefer_value_resolver'];
+            if (!is_bool($prefer)) {
+                throw new \InvalidArgumentException(
+                    'ultra.mapper.prefer_value_resolver must be a compile-time boolean.',
+                );
+            }
+            $container->setParameter(MapperValueResolverPass::PREFER_PARAMETER, $prefer);
         }
         $defaultContext = is_array($mapper) ? $mapper['default_context'] ?? null : null;
         if (is_array($defaultContext)) {

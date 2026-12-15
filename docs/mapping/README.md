@@ -67,6 +67,63 @@ including `false` override the corresponding class attribute. Omitted options pr
 defaults. Multiple tags for the same class can supply different options. Contradictory values for
 one option fail container compilation. Rebuild the container and normalizer cache after changes.
 
+## Controller arguments without Symfony Serializer
+
+With Symfony HttpKernel 8.1 or later, `MapperExtension` registers a targeted
+[MapperValueResolver](../../src/Mapper/Symfony/MapperValueResolver.php). When Serializer is absent or disabled in FrameworkBundle,
+Ultra handles `#[MapRequestPayload]` and `#[MapQueryString]` automatically. With Serializer enabled,
+Symfony keeps its resolver by default. To prefer Ultra for registered DTOs, set this boolean in
+`config/packages/ultra.yaml` and rebuild the container.
+
+```yaml
+ultra:
+    mapper:
+        prefer_value_resolver: true
+```
+
+With this option enabled, Ultra maps single arguments of registered types directly. Symfony still
+handles other types, array arguments and `#[MapUploadedFile]` when its resolver is available.
+A mapping or validation failure in Ultra never triggers a retry through Symfony. The option only
+affects controller arguments. To opt in on one argument instead, specify
+`resolver: \Ultra\Mapper_Bundle\MapperValueResolver::class` on its attribute.
+
+Register the exact DTO class as a
+[normalizable resource](#symfony-resource-options) or through a tagged runtime normalizer.
+
+```php
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpKernel\Attribute\MapRequestPayload;
+use Ultra\Mapper\UltraNormalizer;
+
+final readonly class PreviewController
+{
+    public function __construct(private UltraNormalizer $mapper) {}
+
+    public function __invoke(
+        #[MapRequestPayload] CreateIncident $input,
+    ): JsonResponse {
+        return new JsonResponse($this->mapper->toScalar($input));
+    }
+}
+```
+
+Use `#[MapQueryString(key: 'filter')]` for `?filter[page]=2`.
+Omit `key` for the whole query. Query and parsed form fields allow string conversion. A JSON body
+or a JSON document in a named query parameter uses strict Mapper types. Empty input uses the argument
+default or null when available, unless `mapWhenEmpty` requests mapping an empty array.
+
+The resolver accepts one registered object per argument. Payload formats are `json` and `form`,
+further restricted by `acceptFormat`. Malformed JSON returns 400. Unsupported formats and uploads
+return 415. Mapping failures use `validationFailedStatusCode` with the original
+`DenormalizationException` and its [collected errors](#collecting-denormalization-errors) as the cause.
+When the Symfony `validator` service exists, it validates the mapped object and violations use the
+same HTTP status. Explicit validation groups require that service and must be static.
+
+Use DTOs whose full representation is safe to accept or expose. Serializer metadata does not apply.
+The resolver rejects serialization contexts and top-level array arguments. For responses, pass the
+Mapper representation to `JsonResponse` as shown above. Check remaining Serializer consumers and
+Composer dependencies before removing the component.
+
 ## Symfony Serializer
 
 With `symfony/serializer` installed and Symfony Serializer enabled, `MapperExtension` registers
@@ -263,6 +320,7 @@ The context's runtime, compiler and Symfony guarantees are tested together in `s
 | Generated files are usable runtime artifacts | [CompilationLifecycleTest](../../src/Mapper/Tests/CompilationLifecycleTest.php) | Standalone default cache, first-use generation, omission of collection code for unmarked types, instance reuse, loading precompiled files and shared source files, missing artifacts with runtime generation disabled and generated class names. |
 | Compilation identities preserve independent configurations and types | [GenerationIdentityTest](../../src/Mapper/Tests/GenerationIdentityTest.php) | Different runtime configurations in one process and artifact directory; types with colliding flattened names or literal escape-like names through first-use generation and precompilation; moved precompiled artifacts retain their namespace. |
 | Shapes describe usable representations for storage compilation | [NormalizationShapeTest](../../src/Mapper/Tests/NormalizationShapeTest.php) | Stored fields, value wrappers, enums, property shapes, precise runtime return types and closed array shapes; rejection of ambiguous shapes. |
+| Controller DTOs resolve without a Serializer service | [MapperValueResolverTest](../../src/Mapper/Tests/MapperValueResolverTest.php) | Resolver priority and Symfony fallback, query, form and JSON input, defaults, errors, validation and registered types. |
 | Symfony Serializer delegates registered types to Mapper | [SymfonySerializerTest](../../src/Mapper/Tests/SymfonySerializerTest.php) | Controller arguments, JSON responses, query conversion, rejection paths, attribute autoconfiguration, multiple violations, exact runtime types and context. |
 | Symfony configuration produces working compiled normalizers | [ContainerCompilationTest](../../src/Mapper/Tests/ContainerCompilationTest.php) | Resource options and attribute overrides, AsValue autoconfiguration, runtime type tags, class parameters, multiple types, disabling runtime generation and invalid configuration. |
 

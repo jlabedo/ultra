@@ -16,6 +16,8 @@
         "ultra/mapper": "*"
     },
     "suggest": {
+        "symfony/http-kernel": "Use MapperValueResolver with Symfony HttpKernel ^8.1",
+        "symfony/validator": "Validate mapped controller arguments",
         "symfony/serializer": "Use compiled and runtime normalizers with Symfony Serializer"
     },
     "autoload": {

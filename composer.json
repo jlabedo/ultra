@@ -26,7 +26,8 @@
         "doctrine/orm": "^3.5",
         "opis/closure": "^4.0",
         "symfony/process": "7.*|8.*",
-        "symfony/serializer": "^8.1"
+        "symfony/serializer": "^8.1",
+        "symfony/validator": "^8.1"
     },
     "replace": {
         "ultra/cache-refresh": "self.version",

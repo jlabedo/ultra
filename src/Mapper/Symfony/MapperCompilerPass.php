@@ -48,11 +48,12 @@ final readonly class MapperCompilerPass implements CompilerPassInterface
 
         $runtimeTypes = $this->collectRuntimeNormalizedTypes($container);
 
-        if ($container->hasDefinition(UltraSerializerAdapter::class)) {
-            $container->getDefinition(UltraSerializerAdapter::class)->setArgument(
-                1,
-                array_fill_keys($classes, true) + $runtimeTypes,
-            );
+        $supportedTypes = array_fill_keys($classes, true) + $runtimeTypes;
+        foreach ([UltraSerializerAdapter::class, MapperValueResolver::class] as $service) {
+            if (!$container->hasDefinition($service)) {
+                continue;
+            }
+            $container->getDefinition($service)->setArgument(1, $supportedTypes);
         }
 
         $this->generateNormalizers($classes, $runtimeTypes, $typeOptions);
