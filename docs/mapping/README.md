@@ -19,7 +19,21 @@ An explicit bundle setting takes precedence over the `MapperExtension` construct
 normalizers, already loaded generated classes and registered runtime normalizers remain available.
 If a normalizer is missing, both `toScalar()` and `fromScalar()` throw a `RuntimeException` that names the class.
 To find types missing from compilation, rebuild in a clean directory and run the relevant tests in a fresh PHP
-process. Use the [`ultra_mapper.normalizable` resource tag](#symfony-resource-options) to include a type in the Symfony compilation.
+process. To precompile a normalizer for a class registered with Symfony autoconfiguration, add
+`#[Normalizable]` to the class. This applies the [`ultra_mapper.normalizable` resource tag](#symfony-resource-options)
+without changing the representation or enabling error collection.
+
+```php
+use Ultra\Mapper\Attribute\Normalizable;
+
+#[Normalizable]
+final readonly class Search
+{
+    public function __construct(public string $query) {}
+}
+```
+
+Classes with `#[AsValue]` or `#[CollectDenormalizationErrors]` already receive the tag through autoconfiguration.
 
 When a nested mapped type shares the root type's source file, the compiler emits a `class_exists()` check
 for the root type. PHP executes the check when the normalizer file is first loaded, so classes from the same

@@ -9,6 +9,7 @@ use Symfony\Component\Uid\UuidV4;
 use Ultra\Mapper\Attribute\AsValue;
 use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
 use Ultra\Mapper\Attribute\DateFormat;
+use Ultra\Mapper\Attribute\Normalizable;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\RuntimeNormalizerInterface;
@@ -117,6 +118,7 @@ readonly class RuntimeFormattedDates
     ) {}
 }
 
+#[Normalizable]
 readonly class UuidRecord
 {
     public function __construct(

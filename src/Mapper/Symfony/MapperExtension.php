@@ -13,6 +13,7 @@ use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
 use Ultra\Container\ContainerExtension;
 use Ultra\Mapper\Attribute\AsValue;
 use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
+use Ultra\Mapper\Attribute\Normalizable;
 use Ultra\Mapper\GeneratedNormalizerName;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
@@ -63,13 +64,14 @@ final class MapperExtension implements ContainerExtension
 
         $registerNormalizable = static function (
             ChildDefinition $definition,
-            AsValue|CollectDenormalizationErrors $attribute,
+            AsValue|CollectDenormalizationErrors|Normalizable $attribute,
             \ReflectionClass $reflector,
         ): void {
             $definition->addResourceTag(TagNames::NORMALIZABLE, ['class' => $reflector->getName()]);
         };
         $container->registerAttributeForAutoconfiguration(AsValue::class, $registerNormalizable);
         $container->registerAttributeForAutoconfiguration(CollectDenormalizationErrors::class, $registerNormalizable);
+        $container->registerAttributeForAutoconfiguration(Normalizable::class, $registerNormalizable);
 
         $buildDir = $container->getParameter('kernel.build_dir');
         assert(is_string($buildDir), 'The kernel build directory must be a string.');

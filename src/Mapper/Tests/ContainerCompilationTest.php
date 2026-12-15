@@ -47,11 +47,7 @@ final class ContainerCompilationTest extends MapperTestCase
         $container->setDefinition('record', new Definition(\stdClass::class)->addResourceTag(TagNames::NORMALIZABLE, [
             'class' => AssemblyRecord::class,
         ]));
-        $container->setDefinition('uuid_record', new Definition(
-            \stdClass::class,
-        )->addResourceTag(TagNames::NORMALIZABLE, [
-            'class' => UuidRecord::class,
-        ]));
+        $container->register(UuidRecord::class, UuidRecord::class)->setAutoconfigured(true);
         $container->setDefinition(
             InnerValue::class,
             new Definition(InnerValue::class)
