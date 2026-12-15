@@ -587,7 +587,8 @@ normalizes `2026-3-7` and `2026-03-07` to the same key, `2026-03-07`.
 UUID columns accept strings and `Stringable` values, including Symfony UUIDs. For column values, date
 and timestamp codecs accept strings and `DateTimeInterface`. Mapped Table converts date objects to `YYYY-MM-DD`
 and timestamp objects to SQL date and time strings with microseconds. A `timestamp` keeps the object's local time.
-A `timestamptz` includes the object's offset. Non-key date and timestamp strings are kept as written.
+A `timestamptz` includes the object's offset. It also accepts an
+[`Instant`](../time/README.md#storing-an-instant) directly. Non-key date and timestamp strings are kept as written.
 PostgreSQL interprets those strings and applies column precision. Committed reads return the spelling
 provided by PostgreSQL, which depends on the session settings.
 

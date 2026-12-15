@@ -104,8 +104,8 @@ final class InMemoryTestSessionTest extends TestCase
         $this->appendTransactionalEvent('after reboot');
         $events = $this->service(EventStore::class)->load(StreamQuery::all())->events;
         self::assertCount(2, $events);
-        self::assertSame('2026-09-01T09:00:02+00:00', $events[0]->occurredAt->format(DATE_ATOM));
-        self::assertSame('2026-09-01T09:00:08+00:00', $events[1]->occurredAt->format(DATE_ATOM));
+        self::assertSame('2026-09-01T09:00:02Z', (string) $events[0]->occurredAt);
+        self::assertSame('2026-09-01T09:00:08Z', (string) $events[1]->occurredAt);
     }
 
     public function test_projections_inherit_the_test_default_and_can_explicitly_remain_asynchronous(): void
@@ -534,7 +534,7 @@ final class InMemoryTestSessionTest extends TestCase
             'testing.session.transactional_event',
             ['name' => $name],
             ['course' => 'ddd'],
-            occurredAt: $this->service(ClockInterface::class)->now(),
+            occurredAt: $this->service(ClockInterface::class)->instant(),
         );
     }
 }

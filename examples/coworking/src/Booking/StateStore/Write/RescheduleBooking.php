@@ -42,7 +42,7 @@ final readonly class RescheduleBooking
         BookingRepository $bookings,
         ClockInterface $clock,
     ): array {
-        $now = $clock->now();
+        $now = $clock->instant();
         Violations::throwIfAny([
             null === $booking ? new Violation('booking.not_found', 'Booking does not exist.') : null,
             null === $room ? new Violation('room.not_found', 'Room does not exist.') : null,

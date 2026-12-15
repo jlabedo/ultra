@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\JsonNull;
+use Ultra\Time\Instant;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -136,6 +137,21 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $rows->withKey($alias)->setColumn('note', 'changed');
         $fixture->flush();
         static::assertSame(['note' => 'changed'], $fixture->newRows()->withKey($canonical)->get(['note']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_timestamp_with_time_zone_preserves_an_instant(string $backend): void
+    {
+        $fixture = $this->fixture($backend, columnTypes: ['accepted_at' => 'timestamptz']);
+        $instant = Instant::parse('2026-05-25T12:34:56.123456+02:00');
+        $fixture->rows->withKey('entry')->insert()->setColumn('accepted_at', $instant);
+        $fixture->flush();
+
+        $row = $fixture->newRows()->withKey('entry');
+        $stored = $row->get(['accepted_at']);
+        static::assertTrue($instant->equals(Instant::parse($stored['accepted_at'])));
+        $row->expectColumnValues(['accepted_at' => $instant]);
+        $fixture->flush();
     }
 
     #[DataProvider('backends')]

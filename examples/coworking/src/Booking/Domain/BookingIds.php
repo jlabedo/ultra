@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Booking\Domain;
 
+use Ultra\Time\PlainDate;
+
 /**
  * Derived identities used as consistency boundaries.
  */
 final class BookingIds
 {
-    public static function roomDay(string $roomId, string $day): string
+    public static function roomDay(string $roomId, PlainDate $day): string
     {
         return $roomId . '@' . $day;
     }

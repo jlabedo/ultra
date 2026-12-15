@@ -6,9 +6,14 @@ namespace Ultra\Time;
 
 final readonly class SystemClock implements ClockInterface
 {
-    public function now(): DatePoint
+    public function now(): \DateTimeImmutable
     {
-        return new DatePoint('now');
+        return new \DateTimeImmutable('now');
+    }
+
+    public function instant(): Instant
+    {
+        return Instant::fromDateTime($this->now());
     }
 
     public function sleep(Duration $duration): void

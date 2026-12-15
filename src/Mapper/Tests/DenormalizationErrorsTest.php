@@ -12,6 +12,7 @@ use Symfony\Component\Uid\UuidV4;
 use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\Path;
+use Ultra\Mapper\Tests\Fixtures\Booking;
 use Ultra\Mapper\Tests\Fixtures\CustomerWithRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\DeepNest;
 use Ultra\Mapper\Tests\Fixtures\EmailList;
@@ -157,6 +158,30 @@ final class DenormalizationErrorsTest extends MapperTestCase
             ['id' => 42, 'region' => null],
             'expected string',
             'region',
+        ];
+        yield 'instant without an offset' => [
+            Booking::class,
+            [
+                'date' => '2026-03-28',
+                'time' => '12:00:00',
+                'duration' => 1_000,
+                'createdAt' => '2026-03-01T10:00:00',
+                'scheduledFor' => null,
+            ],
+            'Invalid value',
+            'createdAt',
+        ];
+        yield 'duration must be integer microseconds' => [
+            Booking::class,
+            [
+                'date' => '2026-03-28',
+                'time' => '12:00:00',
+                'duration' => '30 minutes',
+                'createdAt' => '2026-03-01T10:00:00Z',
+                'scheduledFor' => null,
+            ],
+            'expected int',
+            'duration',
         ];
         yield 'collection element' => [EmailList::class, ['a@example.test', 123], 'expected string', '[1]'];
         yield 'nested nullable collection element' => [

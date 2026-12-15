@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling\Async;
 
-use Ultra\Time\DatePoint;
+use Ultra\Time\Instant;
 
 /** @template-covariant TEnvelope of object */
 final readonly class DeadLetter
@@ -14,7 +14,7 @@ final readonly class DeadLetter
         public AsyncMessageId $messageId,
         public object $envelope,
         public int $attempts,
-        public DatePoint $failedAt,
+        public Instant $failedAt,
         public ?string $failureClass,
         public string $failureMessage,
     ) {}

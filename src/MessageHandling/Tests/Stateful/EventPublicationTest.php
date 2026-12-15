@@ -188,7 +188,7 @@ final class EventPublicationTest extends DecisionTestCase
             static::assertSame($events[$index], $published);
             static::assertCount(2, $stored);
             static::assertSame('2026-03-04T05:06:07.123456-03:00', $context->get(MessageContextKeys::OCCURRED_AT));
-            static::assertEquals($clock->now(), $stored[$index]->occurredAt);
+            static::assertEquals($clock->instant(), $stored[$index]->occurredAt);
             static::assertSame(
                 $context->without(MessageContextKeys::OCCURRED_AT)->propagated()->all(),
                 $stored[$index]->metadata,

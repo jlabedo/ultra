@@ -11,6 +11,7 @@ use App\Booking\Classic\Entity\Room;
 use App\Booking\Classic\Repository\BookingRepository;
 use App\Booking\Domain\Slot;
 use Doctrine\ORM\EntityManagerInterface;
+use Ultra\Time\PlainDate;
 
 final readonly class ClassicDriver implements BookingDriver
 {
@@ -62,7 +63,7 @@ final readonly class ClassicDriver implements BookingDriver
 
     public function closeRoomForDay(string $roomId, string $day): void
     {
-        $this->service->closeRoomForDay($roomId, $day);
+        $this->service->closeRoomForDay($roomId, PlainDate::parse($day));
     }
 
     public function usedMinutes(string $companyId, string $month): int
@@ -81,7 +82,7 @@ final readonly class ClassicDriver implements BookingDriver
                 ? []
                 : array_map(
                     static fn(Booking $booking): string => $booking->id,
-                    $this->bookings->confirmedOnDay($room, $day),
+                    $this->bookings->confirmedOnDay($room, PlainDate::parse($day)),
                 )
         );
     }

@@ -18,6 +18,7 @@ use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Time\Instant;
 
 /** @phpstan-import-type Plan from StateBindings */
 final readonly class DecisionAspect
@@ -138,7 +139,7 @@ final readonly class DecisionAspect
             eventType: $name,
             payload: $payload,
             domainIds: $domainIds,
-            occurredAt: new MessageMetadata($context)->occurredAt(),
+            occurredAt: Instant::fromDateTime(new MessageMetadata($context)->occurredAt()),
             metadata: $context->without(MessageContextKeys::OCCURRED_AT)->propagated()->all(),
         );
     }

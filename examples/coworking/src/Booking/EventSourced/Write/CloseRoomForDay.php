@@ -9,6 +9,7 @@ use App\Booking\EventSourced\Event\BookingCancelled;
 use App\Booking\EventSourced\State\RoomDayScheduleState;
 use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Time\PlainDate;
 
 /**
  * Cancels and refunds every booking of a room on one day. Refunds need no loading: company usage is derived
@@ -18,7 +19,7 @@ final readonly class CloseRoomForDay
 {
     public function __construct(
         public string $roomId,
-        public string $day,
+        public PlainDate $day,
     ) {}
 
     public function roomDayId(): string

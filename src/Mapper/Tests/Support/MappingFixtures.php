@@ -14,6 +14,11 @@ use Ultra\Mapper\DenormalizationContext;
 use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\RuntimeNormalizerInterface;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Time\Duration;
+use Ultra\Time\Instant;
+use Ultra\Time\PlainDate;
+use Ultra\Time\PlainTime;
+use Ultra\Time\ZonedDateTime;
 
 readonly class Address
 {
@@ -80,6 +85,17 @@ readonly class MutableTemporalValue
 {
     public function __construct(
         public \DateTime $date,
+    ) {}
+}
+
+readonly class Booking
+{
+    public function __construct(
+        public PlainDate $date,
+        public PlainTime $time,
+        public Duration $duration,
+        public Instant $createdAt,
+        public ?ZonedDateTime $scheduledFor,
     ) {}
 }
 

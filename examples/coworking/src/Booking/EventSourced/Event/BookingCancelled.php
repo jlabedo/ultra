@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Booking\EventSourced\Event;
 
 use App\Booking\Domain\BookingIds;
+use App\Booking\Domain\Slot;
 use Ultra\Events\Attribute\DomainIdentifier;
 use Ultra\Events\Attribute\Event;
+use Ultra\Time\Instant;
 
 #[Event('coworking.booking_cancelled')]
 final class BookingCancelled
@@ -16,12 +18,12 @@ final class BookingCancelled
 
     #[DomainIdentifier('roomDay')]
     public string $roomDayId {
-        get => BookingIds::roomDay($this->roomId, $this->start->format('Y-m-d'));
+        get => BookingIds::roomDay($this->roomId, $this->slot()->day());
     }
 
     #[DomainIdentifier('companyMonth')]
     public string $companyMonthId {
-        get => BookingIds::companyMonth($this->companyId, $this->start->format('Y-m'));
+        get => BookingIds::companyMonth($this->companyId, $this->slot()->month());
     }
 
     public function __construct(
@@ -33,9 +35,14 @@ final class BookingCancelled
         public readonly string $memberId,
         #[DomainIdentifier('company')]
         public readonly string $companyId,
-        public readonly \DateTimeImmutable $start,
-        public readonly \DateTimeImmutable $end,
+        public readonly Instant $start,
+        public readonly Instant $end,
         public readonly bool $refunded,
         public readonly string $reason,
     ) {}
+
+    public function slot(): Slot
+    {
+        return new Slot($this->start, $this->end);
+    }
 }

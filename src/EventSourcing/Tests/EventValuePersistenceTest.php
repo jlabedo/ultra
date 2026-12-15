@@ -11,6 +11,7 @@ use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Time\Instant;
 
 /** @internal */
 #[CoversNamespace('Ultra\EventStore')]
@@ -35,7 +36,7 @@ final class EventValuePersistenceTest extends StorageTestCase
             ['slot' => 2],
             ['course' => $domainIds['course'], 'student' => 's2'],
         );
-        $occurredAt = new \DateTimeImmutable('2001-02-03T04:05:06.123456+05:30');
+        $occurredAt = Instant::parse('2001-02-03T04:05:06.123456+05:30');
         $store->append([
             new Event('unregistered.created', $payload, $domainIds, occurredAt: $occurredAt, metadata: $metadata),
             $updated,

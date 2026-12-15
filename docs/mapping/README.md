@@ -303,6 +303,14 @@ UUID normalization shapes are scalar strings, including when used by storage com
 Explicit runtime normalizers for an exact UUID type override this built-in behavior.
 The UID component is optional at runtime; it is a development dependency for the guarantee suites.
 
+## Ultra Time
+
+[Ultra Time](../time/README.md) values use scalar representations at the root and in properties.
+`Instant`, `PlainDate`, `PlainTime` and `ZonedDateTime` use their ISO strings. A zoned value includes
+both offset and timezone name, preserving the selected occurrence of a repeated hour.
+`Duration` uses a signed integer count of microseconds. Invalid input raises a
+`DenormalizationException` with the affected path. Regenerate compiled normalizers when adopting these representations.
+
 ## Custom normalizers
 
 Register RuntimeNormalizerInterface implementations during configuration, before normalization or code generation. Registration uses exact handled types. Already generated normalizers take precedence in the in-memory cache, and registered runtime types influence generated code for nested values.

@@ -14,6 +14,7 @@ use Ultra\MappedTable\Attribute\DefineQueryGuard;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\PlainDate;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** Guarded queries read committed rows before affected writes are prepared. */
@@ -39,8 +40,8 @@ final readonly class BookingRepository
             [
                 $room->roomId,
                 BookingState::CONFIRMED,
-                $slot->end->format('c'),
-                $slot->start->format('c'),
+                (string) $slot->end,
+                (string) $slot->start,
                 $ignoringBookingId ?? '',
             ],
         ));
@@ -49,12 +50,12 @@ final readonly class BookingRepository
 
     public function usedMinutes(string $companyId, string $month, ?string $ignoringBookingId = null): int
     {
-        $from = new \DateTimeImmutable($month . '-01 00:00 UTC');
+        $range = Slot::forMonth($month);
 
         return (int) $this->connection->fetchOne(
             'SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (end_at - start_at)) / 60), 0) FROM cw_ss_bookings
              WHERE company_id = ? AND charged AND start_at >= ? AND start_at < ? AND booking_id != ?',
-            [$companyId, $from->format('c'), $from->modify('+1 month')->format('c'), $ignoringBookingId ?? ''],
+            [$companyId, (string) $range->start, (string) $range->end, $ignoringBookingId ?? ''],
         );
     }
 
@@ -68,18 +69,18 @@ final readonly class BookingRepository
     }
 
     /** @return list<string> */
-    public function bookingIdsOnDay(string $roomId, string $day): array
+    public function bookingIdsOnDay(string $roomId, PlainDate $day): array
     {
-        $from = new \DateTimeImmutable($day . ' 00:00 UTC');
+        $range = Slot::forDay($day);
 
         return $this->connection->fetchFirstColumn(
             'SELECT booking_id FROM cw_ss_bookings WHERE room_id = ? AND status = ? AND start_at >= ? AND start_at < ? ORDER BY booking_id',
-            [$roomId, BookingState::CONFIRMED, $from->format('c'), $from->modify('+1 day')->format('c')],
+            [$roomId, BookingState::CONFIRMED, (string) $range->start, (string) $range->end],
         );
     }
 
     /** @return list<BookingState> */
-    public function observeConfirmedOnDay(string $roomId, string $day): array
+    public function observeConfirmedOnDay(string $roomId, PlainDate $day): array
     {
         $ids = $this->roomBookings->observe($roomId, fn(): array => $this->bookingIdsOnDay($roomId, $day));
 

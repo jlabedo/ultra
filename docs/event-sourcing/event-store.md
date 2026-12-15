@@ -15,8 +15,8 @@ a stream does not require exclusive ownership by a domain entity.
 - **LoadResult** – Result of `load()`: visible `Event` objects, the base `StreamQuery`, the next `Checkpoint`, `hasMore` for pagination, and `appendCondition()` for optimistic writes.
 - **AppendCondition** – Optimistic-concurrency expectation tied to one exact `StreamQuery` and the checkpoint that was loaded for it.
 
-`occurredAt` is the immutable instant when the event occurred. A producer can pass a
-`DateTimeImmutable` to the constructor, including an instant obtained from its application clock.
+`occurredAt` is the [`Instant`](../time/README.md) when the event occurred.
+A producer can pass `$clock->instant()` to the constructor.
 Direct construction defaults to the current time. Buffered reads, append and replay preserve
 that instant with microsecond precision. Stream ordering uses `sequence`.
 

@@ -7,6 +7,7 @@ namespace IamExample\State;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
+use Ultra\Time\Instant;
 
 #[State(table: 'iam_audit')]
 final readonly class AuditEntry
@@ -21,7 +22,7 @@ final readonly class AuditEntry
         public string $operation,
         public string $target,
         #[StateColumn('occurred_at')]
-        public int $occurredAt,
+        public Instant $occurredAt,
         public string $snapshot,
     ) {}
 }

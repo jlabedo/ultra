@@ -1,5 +1,7 @@
 doctrine:
     dbal:
+        types:
+            ultra_instant: App\Infrastructure\InstantType
         url: '%env(resolve:DATABASE_URL)%'
     orm:
         mappings:

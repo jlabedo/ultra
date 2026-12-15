@@ -33,6 +33,7 @@ class CodeGeneratorBuilderRegistry
         $this->registerBuilder(new RuntimeNormalizerCallCodeGeneratorBuilder($runtimeNormalizers));
         $this->registerBuilder(new DateTimeCodeGeneratorBuilder());
         $this->registerBuilder(new SymfonyUuidCodeGeneratorBuilder());
+        $this->registerBuilder(new TimeCodeGeneratorBuilder());
         $this->registerBuilder(new BackedEnumPropertyCodeGeneratorBuilder());
         $this->registerBuilder(new ValueObjectPropertyCodeGeneratorBuilder($asValue));
         $this->registerBuilder(new ObjectCodeGeneratorBuilder());

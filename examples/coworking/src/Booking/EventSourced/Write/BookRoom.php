@@ -65,7 +65,7 @@ final readonly class BookRoom
             !$member->exists ? new Violation('member.not_found', 'Member does not exist.') : null,
         ]);
         Violations::throwIfAny([
-            ...BookingPolicy::slotViolations($this->slot, $clock->now()),
+            ...BookingPolicy::slotViolations($this->slot, $clock->instant()),
             !$schedule->isFree($this->slot)
                 ? new Violation('slot.unavailable', 'Room is already booked for this slot.')
                 : null,

@@ -65,7 +65,7 @@ final class DeadLetterQueueTest extends QueueTestCase
         static::assertNotNull($failed);
         static::assertSame($id->value, $failed->messageId->value);
         static::assertSame(2, $failed->attempts);
-        static::assertEquals($f->clock->now(), $failed->failedAt);
+        static::assertEquals($f->clock->instant(), $failed->failedAt);
         static::assertSame(\RuntimeException::class, $failed->failureClass);
         static::assertSame('handler unavailable', $failed->failureMessage);
         static::assertSame('test.route', $failed->envelope->headers->getString(AsyncHeaderNames::ROUTE));

@@ -10,6 +10,7 @@ use App\Booking\StateStore\State\BookingState;
 use App\Booking\StateStore\Write;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\PlainDate;
 
 final readonly class StateStoreDriver implements BookingDriver
 {
@@ -61,7 +62,7 @@ final readonly class StateStoreDriver implements BookingDriver
 
     public function closeRoomForDay(string $roomId, string $day): void
     {
-        $this->mediator->send(new Write\CloseRoomForDay($roomId, $day));
+        $this->mediator->send(new Write\CloseRoomForDay($roomId, PlainDate::parse($day)));
     }
 
     public function usedMinutes(string $companyId, string $month): int
@@ -71,7 +72,7 @@ final readonly class StateStoreDriver implements BookingDriver
 
     public function bookingsOnDay(string $roomId, string $day): array
     {
-        return $this->bookings->bookingIdsOnDay($roomId, $day);
+        return $this->bookings->bookingIdsOnDay($roomId, PlainDate::parse($day));
     }
 
     public function bookingStatus(string $bookingId): ?string

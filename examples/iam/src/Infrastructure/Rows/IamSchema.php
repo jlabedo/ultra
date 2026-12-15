@@ -39,7 +39,7 @@ final class IamSchema
                     new ColumnDefinition('actor_id', type: ColumnType::Text),
                     new ColumnDefinition('operation', type: ColumnType::Text),
                     new ColumnDefinition('target', type: ColumnType::Text),
-                    new ColumnDefinition('occurred_at', type: ColumnType::Int64),
+                    new ColumnDefinition('occurred_at', type: ColumnType::TimestampWithTimeZone),
                     new ColumnDefinition('snapshot', type: ColumnType::Text),
                 ],
                 indexes: [
@@ -68,7 +68,7 @@ final class IamSchema
                     new ColumnDefinition('scope_type', type: ColumnType::Text),
                     new ColumnDefinition('scope_id', type: ColumnType::Text),
                     new ColumnDefinition('active', type: ColumnType::Boolean),
-                    new ColumnDefinition('expires_at', type: ColumnType::Int64, nullable: true),
+                    new ColumnDefinition('expires_at', type: ColumnType::TimestampWithTimeZone, nullable: true),
                 ],
                 primaryKey: ['tenant_id', 'principal_type', 'principal_id', 'role_id', 'scope_type', 'scope_id'],
                 foreignKeys: [

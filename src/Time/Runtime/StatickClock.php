@@ -6,25 +6,28 @@ namespace Ultra\Time;
 
 final class StatickClock implements ClockInterface
 {
-    private DatePoint $now;
+    public function __construct(
+        private \DateTimeImmutable $now,
+    ) {}
 
-    public function __construct(\DateTimeImmutable $now)
-    {
-        $this->now = DatePoint::createFromInterface($now);
-    }
-
-    public function now(): DatePoint
+    public function now(): \DateTimeImmutable
     {
         return $this->now;
     }
 
+    public function instant(): Instant
+    {
+        return Instant::fromDateTime($this->now);
+    }
+
     public function setNow(\DateTimeImmutable $now): void
     {
-        $this->now = DatePoint::createFromInterface($now);
+        $this->now = $now;
     }
 
     public function sleep(Duration $duration): void
     {
-        $this->now = $this->now->add($duration);
+        $next = $this->instant()->add($duration)->toDateTimeImmutable();
+        $this->now = $this->now->setTimestamp($next->getTimestamp())->setMicrosecond($next->getMicrosecond());
     }
 }

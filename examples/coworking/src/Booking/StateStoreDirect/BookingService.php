@@ -16,6 +16,7 @@ use App\Booking\StateStoreDirect\State\Room;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\StateStore\StateStore;
 use Ultra\Time\ClockInterface;
+use Ultra\Time\PlainDate;
 use Ultra\UnitOfWork\UnitOfWork;
 
 /** Decisions run outside a transaction; the unit of work flushes all expectations and writes in one transaction. */
@@ -111,7 +112,7 @@ final readonly class BookingService
             ]);
             $this->states->save($booking->cancelled(BookingPolicy::isRefundable(
                 $booking->slot(),
-                $this->clock->now(),
+                $this->clock->instant(),
             )));
         });
     }
@@ -119,7 +120,7 @@ final readonly class BookingService
     public function reschedule(string $bookingId, string $memberId, string $roomId, Slot $slot): void
     {
         $this->unitOfWork->run(function () use ($bookingId, $memberId, $roomId, $slot): void {
-            $now = $this->clock->now();
+            $now = $this->clock->instant();
             $booking = $this->booking($bookingId);
             $company = $this->company($booking->companyId);
             $room = $this->states->observe(Room::class, $roomId);
@@ -153,7 +154,7 @@ final readonly class BookingService
         });
     }
 
-    public function closeRoomForDay(string $roomId, string $day): void
+    public function closeRoomForDay(string $roomId, PlainDate $day): void
     {
         $this->unitOfWork->run(function () use ($roomId, $day): void {
             $room = $this->states->observe(Room::class, $roomId);
@@ -191,7 +192,7 @@ final readonly class BookingService
         $requestedMinutes = [];
         foreach ($occurrences as ['slot' => $slot]) {
             Violations::throwIfAny([
-                ...BookingPolicy::slotViolations($slot, $this->clock->now()),
+                ...BookingPolicy::slotViolations($slot, $this->clock->instant()),
                 $this->bookings->hasOverlap($room, $slot)
                     ? new Violation('slot.unavailable', 'Room is already booked for this slot.')
                     : null,

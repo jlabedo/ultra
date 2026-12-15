@@ -8,6 +8,7 @@ use App\Booking\Domain\Slot;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
+use Ultra\Time\Instant;
 
 #[State(table: 'cw_ss_bookings')]
 final readonly class BookingState
@@ -25,9 +26,9 @@ final readonly class BookingState
         #[StateColumn('company_id')]
         public string $companyId,
         #[StateColumn('start_at')]
-        public \DateTimeImmutable $start,
+        public Instant $start,
         #[StateColumn('end_at')]
-        public \DateTimeImmutable $end,
+        public Instant $end,
         #[StateColumn('status')]
         public string $status = self::CONFIRMED,
         public bool $charged = true,

@@ -8,7 +8,7 @@ use Doctrine\DBAL\Connection;
 use IamExample\Domain\LocalId;
 use IamExample\Domain\Permission;
 use IamExample\Domain\Scope;
-use Psr\Clock\ClockInterface;
+use Ultra\Time\ClockInterface;
 
 /** Policy decision point: one indexed SQL query, no state hydration or permission cache. */
 final readonly class Authorization
@@ -48,7 +48,7 @@ final readonly class Authorization
                 $subject->tenantId,
                 $subject->localId,
                 $subject->tenantId,
-                $this->clock->now()->getTimestamp(),
+                (string) $this->clock->instant(),
                 $permission->value,
                 $resource->type,
                 $resource->id,

@@ -30,7 +30,9 @@ utilisés comme source d'autorisation.
 Une requête est refusée sans attribution correspondante. Le sujet doit être
 actif ; un droit hérité exige aussi un groupe et une adhésion actifs. Le rôle et
 l'attribution doivent être actifs, et `expiresAt > now` si une date est définie.
-L'expiration est un timestamp UTC en secondes, avec refus à la seconde exacte.
+Le paramètre `expiresAt` de `grant()` est un [`Instant`](../../docs/time/README.md) facultatif.
+L'accès est refusé dès la microseconde exacte de l'expiration. Les colonnes `expires_at` et
+`occurred_at` utilisent `TIMESTAMPTZ`. Le journal conserve l'expiration au format ISO en UTC.
 La portée tenant couvre toutes ses ressources ; la portée ressource exige le
 même type et le même identifiant. Il n'y a ni wildcard de permission, ni refus
 explicite, ni hiérarchie de rôles, ni langage ABAC dans ce premier contexte.
@@ -203,6 +205,11 @@ crée un tenant neuf et conserve les données existantes. La démonstration affi
 `ALLOW` pour l'édition via un groupe, `DENY` pour une autre ressource et pour
 l'administration, puis `DENY` après révocation. Elle n'expose pas de serveur HTTP
 ni de mécanisme d'authentification.
+
+Pour une base existante avec des colonnes `BIGINT` en secondes Unix, appliquer une seule fois
+[la migration des dates](src/Infrastructure/migrate-unix-seconds.sql) avant de lancer cette version.
+Elle conserve les attributions sans expiration et les entrées du journal. Les anciens instantanés
+JSON restent inchangés. Le schéma neuf utilise directement les nouveaux types.
 
 L'exemple peut aussi être installé indépendamment avec `composer install` puis
 `ULTRA_TEST_POSTGRES_DSN=... composer test` depuis `examples/iam`. Depuis la racine,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Schema\Codec;
 
 use Ultra\Schema\ColumnCodec;
+use Ultra\Time\Instant;
 
 final class TemporalCodec extends ColumnCodec
 {
@@ -23,6 +24,10 @@ final class TemporalCodec extends ColumnCodec
 
     public function normalize(mixed $value): string
     {
+        if (self::OFFSET_TIMESTAMP === $this->format && $value instanceof Instant) {
+            return (string) $value;
+        }
+
         if ($value instanceof \DateTimeInterface) {
             return $value->format($this->format);
         }

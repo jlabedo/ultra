@@ -37,7 +37,7 @@ final class RoomDayScheduleState
     #[EventSourcingHandler]
     public function onBooked(RoomBooked $event): void
     {
-        $this->add($event->bookingId, $event->memberId, $event->companyId, $event->start, $event->end);
+        $this->add($event->bookingId, $event->memberId, $event->companyId, $event->slot());
     }
 
     /**
@@ -55,7 +55,7 @@ final class RoomDayScheduleState
             return;
         }
 
-        $this->add($event->bookingId, $event->memberId, $event->companyId, $event->start, $event->end);
+        $this->add($event->bookingId, $event->memberId, $event->companyId, $event->slot());
     }
 
     #[EventSourcingHandler]
@@ -64,15 +64,10 @@ final class RoomDayScheduleState
         unset($this->bookings[$event->bookingId]);
     }
 
-    private function add(
-        string $bookingId,
-        string $memberId,
-        string $companyId,
-        \DateTimeImmutable $start,
-        \DateTimeImmutable $end,
-    ): void {
+    private function add(string $bookingId, string $memberId, string $companyId, Slot $slot): void
+    {
         $this->bookings[$bookingId] = [
-            'slot' => new Slot($start, $end),
+            'slot' => $slot,
             'memberId' => $memberId,
             'companyId' => $companyId,
         ];

@@ -18,7 +18,6 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
-use Psr\Clock\ClockInterface;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
@@ -31,6 +30,7 @@ use Ultra\StateStore\StateMetadataFactory;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateRowSets;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\ClockInterface;
 use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -95,10 +95,11 @@ final readonly class Runtime
                 new QueryGuardDependency(IamSchema::ROLE_PERMISSIONS, 'tenant_id'),
             ])],
         );
+        $normalizer = new UltraNormalizer(__DIR__ . '/../../var/normalizers');
         $this->states = new StateStore(
             new StateMetadataRegistry($metadata),
             new StateRowSets($tables, $mappedTables),
-            new UltraNormalizer(__DIR__ . '/../../var/normalizers'),
+            $normalizer,
         );
         $this->authorizationGuard = $mappedTables->queryGuard('iam_authorization');
         $this->unitOfWork = new UnitOfWork(
@@ -112,6 +113,7 @@ final readonly class Runtime
             $this->authorization,
             $this->authorizationGuard,
             $clock,
+            $normalizer,
         );
         $this->provisioning = new Provisioning($this->states, $this->unitOfWork, $clock);
     }

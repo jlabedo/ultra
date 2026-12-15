@@ -18,8 +18,8 @@ use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\DeadLetter;
 use Ultra\MessageHandling\Async\DeadLetterQueue;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 /** @implements DeadLetterQueue<EncodedAsyncEnvelope> */
@@ -46,7 +46,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         $options ??= new AsyncEnqueueOptions();
         $messageId = $options->messageId ?? AsyncMessageId::generate();
         $encoded = $this->codec->encode($envelope);
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $availableAt =
             $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
 
@@ -59,8 +59,8 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         AsyncMessageId $messageId,
         EncodedAsyncEnvelope $encoded,
         ?string $key,
-        DatePoint $availableAt,
-        DatePoint $now,
+        Instant $availableAt,
+        Instant $now,
         bool $replace,
     ): void {
         $table = $this->messagesTable();
@@ -76,9 +76,9 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             $this->encodeJsonObject($encoded->headers->all(), 'async headers'),
             $this->encodeJsonObject($encoded->attributes, 'async attributes'),
             $key,
-            $availableAt,
-            $now,
-            $now,
+            (string) $availableAt,
+            (string) $now,
+            (string) $now,
             $this->retryPolicy->maxAttempts,
             $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
         ];
@@ -147,7 +147,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 $envelope,
                 $leaseId,
                 (int) $row['attempts'],
-                new DatePoint((string) $row['leased_until']),
+                Instant::parse((string) $row['leased_until']),
                 (string) $row['queue_name'],
             );
         } catch (\Throwable $exception) {
@@ -176,7 +176,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function renew(AsyncDelivery $delivery, Duration $leaseDuration = new Duration(seconds: 30)): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf(
@@ -186,7 +186,13 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                  WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
                 $this->messagesTable(),
             ),
-            [$now->add($leaseDuration), $now, $delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
+            [
+                (string) $now->add($leaseDuration),
+                (string) $now,
+                $delivery->messageId->value,
+                $delivery->queueName,
+                $delivery->leaseId,
+            ],
             [
                 ParameterType::STRING,
                 ParameterType::STRING,
@@ -245,7 +251,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function replayFailed(AsyncMessageId $messageId): bool
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         return 1 === (int) $this->connection->executeStatement(
             sprintf(
@@ -260,7 +266,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                  WHERE queue_name = ? AND id = ? AND failed_at IS NOT NULL',
                 $this->messagesTable(),
             ),
-            [$now, $now, $this->queueName, $messageId->value],
+            [(string) $now, (string) $now, $this->queueName, $messageId->value],
             [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
         );
     }
@@ -271,7 +277,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     {
         $filter = [] === $queues ? '' : 'AND queue_name IN (?)';
         // The selected row is locked before either granting a new lease or quarantining an exhausted delivery.
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         return $this->connection->fetchAssociative(
             sprintf(
@@ -308,13 +314,13 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             [
                 $this->retryPolicy->maxAttempts,
                 ...([] === $queues ? [] : [$queues]),
-                $now,
-                $now,
+                (string) $now,
+                (string) $now,
                 $leaseId,
-                $now->add($leaseDuration),
+                (string) $now->add($leaseDuration),
                 $this->workerId,
-                $now,
-                $now,
+                (string) $now,
+                (string) $now,
             ],
             [
                 ParameterType::INTEGER,
@@ -337,7 +343,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         ?Duration $delay,
         ?\Throwable $reason,
     ): void {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $delayUs = $delay?->inMicroseconds() ?? (null === $reason ? 0 : null);
         $failureClass = null !== $reason ? $this->postgresText($reason::class) : null;
         $failureMessage = null !== $reason
@@ -364,7 +370,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
                 $failureClass,
                 $failureMessage,
-                $now,
+                (string) $now,
                 $this->retryPolicy->maxAttempts,
                 $messageId->value,
                 $queueName,
@@ -394,7 +400,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             new AsyncMessageId((string) $row['id']),
             $this->readEncodedEnvelope($row),
             (int) $row['attempts'],
-            new DatePoint((string) $row['failed_at']),
+            Instant::parse((string) $row['failed_at']),
             null === $row['failure_class'] ? null : (string) $row['failure_class'],
             (string) $row['failure_message'],
         );

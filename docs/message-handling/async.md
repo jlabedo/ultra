@@ -84,6 +84,13 @@ Replay atomically returns one dead letter to the original queue with its origina
 available immediately with a fresh attempt budget and no schedule key. `replayFailed()` returns `true`
 when it requeues the message and `false` if the ID is absent from the queue's dead letters.
 
+Use [Time](../time/README.md) values to schedule a message. `AsyncDispatch::scheduledAt()` and
+`AsyncEnqueueOptions::$availableAt` take an `Instant`. For a relative delay use
+`AsyncDispatch::delayedBy()` with a `Duration`. A message becomes available at its scheduled
+instant. `AsyncDelivery::$leasedUntil` is the `Instant` through which the reservation holds.
+The message becomes eligible for redelivery once the clock passes that instant.
+`DeadLetter::$failedAt` records the failure as an `Instant`.
+
 ## Outbox and external effects
 
 MessageHandling provides `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` for enqueues and `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` for acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `#[Asynchronous]` alone does not establish this configuration.

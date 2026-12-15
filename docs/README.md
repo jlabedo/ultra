@@ -27,7 +27,8 @@ Source code and documentation follow functional contexts. Use the task table to 
 | Cache invalidation, tagged batches or resumable refresh work | [Cache refresh](cache-refresh/README.md) | [CacheRefresh](../src/CacheRefresh) | CacheRefresh, CacheRefresh_Postgres |
 | Flush ordering, transaction boundaries, nested work or shared in-memory storage | [Transactions](transactions/README.md) | [UnitOfWork](../src/UnitOfWork) | ultra/transaction, ultra/unit-of-work, ultra/in-memory-storage |
 | Symfony assembly or extension registration | [UltraBundle](../src/Symfony/Bundle/UltraBundle.php), [ContainerExtension](../src/Symfony/Container/ContainerExtension.php), then the affected context's integration page | [Symfony](../src/Symfony) | SymfonyBundle, Container |
-| Shared compiler helpers or clock primitives | Current contracts and tests in [CodeGeneration](../src/CodeGeneration) or [Time](../src/Time) | [CodeGeneration](../src/CodeGeneration), [Time](../src/Time) | CodeGeneration, Time |
+| Instants, dates, times, timezones, durations or clocks | [Time](time/README.md) | [Time](../src/Time) | Time |
+| Shared compiler helpers | Current contracts and tests in [CodeGeneration](../src/CodeGeneration) | [CodeGeneration](../src/CodeGeneration) | CodeGeneration |
 | Installing Ultra, setup, tooling or test execution | [Development](development.md) | [Testing](../src/Testing) | Root package, root tooling, Testing, ultra/testing-postgres |
 | Functional tests with in-memory Ultra storage across Symfony kernel reboots | [In-memory test sessions](testing/in-memory.md) | [Testing](../src/Testing) | ultra/testing-in-memory |
 | Running or comparing benchmarks | [Benchmark tooling](development.md#benchmarks); for EventStore scenarios or GIN maintenance, [Postgres workloads](event-sourcing/postgres.md#benchmarks) | [Testing](../src/Testing), [EventSourcing](../src/EventSourcing) | Root tooling, EventStore_Postgres |

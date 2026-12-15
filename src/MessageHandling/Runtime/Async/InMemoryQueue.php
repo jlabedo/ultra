@@ -7,8 +7,8 @@ namespace Ultra\MessageHandling\Async;
 use Ultra\InMemory\InMemoryArray;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 /**
@@ -18,9 +18,9 @@ use Ultra\Time\SystemClock;
  *         envelope: AsyncEnvelope,
  *         queue: string,
  *         policy: AsyncRetryPolicy,
- *         availableAt: DatePoint,
+ *         availableAt: Instant,
  *         leaseId: null|string,
- *         leasedUntil: null|DatePoint,
+ *         leasedUntil: null|Instant,
  *         attempts: int
  *     }>,
  *     idsByKey: array<array-key, AsyncMessageId>,
@@ -52,7 +52,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
             throw new \InvalidArgumentException(sprintf('Async message "%s" is quarantined.', $messageId->value));
         }
 
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $availableAt =
             $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
 
@@ -86,14 +86,21 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     /** @param list<string> $queues Empty selects all queues in this store. */
     public function reserve(Duration $leaseDuration = new Duration(seconds: 30), array $queues = []): ?AsyncDelivery
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         foreach ($this->state->values['messages'] as $id => $message) {
-            if ([] !== $queues && !in_array($message['queue'], $queues, true) || $message['availableAt'] > $now) {
+            if (
+                [] !== $queues && !in_array($message['queue'], $queues, true)
+                || $message['availableAt']->isAfter($now)
+            ) {
                 continue;
             }
 
-            if (null !== $message['leaseId'] && null !== $message['leasedUntil'] && $message['leasedUntil'] >= $now) {
+            if (
+                null !== $message['leaseId']
+                && null !== $message['leasedUntil']
+                && !$message['leasedUntil']->isBefore($now)
+            ) {
                 continue;
             }
 
@@ -162,7 +169,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
             return;
         }
 
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         if ($message['attempts'] >= $message['policy']->maxAttempts) {
             $this->quarantine(
                 new DeadLetter(
@@ -202,7 +209,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
 
         $this->state->values['messages'][$delivery->messageId->value] = [
             ...$message,
-            'leasedUntil' => $this->clock->now()->add($leaseDuration),
+            'leasedUntil' => $this->clock->instant()->add($leaseDuration),
         ];
     }
 
@@ -257,7 +264,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
             return false;
         }
 
-        $this->storeMessage($messageId, $entry['letter']->envelope, $this->clock->now(), $entry['policy']);
+        $this->storeMessage($messageId, $entry['letter']->envelope, $this->clock->instant(), $entry['policy']);
         unset($this->state->values['deadLetters'][$messageId->value]);
 
         return true;
@@ -266,7 +273,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     private function storeMessage(
         AsyncMessageId $messageId,
         AsyncEnvelope $envelope,
-        DatePoint $availableAt,
+        Instant $availableAt,
         AsyncRetryPolicy $policy,
     ): void {
         $this->state->values['messages'][$messageId->value] = [

@@ -17,6 +17,7 @@ use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\Time\ClockInterface;
+use Ultra\Time\PlainDate;
 
 /**
  * Classic application service: load entities, lock what must be serialized, query for set-based rules, flush.
@@ -114,14 +115,14 @@ final readonly class BookingService
                     : null,
             ]);
 
-            $booking->cancel(refunded: BookingPolicy::isRefundable($booking->slot(), $this->clock->now()));
+            $booking->cancel(refunded: BookingPolicy::isRefundable($booking->slot(), $this->clock->instant()));
         });
     }
 
     public function reschedule(string $bookingId, string $memberId, string $roomId, Slot $slot): void
     {
         $this->transactional(function () use ($bookingId, $memberId, $roomId, $slot): void {
-            $now = $this->clock->now();
+            $now = $this->clock->instant();
             $booking = $this->booking($bookingId);
             $this->lock($booking->company);
             $this->lockRooms($booking->room->id, $roomId);
@@ -156,7 +157,7 @@ final readonly class BookingService
         });
     }
 
-    public function closeRoomForDay(string $roomId, string $day): void
+    public function closeRoomForDay(string $roomId, PlainDate $day): void
     {
         $this->transactional(function () use ($roomId, $day): void {
             $room = $this->entityManager->find(Room::class, $roomId, LockMode::PESSIMISTIC_WRITE);
@@ -189,7 +190,7 @@ final readonly class BookingService
         $this->lock($room);
 
         Violations::throwIfAny([
-            ...BookingPolicy::slotViolations($slot, $this->clock->now()),
+            ...BookingPolicy::slotViolations($slot, $this->clock->instant()),
             $this->bookings->hasOverlap($room, $slot)
                 ? new Violation('slot.unavailable', 'Room is already booked for this slot.')
                 : null,

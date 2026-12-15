@@ -59,7 +59,7 @@ final readonly class RescheduleBooking
         CompanyMonthUsageState $usage,
         ClockInterface $clock,
     ): BookingRescheduled {
-        $now = $clock->now();
+        $now = $clock->instant();
         Violations::throwIfAny([
             !$booking->exists() ? new Violation('booking.not_found', 'Booking does not exist.') : null,
             !$room->exists ? new Violation('room.not_found', 'Room does not exist.') : null,

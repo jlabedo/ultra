@@ -43,7 +43,7 @@ final readonly class CancelBooking
             $booking->companyId,
             $booking->slot->start,
             $booking->slot->end,
-            BookingPolicy::isRefundable($booking->slot, $clock->now()),
+            BookingPolicy::isRefundable($booking->slot, $clock->instant()),
             BookingCancelled::BY_MEMBER,
         );
     }

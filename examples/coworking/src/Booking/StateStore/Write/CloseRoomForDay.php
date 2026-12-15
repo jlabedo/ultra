@@ -9,12 +9,13 @@ use App\Booking\StateStore\State\BookingState;
 use App\Booking\StateStore\State\RoomState;
 use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Time\PlainDate;
 
 final readonly class CloseRoomForDay
 {
     public function __construct(
         public string $roomId,
-        public string $day,
+        public PlainDate $day,
     ) {}
 
     /** @return list<BookingState> */

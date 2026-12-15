@@ -13,6 +13,7 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection\ProjectionRuntime;
+use Ultra\Time\Instant;
 use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 abstract class CourseProjectionBase
@@ -21,7 +22,7 @@ abstract class CourseProjectionBase
     public array $stored = [];
     /** @var list<array<array-key, mixed>> */
     public array $receivedMetadata = [];
-    /** @var list<\DateTimeImmutable> */
+    /** @var list<Instant> */
     public array $occurrenceTimes = [];
 
     public function __construct(

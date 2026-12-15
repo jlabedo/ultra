@@ -14,8 +14,8 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
-use Psr\Clock\ClockInterface;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\ClockInterface;
 use Ultra\UnitOfWork\UnitOfWork;
 
 /** Trusted provisioning port, kept separate from the authenticated administration API. */
@@ -58,7 +58,7 @@ final readonly class Provisioning
                     $initialAdministrator->localId,
                     'tenant.provisioned',
                     json_encode($initialAdministrator, JSON_THROW_ON_ERROR),
-                    $this->clock->now()->getTimestamp(),
+                    $this->clock->instant(),
                     json_encode([
                         'administrator' => $initialAdministrator,
                         'permission' => Permission::ManageIam->value,

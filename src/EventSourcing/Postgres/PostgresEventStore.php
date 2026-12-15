@@ -19,6 +19,7 @@ use Ultra\EventStore\StreamRead;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
+use Ultra\Time\Instant;
 
 /** @internal Shared journal reads, checkpointing and transactional appends. */
 abstract class PostgresEventStore implements EventStore
@@ -297,7 +298,7 @@ abstract class PostgresEventStore implements EventStore
             [$ids, $values] = $this->domainIdsExpression($event->domainIds);
             $rows[] = '?::text, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ' . $ids;
             $params[] = $event->eventType;
-            $params[] = $event->occurredAt->format('Y-m-d H:i:s.uP');
+            $params[] = (string) $event->occurredAt;
             $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
             array_push($params, ...EventMetadataColumns::encode($event->metadata), ...$values);
         }
@@ -344,7 +345,7 @@ abstract class PostgresEventStore implements EventStore
                 eventType: (string) $row['event_type'],
                 payload: $payload,
                 domainIds: $domainIds,
-                occurredAt: new \DateTimeImmutable((string) $row['occurred_at']),
+                occurredAt: Instant::parse((string) $row['occurred_at']),
                 metadata: EventMetadataColumns::decode($row),
             );
         }

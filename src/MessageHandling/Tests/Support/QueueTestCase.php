@@ -38,7 +38,7 @@ abstract class QueueTestCase extends TestCase
             $connection = PostgresConnectionSupport::sharedConnection($dsn);
         }
         $fixture = new QueueFixture(
-            new StatickClock(new \DateTimeImmutable('2026-01-01 00:00:00')),
+            new StatickClock(new \DateTimeImmutable('2026-01-01T00:00:00Z')),
             $connection,
             $retryPolicy,
         );

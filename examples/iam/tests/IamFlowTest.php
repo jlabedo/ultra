@@ -24,6 +24,8 @@ use IamExample\State\SubjectState;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\StatickClock;
 use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\ManagesTransactions;
@@ -238,10 +240,11 @@ final class IamFlowTest extends TestCase
     public function test_expiration_at_the_boundary_denies_access(): void
     {
         $binding = $this->readerBinding();
-        $expires = $this->clock->now()->getTimestamp() + 60;
+        $expires = $this->clock->instant()->add(Duration::microseconds(1_001));
         $this->runtime->administration->grant($this->admin, $binding, $expires);
+        $this->clock->sleep(Duration::microseconds(1_000));
         self::assertTrue($this->allows($this->ada));
-        $this->clock->setNow($this->clock->now()->setTimestamp($expires));
+        $this->clock->sleep(Duration::microseconds(1));
         self::assertFalse($this->allows($this->ada));
         $this->expectException(\InvalidArgumentException::class);
         $this->runtime->administration->grant($this->admin, $binding, $expires);
@@ -351,13 +354,18 @@ final class IamFlowTest extends TestCase
     public function test_every_committed_change_has_an_audit_entry_with_the_actor(): void
     {
         $binding = $this->readerBinding();
-        $this->runtime->administration->grant($this->admin, $binding);
+        $expires = $this->clock->instant()->add(Duration::hours(2));
+        $this->runtime->administration->grant($this->admin, $binding, $expires);
+        $this->clock->sleep(Duration::microseconds(1));
         $this->runtime->administration->revoke($this->admin, $binding);
         self::assertSame(5, $this->auditCount());
         self::assertSame(['admin'], $this->connection->fetchFirstColumn('SELECT DISTINCT actor_id FROM iam_audit'));
         $entry = $this->connection->fetchAssociative("SELECT * FROM iam_audit WHERE operation = 'binding.revoked'");
         self::assertSame('ada', json_decode($entry['target'], true, flags: JSON_THROW_ON_ERROR)['principalId']);
-        self::assertFalse(json_decode($entry['snapshot'], true, flags: JSON_THROW_ON_ERROR)['active']);
+        self::assertTrue($this->clock->instant()->equals(Instant::parse($entry['occurred_at'])));
+        $snapshot = json_decode($entry['snapshot'], true, flags: JSON_THROW_ON_ERROR);
+        self::assertFalse($snapshot['active']);
+        self::assertSame((string) $expires, $snapshot['expiresAt']);
         $role = $this->connection->fetchOne("SELECT snapshot FROM iam_audit WHERE operation = 'role.defined'");
         self::assertSame(
             [['permission' => 'documents:read']],
@@ -443,13 +451,13 @@ final class IamFlowTest extends TestCase
 
     public function test_administrative_permission_expiring_before_flush_is_rechecked(): void
     {
-        $expires = $this->clock->now()->getTimestamp() + 1;
+        $expires = $this->clock->instant()->add(Duration::seconds(1));
         $this->runtime->administration->grant(
             $this->admin,
             BindingId::forPrincipal($this->ada, 'subject', 'administrator', Scope::tenant()),
             $expires,
         );
-        $stale = $this->runtimeBeforeFlush(fn() => $this->clock->setNow($this->clock->now()->setTimestamp($expires)));
+        $stale = $this->runtimeBeforeFlush(fn() => $this->clock->sleep(Duration::seconds(1)));
         $this->expectException(ConcurrencyException::class);
         $stale->administration->setSubject($this->ada, 'unauthorized');
     }
@@ -548,7 +556,7 @@ final class IamFlowTest extends TestCase
                     'membership' => new MembershipState($id, false),
                     'role' => new RoleState($id, $original->name, $original->permissions, false),
                     'permissions' => new RoleState($id, $original->name, [], $original->active),
-                    'expiration' => new BindingState($id, true, $this->clock->now()->getTimestamp() + 60),
+                    'expiration' => new BindingState($id, true, $this->clock->instant()->add(Duration::minutes(1))),
                     default => new BindingState($id, false),
                 };
                 $writer->states->save($next);

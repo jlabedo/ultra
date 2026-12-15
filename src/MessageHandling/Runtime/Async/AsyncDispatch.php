@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling\Async;
 
 use Ultra\MessageHandling\MessageContext;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 
 final readonly class AsyncDispatch
 {
     private function __construct(
         public ?Duration $delay,
-        public ?DatePoint $availableAt,
+        public ?Instant $availableAt,
         public ?string $key,
         public bool $replace,
     ) {
@@ -34,7 +34,7 @@ final readonly class AsyncDispatch
         return new self($delay, null, $key, $replace);
     }
 
-    public static function scheduledAt(DatePoint $availableAt, ?string $key = null, bool $replace = false): self
+    public static function scheduledAt(Instant $availableAt, ?string $key = null, bool $replace = false): self
     {
         return new self(null, $availableAt, $key, $replace);
     }
