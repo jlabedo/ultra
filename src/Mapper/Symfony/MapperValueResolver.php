@@ -13,6 +13,8 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\UnsupportedMediaTypeHttpException;
 use Symfony\Component\Validator\Constraints\GroupSequence;
+use Symfony\Component\Validator\ConstraintViolation;
+use Symfony\Component\Validator\ConstraintViolationList;
 use Symfony\Component\Validator\Exception\ValidationFailedException;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 use Ultra\Mapper\DenormalizationContext;
@@ -103,7 +105,34 @@ final readonly class MapperValueResolver implements ValueResolverInterface
                 ),
             );
         } catch (DenormalizationException $error) {
-            throw HttpException::fromStatusCode($mapping->validationFailedStatusCode, 'Invalid request data.', $error);
+            if (null === $this->validator) {
+                throw HttpException::fromStatusCode(
+                    $mapping->validationFailedStatusCode,
+                    'Invalid request data.',
+                    $error,
+                );
+            }
+
+            $violations = new ConstraintViolationList();
+            $message = 'This value was of an unexpected type.';
+            foreach ($error->errors() as $failure) {
+                $violations->add(
+                    new ConstraintViolation(
+                        $message,
+                        $message,
+                        [],
+                        null,
+                        $failure->path?->toPropertyPath() ?? '',
+                        null,
+                    ),
+                );
+            }
+
+            throw HttpException::fromStatusCode(
+                $mapping->validationFailedStatusCode,
+                'Validation failed.',
+                new ValidationFailedException(null, $violations),
+            );
         }
 
         if (null !== $this->validator) {

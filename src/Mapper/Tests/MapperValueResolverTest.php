@@ -23,6 +23,7 @@ use Symfony\Component\Validator\Validation;
 use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
 use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\Tests\Fixtures\Address;
+use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Mapper_Bundle\MapperValueResolver;
@@ -59,6 +60,7 @@ final class MapperValueResolverTest extends MapperTestCase
             null === $prefer ? [] : ['mapper' => ['prefer_value_resolver' => $prefer]],
         );
         $container->register(PageFilter::class, PageFilter::class)->setAutoconfigured(true);
+        $container->register(MaybeAddressList::class, MaybeAddressList::class)->setAutoconfigured(true);
         $container->compile();
         if ($validate) {
             $container->set(
@@ -171,6 +173,31 @@ final class MapperValueResolverTest extends MapperTestCase
         yield 'unsupported' => ['<page/>', 'application/xml', 415];
         yield 'excluded form' => ['page=1', 'application/x-www-form-urlencoded', 415];
         yield 'strict scalars' => ['{"page":"2","active":"false"}', 'application/json', 422];
+    }
+
+    public function test_validator_reports_each_mapping_failure_at_its_property_path(): void
+    {
+        $controller = static fn(#[MapRequestPayload(validationFailedStatusCode: 400)] MaybeAddressList $body) => null;
+        $request = Request::create(
+            '/',
+            'POST',
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: '{"addresses":{"work":{"address":{"city":false,"zip":"75001"}}}}',
+        );
+        try {
+            $this->resolver(validate: true)->getArguments($request, $controller);
+            static::fail('Expected mapping violations.');
+        } catch (HttpException $error) {
+            static::assertSame(400, $error->getStatusCode());
+            $cause = $error->getPrevious();
+            static::assertInstanceOf(ValidationFailedException::class, $cause);
+            static::assertNull($cause->getValue());
+            $violations = $cause->getViolations();
+            static::assertCount(2, $violations);
+            static::assertSame('addresses[work].address.street', $violations->get(0)->getPropertyPath());
+            static::assertSame('addresses[work].address.city', $violations->get(1)->getPropertyPath());
+            static::assertSame('This value was of an unexpected type.', $violations->get(1)->getMessageTemplate());
+        }
     }
 
     public function test_validation_uses_attribute_groups_and_status(): void

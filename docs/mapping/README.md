@@ -114,10 +114,13 @@ default or null when available, unless `mapWhenEmpty` requests mapping an empty 
 
 The resolver accepts one registered object per argument. Payload formats are `json` and `form`,
 further restricted by `acceptFormat`. Malformed JSON returns 400. Unsupported formats and uploads
-return 415. Mapping failures use `validationFailedStatusCode` with the original
-`DenormalizationException` and its [collected errors](#collecting-denormalization-errors) as the cause.
-When the Symfony `validator` service exists, it validates the mapped object and violations use the
-same HTTP status. Explicit validation groups require that service and must be static.
+return 415. Mapping and validation failures use `validationFailedStatusCode`.
+With the Symfony `validator` service, both failures have a `ValidationFailedException` as the HTTP
+exception's direct cause. Failed mapping produces a null value and one violation per
+[collected error](#collecting-denormalization-errors), with its [property path](#denormalization-paths).
+Only successfully mapped objects undergo constraint validation. Without the service, mapping failures
+keep the original `DenormalizationException` as the cause. Explicit validation groups require the
+service and must be static.
 
 Use DTOs whose full representation is safe to accept or expose. Serializer metadata does not apply.
 The resolver rejects serialization contexts and top-level array arguments. For responses, pass the
