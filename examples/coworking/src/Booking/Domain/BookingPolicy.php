@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Booking\Domain;
 
 use Ultra\StatefulMessageHandling\Violation;
+use Ultra\Time\Duration;
+use Ultra\Time\Instant;
+use Ultra\Time\PlainTime;
 
 /**
  * Pure booking rules shared by every persistence flavor, so the flavors only differ in how state is loaded and saved.
@@ -21,26 +24,25 @@ final class BookingPolicy
     /**
      * @return list<Violation>
      */
-    public static function slotViolations(Slot $slot, \DateTimeImmutable $now): array
+    public static function slotViolations(Slot $slot, Instant $now): array
     {
-        if ($slot->end <= $slot->start) {
+        if (!$slot->end->isAfter($slot->start)) {
             return [new Violation('slot.invalid_range', 'A slot must end after it starts.')];
         }
 
+        $start = $slot->start->in(Slot::TIMEZONE);
+        $end = $slot->end->in(Slot::TIMEZONE);
         $violations = [];
-        if (
-            0 !== ($slot->start->getTimestamp() % (self::GRID_MINUTES * 60))
-            || 0 !== ($slot->end->getTimestamp() % (self::GRID_MINUTES * 60))
-        ) {
+        if (!self::onGrid($start->time()) || !self::onGrid($end->time())) {
             $violations[] = new Violation('slot.off_grid', sprintf(
                 'Slots must start and end on a %d minutes grid.',
                 self::GRID_MINUTES,
             ));
         }
         if (
-            $slot->day() !== $slot->end->modify('-1 second')->format('Y-m-d')
-            || (int) $slot->start->format('G') < self::OPENING_HOUR
-            || $slot->end > $slot->start->setTime(self::CLOSING_HOUR, 0)
+            !$start->date()->equals($end->date())
+            || $start->time()->isBefore(new PlainTime(self::OPENING_HOUR, 0))
+            || $end->time()->isAfter(new PlainTime(self::CLOSING_HOUR, 0))
         ) {
             $violations[] = new Violation('slot.outside_opening_hours', sprintf(
                 'Rooms are open from %d:00 to %d:00.',
@@ -48,16 +50,16 @@ final class BookingPolicy
                 self::CLOSING_HOUR,
             ));
         }
-        if ($slot->minutes() > self::MAX_MINUTES) {
+        if ($slot->duration()->inMicroseconds() > Duration::minutes(self::MAX_MINUTES)->inMicroseconds()) {
             $violations[] = new Violation('slot.too_long', sprintf(
                 'A booking cannot exceed %d minutes.',
                 self::MAX_MINUTES,
             ));
         }
-        if ($slot->start < $now) {
+        if ($slot->start->isBefore($now)) {
             $violations[] = new Violation('slot.in_past', 'A slot cannot start in the past.');
         }
-        if ($slot->start > $now->modify(sprintf('+%d days', self::MAX_DAYS_AHEAD))) {
+        if ($slot->start->isAfter($now->add(Duration::days(self::MAX_DAYS_AHEAD)))) {
             $violations[] = new Violation('slot.too_far_ahead', sprintf(
                 'Bookings open %d days ahead.',
                 self::MAX_DAYS_AHEAD,
@@ -67,9 +69,9 @@ final class BookingPolicy
         return $violations;
     }
 
-    public static function isRefundable(Slot $slot, \DateTimeImmutable $now): bool
+    public static function isRefundable(Slot $slot, Instant $now): bool
     {
-        return $now <= $slot->start->modify(sprintf('-%d hours', self::FREE_CANCELLATION_HOURS));
+        return !$now->add(Duration::hours(self::FREE_CANCELLATION_HOURS))->isAfter($slot->start);
     }
 
     public static function quotaExceeded(int $monthlyMinutes, int $usedMinutes, int $requestedMinutes): ?Violation
@@ -85,5 +87,10 @@ final class BookingPolicy
     public static function normalizeEmail(string $email): string
     {
         return strtolower(trim($email));
+    }
+
+    private static function onGrid(PlainTime $time): bool
+    {
+        return 0 === ($time->minute % self::GRID_MINUTES) && 0 === $time->second && 0 === $time->microsecond;
     }
 }

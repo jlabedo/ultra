@@ -8,8 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\Coordination\Lease\CoordinatorLease;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 final readonly class PostgresCoordinatorLease implements CoordinatorLease
@@ -29,10 +29,10 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
 
         try {
             $row = $this->lockRow($coordinatorKey);
-            $now = $this->clock->now();
+            $now = $this->clock->instant();
             if (null !== $row && null !== $row['worker_id'] && null !== $row['lease_expires_at']) {
-                $leaseExpiresAt = new DatePoint($row['lease_expires_at']);
-                if ($leaseExpiresAt >= $now) {
+                $leaseExpiresAt = Instant::parse($row['lease_expires_at']);
+                if (!$leaseExpiresAt->isBefore($now)) {
                     $this->connection->rollBack();
 
                     return false;
@@ -65,7 +65,7 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
         string $workerId,
         Duration $leaseDuration = new Duration(seconds: 60),
     ): void {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf('UPDATE %s
@@ -78,7 +78,7 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
 
     public function release(string $coordinatorKey, string $workerId): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf('UPDATE %s
@@ -104,7 +104,9 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
             return false;
         }
 
-        return new \DateTimeImmutable($row['lease_expires_at']) >= $this->clock->now();
+        $leaseExpiresAt = Instant::parse($row['lease_expires_at']);
+
+        return !$leaseExpiresAt->isBefore($this->clock->instant());
     }
 
     public function markWakeEnqueued(string $coordinatorKey, Duration $ttl = new Duration(seconds: 30)): bool
@@ -113,11 +115,11 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
 
         try {
             $row = $this->lockRow($coordinatorKey);
-            $now = $this->clock->now();
+            $now = $this->clock->instant();
 
             if (null !== $row && null !== $row['worker_id'] && null !== $row['lease_expires_at']) {
-                $leaseExpiresAt = new DatePoint($row['lease_expires_at']);
-                if ($leaseExpiresAt >= $now) {
+                $leaseExpiresAt = Instant::parse($row['lease_expires_at']);
+                if (!$leaseExpiresAt->isBefore($now)) {
                     $this->connection->commit();
 
                     return false;
@@ -125,8 +127,8 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
             }
 
             if (null !== $row && null !== $row['wake_enqueued_until']) {
-                $wakeEnqueuedUntil = new DatePoint($row['wake_enqueued_until']);
-                if ($wakeEnqueuedUntil >= $now) {
+                $wakeEnqueuedUntil = Instant::parse($row['wake_enqueued_until']);
+                if (!$wakeEnqueuedUntil->isBefore($now)) {
                     $this->connection->commit();
 
                     return false;
@@ -158,7 +160,7 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
     {
         // A competing insert can wait on the unique key. Read the row only
         // after that wait so the decision includes the committed reservation.
-        $this->upsertRow($coordinatorKey, $this->clock->now());
+        $this->upsertRow($coordinatorKey, $this->clock->instant());
 
         /** @var array{worker_id: ?string, lease_expires_at: ?string, wake_enqueued_until: ?string}|false $row */
         $row = $this->connection
@@ -175,7 +177,7 @@ final readonly class PostgresCoordinatorLease implements CoordinatorLease
         return false === $row ? null : $row;
     }
 
-    private function upsertRow(string $coordinatorKey, \DateTimeImmutable $now): void
+    private function upsertRow(string $coordinatorKey, Instant $now): void
     {
         $this->connection->executeStatement(
             sprintf(

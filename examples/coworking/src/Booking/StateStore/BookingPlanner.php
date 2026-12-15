@@ -51,7 +51,7 @@ final readonly class BookingPlanner
         $requestedMinutes = [];
         foreach ($occurrences as ['slot' => $slot]) {
             Violations::throwIfAny([
-                ...BookingPolicy::slotViolations($slot, $this->clock->now()),
+                ...BookingPolicy::slotViolations($slot, $this->clock->instant()),
                 $this->bookings->hasOverlap($room, $slot)
                     ? new Violation('slot.unavailable', 'Room is already booked for this slot.')
                     : null,

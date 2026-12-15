@@ -13,6 +13,7 @@ use App\Booking\EventSourced\Write;
 use Ultra\EventSourcedState\EventSourcedStateStore;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\MessageHandling\MediatorInterface;
+use Ultra\Time\PlainDate;
 
 final readonly class EventSourcedDriver implements BookingDriver
 {
@@ -63,7 +64,7 @@ final readonly class EventSourcedDriver implements BookingDriver
 
     public function closeRoomForDay(string $roomId, string $day): void
     {
-        $this->mediator->send(new Write\CloseRoomForDay($roomId, $day));
+        $this->mediator->send(new Write\CloseRoomForDay($roomId, PlainDate::parse($day)));
     }
 
     public function usedMinutes(string $companyId, string $month): int
@@ -80,7 +81,7 @@ final readonly class EventSourcedDriver implements BookingDriver
     {
         $bookingIds = array_keys($this->states->load(
             RoomDayScheduleState::class,
-            new DomainIdentifier('roomDay', BookingIds::roomDay($roomId, $day)),
+            new DomainIdentifier('roomDay', BookingIds::roomDay($roomId, PlainDate::parse($day))),
         )->bookings);
         sort($bookingIds);
 

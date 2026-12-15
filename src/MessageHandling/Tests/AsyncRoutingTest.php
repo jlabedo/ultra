@@ -22,7 +22,7 @@ use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\RecordedEvent;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
-use Ultra\Time\DatePoint;
+use Ultra\Time\Instant;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_Compiler')]
@@ -123,7 +123,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
 
         $container->mediator()->send(
             new EmptyMessage(),
-            AsyncDispatch::scheduledAt(DatePoint::create(3000, 1, 1))->asContext(),
+            AsyncDispatch::scheduledAt(Instant::parse('3000-01-01T00:00:00Z'))->asContext(),
         );
 
         static::assertSame(1, $container->asyncQueue()->count());

@@ -8,6 +8,7 @@ use IamExample\Domain\BindingId;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
+use Ultra\Time\Instant;
 
 #[State(table: 'iam_bindings')]
 final readonly class BindingState
@@ -24,6 +25,6 @@ final readonly class BindingState
         public BindingId $id,
         public bool $active,
         #[StateColumn('expires_at')]
-        public ?int $expiresAt = null,
+        public ?Instant $expiresAt = null,
     ) {}
 }

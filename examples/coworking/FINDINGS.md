@@ -210,8 +210,6 @@ manual load, and rescheduling no longer has source/target schedule or usage copi
 - Two `ConcurrencyException` classes exist (`Ultra\EventStore\Exception` and `Ultra\UnitOfWork\Exception`). A
   retry-on-conflict policy has to catch both. Nothing retries a decision on conflict today, and a retry advice
   would fit the design naturally.
-- The Mapper does not support `Ultra\Time\DatePoint`, the type `ClockInterface::now()` returns (exact class match in
-  `DateTimeCodeGeneratorBuilder`). States and events use `\DateTimeImmutable` instead.
 
 ## Known limitations addressable by redesign
 

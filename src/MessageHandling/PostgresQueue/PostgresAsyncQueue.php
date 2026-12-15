@@ -14,7 +14,6 @@ use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
 use Ultra\Time\SystemClock;
 
@@ -38,7 +37,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         $options ??= new AsyncEnqueueOptions();
         $messageId = $options->messageId ?? AsyncMessageId::generate();
         $encoded = $this->codec->encode($envelope);
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $availableAt =
             $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
 
@@ -85,7 +84,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $leaseId = bin2hex(random_bytes(16));
         $leasedUntil = $now->add($leaseDuration);
 
@@ -110,7 +109,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                     updated_at = CAST(? AS TIMESTAMPTZ)
                 FROM next_message
                 WHERE q.id = next_message.id
-                RETURNING q.id, q.body, q.headers, q.attributes, q.attempts, q.leased_until',
+                RETURNING q.id, q.body, q.headers, q.attributes, q.attempts',
                     $this->messagesTable(),
                     $this->messagesTable(),
                 ),
@@ -147,7 +146,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             $this->codec->decode($this->normalizeBody($row['body']), $headers, $attributes),
             $leaseId,
             (int) $row['attempts'],
-            new DatePoint((string) $row['leased_until']),
+            $leasedUntil,
         );
     }
 
@@ -162,7 +161,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function release(AsyncDelivery $delivery, ?Duration $delay = null, ?\Throwable $reason = null): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $availableAt = $delay instanceof Duration ? $now->add($delay) : $now;
 
         $this->connection->executeStatement(
@@ -186,7 +185,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function renew(AsyncDelivery $delivery, Duration $leaseDuration = new Duration(seconds: 30)): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf('UPDATE %s

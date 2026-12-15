@@ -17,9 +17,11 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
-use Psr\Clock\ClockInterface;
+use Ultra\Mapper\UltraNormalizer;
 use Ultra\StateStore\QueryGuard;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\ClockInterface;
+use Ultra\Time\Instant;
 use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 
 /** Command boundary. The actor is a verified identity supplied by the transport, never by a request body. */
@@ -31,6 +33,7 @@ final readonly class Administration
         private Authorization $authorization,
         private QueryGuard $authorizationGuard,
         private ClockInterface $clock,
+        private UltraNormalizer $normalizer,
     ) {}
 
     /** @param list<Permission> $permissions */
@@ -88,10 +91,10 @@ final readonly class Administration
         });
     }
 
-    public function grant(LocalId $actor, BindingId $id, ?int $expiresAt = null): void
+    public function grant(LocalId $actor, BindingId $id, ?Instant $expiresAt = null): void
     {
         $this->sameTenant($actor, $id->tenantId);
-        if (null !== $expiresAt && $expiresAt <= $this->clock->now()->getTimestamp()) {
+        if (null !== $expiresAt && !$expiresAt->isAfter($this->clock->instant())) {
             throw new \InvalidArgumentException('A grant must expire in the future.');
         }
         $this->write($actor, 'binding.granted', $id, function () use ($id, $expiresAt): BindingState {
@@ -140,8 +143,8 @@ final readonly class Administration
                     $actor->localId,
                     $operation,
                     json_encode($target, JSON_THROW_ON_ERROR),
-                    $this->clock->now()->getTimestamp(),
-                    json_encode($next, JSON_THROW_ON_ERROR),
+                    $this->clock->instant(),
+                    json_encode($this->normalizer->toScalar($next), JSON_THROW_ON_ERROR),
                 ),
             );
         });

@@ -18,6 +18,7 @@ use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
+use Ultra\Time\Instant;
 
 /**
  * PostgreSQL implementation of the event store backed by stream queries.
@@ -120,7 +121,7 @@ final class PostgresEventStoreHStore implements EventStore
                 eventType: (string) $row['event_type'],
                 payload: $payload,
                 domainIds: $domainIds,
-                recordedAt: new \DateTimeImmutable((string) $row['recorded_at']),
+                recordedAt: Instant::parse((string) $row['recorded_at']),
                 metadata: $metadata,
             );
         }

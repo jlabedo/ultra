@@ -6,13 +6,13 @@ namespace Ultra\Projection\InMemory;
 
 use Ultra\Projection\Coordination\ProjectionCoordinatorLeaseRepositoryInterface;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 final class InMemoryProjectionCoordinatorLeaseRepository implements ProjectionCoordinatorLeaseRepositoryInterface
 {
-    /** @var array{workerId: null|string, leaseExpiresAt: null|DatePoint, wakeEnqueuedUntil: null|DatePoint} */
+    /** @var array{workerId: null|string, leaseExpiresAt: null|Instant, wakeEnqueuedUntil: null|Instant} */
     private array $row = ['workerId' => null, 'leaseExpiresAt' => null, 'wakeEnqueuedUntil' => null];
 
     public function __construct(
@@ -34,7 +34,7 @@ final class InMemoryProjectionCoordinatorLeaseRepository implements ProjectionCo
         }
 
         $row['workerId'] = $workerId;
-        $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
+        $row['leaseExpiresAt'] = $this->clock->instant()->add($leaseDuration);
         $row['wakeEnqueuedUntil'] = null;
         $this->row = $row;
 
@@ -48,7 +48,7 @@ final class InMemoryProjectionCoordinatorLeaseRepository implements ProjectionCo
             return;
         }
 
-        $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
+        $row['leaseExpiresAt'] = $this->clock->instant()->add($leaseDuration);
         $this->row = $row;
     }
 
@@ -84,14 +84,14 @@ final class InMemoryProjectionCoordinatorLeaseRepository implements ProjectionCo
             $row['leaseExpiresAt'] = null;
         }
 
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         if (null !== $row['workerId']) {
             $this->row = $row;
 
             return false;
         }
 
-        if (null !== $row['wakeEnqueuedUntil'] && $row['wakeEnqueuedUntil'] >= $now) {
+        if (null !== $row['wakeEnqueuedUntil'] && !$row['wakeEnqueuedUntil']->isBefore($now)) {
             $this->row = $row;
 
             return false;
@@ -103,9 +103,9 @@ final class InMemoryProjectionCoordinatorLeaseRepository implements ProjectionCo
         return true;
     }
 
-    /** @param array{workerId: null|string, leaseExpiresAt: null|DatePoint, wakeEnqueuedUntil: null|DatePoint} $row */
+    /** @param array{workerId: null|string, leaseExpiresAt: null|Instant, wakeEnqueuedUntil: null|Instant} $row */
     private function isLeaseExpired(array $row): bool
     {
-        return null !== $row['leaseExpiresAt'] && $row['leaseExpiresAt'] < $this->clock->now();
+        return null !== $row['leaseExpiresAt'] && $row['leaseExpiresAt']->isBefore($this->clock->instant());
     }
 }

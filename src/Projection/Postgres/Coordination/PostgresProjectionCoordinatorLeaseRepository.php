@@ -8,8 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Ultra\Projection\Coordination\ProjectionCoordinatorLeaseRepositoryInterface;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 final readonly class PostgresProjectionCoordinatorLeaseRepository implements
@@ -29,10 +29,10 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
 
         try {
             $row = $this->lockRow();
-            $now = $this->clock->now();
+            $now = $this->clock->instant();
             if (null !== $row && null !== $row['worker_id'] && null !== $row['lease_expires_at']) {
-                $leaseExpiresAt = new DatePoint($row['lease_expires_at']);
-                if ($leaseExpiresAt >= $now) {
+                $leaseExpiresAt = Instant::parse($row['lease_expires_at']);
+                if (!$leaseExpiresAt->isBefore($now)) {
                     $this->connection->rollBack();
 
                     return false;
@@ -63,7 +63,7 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
 
     public function renew(string $workerId, Duration $leaseDuration = new Duration(seconds: 60)): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf('UPDATE %s
@@ -76,7 +76,7 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
 
     public function release(string $workerId): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf('UPDATE %s
@@ -105,7 +105,9 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
             return false;
         }
 
-        return new \DateTimeImmutable($row['lease_expires_at']) >= $this->clock->now();
+        $leaseExpiresAt = Instant::parse($row['lease_expires_at']);
+
+        return !$leaseExpiresAt->isBefore($this->clock->instant());
     }
 
     public function markWakeEnqueued(Duration $ttl = new Duration(seconds: 30)): bool
@@ -114,12 +116,12 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
 
         try {
             $row = $this->lockRow();
-            $now = $this->clock->now();
+            $now = $this->clock->instant();
             $this->upsertRow($now);
 
             if (null !== $row && null !== $row['worker_id'] && null !== $row['lease_expires_at']) {
-                $leaseExpiresAt = new DatePoint($row['lease_expires_at']);
-                if ($leaseExpiresAt >= $now) {
+                $leaseExpiresAt = Instant::parse($row['lease_expires_at']);
+                if (!$leaseExpiresAt->isBefore($now)) {
                     $this->connection->commit();
 
                     return false;
@@ -127,8 +129,8 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
             }
 
             if (null !== $row && null !== $row['wake_enqueued_until']) {
-                $wakeEnqueuedUntil = new DatePoint($row['wake_enqueued_until']);
-                if ($wakeEnqueuedUntil >= $now) {
+                $wakeEnqueuedUntil = Instant::parse($row['wake_enqueued_until']);
+                if (!$wakeEnqueuedUntil->isBefore($now)) {
                     $this->connection->commit();
 
                     return false;
@@ -173,7 +175,7 @@ final readonly class PostgresProjectionCoordinatorLeaseRepository implements
         return false === $row ? null : $row;
     }
 
-    private function upsertRow(\DateTimeImmutable $now): void
+    private function upsertRow(Instant $now): void
     {
         $this->connection->executeStatement(
             sprintf(

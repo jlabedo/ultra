@@ -17,8 +17,8 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
-use Psr\Clock\ClockInterface;
 use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\PostgresMappedColumnType;
 use Ultra\MappedTable\PostgresMappedRowSetAdapterFactory;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
@@ -30,6 +30,7 @@ use Ultra\StateStore\StateMetadataFactory;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
 use Ultra\StateStore\StateTableRegistry;
+use Ultra\Time\ClockInterface;
 use Ultra\UnitOfWork\DoctrineTransactionManager;
 use Ultra\UnitOfWork\TransactionalUnitOfWorkRunner;
 use Ultra\UnitOfWork\TransactionManager;
@@ -67,7 +68,10 @@ final readonly class Runtime
             }
         }
         $metadataFactory = new StateMetadataFactory($shapes);
-        $adapters = new PostgresMappedRowSetAdapterFactory($connection);
+        $adapters = new PostgresMappedRowSetAdapterFactory($connection, [
+            'iam_bindings' => ['expires_at' => PostgresMappedColumnType::timestampWithTimeZone()],
+            'iam_audit' => ['occurred_at' => PostgresMappedColumnType::timestampWithTimeZone()],
+        ]);
         $metadata = [];
         $tables = [];
         foreach ($classes as $class) {
@@ -91,11 +95,8 @@ final readonly class Runtime
             queryGuardDefinitions: ['iam_authorization' => $definition->compile($metadataRegistry)],
             guardLockAdapter: new PostgresGuardLockAdapter($connection),
         );
-        $this->states = new StateStore(
-            $metadataRegistry,
-            $registry,
-            new UltraNormalizer(__DIR__ . '/../../var/normalizers'),
-        );
+        $normalizer = new UltraNormalizer(__DIR__ . '/../../var/normalizers');
+        $this->states = new StateStore($metadataRegistry, $registry, $normalizer);
         $this->authorizationGuard = new QueryGuard($registry, 'iam_authorization');
         $this->runner = new TransactionalUnitOfWorkRunner(
             $registry,
@@ -108,6 +109,7 @@ final readonly class Runtime
             $this->authorization,
             $this->authorizationGuard,
             $clock,
+            $normalizer,
         );
         $this->provisioning = new Provisioning($this->states, $this->runner, $clock);
     }

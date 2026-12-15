@@ -7,14 +7,32 @@ namespace Ultra\EventStore\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Time\Duration;
+use Ultra\Time\Instant;
+use Ultra\Time\StatickClock;
 
 /** @internal */
 #[CoversNamespace('Ultra\EventStore')]
 #[CoversNamespace('Ultra\EventStore_Postgres')]
 final class EventValuePersistenceTest extends StorageTestCase
 {
+    public function test_in_memory_recording_time_is_fixed_at_append_by_the_supplied_clock(): void
+    {
+        $clock = new StatickClock(new \DateTimeImmutable('2026-10-25T02:30:00.123456+02:00'));
+        $store = new InMemoryEventStore($clock);
+        $event = self::event(domainIds: ['course' => '1']);
+        static::assertNull($event->recordedAt);
+
+        $store->append([$event]);
+        $clock->sleep(Duration::hours(1));
+
+        $recordedAt = $store->load(StreamQuery::all())->events[0]->recordedAt;
+        static::assertSame('2026-10-25T00:30:00.123456Z', (string) $recordedAt);
+    }
+
     #[DataProvider('backends')]
     public function test_batched_events_keep_order_payload_identifiers_and_metadata(string $backend): void
     {
@@ -35,8 +53,9 @@ final class EventValuePersistenceTest extends StorageTestCase
         static::assertSame(self::sortAssociativeKeys($metadata), self::sortAssociativeKeys($events[0]->metadata));
         static::assertSame([], $events[1]->metadata);
         foreach ($events as $event) {
-            static::assertInstanceOf(\DateTimeImmutable::class, $event->recordedAt);
+            static::assertInstanceOf(Instant::class, $event->recordedAt);
         }
+        static::assertTrue($events[0]->recordedAt->equals($events[1]->recordedAt));
         static::assertSame(
             [2],
             array_column(

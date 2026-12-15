@@ -38,6 +38,6 @@ final readonly class CancelBooking
                 : null,
         ]);
 
-        return [$booking->cancelled(BookingPolicy::isRefundable($booking->slot(), $clock->now()))];
+        return [$booking->cancelled(BookingPolicy::isRefundable($booking->slot(), $clock->instant()))];
     }
 }

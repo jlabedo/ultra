@@ -6,6 +6,7 @@ namespace App\Booking\Classic\Entity;
 
 use App\Booking\Domain\Slot;
 use Doctrine\ORM\Mapping as ORM;
+use Ultra\Time\Instant;
 
 #[ORM\Entity]
 #[ORM\Table(name: 'cw_orm_bookings')]
@@ -23,11 +24,11 @@ class Booking
     #[ORM\Column]
     public private(set) bool $charged = true;
 
-    #[ORM\Column(name: 'start_at')]
-    public private(set) \DateTimeImmutable $start;
+    #[ORM\Column(name: 'start_at', type: 'ultra_instant')]
+    public private(set) Instant $start;
 
-    #[ORM\Column(name: 'end_at')]
-    public private(set) \DateTimeImmutable $end;
+    #[ORM\Column(name: 'end_at', type: 'ultra_instant')]
+    public private(set) Instant $end;
 
     public function __construct(
         #[ORM\Id]

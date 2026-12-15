@@ -4,6 +4,12 @@ An asynchronous handler is queued instead of executed inline. AsyncHandlerProxy 
 
 The worker reserves a delivery, executes the handler and acknowledges it. Failures release the delivery and propagate; drain stops at the first failure. Postgres reservations use leases and SKIP LOCKED. Expired deliveries can be reserved again. The current worker does not automatically renew leases, apply backoff or cap attempts.
 
+Use [Time](../time/README.md) values to schedule a message. `AsyncDispatch::scheduledAt()` and
+`AsyncEnqueueOptions::$availableAt` take an `Instant`. For a relative delay use
+`AsyncDispatch::delayedBy()` with a `Duration`. A message becomes available at its scheduled
+instant. `AsyncDelivery::$leasedUntil` is the `Instant` through which the reservation holds.
+The message becomes eligible for redelivery once the clock passes that instant.
+
 ## Outbox and external effects
 
 AsyncQueueUnitOfWork buffers enqueues and AsyncReceiverUnitOfWork buffers acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `#[Asynchronous]` alone does not establish this configuration.

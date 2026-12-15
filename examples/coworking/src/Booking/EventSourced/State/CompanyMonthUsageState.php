@@ -33,7 +33,7 @@ final class CompanyMonthUsageState
     #[EventSourcingHandler]
     public function onBooked(RoomBooked $event): void
     {
-        $this->charges[$event->bookingId] = self::minutes($event->start, $event->end);
+        $this->charges[$event->bookingId] = $event->slot()->minutes();
     }
 
     /**
@@ -51,7 +51,7 @@ final class CompanyMonthUsageState
             return;
         }
 
-        $this->charges[$event->bookingId] = self::minutes($event->start, $event->end);
+        $this->charges[$event->bookingId] = $event->slot()->minutes();
     }
 
     #[EventSourcingHandler]
@@ -60,10 +60,5 @@ final class CompanyMonthUsageState
         if ($event->refunded) {
             unset($this->charges[$event->bookingId]);
         }
-    }
-
-    private static function minutes(\DateTimeImmutable $start, \DateTimeImmutable $end): int
-    {
-        return intdiv($end->getTimestamp() - $start->getTimestamp(), 60);
     }
 }

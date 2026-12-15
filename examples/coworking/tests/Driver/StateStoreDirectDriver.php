@@ -11,6 +11,7 @@ use App\Booking\StateStoreDirect\State\Booking;
 use App\Booking\StateStoreDirect\State\Company;
 use App\Booking\StateStoreDirect\State\Room;
 use Ultra\StateStore\StateStore;
+use Ultra\Time\PlainDate;
 
 final readonly class StateStoreDirectDriver implements BookingDriver
 {
@@ -62,7 +63,7 @@ final readonly class StateStoreDirectDriver implements BookingDriver
 
     public function closeRoomForDay(string $roomId, string $day): void
     {
-        $this->service->closeRoomForDay($roomId, $day);
+        $this->service->closeRoomForDay($roomId, PlainDate::parse($day));
     }
 
     public function usedMinutes(string $companyId, string $month): int
@@ -76,7 +77,7 @@ final readonly class StateStoreDirectDriver implements BookingDriver
     {
         $room = $this->stateStore->load(Room::class, $roomId);
 
-        return null === $room ? [] : $this->bookings->bookingIdsOnDay($room, $day);
+        return null === $room ? [] : $this->bookings->bookingIdsOnDay($room, PlainDate::parse($day));
     }
 
     public function bookingStatus(string $bookingId): ?string

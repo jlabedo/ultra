@@ -6,13 +6,13 @@ namespace Ultra\Coordination\InMemory;
 
 use Ultra\Coordination\Lease\CoordinatorLease;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 final class InMemoryCoordinatorLease implements CoordinatorLease
 {
-    /** @var array<string, array{workerId: null|string, leaseExpiresAt: null|DatePoint, wakeEnqueuedUntil: null|DatePoint}> */
+    /** @var array<string, array{workerId: null|string, leaseExpiresAt: null|Instant, wakeEnqueuedUntil: null|Instant}> */
     private array $rows = [];
 
     public function __construct(
@@ -37,7 +37,7 @@ final class InMemoryCoordinatorLease implements CoordinatorLease
         }
 
         $row['workerId'] = $workerId;
-        $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
+        $row['leaseExpiresAt'] = $this->clock->instant()->add($leaseDuration);
         $row['wakeEnqueuedUntil'] = null;
         $this->rows[$coordinatorKey] = $row;
 
@@ -54,7 +54,7 @@ final class InMemoryCoordinatorLease implements CoordinatorLease
             return;
         }
 
-        $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
+        $row['leaseExpiresAt'] = $this->clock->instant()->add($leaseDuration);
         $this->rows[$coordinatorKey] = $row;
     }
 
@@ -90,14 +90,14 @@ final class InMemoryCoordinatorLease implements CoordinatorLease
             $row['leaseExpiresAt'] = null;
         }
 
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         if (null !== $row['workerId']) {
             $this->rows[$coordinatorKey] = $row;
 
             return false;
         }
 
-        if (null !== $row['wakeEnqueuedUntil'] && $row['wakeEnqueuedUntil'] >= $now) {
+        if (null !== $row['wakeEnqueuedUntil'] && !$row['wakeEnqueuedUntil']->isBefore($now)) {
             $this->rows[$coordinatorKey] = $row;
 
             return false;
@@ -109,7 +109,7 @@ final class InMemoryCoordinatorLease implements CoordinatorLease
         return true;
     }
 
-    /** @return array{workerId: null|string, leaseExpiresAt: null|DatePoint, wakeEnqueuedUntil: null|DatePoint} */
+    /** @return array{workerId: null|string, leaseExpiresAt: null|Instant, wakeEnqueuedUntil: null|Instant} */
     private function row(string $coordinatorKey): array
     {
         return (
@@ -117,9 +117,9 @@ final class InMemoryCoordinatorLease implements CoordinatorLease
         );
     }
 
-    /** @param array{workerId: null|string, leaseExpiresAt: null|DatePoint, wakeEnqueuedUntil: null|DatePoint} $row */
+    /** @param array{workerId: null|string, leaseExpiresAt: null|Instant, wakeEnqueuedUntil: null|Instant} $row */
     private function isLeaseExpired(array $row): bool
     {
-        return null !== $row['leaseExpiresAt'] && $row['leaseExpiresAt'] < $this->clock->now();
+        return null !== $row['leaseExpiresAt'] && $row['leaseExpiresAt']->isBefore($this->clock->instant());
     }
 }

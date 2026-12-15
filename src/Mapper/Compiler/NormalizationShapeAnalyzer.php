@@ -97,6 +97,10 @@ final readonly class NormalizationShapeAnalyzer
             return $this->forRuntimeNormalizer($runtimeNormalizer);
         }
 
+        if (isset(TimeCodeGeneratorBuilder::SCALAR_TYPES[$class])) {
+            return ['kind' => 'scalar', 'types' => [TimeCodeGeneratorBuilder::SCALAR_TYPES[$class]]];
+        }
+
         if (enum_exists($class)) {
             $reflection = new \ReflectionEnum($class);
             $backingType = $reflection->getBackingType();

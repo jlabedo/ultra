@@ -8,13 +8,13 @@ use Ultra\EventStore\Checkpoint;
 use Ultra\Projection\ProjectionSegment;
 use Ultra\Projection\ProjectionSegmentRepositoryInterface;
 use Ultra\Time\ClockInterface;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepositoryInterface
 {
-    /** @var array<string, array<int, array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|DatePoint}>> */
+    /** @var array<string, array<int, array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|Instant}>> */
     private array $segments = [];
 
     public function __construct(
@@ -58,7 +58,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         }
 
         $row['workerId'] = $workerId;
-        $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
+        $row['leaseExpiresAt'] = $this->clock->instant()->add($leaseDuration);
         $this->segments[$projectionId][$bucketFrom] = $row;
 
         return $this->toSegment($projectionId, $row);
@@ -78,7 +78,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         }
 
         $row['checkpoint'] = $checkpoint;
-        $row['leaseExpiresAt'] = $caughtUp ? null : $this->clock->now()->add($leaseDuration);
+        $row['leaseExpiresAt'] = $caughtUp ? null : $this->clock->instant()->add($leaseDuration);
         if ($caughtUp) {
             $row['workerId'] = null;
         }
@@ -108,7 +108,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
                 continue;
             }
 
-            if (null === $row['leaseExpiresAt'] || $row['leaseExpiresAt'] >= $this->clock->now()) {
+            if (null === $row['leaseExpiresAt'] || !$row['leaseExpiresAt']->isBefore($this->clock->instant())) {
                 continue;
             }
 
@@ -160,7 +160,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
         foreach ($segments as $segment) {
             $row = $this->segments[$projectionId][$segment->bucketFrom];
             $row['workerId'] = $ownerId;
-            $row['leaseExpiresAt'] = $this->clock->now()->add($leaseDuration);
+            $row['leaseExpiresAt'] = $this->clock->instant()->add($leaseDuration);
             $this->segments[$projectionId][$segment->bucketFrom] = $row;
         }
 
@@ -291,7 +291,7 @@ final class InMemoryProjectionSegmentRepository implements ProjectionSegmentRepo
     }
 
     /**
-     * @param array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|DatePoint} $row
+     * @param array{bucketFrom: int, bucketTo: int, checkpoint: Checkpoint, workerId: null|string, leaseExpiresAt: null|Instant} $row
      */
     private function toSegment(string $projectionId, array $row): ProjectionSegment
     {

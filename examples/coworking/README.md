@@ -53,6 +53,11 @@ new related states can be saved in one flush regardless of table order.
 
 Companies buy a monthly pool of meeting-room minutes shared by their members.
 
+A `Slot` holds two [`Instant` values](../../docs/time/README.md) and excludes its end. Its length is a
+`Duration`. The booking calendar uses UTC for the room day (`PlainDate`), opening hours (`PlainTime`) and
+monthly quotas. `Slot::of()` reads a date and time without an offset as UTC. An explicit offset identifies
+the instant, so `2026-10-01T00:00:00+12:00` and `2026-09-30 12:00` both count towards September.
+
 - A member's email is unique, ignoring case.
 - A room cannot have two bookings overlapping in time; slots follow a 30-minute grid, opening hours and a maximum length.
 - The company pool for the month of the booking cannot be exceeded.
@@ -71,5 +76,9 @@ docker compose up -d   # from the repository root
 composer install
 vendor/bin/phpunit
 ```
+
+The tests recreate the example tables. For a retained Doctrine schema with UTC timestamps stored without
+a timezone, apply [the booking migration](src/Infrastructure/migrate-utc-bookings.sql) once. The two
+State Store variants already use `TIMESTAMPTZ`. The event payloads keep their `start` and `end` fields.
 
 See [FINDINGS.md](FINDINGS.md) for the design review.

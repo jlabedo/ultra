@@ -27,6 +27,12 @@ Denormalization preserves the instant and microseconds; `DateTimeInterface` prop
 `DateTimeImmutable`. Nullable date properties preserve null. The representation preserves the offset,
 but does not store a named timezone's identity or daylight-saving rules.
 
+[Ultra Time](../time/README.md) values use scalar representations at the root and in properties.
+`Instant`, `PlainDate`, `PlainTime` and `ZonedDateTime` use their ISO strings. A zoned value includes
+both offset and timezone name, preserving the selected occurrence of a repeated hour.
+`Duration` uses a signed integer count of microseconds. Regenerate compiled normalizers when
+adopting these representations.
+
 ## Custom normalizers
 
 Register RuntimeNormalizerInterface implementations during configuration, before normalization or code generation. Registration uses exact handled types. Already generated normalizers take precedence in the in-memory cache, and registered runtime types influence generated code for nested values.

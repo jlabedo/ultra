@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\Mapper\Tests\Fixtures\Address;
 use Ultra\Mapper\Tests\Fixtures\ArrayOfArrayOfObject;
 use Ultra\Mapper\Tests\Fixtures\ArrayOfArrays;
+use Ultra\Mapper\Tests\Fixtures\Booking;
 use Ultra\Mapper\Tests\Fixtures\Complex;
 use Ultra\Mapper\Tests\Fixtures\Customer;
 use Ultra\Mapper\Tests\Fixtures\DeepNest;
@@ -28,6 +29,11 @@ use Ultra\Mapper\Tests\Fixtures\Status;
 use Ultra\Mapper\Tests\Fixtures\TemporalValue;
 use Ultra\Mapper\Tests\Fixtures\User;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
+use Ultra\Time\Duration;
+use Ultra\Time\Instant;
+use Ultra\Time\PlainDate;
+use Ultra\Time\PlainTime;
+use Ultra\Time\ZonedDateTime;
 
 /** @internal */
 #[CoversNamespace('Ultra\Mapper')]
@@ -119,6 +125,26 @@ final class RepresentationTest extends MapperTestCase
             ['date' => '2024-06-01T12:34:56.654321-03:00'],
         ];
         yield 'nullable date absent' => [new TemporalValue(null), ['date' => null]];
+        yield 'standalone instant' => [Instant::parse('2026-06-15T14:30:00+02:00'), '2026-06-15T12:30:00Z'];
+        $date = new PlainDate(2026, 10, 25);
+        $time = new PlainTime(2, 30);
+        $duration = Duration::minutes(30);
+        $createdAt = Instant::parse('2026-06-15T12:30:00.123456Z');
+        $fields = [
+            'date' => '2026-10-25',
+            'time' => '02:30:00',
+            'duration' => 1_800_000_000,
+            'createdAt' => '2026-06-15T12:30:00.123456Z',
+        ];
+        $scheduledFor = '2026-10-25T02:30:00+01:00[Europe/Paris]';
+        yield 'booking with an explicit occurrence of a repeated hour' => [
+            new Booking($date, $time, $duration, $createdAt, ZonedDateTime::parse($scheduledFor)),
+            $fields + ['scheduledFor' => $scheduledFor],
+        ];
+        yield 'booking without a schedule' => [
+            new Booking($date, $time, $duration, $createdAt, null),
+            $fields + ['scheduledFor' => null],
+        ];
         yield 'nested AsValue wrappers' => [new OuterValue(new InnerValue(42)), 42];
         yield 'backed enum and nullable enum absent' => [
             new EnumHolder(Status::ACTIVE),

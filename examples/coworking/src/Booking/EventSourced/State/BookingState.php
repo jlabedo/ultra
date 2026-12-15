@@ -35,14 +35,14 @@ final class BookingState
         $this->roomId = $event->roomId;
         $this->memberId = $event->memberId;
         $this->companyId = $event->companyId;
-        $this->slot = new Slot($event->start, $event->end);
+        $this->slot = $event->slot();
     }
 
     #[EventSourcingHandler]
     public function onRescheduled(BookingRescheduled $event): void
     {
         $this->roomId = $event->roomId;
-        $this->slot = new Slot($event->start, $event->end);
+        $this->slot = $event->slot();
     }
 
     #[EventSourcingHandler]

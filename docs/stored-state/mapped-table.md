@@ -176,8 +176,10 @@ configured types provide encoding, decoding and SQL casts for single writes, bul
 `timestamp()` targets `TIMESTAMP(6) WITHOUT TIME ZONE`: it preserves wall-clock values and returns them
 as RFC 3339 strings with a UTC offset. `timestampWithTimeZone()` targets `TIMESTAMP(6) WITH TIME ZONE`:
 it preserves instants and microseconds, while returned offsets follow the database session's timezone.
-Both accept date strings, `DateTimeInterface` objects and null. PostgreSQL validates string timestamp values;
-its timezone-aware storage does not retain the original textual offset or named timezone.
+Both accept date strings, `DateTimeInterface` objects and null. For `timestampWithTimeZone()` you can
+also write an [`Instant`](../time/README.md#storing-an-instant) directly. Read the resulting RFC 3339
+string with `Instant::parse()`. PostgreSQL validates string timestamp values and discards the original
+textual offset or named timezone on storage.
 
 ```php
 $factory = new PostgresMappedRowSetAdapterFactory($connection, [

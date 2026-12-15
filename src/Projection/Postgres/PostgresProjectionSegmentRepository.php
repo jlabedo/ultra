@@ -27,7 +27,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
      */
     public function ensureInitialized(string $projectionId): bool
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $affected = $this->connection->executeStatement(
             sprintf('INSERT INTO %s (projection_id, bucket_from, bucket_to, checkpoint, updated_at)
@@ -55,7 +55,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
         string $workerId,
         Duration $leaseDuration = new Duration(seconds: 60),
     ): ?ProjectionSegment {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $row = $this->connection
             ->executeQuery(
@@ -102,7 +102,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
         bool $caughtUp,
         Duration $leaseDuration = new Duration(seconds: 60),
     ): void {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         if ($caughtUp) {
             $this->connection->executeStatement(
@@ -156,7 +156,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
 
     public function releaseClaimedSegment(ProjectionSegment $segment, string $workerId): void
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->executeStatement(
             sprintf(
@@ -172,7 +172,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
 
     public function recoverExpiredClaims(string $projectionId): int
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $count = $this->connection->executeStatement(
             sprintf(
@@ -228,7 +228,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
         string $ownerId,
         Duration $leaseDuration = new Duration(seconds: 60),
     ): array {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $this->connection->beginTransaction();
 
         try {
@@ -303,7 +303,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
 
         $this->assertSegmentsExactlyCoverRange($projectionId, $segments, $bucketFrom, $bucketTo);
 
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $this->connection->beginTransaction();
 
         try {
@@ -406,7 +406,7 @@ final readonly class PostgresProjectionSegmentRepository implements ProjectionSe
 
         $mid = $segment->bucketFrom + intdiv($rangeSize, 2);
         $serializedCheckpoint = $checkpoint->serialize();
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         $this->connection->beginTransaction();
 

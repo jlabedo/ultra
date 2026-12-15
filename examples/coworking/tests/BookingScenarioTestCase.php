@@ -7,6 +7,7 @@ namespace App\Tests;
 use App\Booking\Domain\Slot;
 use App\Tests\Driver\BookingDriver;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
+use Ultra\Time\Duration;
 
 /**
  * Behavior every flavor must satisfy. The clock is frozen at 2026-09-01 09:00 UTC (a Tuesday).
@@ -44,6 +45,27 @@ abstract class BookingScenarioTestCase extends CoworkingKernelTestCase
         self::assertSame(['b1', 'b3'], $this->driver()->bookingsOnDay('blue', '2026-09-10'));
     }
 
+    public function test_offsets_are_resolved_before_checking_opening_hours_availability_and_quota(): void
+    {
+        $this->givenAcmeWithAdaAndGrace();
+        $this->driver()->book('b1', 'blue', 'ada', Slot::of('2026-10-01T00:00:00+12:00', '2026-10-01T01:00:00+12:00'));
+
+        self::assertSame(['b1'], $this->driver()->bookingsOnDay('blue', '2026-09-30'));
+        self::assertSame([], $this->driver()->bookingsOnDay('blue', '2026-10-01'));
+        self::assertSame(60, $this->driver()->usedMinutes('acme', '2026-09'));
+        self::assertSame(0, $this->driver()->usedMinutes('acme', '2026-10'));
+        $this->assertViolation('slot.unavailable', fn() => $this->driver()->book(
+            'b2',
+            'blue',
+            'grace',
+            Slot::of('2026-09-30 12:00', '2026-09-30 13:00'),
+        ));
+
+        $this->driver()->closeRoomForDay('blue', '2026-09-30');
+        self::assertSame('cancelled', $this->driver()->bookingStatus('b1'));
+        self::assertSame(0, $this->driver()->usedMinutes('acme', '2026-09'));
+    }
+
     public function test_slot_rules_are_enforced(): void
     {
         $this->givenAcmeWithAdaAndGrace();
@@ -53,6 +75,12 @@ abstract class BookingScenarioTestCase extends CoworkingKernelTestCase
             'blue',
             'ada',
             Slot::of('2026-09-10 10:15', '2026-09-10 11:00'),
+        ));
+        $this->assertViolation('slot.off_grid', fn() => $this->driver()->book(
+            'b1',
+            'blue',
+            'ada',
+            Slot::of('2026-09-10T10:00:00.000001Z', '2026-09-10 11:00'),
         ));
         $this->assertViolation('slot.outside_opening_hours', fn() => $this->driver()->book(
             'b1',
@@ -121,6 +149,16 @@ abstract class BookingScenarioTestCase extends CoworkingKernelTestCase
         self::assertSame(0, $this->driver()->usedMinutes('acme', '2026-09'));
         $this->driver()->book('b2', 'blue', 'grace', Slot::of('2026-09-10 10:00', '2026-09-10 11:00'));
         self::assertSame(['b2'], $this->driver()->bookingsOnDay('blue', '2026-09-10'));
+    }
+
+    public function test_cancellation_exactly_24_hours_before_the_booking_is_refunded(): void
+    {
+        $this->givenAcmeWithAdaAndGrace();
+        $this->driver()->book('b1', 'blue', 'ada', Slot::of('2026-09-02 09:00', '2026-09-02 10:00'));
+
+        $this->driver()->cancel('b1', 'ada');
+
+        self::assertSame(0, $this->driver()->usedMinutes('acme', '2026-09'));
     }
 
     public function test_late_cancellation_frees_the_slot_but_is_still_charged(): void
@@ -224,11 +262,12 @@ abstract class BookingScenarioTestCase extends CoworkingKernelTestCase
     public function test_a_weekly_series_checks_each_months_quota_separately(): void
     {
         $this->givenAcmeWithAdaAndGrace(monthlyMinutes: 120);
-        $this->driver()->bookWeekly('s1', 'blue', 'ada', Slot::of('2026-09-22 10:00', '2026-09-22 11:00'), 3);
+        self::clock()->sleep(Duration::days(60));
+        $this->driver()->bookWeekly('s1', 'blue', 'ada', Slot::of('2026-12-22 10:00', '2026-12-22 11:00'), 3);
 
-        self::assertSame(120, $this->driver()->usedMinutes('acme', '2026-09'));
-        self::assertSame(60, $this->driver()->usedMinutes('acme', '2026-10'));
-        self::assertSame(['s1#2'], $this->driver()->bookingsOnDay('blue', '2026-10-06'));
+        self::assertSame(120, $this->driver()->usedMinutes('acme', '2026-12'));
+        self::assertSame(60, $this->driver()->usedMinutes('acme', '2027-01'));
+        self::assertSame(['s1#2'], $this->driver()->bookingsOnDay('blue', '2027-01-05'));
     }
 
     public function test_a_later_months_quota_failure_discards_the_entire_weekly_series(): void

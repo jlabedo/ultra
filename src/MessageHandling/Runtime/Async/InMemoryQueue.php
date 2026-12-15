@@ -6,6 +6,7 @@ namespace Ultra\MessageHandling\Async;
 
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver
@@ -13,9 +14,9 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver
     /**
      * @var array<string, array{
      *     envelope: AsyncEnvelope,
-     *     availableAt: \DateTimeImmutable,
+     *     availableAt: Instant,
      *     leaseId: null|string,
-     *     leasedUntil: null|\DateTimeImmutable,
+     *     leasedUntil: null|Instant,
      *     attempts: int
      * }>
      */
@@ -32,7 +33,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver
     {
         $options ??= new AsyncEnqueueOptions();
         $messageId = $options->messageId ?? AsyncMessageId::generate();
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $availableAt =
             $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
 
@@ -60,14 +61,18 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver
 
     public function reserve(Duration $leaseDuration = new Duration(seconds: 30)): ?AsyncDelivery
     {
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
 
         foreach ($this->messages as $id => $message) {
-            if ($message['availableAt'] > $now) {
+            if ($message['availableAt']->isAfter($now)) {
                 continue;
             }
 
-            if (null !== $message['leaseId'] && null !== $message['leasedUntil'] && $message['leasedUntil'] >= $now) {
+            if (
+                null !== $message['leaseId']
+                && null !== $message['leasedUntil']
+                && !$message['leasedUntil']->isBefore($now)
+            ) {
                 continue;
             }
 
@@ -111,7 +116,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver
             return;
         }
 
-        $now = $this->clock->now();
+        $now = $this->clock->instant();
         $this->messages[$delivery->messageId->value] = [
             ...$message,
             'availableAt' => $delay instanceof Duration ? $now->add($delay) : $now,
@@ -129,7 +134,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver
 
         $this->messages[$delivery->messageId->value] = [
             ...$message,
-            'leasedUntil' => $this->clock->now()->add($leaseDuration),
+            'leasedUntil' => $this->clock->instant()->add($leaseDuration),
         ];
     }
 

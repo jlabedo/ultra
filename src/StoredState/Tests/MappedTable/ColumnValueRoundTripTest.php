@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\PostgresMappedColumnType;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Time\Instant;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -51,6 +52,12 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
             'timestampWithTimeZone',
             new \DateTimeImmutable('2026-05-25T12:34:56.123456-03:00'),
             '2026-05-25T15:34:56.123456+00:00',
+        ];
+        yield 'Ultra instant' => [
+            'expires_on',
+            'timestampWithTimeZone',
+            Instant::fromEpochMicroseconds(-1),
+            '1969-12-31T23:59:59.999999+00:00',
         ];
         yield 'integer stored as text' => ['note', 'text', 42, '42'];
     }

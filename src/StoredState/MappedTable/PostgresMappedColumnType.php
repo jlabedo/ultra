@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\Time\Instant;
+
 final readonly class PostgresMappedColumnType
 {
     private const TEXT = 'text';
@@ -12,6 +14,7 @@ final readonly class PostgresMappedColumnType
     private const JSON = 'json';
     private const DATE = 'date';
     private const TIMESTAMP = 'timestamp';
+    private const TIMESTAMPTZ = 'timestamptz';
 
     private function __construct(
         public string $sqlType,
@@ -60,7 +63,7 @@ final readonly class PostgresMappedColumnType
 
     public static function timestampWithTimeZone(): self
     {
-        return new self('TIMESTAMP(6) WITH TIME ZONE', self::TIMESTAMP);
+        return new self('TIMESTAMP(6) WITH TIME ZONE', self::TIMESTAMPTZ);
     }
 
     public function encode(mixed $value): mixed
@@ -77,7 +80,11 @@ final readonly class PostgresMappedColumnType
             return self::encodeDate($value);
         }
 
-        if (self::TIMESTAMP === $this->kind) {
+        if (self::TIMESTAMPTZ === $this->kind && $value instanceof Instant) {
+            return (string) $value;
+        }
+
+        if (self::TIMESTAMP === $this->kind || self::TIMESTAMPTZ === $this->kind) {
             return self::encodeTimestamp($value);
         }
 
@@ -113,7 +120,7 @@ final readonly class PostgresMappedColumnType
             return self::decodeDate($value);
         }
 
-        if (self::TIMESTAMP === $this->kind) {
+        if (self::TIMESTAMP === $this->kind || self::TIMESTAMPTZ === $this->kind) {
             return new \DateTimeImmutable(self::encodeTimestamp($value), new \DateTimeZone('UTC'))->format(
                 'Y-m-d\TH:i:s.uP',
             );
@@ -172,9 +179,7 @@ final readonly class PostgresMappedColumnType
             self::DATE => self::encodeTextArray(array_map(static fn(mixed $value): ?string => null === $value
                 ? null
                 : self::encodeDate($value), $values)),
-            self::TIMESTAMP => self::encodeTextArray(array_map(static fn(mixed $value): ?string => null === $value
-                ? null
-                : self::encodeTimestamp($value), $values)),
+            self::TIMESTAMP, self::TIMESTAMPTZ => self::encodeTextArray(array_map($this->encode(...), $values)),
             self::JSON => self::encodeTextArray(array_map(static fn(mixed $value): ?string => null === $value
                 ? null
                 : self::encodeJson($value), $values)),

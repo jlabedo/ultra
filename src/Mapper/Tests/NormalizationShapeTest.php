@@ -23,6 +23,8 @@ use Ultra\Mapper\Tests\Fixtures\UnitEnum;
 use Ultra\Mapper\Tests\Fixtures\UntypedId;
 use Ultra\Mapper\Tests\Support\MapperTestCase;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
+use Ultra\Time\Duration;
+use Ultra\Time\ZonedDateTime;
 
 /** @internal */
 #[CoversNamespace('Ultra\Mapper')]
@@ -68,6 +70,8 @@ final class NormalizationShapeTest extends MapperTestCase
             ],
         ];
         yield 'nested value wrappers' => [OuterValue::class, [], ['kind' => 'scalar', 'types' => ['int']]];
+        yield 'zoned date and time' => [ZonedDateTime::class, [], ['kind' => 'scalar', 'types' => ['string']]];
+        yield 'duration in microseconds' => [Duration::class, [], ['kind' => 'scalar', 'types' => ['int']]];
         yield 'backed enum' => [Status::class, [], ['kind' => 'scalar', 'types' => ['string']]];
     }
 

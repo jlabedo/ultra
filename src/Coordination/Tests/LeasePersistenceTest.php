@@ -11,6 +11,7 @@ use Ultra\Coordination\Tests\Support\CoordinationTestCase;
 use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLease;
 use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Time\Duration;
 use Ultra\Time\StatickClock;
 
 /** @internal */
@@ -84,6 +85,23 @@ final class LeasePersistenceTest extends CoordinationTestCase
             $lease->release('a', 'w2');
             static::assertTrue($lease->hasLiveCoordinator('a'));
         }
+    }
+
+    public function test_lease_deadlines_survive_session_timezone_changes_to_the_microsecond(): void
+    {
+        [$connection, $table] = $this->postgresTable('leases');
+        $clock = new StatickClock(new \DateTimeImmutable('2026-10-25T02:59:59.999999+02:00'));
+        $lease = new PostgresCoordinatorLease($connection, $table, $clock);
+
+        $connection->executeStatement("SET TIME ZONE 'Europe/Paris'");
+        static::assertTrue($lease->acquire('a', 'w1', Duration::microseconds(2)));
+        $clock->sleep(Duration::microseconds(2));
+        static::assertTrue($lease->hasLiveCoordinator('a'));
+
+        $connection->executeStatement("SET TIME ZONE 'Asia/Kathmandu'");
+        static::assertFalse($lease->acquire('a', 'w2'));
+        $clock->sleep(Duration::microseconds(1));
+        static::assertTrue($lease->acquire('a', 'w2'));
     }
 
     public function test_rollback_discards_ownership(): void

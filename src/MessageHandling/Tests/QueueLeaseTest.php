@@ -38,9 +38,13 @@ final class QueueLeaseTest extends QueueTestCase
     {
         $f = $this->fixture($backend);
         $id = $f->queue->enqueue($this->envelope('first'));
-        $stale = $f->queue->reserve(Duration::seconds(10));
+        $duration = new Duration(seconds: 10, microseconds: 1_001);
+        $stale = $f->queue->reserve($duration);
         static::assertInstanceOf(AsyncDelivery::class, $stale);
-        $f->clock->sleep(Duration::seconds(11));
+        $f->clock->sleep($duration);
+        static::assertTrue($stale->leasedUntil->equals($f->clock->instant()));
+        static::assertNull($f->queue->reserve());
+        $f->clock->sleep(Duration::microseconds(1));
         $current = $f->queue->reserve(Duration::seconds(10));
         static::assertInstanceOf(AsyncDelivery::class, $current);
         static::assertSame($id->value, $current->messageId->value);

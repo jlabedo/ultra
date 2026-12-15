@@ -22,7 +22,8 @@ Source code and documentation follow functional contexts. Use the task table to 
 | Dirty-key tracking, coordinator leases or wake signals | [Coordination](coordination/README.md) | [Coordination](../src/Coordination) | Coordination, Coordination_Postgres |
 | Flush ordering, transaction boundaries or nested work | [Transactions](transactions/README.md) | [UnitOfWork](../src/UnitOfWork) | UnitOfWork |
 | Symfony assembly or extension registration | [UltraBundle](../src/Symfony/Bundle/UltraBundle.php), [ContainerExtension](../src/Symfony/Container/ContainerExtension.php), then the affected context's integration page | [Symfony](../src/Symfony) | SymfonyBundle, Container |
-| Shared compiler helpers or clock primitives | Current contracts and tests in [CodeGeneration](../src/CodeGeneration) or [Time](../src/Time) | [CodeGeneration](../src/CodeGeneration), [Time](../src/Time) | CodeGeneration, Time |
+| Instants, dates, times, timezones, durations or clocks | [Time](time/README.md) | [Time](../src/Time) | Time |
+| Shared compiler helpers | Current contracts and tests in [CodeGeneration](../src/CodeGeneration) | [CodeGeneration](../src/CodeGeneration) | CodeGeneration |
 | Installing Ultra, setup, tooling or test execution | [Development](development.md) | [Testing](../src/Testing) | Root package, root tooling, Testing, ultra/testing-postgres |
 | Running or comparing benchmarks | [Benchmark tooling](development.md#benchmarks); for EventStore scenarios or GIN maintenance, [Postgres workloads](event-sourcing/postgres.md#benchmarks) | [Testing](../src/Testing), [EventSourcing](../src/EventSourcing) | Root tooling, EventStore_Postgres |
 | CI workflows or service startup | [Continuous integration](development.md#continuous-integration), then [documentation changes](development.md#documentation-changes) | [Testing](../src/Testing) | Root tooling |

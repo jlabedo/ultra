@@ -8,8 +8,8 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
@@ -31,7 +31,7 @@ final class QueueSchedulingTest extends QueueTestCase
     ): void {
         $f = $this->fixture($backend);
         $options = $absolute
-            ? new AsyncEnqueueOptions(availableAt: DatePoint::create(2026, 1, 1, 0, 0, 10))
+            ? new AsyncEnqueueOptions(availableAt: Instant::parse('2026-01-01T01:00:10+01:00'))
             : new AsyncEnqueueOptions(delay: Duration::seconds(10));
         $f->queue->enqueue($this->envelope('scheduled'), $options);
         static::assertNull($f->queue->reserve());
@@ -63,7 +63,7 @@ final class QueueSchedulingTest extends QueueTestCase
     public static function invalidOptions(): iterable
     {
         yield 'relative and absolute' => [
-            ['delay' => Duration::seconds(10), 'availableAt' => DatePoint::create(2026, 1, 1)],
+            ['delay' => Duration::seconds(10), 'availableAt' => Instant::parse('2026-01-01T00:00:00Z')],
             'cannot define both delay and availableAt',
         ];
         yield 'empty key' => [['key' => ''], 'key must be null or a non-empty string'];

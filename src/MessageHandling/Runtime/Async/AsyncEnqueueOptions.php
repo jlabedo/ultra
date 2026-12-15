@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling\Async;
 
-use Ultra\Time\DatePoint;
 use Ultra\Time\Duration;
+use Ultra\Time\Instant;
 
 final readonly class AsyncEnqueueOptions
 {
     public function __construct(
         public ?AsyncMessageId $messageId = null,
         public ?Duration $delay = null,
-        public ?DatePoint $availableAt = null,
+        public ?Instant $availableAt = null,
         public ?string $key = null,
         public bool $replace = false,
     ) {

@@ -30,13 +30,13 @@ CREATE TABLE IF NOT EXISTS iam_bindings (
     tenant_id TEXT NOT NULL, principal_type TEXT NOT NULL CHECK (principal_type IN ('subject', 'group')),
     principal_id TEXT NOT NULL, role_id TEXT NOT NULL,
     scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-    active BOOLEAN NOT NULL, expires_at BIGINT,
+    active BOOLEAN NOT NULL, expires_at TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, principal_type, principal_id, role_id, scope_type, scope_id),
     FOREIGN KEY (tenant_id, role_id) REFERENCES iam_roles DEFERRABLE INITIALLY DEFERRED,
     CHECK ((scope_type = 'tenant' AND scope_id = '*') OR (scope_type <> 'tenant' AND scope_id <> '*'))
 );
 CREATE TABLE IF NOT EXISTS iam_audit (
     entry_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES iam_tenants,
-    actor_id TEXT NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL, occurred_at BIGINT NOT NULL, snapshot TEXT NOT NULL
+    actor_id TEXT NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL, occurred_at TIMESTAMPTZ NOT NULL, snapshot TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS iam_audit_tenant ON iam_audit (tenant_id, occurred_at, entry_id);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore;
 
+use Ultra\Time\Instant;
+
 readonly class Event
 {
     /**
@@ -15,7 +17,7 @@ readonly class Event
         public string $eventType,
         public array $payload,
         public array $domainIds,
-        public ?\DateTimeImmutable $recordedAt = null,
+        public ?Instant $recordedAt = null,
         public array $metadata = [],
     ) {
         if ([] === $domainIds) {
