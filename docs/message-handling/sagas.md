@@ -160,14 +160,17 @@ applies to queued deliveries. The caller owns retries for synchronous work.
 
 ## Run the example
 
-After [setup](../development.md#setup), run the [saga tests](../../src/MessageHandling/Tests/Stateful/SagaTest.php)
-with the compiled bus, in-memory storage and queue worker.
+After [setup](../development.md#setup), start with the [isolated decisions](decisions.md#test-a-decision-in-isolation)
+to check the returned progress, shipment command and expiry schedule. Then run the
+[saga tests](../../src/MessageHandling/Tests/Stateful/SagaTest.php) with the compiled bus,
+in-memory storage and queue worker.
 
 ```sh
+bin/phpunit src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php
 bin/phpunit src/MessageHandling/Tests/Stateful/SagaTest.php
 ```
 
-The tests interleave two orders, repeat events and race two first deliveries. They advance a
+The integration tests interleave two orders, repeat events and race two first deliveries. They advance a
 controlled clock to check expiry and obsolete deadlines, and roll back after flush to verify
 that neither a shipment nor an expiry command survives a failed decision.
 

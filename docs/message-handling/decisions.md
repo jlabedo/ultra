@@ -181,6 +181,64 @@ final class CourseCapacityState
 
 The aspect always hydrates an object. Commands should ask the state whether it has been initialized instead of relying on `null`.
 
+## Test a decision in isolation
+
+Use [`Decision`](../../src/MessageHandling/Stateful/Testing/Decision.php) in a PHPUnit test
+to check what a single handler returns. It ships with `ultra/ultra` and
+`ultra/stateful-message-handling`. Install `phpunit/phpunit` as a development dependency.
+
+For example, the [shipment saga](sagas.md) schedules a check when stock arrives before payment.
+Pass `null` for the missing progress and compare the entire decision, including the delay.
+
+```php
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\StatefulMessageHandling\Send;
+use Ultra\StatefulMessageHandling\Testing\Decision;
+use Ultra\Time\Duration;
+
+$saga = new ShipmentSaga();
+
+Decision::given(null)
+    ->when($saga->onStockReserved(...), new StockReserved('a'))
+    ->then(
+        new ShipmentProgress('a', paid: false, stockReserved: true),
+        new Send(new ExpireReservation('a'), AsyncDispatch::delayedBy(Duration::minutes(30))->asContext()),
+    );
+
+Decision::given(new ShipmentProgress('a', paid: true, stockReserved: true))
+    ->when($saga->expire(...), new ExpireReservation('a'))
+    ->thenNothing();
+```
+
+`given()` takes the handler's states and other dependencies as positional or named PHP
+arguments. Supply ready-to-use objects, including any test doubles. `when()` calls the
+handler once, prepending the message if supplied. For a self-handling command, pass
+its bound method alone. For example, an empty course state rejects a subscription.
+
+```php
+$command = new SubscribeStudentToCourseCommand('c', 's');
+
+Decision::given(new CourseCapacityState(), new StudentSubscriptionState())
+    ->when($command->decide(...))
+    ->thenViolates('course.not_found');
+```
+
+Choose an [assertion](../../src/MessageHandling/Stateful/Testing/DecisionAssertions.php) for the outcome.
+
+- `then(...$expected)` compares the complete sequence by value using PHPUnit, including
+  duplicates and each `Send` context. A single return value counts as one item. Arrays
+  contribute their values in iteration order.
+- `thenNothing()` expects a successful decision returning `null`, `void` or an empty array.
+- `thenViolates(...)` expects an `InvariantViolation` and compares all its codes in order.
+  Exception messages can change independently. Other exceptions escape from `when()`.
+
+The handler uses the supplied objects directly, including any services it calls. The test
+skips the decision aspect, so Ultra does not resolve bindings, load or save state, publish
+returned events or send returned commands. Use a
+[compiled integration test](sagas.md#run-the-example) to check those steps and transaction
+behavior. See [IsolatedDecisionTest](../../src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php)
+for runnable examples.
+
 ## Example
 
 The [course commands](../../src/MessageHandling/Tests/Stateful/Example/Command) use the event-sourced [events](../../src/EventSourcing/Tests/State/Example/Event) and [states](../../src/EventSourcing/Tests/State/Example/State). The [guarantee suites](stateful.md#test-ownership-and-maintenance) exercise course creation, subscriptions, unsubscriptions and CHECK alongside stored-state decisions.
