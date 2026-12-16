@@ -34,6 +34,12 @@ final readonly class Instant
         return new self($epochMicroseconds);
     }
 
+    /** Create an instant from whole Unix seconds. */
+    public static function fromTimestamp(int $timestamp): self
+    {
+        return new self($timestamp * self::MICROSECONDS_PER_SECOND);
+    }
+
     public static function fromDateTime(\DateTimeInterface $value): self
     {
         return new self(($value->getTimestamp() * self::MICROSECONDS_PER_SECOND) + $value->getMicrosecond());

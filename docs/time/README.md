@@ -87,8 +87,9 @@ $first->equals($london);             // false
 
 `Instant` holds a signed integer count of microseconds since `1970-01-01T00:00:00Z`.
 Use `epochMicroseconds` and `fromEpochMicroseconds()` when exchanging that integer with a
-`BIGINT` column or another application. Use `timestamp()` for whole Unix
-seconds, as returned by `DateTimeInterface::getTimestamp()`. It rounds down even before 1970.
+`BIGINT` column or another application. Use `fromTimestamp()` to construct an instant
+from whole Unix seconds. Like `DateTimeInterface::getTimestamp()`, `timestamp()` rounds down
+even before 1970.
 
 ```php
 use Ultra\Time\Instant;
@@ -97,6 +98,8 @@ $instant = Instant::fromEpochMicroseconds(-1_001);
 $instant->epochMicroseconds; // -1001
 $instant->timestamp();       // -1
 (string) $instant;           // 1969-12-31T23:59:59.998999Z
+
+(string) Instant::fromTimestamp(-1); // 1969-12-31T23:59:59Z
 ```
 
 For PostgreSQL, use `TIMESTAMPTZ` to preserve the instant and support native SQL date arithmetic.

@@ -116,7 +116,11 @@ final class TemporalValuesTest extends TestCase
     ): void {
         $instant = Instant::fromEpochMicroseconds($microseconds);
 
-        static::assertSame(new \DateTimeImmutable($utc)->getTimestamp(), $instant->timestamp());
+        $native = new \DateTimeImmutable($utc);
+        static::assertSame($native->getTimestamp(), $instant->timestamp());
+        static::assertTrue(Instant::fromTimestamp(
+            $instant->timestamp(),
+        )->equals(Instant::fromDateTime($native->setMicrosecond(0))));
         static::assertSame($microseconds, Instant::parse($postgres)->epochMicroseconds);
         static::assertSame($utc, (string) $instant);
         static::assertTrue($instant->equals(Instant::fromDateTime($instant->toDateTimeImmutable())));
@@ -190,6 +194,9 @@ final class TemporalValuesTest extends TestCase
         yield 'invalid short offset' => [static fn() => Instant::parse('2026-03-29 02:30:00+24')];
         yield 'below minimum instant' => [static fn() => Instant::fromEpochMicroseconds(-62_135_596_800_000_001)];
         yield 'above maximum instant' => [static fn() => Instant::fromEpochMicroseconds(253_402_300_800_000_000)];
+        yield 'below minimum timestamp' => [static fn() => Instant::fromTimestamp(-62_135_596_801)];
+        yield 'above maximum timestamp' => [static fn() => Instant::fromTimestamp(253_402_300_800)];
+        yield 'timestamp conversion overflow' => [static fn() => Instant::fromTimestamp(PHP_INT_MAX)];
         yield 'integer overflow' => [
             static fn() => Instant::fromEpochMicroseconds(1)->add(Duration::microseconds(PHP_INT_MAX)),
         ];
