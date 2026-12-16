@@ -43,12 +43,13 @@ same unseen-event predicate as catch-up.
 
 For [multi-stream reads](event-store.md#reading-multiple-streams) by one exact identifier
 on the same dimension with identical event type filters and at most one snapshot
-per input, both stores use one statement. The batch shares candidate late rows
-and checks visibility separately for each input. A lateral query limits each page
-independently. QueryStreams scans the identifier index in sequence order for the
-tail. HStore uses containment on the journal. Mixed query shapes and compound
-snapshots use `UNION ALL` in groups of up to 256 reads, split earlier if needed for
-the parameter limit.
+per input, both stores use one statement. Nearby cursors share a scan for late
+commits. A large gap between cursors can split the scan into independent queries
+combined with `UNION ALL` under the same snapshot. Each input retains its own
+visibility check and page limit. QueryStreams scans the identifier index in
+sequence order for the shared tail queries. HStore uses containment on the journal.
+Mixed query shapes and compound snapshots use `UNION ALL` in groups of up to 256
+reads, split earlier if needed for the parameter limit.
 
 **Upgrade**. Generate and apply the schema migration adding the journal's
 `(xid, sequence)` index. The old serialized checkpoint format is rejected. Rebuild derived

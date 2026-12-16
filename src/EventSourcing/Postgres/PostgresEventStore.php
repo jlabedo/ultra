@@ -24,6 +24,9 @@ use Ultra\Time\Instant;
 /** @internal Shared journal reads, checkpointing and transactional appends. */
 abstract class PostgresEventStore implements EventStore
 {
+    // Planning a separate query pays off only across large gaps in the journal.
+    private const int IDENTIFIER_SPLIT_DISTANCE = 5_000;
+
     protected const string IDENTIFIER_VALUE = 'e.domain_ids ->> CAST(? AS text)';
     protected const string IDENTIFIER_SEQUENCE = 'e.sequence';
     protected const string DOMAIN_COLUMNS = 'e.domain_ids';
@@ -98,7 +101,6 @@ abstract class PostgresEventStore implements EventStore
     }
 
     /**
-     * A common query shape needs only one plan, regardless of the number of cursors.
      * @param non-empty-list<StreamRead> $reads
      * @return array<int, list<array<string, mixed>>>|null
      */
@@ -109,12 +111,8 @@ abstract class PostgresEventStore implements EventStore
             return null;
         }
         $name = array_key_first($first->domainIdentifiers);
-        $inputs = [];
-        $minXmax = PHP_INT_MAX;
-        $maxThrough = 0;
-        $minAfter = PHP_INT_MAX;
-        $active = [];
-        foreach ($reads as $slot => $read) {
+        $positions = [];
+        foreach ($reads as $read) {
             $branch = $read->query->branches[0] ?? null;
             if (
                 null === $branch
@@ -130,7 +128,90 @@ abstract class PostgresEventStore implements EventStore
             if (count($snapshots) > 1) {
                 return null;
             }
-            $snapshot = $snapshots[0] ?? null;
+            $positions[] = [] === $snapshots ? 0 : $snapshots[0]->through;
+        }
+
+        $queries = [];
+        $params = [];
+        $types = [];
+        $rows = [];
+        foreach ($this->identifierGroups($positions) as $slots) {
+            if (1 === count($slots)) {
+                $slot = $slots[0];
+                $read = $reads[$slot];
+                [$sql, $values, $bindings] = $this->captureQuery($read->query, $read->from, $limit, $slot);
+            } else {
+                [$sql, $values, $bindings] = $this->identifierQuery($reads, $slots, $name, $first->eventTypes, $limit);
+            }
+            if ((count($params) + count($values)) > 65_535) {
+                // Keep one statement even for very large event type filters.
+                [$sql, $params, $types] = $this->identifierQuery(
+                    $reads,
+                    array_keys($reads),
+                    $name,
+                    $first->eventTypes,
+                    $limit,
+                );
+                $queries = [$sql];
+                break;
+            }
+            $queries[] = '(' . $sql . ')';
+            array_push($params, ...$values);
+            array_push($types, ...$bindings);
+        }
+        $this->readPages($queries, $params, $types, $rows);
+        return $rows;
+    }
+
+    /**
+     * Split at gaps between adjacent cursors. A distant reader otherwise widens
+     * the shared late-commit scan from its xmax to the newest reader's sequence.
+     * Keep nearby cursors together to amortize planning and index lookups.
+     *
+     * @param non-empty-list<int> $positions
+     * @return non-empty-list<non-empty-list<int>>
+     */
+    private function identifierGroups(array $positions): array
+    {
+        if ((max($positions) - min($positions)) < self::IDENTIFIER_SPLIT_DISTANCE) {
+            return [array_keys($positions)];
+        }
+        asort($positions);
+        $groups = [];
+        $slots = [];
+        $previous = 0;
+        foreach ($positions as $slot => $position) {
+            if ([] !== $slots && ($position - $previous) >= self::IDENTIFIER_SPLIT_DISTANCE) {
+                $groups[] = $slots;
+                if (count($groups) >= 256) {
+                    return [array_keys($positions)];
+                }
+                $slots = [];
+            }
+            $slots[] = $slot;
+            $previous = $position;
+        }
+        $groups[] = $slots;
+        return $groups;
+    }
+
+    /**
+     * @param non-empty-list<StreamRead> $reads
+     * @param non-empty-list<int> $slots
+     * @param list<string> $eventTypes
+     * @return array{string, list<int|string>, list<ParameterType>}
+     */
+    private function identifierQuery(array $reads, array $slots, int|string $name, array $eventTypes, int $limit): array
+    {
+        $inputs = [];
+        $minXmax = PHP_INT_MAX;
+        $maxThrough = 0;
+        $minAfter = PHP_INT_MAX;
+        $active = [];
+        foreach ($slots as $slot) {
+            $read = $reads[$slot];
+            $branch = $read->query->branches[0];
+            $snapshot = $read->from->snapshots[0] ?? null;
             if (null !== $snapshot?->xmax) {
                 $maxThrough = max($maxThrough, $snapshot->through);
                 $minXmax = min($minXmax, $snapshot->xmax);
@@ -148,9 +229,9 @@ abstract class PostgresEventStore implements EventStore
                 'identifier' => $branch->domainIdentifiers[$name],
             ];
         }
-        $filter = [] === $first->eventTypes
+        $filter = [] === $eventTypes
             ? ''
-            : ' AND e.event_type IN (' . implode(', ', array_fill(0, count($first->eventTypes), '?')) . ')';
+            : ' AND e.event_type IN (' . implode(', ', array_fill(0, count($eventTypes), '?')) . ')';
         $source = $this->identifierSource();
         $sequence = static::IDENTIFIER_SEQUENCE;
         $domain = static::DOMAIN_COLUMNS;
@@ -198,21 +279,19 @@ abstract class PostgresEventStore implements EventStore
             $maxThrough,
             (string) $minXmax,
             $this->transactionArrayLiteral(array_values($active)),
-            ...$first->eventTypes,
+            ...$eventTypes,
             $name,
             $name,
             $minAfter,
-            ...$first->eventTypes,
+            ...$eventTypes,
             $limit + 1,
             $limit + 1,
             $limit + 1,
         ];
-        $sql = $this->withSnapshot($sql, true);
-        $rows = [];
-        foreach ($this->connection->executeQuery($sql, $params)->iterateAssociative() as $row) {
-            $rows[(int) $row['slot']][] = $row;
-        }
-        return $rows;
+        $types = array_map(static fn(int|string $value): ParameterType => is_int($value)
+            ? ParameterType::INTEGER
+            : ParameterType::STRING, $params);
+        return [$sql, $params, $types];
     }
 
     /** @param list<StreamRead> $reads

@@ -232,6 +232,46 @@ final class CheckpointReplayTest extends StorageTestCase
         }
     }
 
+    #[DataProvider('postgresBackends')]
+    public function test_distant_filtered_reads_keep_their_keys_and_page_limits_in_one_statement(string $backend): void
+    {
+        $trace = new SqlTrace();
+        $config = new Configuration();
+        $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $fixture = $this->fixture($backend, $config);
+        $store = $fixture->store;
+        $query = StreamQuery::forStream(new DomainIdentifier('course', '1'))->ofTypes('created');
+        $event = self::event('created', ['course' => '1']);
+        $store->append([$event]);
+        $old = $store->load($query)->checkpoint;
+        $fixture->connection?->executeStatement(
+            "ALTER TABLE {$fixture->prefix}events ALTER COLUMN sequence RESTART WITH 100000",
+        );
+        $store->append([$event]);
+        $recent = $store->load($query)->checkpoint;
+        $store->append([self::event('updated', ['course' => '1']), $event]);
+
+        $trace->clear();
+        $pages = $store->loadMany([
+            'recent' => new StreamRead($query, $recent),
+            'old' => new StreamRead($query, $old),
+            'empty' => new StreamRead(
+                StreamQuery::forStream(new DomainIdentifier('course', '2'))->ofTypes('created'),
+                $recent,
+            ),
+        ], batchSize: 1);
+
+        static::assertCount(1, $trace->entries());
+        static::assertSame(['recent', 'old', 'empty'], array_keys($pages));
+        static::assertSame([100_002], $pages['recent']->sequences);
+        static::assertFalse($pages['recent']->hasMore);
+        static::assertSame([100_000], $pages['old']->sequences);
+        static::assertTrue($pages['old']->hasMore);
+        static::assertSame([], $pages['empty']->sequences);
+        static::assertEquals($recent, $pages['empty']->checkpoint);
+        static::assertSame([100_002], $store->load($query, $pages['old']->checkpoint)->sequences);
+    }
+
     #[DataProvider('backends')]
     public function test_a_page_size_must_be_positive_even_for_an_empty_query(string $backend): void
     {
