@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
-use Ultra\Events\Attribute\Event;
+use Ultra\Mapper\Attribute\Normalizable;
 
-#[Event('order.ready_to_ship')]
-final readonly class OrderReadyToShip
+#[Normalizable]
+final readonly class ShipOrder
 {
     public function __construct(
         public string $orderId,

@@ -7,10 +7,11 @@ namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Send;
 
 final class ShipmentSaga
 {
-    /** @return list<ShipmentProgress|OrderReadyToShip> */
+    /** @return list<ShipmentProgress|Send<ShipOrder>> */
     #[EventHandler]
     #[DecisionHandler]
     public function onPaymentReceived(
@@ -27,7 +28,7 @@ final class ShipmentSaga
         );
     }
 
-    /** @return list<ShipmentProgress|OrderReadyToShip> */
+    /** @return list<ShipmentProgress|Send<ShipOrder>> */
     #[EventHandler]
     #[DecisionHandler]
     public function onStockReserved(StockReserved $event, ?ShipmentProgress $progress): array
@@ -41,9 +42,9 @@ final class ShipmentSaga
         );
     }
 
-    /** @return non-empty-list<ShipmentProgress|OrderReadyToShip> */
+    /** @return non-empty-list<ShipmentProgress|Send<ShipOrder>> */
     private function advance(ShipmentProgress $next): array
     {
-        return $next->paid && $next->stockReserved ? [$next, new OrderReadyToShip($next->orderId)] : [$next];
+        return $next->paid && $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
     }
 }

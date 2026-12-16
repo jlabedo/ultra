@@ -12,6 +12,7 @@ use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\MessageHandling\EventBusInterface;
+use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
@@ -30,6 +31,7 @@ final readonly class DecisionAspect
         private ?EventBusInterface $eventBus,
         private ?EventStore $eventStore,
         private ?UltraNormalizer $normalizer,
+        private ?MediatorInterface $mediator = null,
     ) {}
 
     /**
@@ -71,16 +73,27 @@ final readonly class DecisionAspect
         $result = $proceed(provided: $states);
         $returnedObjects = [];
         $storedEvents = [];
-        $publications = [];
+        $dispatches = [];
         $registry = $this->eventRegistry;
         foreach (is_array($result->value) ? $result->value : [$result->value] as $effect) {
             if (!is_object($effect)) {
                 continue;
             }
 
+            if ($effect instanceof Send) {
+                if (null === $this->mediator) {
+                    throw new \LogicException('Sending returned commands requires a mediator.');
+                }
+                $dispatches[] = [$effect, $this->contextPropagator->createChildContext($result->context->propagated())];
+                continue;
+            }
+
             $returnedObjects[] = $effect;
             if (null === $registry || null === ($name = $registry->getName($effect::class))) {
                 continue;
+            }
+            if (null === $this->eventBus) {
+                throw new \LogicException('Publishing returned events requires an event bus.');
             }
 
             $occurredAt = $registry->getOccurredAt($effect);
@@ -96,14 +109,11 @@ final readonly class DecisionAspect
             if ([] !== $domainIds) {
                 $storedEvents[] = $this->toStoredEvent($effect, $name, $domainIds, $context);
             }
-            $publications[] = [$effect, $context];
+            $dispatches[] = [$effect, $context];
         }
 
         if ([] !== $storedEvents && null === $this->eventStore) {
             throw new \LogicException('Persisting returned events requires an event store.');
-        }
-        if ([] !== $publications && null === $this->eventBus) {
-            throw new \LogicException('Publishing returned events requires an event bus.');
         }
 
         foreach ($returnedObjects as $effect) {
@@ -112,8 +122,12 @@ final readonly class DecisionAspect
         if ([] !== $storedEvents) {
             $this->eventStore?->append($storedEvents, ...$appendConditions);
         }
-        foreach ($publications as [$event, $context]) {
-            $this->eventBus?->publish($event, $context);
+        foreach ($dispatches as [$effect, $context]) {
+            if ($effect instanceof Send) {
+                $this->mediator?->send($effect->command, $context);
+            } else {
+                $this->eventBus?->publish($effect, $context);
+            }
         }
 
         return $result;

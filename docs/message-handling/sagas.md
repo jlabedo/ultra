@@ -6,8 +6,9 @@ the next event arrives.
 
 Put `#[EventHandler]` and `#[DecisionHandler]` on the same method. The first subscribes it to
 the event bus. The second loads the decision state and applies the returned effects, even
-though `EventBusInterface::publish()` returns `void`. The saga needs no base class or separate
-command.
+though `EventBusInterface::publish()` returns `void`. Once both facts are known the saga
+returns the completed progress and a [`Send` effect](stateful.md#commands-as-decision-effects)
+to request shipment.
 
 ## Identify one shipment
 
@@ -47,6 +48,7 @@ has already recorded and preserves the other fact when updating progress.
 use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Send;
 
 final class ShipmentSaga
 {
@@ -81,16 +83,16 @@ final class ShipmentSaga
 
     private function advance(ShipmentProgress $next): array
     {
-        return $next->paid && $next->stockReserved ? [$next, new OrderReadyToShip($next->orderId)] : [$next];
+        return $next->paid && $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
     }
 }
 ```
 
-| Publication | Progress after commit | New event |
+| Publication | Progress after commit | Command queued |
 | --- | --- | --- |
 | `$bus->publish(new PaymentReceived('a'))` | Order A paid | None |
 | `$bus->publish(new StockReserved('b'))` | Order B reserved | None |
-| `$bus->publish(new StockReserved('a'))` | Order A paid and reserved | `OrderReadyToShip('a')` |
+| `$bus->publish(new StockReserved('a'))` | Order A paid and reserved | `ShipOrder('a')` |
 | `$bus->publish(new StockReserved('a'))` | Unchanged | None |
 
 The guards in the handlers make repeated deliveries harmless. Keep the completed row while late
@@ -102,18 +104,18 @@ work already done.
 ## Persist progress and deliver the next step
 
 1. With `UltraBundle`, register the [schema and mapped table](../../src/MessageHandling/Tests/Stateful/Example/Shipment/ShipmentSchema.php),
-   state, handler and three `#[Event]` classes for autoconfiguration. Follow the
+   state, saga and two incoming `#[Event]` classes for autoconfiguration. Follow the
    [StateStore setup](../stored-state/symfony.md) and [unit-of-work wiring](../transactions/symfony.md).
-   The example events have no `#[DomainIdentifier]`, so the [decision publishes](stateful.md#event-publication-and-commit)
-   `OrderReadyToShip` on the bus and persists progress in the table. No event store is required.
-2. Subscribe to `OrderReadyToShip` for the next step. To issue a command, call
-   `MediatorInterface::send()` from that subscriber. Returning a command from a decision
-   does not dispatch it.
-3. For an external shipping service, make that subscriber `#[Asynchronous]`. Configure the
-   [transactional outbox](async.md#outbox-and-external-effects) on the same connection and
-   unit of work as the progress update so both commit together. Synchronous subscribers can
-   run before commit. Give the shipping service a stable idempotency key such as the shipment
-   ID in case the worker retries after a successful call.
+   The progress table holds the entire decision state. This example needs no event store.
+2. Register [`ShipOrder`](../../src/MessageHandling/Tests/Stateful/Example/Shipment/ShipOrder.php)
+   and its `#[Handles]` handler. The mediator routes the command inside `Send` to that handler.
+   The example marks the handler `#[Asynchronous]` and the command `#[Normalizable]` so
+   [Mapper](../mapping/README.md) can precompile the normalizer used by the PostgreSQL queue.
+3. Configure the [transactional outbox](async.md#outbox-and-external-effects) on the same
+   connection and unit of work as the progress update so both commit together. A completed
+   row means shipment was requested. The worker may still need to contact the shipping service.
+   Use the order ID as an idempotency key for this single shipment in case the worker retries
+   after a successful call.
 
 If two handlers both see a missing row, the [optimistic expectations](stateful.md#consistency-responsibilities)
 allow only one insert to commit. Retry the failed operation in a new unit-of-work scope so it
@@ -130,7 +132,7 @@ bin/phpunit src/MessageHandling/Tests/Stateful/SagaTest.php
 ```
 
 The tests interleave two orders, repeat events, race two first deliveries and roll back a
-completed decision after flush. Only the successful retry leaves work for the shipping subscriber.
+completed decision after flush. Only the successful retry leaves a command for the shipping handler.
 
 For progress already recorded in event history, the Faculty example takes another route.
 An [event subscriber](../../examples/faculty/src/Faculty/Automation/AllCoursesFullyBookedNotifier/WhenCourseAvailabilityChangesThenMaybeSendNotification.php)

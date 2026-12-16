@@ -14,6 +14,7 @@ use Ultra\EventSourcedState\EventSourcedStateStore;
 use Ultra\EventStore\EventStore;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\EventBusInterface;
+use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\TagNames as MessageHandlingTagNames;
 use Ultra\StateStore\StateMetadataRegistry;
@@ -59,6 +60,7 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                         new Reference(EventBusInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(EventStore::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(UltraNormalizer::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                        new Reference(MediatorInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                     ])->addTag(MessageHandlingTagNames::ASPECT),
                 );
             }

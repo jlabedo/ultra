@@ -2,7 +2,7 @@
 
 The mediator and event bus both support decisions with event-sourced states or stored states. The decision aspect loads state parameters and applies recognized returned effects with optimistic concurrency protection. The signature declares injected state dependencies. Callers remain responsible for additional query and service dependencies.
 
-See the [shared concepts and consistency responsibilities](stateful.md). The examples below use event-sourced states. The [shipment saga](sagas.md) uses [StateStore](../stored-state/README.md) and [returns states and events together](stateful.md#event-publication-and-commit).
+See the [shared concepts and consistency responsibilities](stateful.md). The examples below use event-sourced states. The [shipment saga](sagas.md) uses [StateStore](../stored-state/README.md) and returns a state and a [command to send](stateful.md#commands-as-decision-effects) together.
 
 ## Design
 
@@ -34,6 +34,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 
 ## Core types
 
+- **Send** wraps a command for [dispatch as a decision effect](stateful.md#commands-as-decision-effects).
 - **Violation** – `code` + `message` for invariant failures.
 - **InvariantViolation** – Exception carrying `list<Violation>`, thrown by decision handlers when a rule is broken.
 - **DecisionMode** – Context key and value that switch a send to experimental CHECK mode (see [its current limitations](stateful.md#experimental-check-mode)).
@@ -46,7 +47,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 ```php
 $mediator = /* mediator instance */;
 
-$events = $mediator->send($command);  // returns emitted event DTOs
+$result = $mediator->send($command);  // the decision's original return value
 ```
 
 Decision commands can be self-handling messages, as in this example, or use a separate `#[Handles]` handler:
@@ -73,7 +74,7 @@ final class CreateCourseCommand
 3. Always pass a state object, even when the stream has no events yet.
 4. Resolve service parameters from the container.
 5. Call the decision handler and classify returned effects.
-6. Append events with domain identifiers under the loading rounds' append conditions, then publish all registered returned events on the bus.
+6. Append events with domain identifiers under the loading rounds' append conditions, then [publish events and send commands in return order](stateful.md#event-publication-and-commit).
 
 ### Multi-tag states
 

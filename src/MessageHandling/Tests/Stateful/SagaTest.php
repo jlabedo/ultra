@@ -10,14 +10,14 @@ use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\Asynchronous;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\QueueExtension;
-use Ultra\StatefulMessageHandling\Tests\Example\Shipment\OrderReadyToShip;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\PaymentReceived;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipmentProgress;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipmentSaga;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipmentSchema;
+use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\StockReserved;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\Testing\UltraLightContainer;
@@ -34,7 +34,7 @@ final class SagaTest extends DecisionTestCase
         $bus = $container->get('test.events');
         $states = $container->get('test.state_store');
         $worker = $container->get(QueueWorker::class);
-        $shipments = $container->get(ReadyShipments::class);
+        $shipments = $container->get(ShipOrderHandler::class);
 
         $bus->publish(new PaymentReceived('a'));
         $bus->publish(new StockReserved('b'));
@@ -75,10 +75,10 @@ final class SagaTest extends DecisionTestCase
 
         $bus->publish(new PaymentReceived('a'));
         static::assertSame(1, $payments->get(QueueWorker::class)->drain());
-        static::assertSame(['a'], $payments->get(ReadyShipments::class)->orderIds);
+        static::assertSame(['a'], $payments->get(ShipOrderHandler::class)->orderIds);
     }
 
-    public function test_rollback_after_flush_restores_progress_and_discards_the_queued_reaction_before_retry(): void
+    public function test_rollback_after_flush_restores_progress_and_discards_the_queued_command_before_retry(): void
     {
         $container = $this->shipmentApplication();
         $bus = $container->get('test.events');
@@ -98,7 +98,7 @@ final class SagaTest extends DecisionTestCase
 
         $bus->publish(new PaymentReceived('a'));
         static::assertSame(1, $worker->drain());
-        static::assertSame(['a'], $container->get(ReadyShipments::class)->orderIds);
+        static::assertSame(['a'], $container->get(ShipOrderHandler::class)->orderIds);
     }
 
     private function shipmentApplication(InMemoryRowDatabase $database = new InMemoryRowDatabase()): UltraLightContainer
@@ -112,27 +112,27 @@ final class SagaTest extends DecisionTestCase
                 ShipmentSaga::class,
                 PaymentReceived::class,
                 StockReserved::class,
-                OrderReadyToShip::class,
+                ShipOrder::class,
             ], database: $database)
             ->withBundle(new EventsExtension(), new UnitOfWorkExtension(), new QueueExtension())
             ->withService($storage)
             ->withService(new InMemoryTransactionManager($storage, $database), TransactionManager::class)
-            ->withService(new ReadyShipments())
+            ->withService(new ShipOrderHandler())
             ->withAlias('test.events', EventBusInterface::class)
             ->withAlias('test.work', UnitOfWork::class)
             ->boot();
     }
 }
 
-final class ReadyShipments
+final class ShipOrderHandler
 {
     /** @var list<string> */
     public array $orderIds = [];
 
-    #[EventHandler]
+    #[Handles]
     #[Asynchronous]
-    public function record(OrderReadyToShip $event): void
+    public function ship(ShipOrder $command): void
     {
-        $this->orderIds[] = $event->orderId;
+        $this->orderIds[] = $command->orderId;
     }
 }
