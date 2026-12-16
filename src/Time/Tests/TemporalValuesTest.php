@@ -116,6 +116,7 @@ final class TemporalValuesTest extends TestCase
     ): void {
         $instant = Instant::fromEpochMicroseconds($microseconds);
 
+        static::assertSame(new \DateTimeImmutable($utc)->getTimestamp(), $instant->timestamp());
         static::assertSame($microseconds, Instant::parse($postgres)->epochMicroseconds);
         static::assertSame($utc, (string) $instant);
         static::assertTrue($instant->equals(Instant::fromDateTime($instant->toDateTimeImmutable())));
@@ -125,6 +126,7 @@ final class TemporalValuesTest extends TestCase
     public static function timestamps(): iterable
     {
         yield 'epoch' => [0, '1970-01-01 02:00:00+02', '1970-01-01T00:00:00Z'];
+        yield 'whole second before epoch' => [-1_000_000, '1969-12-31 23:59:59+00', '1969-12-31T23:59:59Z'];
         yield 'before epoch' => [-1, '1969-12-31 15:59:59.999999-08', '1969-12-31T23:59:59.999999Z'];
         yield 'fractional offset' => [123_000, '1970-01-01 05:45:00.123+05:45', '1970-01-01T00:00:00.123000Z'];
         yield 'first microsecond' => [-62_135_596_800_000_000, '0001-01-01 00:00:00+00', '0001-01-01T00:00:00Z'];

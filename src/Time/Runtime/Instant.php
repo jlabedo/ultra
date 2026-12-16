@@ -56,14 +56,18 @@ final readonly class Instant
         return self::fromDateTime(new \DateTimeImmutable($value));
     }
 
-    public function toDateTimeImmutable(): \DateTimeImmutable
+    /** Unix timestamp in seconds, rounded down as in DateTimeInterface::getTimestamp(). */
+    public function timestamp(): int
     {
         $seconds = intdiv($this->epochMicroseconds, self::MICROSECONDS_PER_SECOND);
-        $fraction = $this->epochMicroseconds % self::MICROSECONDS_PER_SECOND;
-        if ($fraction < 0) {
-            --$seconds;
-            $fraction += self::MICROSECONDS_PER_SECOND;
-        }
+
+        return ($this->epochMicroseconds % self::MICROSECONDS_PER_SECOND) < 0 ? $seconds - 1 : $seconds;
+    }
+
+    public function toDateTimeImmutable(): \DateTimeImmutable
+    {
+        $seconds = $this->timestamp();
+        $fraction = $this->epochMicroseconds - ($seconds * self::MICROSECONDS_PER_SECOND);
 
         return \DateTimeImmutable::createFromTimestamp($seconds)
             ->setMicrosecond($fraction)
