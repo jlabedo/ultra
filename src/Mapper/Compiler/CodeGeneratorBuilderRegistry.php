@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Mapper_Compiler;
 
 use Symfony\Component\TypeInfo\Type;
+use Symfony\Component\TypeInfo\Type\GenericType;
 use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 use Ultra\Mapper\Attribute\DateFormat;
@@ -48,6 +49,14 @@ class CodeGeneratorBuilderRegistry
         $this->builders[] = $builder;
     }
 
+    /** A generic object uses its declared class for both builder selection and union dispatch. */
+    public static function runtimeType(Type $type): Type
+    {
+        return $type instanceof GenericType && $type->getWrappedType() instanceof ObjectType
+            ? $type->getWrappedType()
+            : $type;
+    }
+
     public function getCodeGenerator(mixed $type, CodeGeneratorContext $context): CodeGenerator
     {
         if ($type instanceof \ReflectionProperty) {
@@ -59,6 +68,7 @@ class CodeGeneratorBuilderRegistry
         if (!$type instanceof Type) {
             $type = $this->typeResolver->resolve($type);
         }
+        $type = self::runtimeType($type);
         if ($type instanceof ObjectType) {
             $this->objectTypes[$type->getClassName()] = true;
         }

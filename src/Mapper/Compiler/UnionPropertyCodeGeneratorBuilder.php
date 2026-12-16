@@ -34,7 +34,7 @@ class UnionPropertyCodeGeneratorBuilder implements CodeGeneratorBuilder
         $typeCodeGens = [];
         foreach ($types as $subType) {
             $typeCodeGens[] = [
-                'type' => $subType,
+                'type' => CodeGeneratorBuilderRegistry::runtimeType($subType),
                 'codegen' => $registry->getCodeGenerator($subType, $context),
             ];
         }

@@ -35,6 +35,12 @@ final readonly class Search
 
 Classes with `#[AsValue]` or `#[CollectDenormalizationErrors]` already receive the tag through autoconfiguration.
 
+When a property declares a generic object such as `Key<Address>`, the compiler selects the
+normalizer for `Key`. A `#[AsValue]` key backed by a string still maps to one string, including
+in nullable properties and lists. The type argument supplies static information. Mapper does
+not substitute it into the key's stored fields or serialize a class name. Rebuild previously
+generated normalizers after adopting generic object annotations.
+
 When a nested mapped type shares the root type's source file, the compiler emits a `class_exists()` check
 for the root type. PHP executes the check when the normalizer file is first loaded, so classes from the same
 source file are available before hydrating nested objects, including items in collections. The usual

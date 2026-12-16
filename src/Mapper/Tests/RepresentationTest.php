@@ -18,6 +18,7 @@ use Symfony\Component\Uid\UuidV7;
 use Symfony\Component\Uid\UuidV8;
 use Ultra\Mapper\Tests\Fixtures\Address;
 use Ultra\Mapper\Tests\Fixtures\AddressArrayUnion;
+use Ultra\Mapper\Tests\Fixtures\AddressKeys;
 use Ultra\Mapper\Tests\Fixtures\ArrayOfArrayOfObject;
 use Ultra\Mapper\Tests\Fixtures\ArrayOfArrays;
 use Ultra\Mapper\Tests\Fixtures\Booking;
@@ -32,6 +33,7 @@ use Ultra\Mapper\Tests\Fixtures\FormattedDates;
 use Ultra\Mapper\Tests\Fixtures\HookedEmail;
 use Ultra\Mapper\Tests\Fixtures\HookedSlot;
 use Ultra\Mapper\Tests\Fixtures\InnerValue;
+use Ultra\Mapper\Tests\Fixtures\Key;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddress;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
 use Ultra\Mapper\Tests\Fixtures\MaybeEmail;
@@ -447,6 +449,10 @@ final class RepresentationTest extends MapperTestCase
             $fields + ['scheduledFor' => null],
         ];
         yield 'nested AsValue wrappers' => [new OuterValue(new InnerValue(42)), 42];
+        yield 'generic value wrappers keep their scalar representation' => [
+            new AddressKeys(new Key('a'), new Key('b'), [new Key('c')]),
+            ['primary' => 'a', 'previous' => 'b', 'others' => ['c']],
+        ];
         yield 'backed enum and nullable enum absent' => [
             new EnumHolder(Status::ACTIVE),
             ['status' => 'active', 'nullableStatus' => null],

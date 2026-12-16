@@ -268,6 +268,29 @@ class StoredNullableAddress
     public ?Address $address;
 }
 
+/** @template T of object */
+#[AsValue]
+final readonly class Key
+{
+    public function __construct(
+        public string $id,
+    ) {}
+}
+
+final readonly class AddressKeys
+{
+    /**
+     * @param Key<Address> $primary
+     * @param Key<Address>|null $previous
+     * @param list<Key<Address>> $others
+     */
+    public function __construct(
+        public Key $primary,
+        public ?Key $previous,
+        public array $others,
+    ) {}
+}
+
 #[AsValue]
 readonly class OuterValue
 {
