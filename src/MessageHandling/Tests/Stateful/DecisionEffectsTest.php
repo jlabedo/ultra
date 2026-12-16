@@ -11,6 +11,8 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\RecordingEventStore;
+use Ultra\InMemory\InMemoryStorage;
+use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MessageHandling\Async\AsyncDispatch;
 use Ultra\MessageHandling\Async\InMemoryQueue;
@@ -25,6 +27,12 @@ use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\PersonalData\Erase;
+use Ultra\PersonalData\InMemoryPersonalDataStorage;
+use Ultra\PersonalData\PersonalData;
+use Ultra\PersonalData\Record;
+use Ultra\PersonalData\Subject;
+use Ultra\PersonalData\SubjectErased;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -38,6 +46,138 @@ use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class DecisionEffectsTest extends DecisionTestCase
 {
+    public function test_only_returned_personal_effects_are_applied_in_order_without_a_journal_or_state_store(): void
+    {
+        $storage = new InMemoryPersonalDataStorage();
+        $data = new PersonalData($storage);
+        $mediator = $this
+            ->application([InspectDecisionWithoutState::class])
+            ->withBundle(new UnitOfWorkExtension())
+            ->withService($data)
+            ->boot()
+            ->get('test.mediator');
+
+        $subject = new Subject('student', '1');
+        $discarded = new Record($subject, 'identity', ['name' => 'Discarded']);
+        $mediator->send(new InspectDecisionWithoutState([]));
+        static::assertSame([], $storage->load([$discarded->reference->id]));
+
+        $identity = new Record($subject, 'identity', ['name' => 'Ada']);
+        $profile = new Record($subject, 'profile', ['name' => 'Author']);
+        static::assertSame($profile, $mediator->send(new InspectDecisionWithoutState($profile)));
+        $mediator->send(new InspectDecisionWithoutState([$identity, new Erase($subject, 'identity')]));
+        static::assertSame(
+            [null, ['name' => 'Author']],
+            $data->resolveMany([$identity->reference, $profile->reference]),
+        );
+
+        try {
+            $mediator->send(new InspectDecisionWithoutState([new Erase($subject), $discarded]));
+            static::fail('Erasure must prevent a later record in the same decision.');
+        } catch (SubjectErased) {
+            static::assertSame(['name' => 'Author'], $data->resolve($profile->reference));
+            static::assertSame([], $storage->load([$discarded->reference->id]));
+        }
+        $mediator->send(new InspectDecisionWithoutState(new Erase($subject)));
+        static::assertNull($data->resolve($profile->reference));
+    }
+
+    public function test_a_record_shared_by_state_and_event_is_visible_to_earlier_sends_and_erased_in_both(): void
+    {
+        $memory = new InMemoryStorage();
+        $database = new InMemoryRowDatabase();
+        $data = new PersonalData(new InMemoryPersonalDataStorage($memory));
+        $bus = new DecisionEventBus();
+        $handler = new class {
+            public array $seen = [];
+
+            #[Handles]
+            public function ship(ShipOrder $command, StateStore $states, PersonalData $data): void
+            {
+                $state = $states->load(DeliveryState::class, $command->orderId);
+                $this->seen[] = $data->resolve($state->address);
+            }
+        };
+        $container = $this
+            ->application([InspectDecisionWithoutState::class, DeliveryState::class], database: $database)
+            ->withBundle(new EventsExtension(), new UnitOfWorkExtension())
+            ->withClass(DeliveryScheduled::class, InMemoryEventStore::class)
+            ->withAlias(EventStore::class, InMemoryEventStore::class)
+            ->withService(new InMemoryTransactionManager($memory, $database), TransactionManager::class)
+            ->withService($bus, EventBusInterface::class)
+            ->withService($memory)
+            ->withService($data)
+            ->withService($handler)
+            ->boot();
+        $mediator = $container->get('test.mediator');
+        $events = $container->get(EventStore::class);
+        $states = $container->get('test.state_store');
+        $subject = new Subject('customer', '1');
+        $address = new Record($subject, 'address', ['street' => 'New Street']);
+        $event = new DeliveryScheduled('order', $address->reference);
+        $state = new DeliveryState('order', $address->reference);
+        $ship = new Send(new ShipOrder('order'));
+        $effects = [$ship, $event, $state, $address];
+        $result = $mediator->send(new InspectDecisionWithoutState($effects));
+
+        static::assertSame($effects, $result);
+        static::assertStringNotContainsString('New Street', serialize($result));
+        static::assertSame([['street' => 'New Street']], $handler->seen);
+        static::assertSame([$event], $bus->events);
+        $history = $events->load(StreamQuery::all())->events;
+        static::assertSame(['orderId' => 'order', 'address' => $address->reference->id], $history[0]->payload);
+        static::assertSame(
+            $address->reference->id,
+            $database->row(DecisionSchema::DELIVERIES, 'order_id', 'order')['address'],
+        );
+        static::assertEquals($state, $states->load(DeliveryState::class, 'order'));
+        static::assertFalse($data->hasPendingChanges());
+
+        $mediator->send(new InspectDecisionWithoutState([$ship, new Erase($subject, 'address')]));
+        static::assertSame([['street' => 'New Street'], null], $handler->seen);
+        static::assertNull($data->resolve($event->address));
+        static::assertNull($data->resolve($states->load(DeliveryState::class, 'order')->address));
+
+        $late = new Record($subject, 'address', ['street' => 'Too late']);
+        try {
+            $mediator->send(new InspectDecisionWithoutState([
+                $late,
+                new DeliveryScheduled('order', $late->reference),
+                new DeliveryState('order', $late->reference),
+            ]));
+            static::fail('The closed category must reject a new address at flush.');
+        } catch (SubjectErased) {
+            static::assertSame($history, $events->load(StreamQuery::all())->events);
+            static::assertEquals($state, $states->load(DeliveryState::class, 'order'));
+        }
+    }
+
+    public function test_missing_personal_data_prevents_dispatch_and_state_writes(): void
+    {
+        $bus = new DecisionEventBus();
+        $container = $this
+            ->storedApplication(InspectDecisionWithoutState::class)
+            ->withBundle(new EventsExtension())
+            ->withClass(DecisionNotification::class)
+            ->withService($bus, EventBusInterface::class)
+            ->boot();
+        $subject = new Subject('customer', '1');
+        foreach ([new Record($subject, 'address', []), new Erase($subject)] as $effect) {
+            try {
+                $container->get('test.mediator')->send(new InspectDecisionWithoutState([
+                    new DecisionOrderState('order', 'paid'),
+                    new DecisionNotification('Order paid'),
+                    $effect,
+                ]));
+                static::fail('Missing PersonalData must fail before applying any effects.');
+            } catch (\LogicException $failure) {
+                static::assertStringContainsString('PersonalData', $failure->getMessage());
+                static::assertSame([], $bus->events);
+                static::assertNull($container->get('test.state_store')->load(DecisionOrderState::class, 'order'));
+            }
+        }
+    }
+
     public function test_only_send_dispatches_a_command_without_stores_and_preserves_the_decision_result(): void
     {
         $handler = new class {

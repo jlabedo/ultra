@@ -15,6 +15,7 @@ use App\Faculty\Support\EventTypes;
 use App\Faculty\Support\FacultyIds;
 use App\Faculty\Write\CreateCourseCommand;
 use App\Faculty\Write\EnrollStudentInFacultyCommand;
+use App\Faculty\Write\EraseStudentIdentityCommand;
 use App\Faculty\Write\SubscribeStudentToCourseCommand;
 use App\Faculty\Write\UnsubscribeStudentFromCourseCommand;
 use Ultra\EventStore\Event;
@@ -250,24 +251,24 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         $mediator = $container->get(MediatorInterface::class);
         $data = $container->get(PersonalData::class);
         $events = $container->get(EventStore::class);
-        $work = $container->get(UnitOfWork::class);
-
         $mediator->send(new CreateCourseCommand('course', 'History', 3));
-        [$enrolled] = $mediator->send(new EnrollStudentInFacultyCommand('s1', ' Ada ', 'Lovelace'));
+        [$record, $enrolled] = $mediator->send(new EnrollStudentInFacultyCommand('s1', ' Ada ', 'Lovelace'));
+        self::assertSame($record->reference, $enrolled->identity);
         self::assertEquals(new StudentIdentity('Ada', 'Lovelace'), $data->resolve($enrolled->identity));
         $mediator->send(new SubscribeStudentToCourseCommand('course', 's1'));
         $this->drainWorkers();
         $before = $events->load(StreamQuery::all());
-        self::assertStringNotContainsString('Lovelace', serialize([$before->events, $enrolled]));
+        self::assertStringNotContainsString('Lovelace', serialize([$before->events, $record, $enrolled]));
         self::assertSame('Ada', $mediator->send(new GetStudentProfileByIdQuery('s1'))->firstName);
 
-        $work->run(fn() => $data->erase(new Subject('student', 's1')));
+        $mediator->send(new EraseStudentIdentityCommand('s1'));
         self::assertNull($data->resolve($enrolled->identity));
         $profile = $mediator->send(new GetStudentProfileByIdQuery('s1'));
         self::assertNull($profile->firstName);
         self::assertNull($profile->lastName);
         self::assertSame(['course'], $profile->subscribedCourseIds);
-        self::assertEquals($before, $events->load(StreamQuery::all()));
+        self::assertEquals($before, $events->load(StreamQuery::all(), to: $before->checkpoint));
+        self::assertSame([], $events->load(StreamQuery::all(), from: $before->checkpoint)->events);
 
         // The decision still folds the original enrollment and subscription.
         $mediator->send(new UnsubscribeStudentFromCourseCommand('course', 's1'));

@@ -25,9 +25,11 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
+use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
 use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData\PersonalDataStorage;
+use Ultra\PersonalData\Record;
 use Ultra\PersonalData\Reference;
 use Ultra\PersonalData\Subject;
 use Ultra\PersonalData\SubjectErased;
@@ -249,6 +251,28 @@ final class PersonalDataTest extends TestCase
         self::assertNull($reader->resolve($author));
     }
 
+    public function test_an_effect_captures_the_value_only_when_applied_and_releases_it_before_return(): void
+    {
+        [$data, $work, , $storage] = $this->fixture('memory', mapper: new UltraNormalizer());
+        $subject = new Subject('student', '1');
+        $identity = new Identity(new Name('Original'));
+        $effect = new Record($subject, 'identity', $identity);
+        self::assertFalse($data->hasPendingChanges());
+        self::assertStringNotContainsString('Original', print_r($effect, true));
+        self::assertSame([], $storage->load([$effect->reference->id]));
+
+        $identity->lastName = new Name('At return');
+        $data->apply($effect);
+        $identity->lastName = new Name('After decision');
+        self::assertStringNotContainsString('After decision', serialize($effect));
+        $work->flush();
+        self::assertEquals(new Identity(new Name('At return')), $data->resolve($effect->reference));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('only be applied once');
+        $data->apply($effect);
+    }
+
     public function test_unregistered_objects_and_ambiguous_mappings_are_rejected(): void
     {
         $storage = new InMemoryPersonalDataStorage();
@@ -296,7 +320,9 @@ final class PersonalDataTest extends TestCase
         $references = [];
         for ($i = 0; $i < 1000; ++$i) {
             $value = 0 === ($i % 2) ? [$i] : new Name((string) $i);
-            $references[] = $data->record(new Subject('sender', (string) $i), 'identity', $value);
+            $effect = new Record(new Subject('sender', (string) $i), 'identity', $value);
+            $data->apply($effect);
+            $references[] = $effect->reference;
         }
         self::assertSame([], $data->resolveMany([]));
         $expected = $data->resolveMany($references);
@@ -346,8 +372,10 @@ final class PersonalDataTest extends TestCase
         $subject = new Subject('student', '1');
         $first = $work->run(fn() => $data->record($subject, 'identity', ['name' => 'Ada']));
         $trace->clear();
-        $last = $data->record($subject, 'identity', new Name('Augusta'));
-        $data->erase($subject, $category);
+        $record = new Record($subject, 'identity', new Name('Augusta'));
+        $data->apply($record);
+        $last = $record->reference;
+        $data->apply(new Erase($subject, $category));
         try {
             $data->record($subject, 'identity', ['name' => 'No']);
             self::fail('An erasure already in the buffer must reject the write immediately.');

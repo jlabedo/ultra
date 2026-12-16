@@ -20,6 +20,7 @@ use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MessageContext;
+use Ultra\PersonalData\Reference;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -65,6 +66,28 @@ final readonly class DecisionRecorded
     public function __construct(
         #[DomainIdentifierAttribute('order')]
         public ?string $orderId,
+    ) {}
+}
+
+#[Event('decision.delivery_scheduled')]
+final readonly class DeliveryScheduled
+{
+    /** @param Reference<array{street: string}> $address */
+    public function __construct(
+        #[DomainIdentifierAttribute('order')]
+        public string $orderId,
+        public Reference $address,
+    ) {}
+}
+
+#[State(table: DecisionSchema::DELIVERIES)]
+final readonly class DeliveryState
+{
+    /** @param Reference<array{street: string}> $address */
+    public function __construct(
+        #[StateId]
+        public string $orderId,
+        public Reference $address,
     ) {}
 }
 
@@ -975,6 +998,7 @@ final readonly class InspectMixedDecision
 final class DecisionSchema
 {
     public const string ORDERS = 'decision_orders';
+    public const string DELIVERIES = 'decision_deliveries';
     public const string TERMS = 'decision_terms';
     public const string ACCEPTANCES = 'decision_acceptances';
     public const string DEPENDENT_MEMBERS = 'dependent_members';
@@ -991,6 +1015,14 @@ final class DecisionSchema
                 columns: [
                     new ColumnDefinition('order_id', type: ColumnType::Text),
                     new ColumnDefinition('status', type: ColumnType::Text),
+                ],
+                primaryKey: ['order_id'],
+            ),
+            new TableDefinition(
+                self::DELIVERIES,
+                columns: [
+                    new ColumnDefinition('order_id', type: ColumnType::Text),
+                    new ColumnDefinition('address', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
             ),
@@ -1040,6 +1072,7 @@ final class DecisionSchema
 }
 
 #[MapTable(DecisionSchema::TERMS)]
+#[MapTable(DecisionSchema::DELIVERIES)]
 #[MapTable(DecisionSchema::ACCEPTANCES)]
 #[MapTable(DecisionSchema::DEPENDENT_MEMBERS)]
 #[MapTable(DecisionSchema::DEPENDENT_COMPANIES)]

@@ -17,4 +17,10 @@ final readonly class Reference
             throw new \InvalidArgumentException('Invalid personal data reference.');
         }
     }
+
+    /** @internal */
+    public static function generate(): self
+    {
+        return new self('p_' . bin2hex(random_bytes(16)));
+    }
 }

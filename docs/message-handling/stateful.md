@@ -80,6 +80,32 @@ return new Send(
 The queue applies the delay for an `#[Asynchronous]` handler. A synchronous handler
 still runs immediately.
 
+## Personal data effects
+
+Return [`Record` or `Erase`](../personal-data/README.md#return-personal-data-effects) from a
+decision that needs erasable data. Both effects require the optional `PersonalData` participant
+in the [same unit of work and transaction](../personal-data/README.md#assembly-and-transactions)
+as the other writes. The [delivery example](../../examples/personal-data/decisions.php)
+uses a single address version for an event and a stored state.
+
+```php
+use Ultra\PersonalData\Record;
+use Ultra\PersonalData\Subject;
+
+$address = new Record(new Subject('customer', $customerId), 'address', $value);
+return [
+    $address,
+    new DeliveryState($customerId, $address->reference),
+    new DestinationChanged($customerId, $address->reference),
+];
+```
+
+The aspect buffers personal effects in their relative return order before saving states,
+appending events or dispatching commands. Recording then erasing the same category leaves
+an erased reference. Reversing the order raises `SubjectErased`. A synchronous handler can
+resolve the buffered data even if its `Send` comes first. Personal effects stay local to the
+decision. Only the returned events and commands go to their respective buses.
+
 ## Event publication and commit
 
 A decision can update a mapped state and emit an event together.
@@ -97,7 +123,7 @@ to the event store and published on the bus. Events without any are published on
 An invalid declared identifier value fails the decision before append or publication. See the
 [domain identifier contract](../event-sourcing/event-store.md#domain-identifier-values).
 
-The aspect prepares all returned effects before dispatch. It buffers mapped states, then
+The aspect prepares all returned effects before dispatch. It buffers personal data and mapped states, then
 appends events with domain identifiers in a single batch in return order. Finally it publishes
 registered events and sends commands in their combined return order. For example, given
 `[new Send($command), $event, $state]`, a synchronous command handler runs before the
@@ -105,7 +131,7 @@ event's subscribers and can already read the entire appended batch and buffered 
 For an asynchronous handler this ordering applies to the enqueue. The worker executes
 the handler separately.
 
-If a returned effect requires a missing mediator, event bus, event store or normalizer, the
+If a returned effect requires a missing mediator, event bus, event store, normalizer or PersonalData participant, the
 aspect throws a `LogicException` before applying the effects. A routing or handler failure
 propagates and stops subsequent dispatches. Use a shared [transaction](../transactions/README.md)
 to roll back participating writes and enqueues. Synchronous external calls cannot be undone.
@@ -163,7 +189,7 @@ The guarantee suites live in `src/MessageHandling/Tests/Stateful`; persistence p
 | Invariant violations preserve the violation list, message and cause | [InvariantViolationTest](../../src/MessageHandling/Tests/Stateful/InvariantViolationTest.php) |
 | [Isolated decisions](decisions.md#test-a-decision-in-isolation) compare ordered return values and distinguish no effects from invariant violations | [IsolatedDecisionTest](../../src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php) |
 | [Integration scenarios](decision-scenarios.md) seed history, dispatch through the mediator and inspect persisted events and state after success or rejection | [DecisionScenarioTest](../../src/MessageHandling/Tests/Stateful/DecisionScenarioTest.php) |
-| Decisions prepare state and events before dispatching effects in order. Sends preserve the parent result and isolate context overrides and schedules per command | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
+| Decisions prepare personal data, state and events before dispatching effects in order. Sends preserve the parent result and isolate context overrides and schedules per command | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
 | Decisions publish registered events once after preparing states and any append, and share the child context with stored metadata where applicable | [EventPublicationTest](../../src/MessageHandling/Tests/Stateful/EventPublicationTest.php) |
 | A saga resumes by business ID, rechecks pending reservations at delivery, detects competing inserts and rolls back progress and queued commands together | [SagaTest](../../src/MessageHandling/Tests/Stateful/SagaTest.php) |
 | Dumped Symfony containers assemble each available persistence family and apply effects independently of the handler's state parameters | [ContainerAssemblyTest](../../src/MessageHandling/Tests/Stateful/ContainerAssemblyTest.php) |

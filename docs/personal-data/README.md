@@ -93,20 +93,45 @@ underscores, periods and hyphens. Changing a category name creates a separate ca
 own erasure history. Use stored state for a current value that can be removed
 and reintroduced. There is no field-level rewrite of a historical document.
 
-## Write and read
+## Return personal data effects
 
 The [Faculty decision](../../examples/faculty/src/Faculty/Write/EnrollStudentInFacultyCommand.php)
-records a validated name. The [event](../../examples/faculty/src/Faculty/Event/StudentEnrolledInFaculty.php)
-declares `Reference<StudentIdentity>`.
+returns a [Record](../../src/PersonalData/Runtime/Record.php) and an
+[event](../../examples/faculty/src/Faculty/Event/StudentEnrolledInFaculty.php) together.
+It needs no storage or Mapper argument.
 
 ```php
-// Inside an application unit of work
+use Ultra\PersonalData\Record;
+use Ultra\PersonalData\Subject;
+
 $student = new Subject('student', $studentId);
-$identity = $data->record($student, 'identity', new StudentIdentity('Ada', 'Lovelace'));
-return [new StudentEnrolledInFaculty($facultyId, $studentId, $identity)];
+$identity = new Record($student, 'identity', new StudentIdentity('Ada', 'Lovelace'));
+return [$identity, new StudentEnrolledInFaculty($facultyId, $studentId, $identity->reference)];
 ```
 
-For a low-level `Event`, write `$identity->id` and construct `new Reference($id)` when reading.
+Construction allocates a typed reference without buffering a write. Returning `[]` discards
+the proposed effects. Share the same `reference` across events and mapped states.
+
+**Return each new record exactly once** in the decision's flat result. Returning only the
+event or state would persist an unknown ID. Ultra does not scan objects or query storage to
+discover missing records.
+
+The [decision aspect](../message-handling/stateful.md#personal-data-effects) takes the snapshot
+when it applies the effect. Use immutable values because changes before the handler returns
+are included. Applying a record releases its value from the effect, so the mediator result
+keeps the reference, subject and category. Create a fresh record on each retry. Keep pending
+effects and input commands containing personal values out of logs, message contexts and queues.
+
+Return [Erase](../../src/PersonalData/Runtime/Erase.php) on its own or alongside other effects.
+The [Faculty erasure](../../examples/faculty/src/Faculty/Write/EraseStudentIdentityCommand.php)
+returns `new Erase($student, 'identity')`. Omitting the category closes the whole subject.
+
+## Write and read
+
+For direct use inside a unit of work, `$reference = $data->record($subject, $category, $value)`
+captures and buffers the value immediately. Calling this inside a handler and returning `[]`
+still commits that write on success. The same applies to direct calls to `$data->erase()`.
+For a low-level `Event`, write `$reference->id` and construct `new Reference($id)` when reading.
 PHPDoc generics guide static analysis. A bare ID cannot prove that the reference belongs to a
 specific field or person. Validate ownership and expectations at untrusted input boundaries.
 
@@ -128,9 +153,9 @@ $work->run(fn() => $data->erase($student));
   The module keeps no cache of previously read values. Bound memory by resolving one display page at a time.
 - `erase()` hides existing and buffered values locally. A record created and erased before flush leaves
   just its reference. Repeated erasure is safe, including for a subject that has never been recorded.
-- A write to a closed category or subject raises `SubjectErased` immediately for a pending erasure
-  or at flush for a persisted one. A pending value is provisional until commit. Never recycle an
-  erased subject key.
+- If an erasure is pending, buffering another write to that category or subject raises
+  `SubjectErased`. A persisted closure raises it at flush. A pending value is provisional
+  until commit. Never recycle an erased subject key.
 
 ## Assembly and transactions
 
@@ -173,8 +198,8 @@ services:
         arguments: ['@doctrine.dbal.default_connection']
 ```
 
-Validate the command before calling `record()` or `erase()`. Return the event to
-[`DecisionAspect`](../message-handling/stateful.md). Keep personal values out of the propagated message context.
+With `StatefulMessageHandlingExtension`, register `PersonalData` under its class name.
+The decision aspect and the unit of work must share that instance.
 
 Contribute `PostgresPersonalDataStorage::schema()` through a [schema provider](../schema/README.md#symfony-discovery)
 or execute its `createStatements()` to create the tables. Pass the same prefix to both schema and storage.

@@ -8,12 +8,12 @@ use Ultra\InMemory\InMemoryArray;
 use Ultra\InMemory\InMemoryStorage;
 
 /**
- * @phpstan-import-type Record from PersonalDataStorage
+ * @phpstan-import-type StoredRecord from PersonalDataStorage
  * @phpstan-import-type Erasures from PersonalDataStorage
  */
 final readonly class InMemoryPersonalDataStorage implements PersonalDataStorage
 {
-    /** @var InMemoryArray<array<string, Record|null>> */
+    /** @var InMemoryArray<array<string, StoredRecord|null>> */
     private InMemoryArray $records;
 
     /** @var InMemoryArray<Erasures> */
@@ -21,7 +21,7 @@ final readonly class InMemoryPersonalDataStorage implements PersonalDataStorage
 
     public function __construct(InMemoryStorage $storage = new InMemoryStorage())
     {
-        /** @var array<string, Record|null> $records */
+        /** @var array<string, StoredRecord|null> $records */
         $records = [];
         /** @var Erasures $erased */
         $erased = [];
@@ -71,7 +71,7 @@ final readonly class InMemoryPersonalDataStorage implements PersonalDataStorage
 
     /**
      * @param Erasures $erasures
-     * @param Record $record
+     * @param StoredRecord $record
      */
     private static function erased(array $erasures, array $record): bool
     {

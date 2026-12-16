@@ -8,12 +8,12 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /**
- * @phpstan-import-type Record from PersonalDataStorage
+ * @phpstan-import-type StoredRecord from PersonalDataStorage
  * @phpstan-import-type Erasures from PersonalDataStorage
  */
 final class PersonalData implements UnitOfWorkParticipant
 {
-    /** @var array<string, Record> */
+    /** @var array<string, StoredRecord> */
     private array $records = [];
 
     /** @var Erasures */
@@ -46,6 +46,31 @@ final class PersonalData implements UnitOfWorkParticipant
      */
     public function record(Subject $subject, string $category, #[\SensitiveParameter] array|object $value): Reference
     {
+        /** @var Reference<T> $reference */
+        $reference = Reference::generate();
+        $this->buffer($reference, $subject, $category, $value);
+
+        return $reference;
+    }
+
+    public function apply(Record|Erase $effect): void
+    {
+        if ($effect instanceof Erase) {
+            $this->erase($effect->subject, $effect->category);
+            return;
+        }
+
+        $this->buffer($effect->reference, $effect->subject, $effect->category, $effect->takeValue());
+    }
+
+    /** @param array<array-key, mixed>|object $value */
+    private function buffer(
+        Reference $reference,
+        Subject $subject,
+        string $category,
+        #[\SensitiveParameter]
+        array|object $value,
+    ): void {
         self::validateName($category);
         $key = $subject->key();
         if ($this->erased($key, $category)) {
@@ -61,16 +86,12 @@ final class PersonalData implements UnitOfWorkParticipant
             $type = $this->aliases[$value::class];
             $value = $this->mapper->toScalar($value);
         }
-        /** @var Reference<T> $reference */
-        $reference = new Reference('p_' . bin2hex(random_bytes(16)));
         $this->records[$reference->id] = [
             'subject' => $key,
             'category' => $category,
             'type' => $type,
             'value' => json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
         ];
-
-        return $reference;
     }
 
     public function erase(Subject $subject, ?string $category = null): void
@@ -132,7 +153,7 @@ final class PersonalData implements UnitOfWorkParticipant
     }
 
     /**
-     * @param Record|null $record
+     * @param StoredRecord|null $record
      * @return array<array-key, mixed>|object|null
      */
     private function decode(#[\SensitiveParameter] ?array $record): array|object|null

@@ -41,3 +41,16 @@ Only object users configure Mapper. Resolution selects a registered class after 
 so replay and erasure can run without loading the value class. The Mapper compiler handles generic
 objects using their declared class without depending on PersonalData. The cost is one nullable
 column and a type mapping that readers and writers must agree on.
+
+## Decisions
+
+The handler can allocate a reference locally and return the corresponding record as a
+[decision effect](../message-handling/stateful.md#personal-data-effects). This keeps rejected
+branches free of buffered writes and allows one record to serve both a state and an event.
+An explicit erasure effect follows the same ordering rules. A command sent through the bus
+could carry private data into the queue or execute after a consumer needs the reference.
+
+StatefulMessageHandling recognizes both effects through an optional PersonalData dependency.
+PersonalData owns capture and erasure for direct calls and decisions alike. The stores and
+Mapper need no knowledge of decision effects. The cost of keeping references opaque is that
+the handler must return each new record alongside its consumers.

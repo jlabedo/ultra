@@ -17,6 +17,7 @@ use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\TagNames as MessageHandlingTagNames;
+use Ultra\PersonalData\PersonalData;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
 
@@ -61,6 +62,7 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                         new Reference(EventStore::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(UltraNormalizer::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(MediatorInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                        new Reference(PersonalData::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                     ])->addTag(MessageHandlingTagNames::ASPECT),
                 );
             }

@@ -1,8 +1,23 @@
 # Personal data examples
 
-Follow [development setup](../../docs/development.md#setup) and run from the repository root on a test
-database. Both scripts create and drop their own tables. Use synthetic data because plans and traces
-can include personal values.
+Follow [development setup](../../docs/development.md#setup) and run from the repository root.
+
+## Share an address between an event and a state
+
+```sh
+php examples/personal-data/decisions.php
+```
+
+[decisions.php](decisions.php) runs the compiled mediator in memory. `ChangeDestination` returns
+one [record](../../docs/personal-data/README.md#return-personal-data-effects), a delivery state and
+an event. `SetDoorCode` returns a record and a state only. The script checks the IDs in storage,
+erases both versions of the code, reads the surviving address and verifies that a rejected
+write leaves the state unchanged. The erased category stays closed for that customer.
+
+## PostgreSQL setup
+
+The two workloads below create and drop their own tables in a test database. Use synthetic data
+because plans and traces can include personal values.
 
 ```sh
 export ULTRA_TEST_POSTGRES_DSN=pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test

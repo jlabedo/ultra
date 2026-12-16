@@ -72,7 +72,7 @@ final class CreateCourseCommand
 2. Load each dependency round in a single query and hydrate each state by replaying its `#[EventSourcingHandler]` methods over the shared batch.
 3. Always pass a state object, even when the stream has no events yet.
 4. Resolve service parameters from the container.
-5. Call the decision handler and classify returned effects.
+5. Call the decision handler, classify returned effects and buffer [personal data](stateful.md#personal-data-effects) and mapped states.
 6. Append events with domain identifiers under the loading rounds' append conditions, then [publish events and send commands in return order](stateful.md#event-publication-and-commit).
 
 ### Multi-tag states

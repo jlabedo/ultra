@@ -18,6 +18,9 @@ use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
+use Ultra\PersonalData\Erase;
+use Ultra\PersonalData\PersonalData;
+use Ultra\PersonalData\Record;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
 use Ultra\Time\Instant;
 
@@ -33,11 +36,12 @@ final readonly class DecisionAspect
         private ?EventStore $eventStore,
         private ?UltraNormalizer $normalizer,
         private ?MediatorInterface $mediator = null,
+        private ?PersonalData $personalData = null,
     ) {}
 
     /**
      * @param array{eventSourced: ?Plan, stored: ?Plan} $config
-     * @param callable(...): ProceedResult $proceed
+     * @param callable(mixed ...): ProceedResult $proceed
      */
     #[Around(static function (HandlerMatchContext $ctx): ?MatchResult {
         if ([] === $ctx->method()->getAttributes(DecisionHandler::class)) {
@@ -69,11 +73,17 @@ final readonly class DecisionAspect
 
         $result = $proceed(provided: $states);
         $returnedObjects = [];
+        $personalEffects = [];
         $storedEvents = [];
         $dispatches = [];
         $registry = $this->eventRegistry;
         foreach (is_array($result->value) ? $result->value : [$result->value] as $effect) {
             if (!is_object($effect)) {
+                continue;
+            }
+
+            if ($effect instanceof Record || $effect instanceof Erase) {
+                $personalEffects[] = $effect;
                 continue;
             }
 
@@ -117,11 +127,16 @@ final readonly class DecisionAspect
             throw new \LogicException('Persisting returned events requires an event store.');
         }
 
+        foreach ($personalEffects as $effect) {
+            ($this->personalData ?? throw new \LogicException(
+                'Returning Record or Erase requires PersonalData.',
+            ))->apply($effect);
+        }
         foreach ($returnedObjects as $effect) {
             $this->storedStates?->saveIfMapped($effect);
         }
         if ([] !== $storedEvents) {
-            $this->eventStore?->append($storedEvents, ...$appendConditions);
+            $this->eventStore->append($storedEvents, ...$appendConditions);
         }
         foreach ($dispatches as [$effect, $context]) {
             if ($effect instanceof Send) {
