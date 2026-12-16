@@ -10,6 +10,17 @@ Use the immutable values in `Ultra\Time` to express what the application knows.
 | `Instant` | A point on the timeline, rendered in UTC | `2026-03-28T11:00:00Z` |
 | `Duration` | Signed elapsed time, in microseconds | `Duration::minutes(30)` |
 
+## Durations
+
+`Duration::compare($a, $b)` returns -1, 0 or 1. Use `multiplyBy()` with a non-negative integer
+or `divideBy()` with a positive integer. Division discards fractions of a microsecond toward
+zero. Multiplication throws `OverflowException` if the result exceeds the integer range.
+
+Use `$duration->toNative()` to pass an Ultra duration to a PHP API expecting `Time\Duration`.
+The native range is about 292 years on 64-bit systems. Exporting a longer duration throws
+`Time\TimeException`. In the other direction, `Duration::fromNative($native)` truncates
+fractions of a microsecond toward zero. On PHP 8.5, `symfony/polyfill-time` supplies the native API.
+
 ## Scheduling
 
 Provide a timezone name or a named `DateTimeZone` when combining local values or projecting an instant.

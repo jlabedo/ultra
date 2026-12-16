@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\Time;
 
+use Time\Duration as NativeDuration;
+use Time\TimeException;
+
 final readonly class Duration
 {
     private const int MICROSECONDS_PER_SECOND = 1_000_000;
@@ -26,6 +29,24 @@ final readonly class Duration
             + ($minutes * self::MICROSECONDS_PER_MINUTE)
             + ($hours * self::MICROSECONDS_PER_HOUR)
             + ($days * self::MICROSECONDS_PER_DAY);
+    }
+
+    public static function fromNative(NativeDuration $duration): self
+    {
+        $microseconds = ($duration->seconds * self::MICROSECONDS_PER_SECOND) + intdiv($duration->nanoseconds, 1_000);
+
+        return new self($duration->negative ? -$microseconds : $microseconds);
+    }
+
+    public function toNative(): NativeDuration
+    {
+        if (PHP_INT_MIN === $this->microseconds) {
+            throw new TimeException('Duration outside the native range.');
+        }
+
+        $duration = NativeDuration::fromMicroseconds(abs($this->microseconds));
+
+        return $this->microseconds < 0 ? $duration->negate() : $duration;
     }
 
     public static function zero(): self
@@ -63,6 +84,11 @@ final readonly class Duration
         return self::fromUnit($days, self::MICROSECONDS_PER_DAY);
     }
 
+    public static function compare(self $a, self $b): int
+    {
+        return $a->microseconds <=> $b->microseconds;
+    }
+
     public function add(self $duration): self
     {
         return new self($this->microseconds + $duration->microseconds);
@@ -76,6 +102,30 @@ final readonly class Duration
     public function subtract(self $duration): self
     {
         return $this->sub($duration);
+    }
+
+    public function multiplyBy(int $factor): self
+    {
+        if ($factor < 0) {
+            throw new \ValueError('The factor must be non-negative.');
+        }
+
+        /** @var int|float $microseconds PHP promotes overflowing products to float. */
+        $microseconds = $this->microseconds * $factor;
+        if (!is_int($microseconds)) {
+            throw new \OverflowException('Duration exceeds the integer microsecond range.');
+        }
+
+        return new self($microseconds);
+    }
+
+    public function divideBy(int $divisor): self
+    {
+        if ($divisor < 0) {
+            throw new \ValueError('The divisor must be positive.');
+        }
+
+        return new self(intdiv($this->microseconds, $divisor));
     }
 
     public function negate(): self
