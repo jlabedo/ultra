@@ -8,6 +8,7 @@ Source code and documentation follow functional contexts. Use the task table to 
 | --- | --- | --- | --- |
 | Routing, advice, handlers or message context | [Message handling](message-handling/README.md) | [MessageHandling](../src/MessageHandling) | MessageHandling, MessageHandling_Compiler |
 | Decision state injection, derived IDs or CHECK | [Stateful contracts](message-handling/stateful.md), then [bindings and examples](message-handling/decisions.md) | [MessageHandling](../src/MessageHandling) | StatefulMessageHandling |
+| Modeling a saga that remembers progress across events | [Sagas](message-handling/sagas.md) | [MessageHandling](../src/MessageHandling), [StoredState](../src/StoredState) | MessageHandling, StatefulMessageHandling, StateStore |
 | Async dispatch, queue delivery, outbox or deployment compatibility | [Async delivery](message-handling/async.md) | [MessageHandling](../src/MessageHandling) | MessageHandling, MessageHandling_PostgresQueue |
 | Event queries, checkpoints, append conditions or state replay | [Event sourcing](event-sourcing/README.md) | [EventSourcing](../src/EventSourcing) | Events, EventStore, EventStore_Postgres, EventSourcedState, EventSourcedState_Compiler |
 | Comparing Ultra’s event store with Marten or exploring related features | [Marten comparison — research, not a contract](research/marten-ultra-event-store.md) | [EventSourcing](../src/EventSourcing), [Projection](../src/Projection) | EventStore, EventStore_Postgres, EventSourcedState, Projection |

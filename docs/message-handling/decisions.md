@@ -1,15 +1,15 @@
 # Decision bindings and examples
 
-Stateful decision handling built on the mediator, with two persistence approaches: event-sourced states and stored states. The decision aspect loads state parameters and applies recognized returned effects with optimistic concurrency protection. The signature declares injected state dependencies; callers remain responsible for additional query and service dependencies.
+The mediator and event bus both support decisions with event-sourced states or stored states. The decision aspect loads state parameters and applies recognized returned effects with optimistic concurrency protection. The signature declares injected state dependencies. Callers remain responsible for additional query and service dependencies.
 
-See the [shared concepts and consistency responsibilities](stateful.md). The event-sourced path is described below; the stored-state path uses [StateStore](../stored-state/README.md) and can [return states and events together](stateful.md#event-publication-and-commit).
+See the [shared concepts and consistency responsibilities](stateful.md). The examples below use event-sourced states. The [shipment saga](sagas.md) uses [StateStore](../stored-state/README.md) and [returns states and events together](stateful.md#event-publication-and-commit).
 
 ## Design
 
-- **Decision handlers**: Decision logic can live on a self-handling command or a separate handler. A method marked with `#[DecisionHandler]` declares the state dependencies that the compiler analyzes for loading and injection.
-- **States are event-sourced entities**: State classes come from `ultra/event-sourced-state` and use `#[EventSourcedEntity]` plus public `#[EventSourcingHandler]` methods (one typed event parameter) to fold the events selected by their loader. No aggregate root is required.
-- **Consistency by signature**: Parameters of the decision handler are either **state** (hydrated from the event store by stream) or **services** (resolved from the container). The aspect infers which is which and loads only the streams needed for that command.
-- **Identity by convention**: For every tag declared by `#[EventSourcedEntity(tags: ['course', 'student'])]`, the engine accepts the command’s `{tag}Id` property, its `{tag}` property, or its public instance `{tag}Id()` method. Exactly one candidate must exist; multiple candidates are a compile-time error; `#[BindTo]` chooses explicitly.
+- **Decision handlers** can live on a self-handling command, a separate handler or an event subscriber. A method marked with `#[DecisionHandler]` declares the state dependencies that the compiler analyzes for loading and injection.
+- **Event-sourced states** use `#[EventSourcedEntity]` plus public `#[EventSourcingHandler]` methods (one typed event parameter) to fold the events selected by their loader. No aggregate root is required.
+- **Consistency by signature** means the aspect loads the streams required by the declared event-sourced states and guards the resulting append. The container resolves service dependencies.
+- **Identity by convention** applies to each tag declared by `#[EventSourcedEntity(tags: ['course', 'student'])]`. The engine accepts the message’s `{tag}Id` property, its `{tag}` property, or its public instance `{tag}Id()` method. Exactly one candidate must exist. Use `#[BindTo]` to resolve ambiguity.
 - **Events are DTOs**: Events are plain classes with `#[Event('type.name')]`. For persisted events, stream routing uses the properties marked `#[DomainIdentifier]`.
 
 Event-sourced state bindings accept `string|\Stringable` identifiers from properties or methods,
@@ -22,6 +22,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 | Attribute | Target | Purpose |
 |-----------|--------|---------|
 | `#[DecisionHandler]` | Method | Marks a method as a decision handler for the aspect. |
+| `#[EventHandler]` | Method | Subscribes a method to events on the event bus. |
 | `#[SelfHandler]` | Method | Mediator self-handler marker for commands that handle themselves. |
 | `#[EventSourcedEntity(tags: ['course', 'student'])]` | Class | Marks a decision state and declares its identity tags. Decision handlers require at least one tag and bind one value per tag. Aliases reuse their target tag’s value; see [state matching and aliases](../event-sourcing/states.md). |
 | `#[EventSourcingHandler]` | Method | Marks a public event replay handler on a state / entity. |

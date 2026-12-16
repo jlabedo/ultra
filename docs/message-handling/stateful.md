@@ -4,9 +4,9 @@ Read this contract when changing decision effects, state injection or CHECK. See
 
 ## Two persistence approaches
 
-Decision logic can live on a self-handling message marked with #[SelfHandler] or
-on a separate handler marked with #[Handles]. Both organizations are supported;
-#[DecisionHandler] identifies decision behavior independently of that routing choice.
+Use `#[DecisionHandler]` on a self-handling message (`#[SelfHandler]`), a separate mediator
+handler (`#[Handles]`) or an event subscriber (`#[EventHandler]`). See [sagas](sagas.md)
+for a decision that resumes from persisted progress each time a related event arrives.
 
 Event-sourced state and stored state are peer approaches. Neither requires a state to represent a complete domain entity or an aggregate root. See the [glossary](../../GLOSSARY.md) and the [architectural rationale](../adr/0001-decision-specific-states.md).
 
@@ -104,19 +104,20 @@ The guarantee suites live in `src/MessageHandling/Tests/Stateful`; persistence p
 | CHECK executes the decision and services, preserves violations, propagates other exceptions and bypasses returned effects | [CheckModeTest](../../src/MessageHandling/Tests/Stateful/CheckModeTest.php) |
 | Returned mapped states are saved and events with domain identifiers are appended, including decisions without injected state. The original result is preserved | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
 | Decisions publish registered events once after preparing states and any append, and share the child context with stored metadata where applicable | [EventPublicationTest](../../src/MessageHandling/Tests/Stateful/EventPublicationTest.php) |
+| Event subscribers resume decisions by business ID, detect competing inserts and roll back stored progress and queued work together in a shared transaction | [SagaTest](../../src/MessageHandling/Tests/Stateful/SagaTest.php) |
 | Dumped Symfony containers assemble each available persistence family and apply effects independently of the handler's state parameters | [ContainerAssemblyTest](../../src/MessageHandling/Tests/Stateful/ContainerAssemblyTest.php) |
 
 Providers express alternative persistence families, binding forms or result shapes. Shared support assembles
 real extensions and cleans generated files; assertions remain in the suites. Cases run in PHPUnit's main
 process. Each compilation owns a directory and a logical Mapper generation namespace; dumped containers
-also have distinct class names. Every application receives fresh stores and services; applications with
-events also receive a fresh test event bus.
+also have distinct class names. Applications have independent buffers and services. The saga
+conflict test shares one backing database between two applications.
 The coexistence cases compile the same fixtures twice, remove the first application's generated files and
 verify that both applications remain usable with independent state.
 
-The test bus is injected through `EventBusInterface`, including as a synthetic service in dumped containers.
-Publication ordering and context propagation still use the instrumented bus in `EventPublicationTest`;
-the routing guarantees belong to [MessageHandling](README.md#guarantee-suites).
+`SagaTest` uses the compiled event bus and queue worker. `EventPublicationTest` uses an instrumented
+`EventBusInterface` to observe publication ordering and context propagation. Routing guarantees
+belong to [MessageHandling](README.md#guarantee-suites).
 
 Use the shared [test-refactoring rules](../development.md#refactoring-tests) to maintain these guarantees
 and compare coverage and mutations.
