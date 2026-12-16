@@ -1,0 +1,32 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
+
+use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\ColumnType;
+use Ultra\Schema\SchemaDefinition;
+use Ultra\Schema\TableDefinition;
+
+final class ShipmentSchema
+{
+    #[DefineSchema]
+    #[MapTable('shipment_progress')]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([
+            new TableDefinition(
+                'shipment_progress',
+                columns: [
+                    new ColumnDefinition('order_id', type: ColumnType::Text),
+                    new ColumnDefinition('paid', type: ColumnType::Boolean),
+                    new ColumnDefinition('stock_reserved', type: ColumnType::Boolean),
+                ],
+                primaryKey: ['order_id'],
+            ),
+        ]);
+    }
+}
