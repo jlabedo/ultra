@@ -235,7 +235,7 @@ Choose an [assertion](../../src/MessageHandling/Stateful/Testing/DecisionAsserti
 The handler uses the supplied objects directly, including any services it calls. The test
 skips the decision aspect, so Ultra does not resolve bindings, load or save state, publish
 returned events or send returned commands. Use a
-[compiled integration test](sagas.md#run-the-example) to check those steps and transaction
+[decision integration test](decision-scenarios.md) to check those steps and transaction
 behavior. See [IsolatedDecisionTest](../../src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php)
 for runnable examples.
 

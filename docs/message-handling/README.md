@@ -6,6 +6,7 @@ Decision logic can be on the message itself or a separate handler. The stateful 
 
 - [Stateful concepts and responsibilities](stateful.md)
 - [Decision handler configuration and examples](decisions.md)
+- [Decision integration tests](decision-scenarios.md)
 - [Sagas and decisions triggered by events](sagas.md)
 - [Asynchronous delivery](async.md)
 - [Transactions and units of work](../transactions/README.md)

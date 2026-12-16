@@ -68,6 +68,16 @@ time in seconds and accepts fractions. The worker checks it before each reservat
 An in-flight delivery can finish after the deadline. Zero processes no deliveries.
 Omitting the option drains until the selected queues have no eligible delivery.
 
+## Inspect an in-memory queue
+
+`InMemoryQueue::pendingEnvelopes()` returns envelopes for that queue name in enqueue
+order, keyed by message ID. It includes delayed and leased deliveries, excludes dead
+letters and leaves leases and attempt counts unchanged. [Decision integration tests](decision-scenarios.md)
+use this view to inspect a step without consuming its messages.
+
+The default in-memory queue created by `QueueExtension` uses the registered
+`Ultra\Time\ClockInterface` when available. Otherwise it uses the system clock.
+
 ## Retries and dead letters
 
 `PostgresAsyncQueue` and `InMemoryQueue` use an [`AsyncRetryPolicy`](../../src/MessageHandling/Runtime/Async/AsyncRetryPolicy.php).

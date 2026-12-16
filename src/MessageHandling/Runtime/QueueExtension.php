@@ -16,6 +16,7 @@ use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
+use Ultra\Time\ClockInterface;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class QueueExtension implements ContainerExtension, CompilerPassInterface
@@ -55,6 +56,9 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
         }
         if (!$container->has(InMemoryQueue::class)) {
             $queue = $container->register(InMemoryQueue::class, InMemoryQueue::class);
+            if ($container->has(ClockInterface::class)) {
+                $queue->setArgument('$clock', new Reference(ClockInterface::class));
+            }
             if (class_exists(InMemoryStorage::class)) {
                 if (!$container->has(InMemoryStorage::class)) {
                     $container->register(InMemoryStorage::class, InMemoryStorage::class);

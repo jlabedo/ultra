@@ -8,12 +8,13 @@ use Ultra\Events\EventsExtension;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MessageHandling\Async\InMemoryQueue;
+use Ultra\MessageHandling\Async\AsyncDispatch;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\StatefulMessageHandling\Testing\DecisionScenario;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ExpireReservation;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\PaymentReceived;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipmentProgress;
@@ -33,6 +34,55 @@ use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class SagaTest extends DecisionTestCase
 {
+    public function test_a_scenario_can_resume_stored_progress_and_observe_the_queue_before_delivery(): void
+    {
+        $container = $this->shipmentApplication();
+        $scenario = $container->get('test.scenario');
+        $shipments = $container->get(ShipOrderHandler::class);
+
+        $scenario
+            ->givenStates(new ShipmentProgress('a', paid: false, stockReserved: true))
+            ->whenPublished(new PaymentReceived('a'))
+            ->thenState('a', new ShipmentProgress('a', true, true))
+            ->thenQueued(new ShipOrder('a'));
+        static::assertSame([], $shipments->orderIds);
+
+        $scenario->whenPublished(new PaymentReceived('a'))->thenQueued();
+        $scenario->whenDrained()->thenReturned(1);
+        static::assertSame(['a'], $shipments->orderIds);
+    }
+
+    public function test_a_top_level_send_flushes_its_schedule_and_observations_do_not_consume_deliveries(): void
+    {
+        $container = $this->shipmentApplication();
+        $scenario = $container->get('test.scenario');
+        $command = new ShipOrder('a');
+        $step = $scenario->whenSent($command, AsyncDispatch::delayedBy(Duration::seconds(3))->asContext());
+        $step->thenReturned(null)->thenQueued($command);
+        $scenario->whenDrained(after: Duration::seconds(2))->thenReturned(0);
+        $scenario->whenDrained(after: Duration::seconds(1))->thenReturned(1);
+        $step->thenQueued($command);
+        static::assertSame(['a'], $container->get(ShipOrderHandler::class)->orderIds);
+    }
+
+    public function test_a_scenario_cannot_join_an_unfinished_work_scope(): void
+    {
+        $container = $this->shipmentApplication();
+        $scenario = $container->get('test.scenario');
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('idle unit of work');
+        $container->get('test.work')->run(static fn() => $scenario->whenPublished(new StockReserved('a')));
+    }
+
+    public function test_a_drain_cannot_move_the_clock_backwards(): void
+    {
+        $scenario = $this->shipmentApplication()->get('test.scenario');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $scenario->whenDrained(after: Duration::microseconds(-1));
+    }
+
     public function test_events_in_either_order_advance_only_their_own_shipment_and_duplicates_do_not_reopen_it(): void
     {
         $container = $this->shipmentApplication();
@@ -68,27 +118,20 @@ final class SagaTest extends DecisionTestCase
     public function test_an_unpaid_reservation_expires_once_and_late_events_cannot_reopen_it(): void
     {
         $container = $this->shipmentApplication();
-        $bus = $container->get('test.events');
-        $states = $container->get('test.state_store');
-        $clock = $container->get(ClockInterface::class);
-        $worker = $container->get(QueueWorker::class);
+        $scenario = $container->get('test.scenario');
+        $reserved = new ShipmentProgress('a', paid: false, stockReserved: true);
+        $scenario
+            ->whenPublished(new StockReserved('a'))
+            ->thenState('a', $reserved)
+            ->thenQueued(new ExpireReservation('a'));
+        $scenario->whenDrained(after: Duration::minutes(29))->thenReturned(0);
+        $scenario->whenPublished(new StockReserved('a'))->thenQueued()->thenState('a', $reserved);
 
-        $bus->publish(new StockReserved('a'));
-        $clock->sleep(Duration::minutes(29));
-        $bus->publish(new StockReserved('a'));
-        static::assertFalse($worker->processOne());
-        static::assertEquals(new ShipmentProgress('a', false, true), $states->load(ShipmentProgress::class, 'a'));
-
-        $clock->sleep(Duration::minutes(1));
-        static::assertSame(1, $worker->drain());
         $expired = new ShipmentProgress('a', paid: false, stockReserved: false, expired: true);
-        static::assertEquals($expired, $states->load(ShipmentProgress::class, 'a'));
-
-        $bus->publish(new PaymentReceived('a'));
-        $bus->publish(new StockReserved('a'));
-        $clock->sleep(Duration::minutes(30));
-        static::assertSame(0, $worker->drain());
-        static::assertEquals($expired, $states->load(ShipmentProgress::class, 'a'));
+        $scenario->whenDrained(after: Duration::minutes(1))->thenReturned(1)->thenState('a', $expired);
+        $scenario->whenPublished(new PaymentReceived('a'))->thenQueued();
+        $scenario->whenPublished(new StockReserved('a'))->thenQueued();
+        $scenario->whenDrained(after: Duration::minutes(30))->thenReturned(0)->thenState('a', $expired);
         static::assertSame([], $container->get(ShipOrderHandler::class)->orderIds);
     }
 
@@ -168,7 +211,7 @@ final class SagaTest extends DecisionTestCase
                 StockReserved::class,
                 ShipOrder::class,
                 ExpireReservation::class,
-                InMemoryQueue::class,
+                DecisionScenario::class,
             ], database: $database)
             ->withBundle(new EventsExtension(), new UnitOfWorkExtension(), new QueueExtension())
             ->withService(new StatickClock(new \DateTimeImmutable('2026-03-04T05:06:07Z')), ClockInterface::class)
@@ -176,6 +219,7 @@ final class SagaTest extends DecisionTestCase
             ->withService(new InMemoryTransactionManager($storage, $database), TransactionManager::class)
             ->withService(new ShipOrderHandler())
             ->withAlias('test.events', EventBusInterface::class)
+            ->withAlias('test.scenario', DecisionScenario::class)
             ->withAlias('test.work', UnitOfWork::class)
             ->boot();
     }

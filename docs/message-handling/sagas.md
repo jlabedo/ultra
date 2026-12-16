@@ -163,7 +163,8 @@ applies to queued deliveries. The caller owns retries for synchronous work.
 After [setup](../development.md#setup), start with the [isolated decisions](decisions.md#test-a-decision-in-isolation)
 to check the returned progress, shipment command and expiry schedule. Then run the
 [saga tests](../../src/MessageHandling/Tests/Stateful/SagaTest.php) with the compiled bus,
-in-memory storage and queue worker.
+in-memory storage and queue worker. The [integration guide](decision-scenarios.md#resume-a-shipment)
+shows how to test payment and expiry with `DecisionScenario`.
 
 ```sh
 bin/phpunit src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php
