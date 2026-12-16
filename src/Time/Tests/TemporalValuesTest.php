@@ -150,6 +150,18 @@ final class TemporalValuesTest extends TestCase
         static::assertSame('2026-03-28T12:00:00+01:00[Europe/Paris]', (string) $meeting);
     }
 
+    public function test_format_uses_utc_for_instants_and_the_selected_timezone_for_zoned_values(): void
+    {
+        $instant = Instant::parse('2026-03-30T01:15:00.123456+02:00');
+        $paris = $instant->in('Europe/Paris');
+        $format = 'Y-m-d H:i:s.u P e';
+
+        static::assertSame('2026-03-29 23:15:00.123456 +00:00 UTC', $instant->format($format));
+        static::assertSame('2026-03-30 01:15:00.123456 +02:00 Europe/Paris', $paris->format($format));
+        static::assertSame('2026-03-29T23:15:00.123456Z', (string) $instant);
+        static::assertSame('2026-03-30T01:15:00.123456+02:00[Europe/Paris]', (string) $paris);
+    }
+
     public function test_an_offset_selects_one_of_two_instants_during_a_repeated_hour(): void
     {
         $first = ZonedDateTime::parse('2026-10-25T02:30:00+02:00[Europe/Paris]');

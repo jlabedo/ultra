@@ -100,6 +100,11 @@ final readonly class Instant
         return $this->epochMicroseconds <=> $other->epochMicroseconds;
     }
 
+    public function format(string $format): string
+    {
+        return $this->toDateTimeImmutable()->format($format);
+    }
+
     public function __toString(): string
     {
         $utc = $this->toDateTimeImmutable();

@@ -112,6 +112,14 @@ $expiresAt = Instant::parse('2026-03-29 03:00:00.123456+02');
 (string) $expiresAt; // 2026-03-29T01:00:00.123456Z
 ```
 
+For custom output, `format()` accepts the same format string as `DateTimeInterface::format()`.
+An `Instant` always uses UTC. A `ZonedDateTime` uses its own timezone.
+
+```php
+$expiresAt->format('H:i e');                     // 01:00 UTC
+$expiresAt->in('Europe/Paris')->format('H:i e'); // 03:00 Europe/Paris
+```
+
 [Mapped Table](../stored-state/mapped-table.md#column-types) also accepts an `Instant` directly
 for `timestamptz` columns.
 

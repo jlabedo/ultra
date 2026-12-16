@@ -117,6 +117,11 @@ final readonly class ZonedDateTime
         return $this->timezone === $other->timezone && 0 === $this->compareTo($other);
     }
 
+    public function format(string $format): string
+    {
+        return $this->local->format($format);
+    }
+
     public function __toString(): string
     {
         $format = 0 === $this->local->getMicrosecond() ? 'Y-m-d\TH:i:sP' : 'Y-m-d\TH:i:s.uP';
