@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Uid\UuidV7;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStoreUnitOfWork;
@@ -65,6 +66,24 @@ final class PersonalDataTest extends TestCase
         foreach (PostgresTestSupport::supportedImplementations() as $name) {
             yield $name => [$name];
         }
+    }
+
+    public static function invalidReferences(): iterable
+    {
+        yield 'random text' => ['p_0123456789abcdef0123456789abcdef'];
+        yield 'wrong version' => ['019b4c85-8231-4a82-b8d2-083ac12cf361'];
+        yield 'wrong variant' => ['019b4c85-8231-7a82-c8d2-083ac12cf361'];
+        yield 'uppercase' => ['019B4C85-8231-7A82-B8D2-083AC12CF361'];
+        yield 'missing separators' => ['019b4c8582317a82b8d2083ac12cf361'];
+        yield 'trailing newline' => ["019b4c85-8231-7a82-b8d2-083ac12cf361\n"];
+        yield 'compact event value' => ['AZtMhYIxeoK40gg6wSzzYQ'];
+    }
+
+    #[DataProvider('invalidReferences')]
+    public function test_references_require_a_single_canonical_uuidv7_spelling(string $value): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new Reference($value);
     }
 
     #[DataProvider('stores')]
@@ -173,6 +192,8 @@ final class PersonalDataTest extends TestCase
         $ids = ['student' => '1', 'tutor' => '1'];
         $name = $data->record($student, 'identity', ['name' => 'Ada']);
         $mentor = $data->record($tutor, 'identity', ['name' => 'Grace']);
+        self::assertTrue(UuidV7::isValid($name->id));
+        self::assertNotSame($name->id, $mentor->id);
         $events->append([new Event('assigned', ['name' => $name->id, 'mentor' => $mentor->id], $ids)], $stale);
         $work->flush();
         $before = $events->load($query);
@@ -415,7 +436,10 @@ final class PersonalDataTest extends TestCase
             $plan = $db->fetchFirstColumn('EXPLAIN ' . $storage->matchingReferences($name), ['king']);
             self::assertStringContainsString('Index Cond', implode("\n", $plan));
         });
-        $db->executeStatement('CREATE TEMP TABLE directory (ref text PRIMARY KEY)');
+        self::assertSame('uuid', $db->fetchOne("SELECT pg_typeof(id)::text FROM {$this->prefix}records WHERE id = ?", [
+            $old->id,
+        ]));
+        $db->executeStatement('CREATE TEMP TABLE directory (ref uuid PRIMARY KEY)');
         $db->executeStatement('INSERT INTO directory VALUES (?), (?)', [$old->id, $address->id]);
         $search = static fn(TextIndex $index, string $value): array => $db->fetchFirstColumn(
             "SELECT ref FROM directory WHERE ref IN ({$storage->matchingReferences($index)})",

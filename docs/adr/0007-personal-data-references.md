@@ -54,3 +54,17 @@ StatefulMessageHandling recognizes both effects through an optional PersonalData
 PersonalData owns capture and erasure for direct calls and decisions alike. The stores and
 Mapper need no knowledge of decision effects. The cost of keeping references opaque is that
 the handler must return each new record alongside its consumers.
+
+## Reference format
+
+PersonalData generates UUIDv7 identifiers through Symfony Uid. Application-side generation
+lets a decision share the reference before any database access. Nearby creation times tend
+to place inserts close together in the primary index. Writers can still commit out of order.
+The retained ID reveals an approximate creation time, even after the private record is cleared.
+
+The canonical UUID spelling works with Mapper's scalar representation, the built-in UUID
+column codec and direct PostgreSQL joins. The [compact payload experiment](../../examples/personal-data/README.md#compare-reference-formats)
+saves 14 bytes per occurrence in JSON. Both representations use the same 16-byte relational
+key. Applying Base64url to every mapped reference would also change stored-state values and
+require explicit conversion for UUID columns. Keeping that choice local to a low-level event
+preserves one representation for all typed consumers.

@@ -48,4 +48,4 @@ The identity under which all personal information can be erased together. A subj
 A name grouping versions that can be erased together for one subject, such as a customer's addresses.
 
 **Personal data reference**:
-An opaque identifier for one historical value belonging to one subject and category. `Reference<T>` describes the expected value type to static analyzers. The ID continues to identify that version after erasure.
+An identifier for one historical value belonging to one subject and category. `Reference<T>` describes the expected value type to static analyzers. The [reference ID](docs/personal-data/README.md#reference-ids) continues to identify that version after erasure.

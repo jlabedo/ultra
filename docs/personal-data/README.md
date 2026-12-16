@@ -19,6 +19,19 @@ Every `record()` captures one document under the subject and a required category
 several references, including references for different people. A correction produces a new reference.
 Group fields with the same lifetime and choose stable category names across event types and streams.
 
+## Reference IDs
+
+Ultra allocates a UUIDv7 in PHP when a decision constructs a record or a direct caller invokes
+`record()`. The reference is available before flush. Its `id` is the canonical lowercase UUID
+with hyphens, for example `019b4c85-8231-7a82-b8d2-083ac12cf361`. Mapper uses that same
+string in events, queue messages and mapped states. Use `ColumnType::Uuid` for reference
+columns in a [stored state](../stored-state/mapping.md). No custom codec is needed.
+
+The UUID encodes an approximate creation time that remains visible after erasure. Use the
+event's occurrence time for business facts and the journal's checkpoint for replay order.
+The [representation decision](../adr/0007-personal-data-references.md#reference-format)
+explains the tradeoff with shorter JSON strings.
+
 ## Map value objects
 
 Pass [UltraNormalizer](../mapping/README.md) and a map of stable type aliases to
@@ -214,7 +227,7 @@ on a frequently updated subject. In memory, one erasure batch scans the stored r
 
 ## Search a PostgreSQL projection
 
-Keep the current reference ID in a text column of the read model. Index that column and declare
+Keep the current reference ID in a PostgreSQL `uuid` column of the read model. Index that column and declare
 the personal field once with [TextIndex](../../src/PersonalData/Postgres/TextIndex.php). Supply
 the same declaration to the schema and the search query.
 
@@ -233,7 +246,9 @@ $ids = $connection->fetchFirstColumn(
 );
 ```
 
-- `matchingReferences()` returns a SQL subquery with one positional parameter. Bind the input.
+- `matchingReferences()` returns UUIDs through a SQL subquery with one positional parameter.
+  Bind the input. When inserting references extracted from JSON, cast the input to `uuid` as
+  in the [directory projection](../../examples/personal-data/directory.php).
   The subquery can match every historical version across subjects. Restrict results to authorized
   rows and their current references in the outer query. Use the same database and table prefix.
   A stale projection can match an older version until it catches up. Erased references stop

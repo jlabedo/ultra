@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Doctrine\DBAL\Configuration;
+use Symfony\Component\Uid\UuidV7;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
@@ -32,6 +33,7 @@ $count = (int) ($argv[1] ?? 10_000);
 $pageSize = (int) ($argv[2] ?? 500);
 $backend = $argv[3] ?? 'query-streams';
 $objects = in_array('--objects', $argv ?? [], true);
+$compact = in_array('--base64url', $argv ?? [], true);
 if ($count < 2 || $pageSize < 1 || $pageSize > 1000) {
     throw new InvalidArgumentException('Use at least two reviews and a page size from 1 to 1000.');
 }
@@ -68,24 +70,19 @@ try {
     $start = hrtime(true);
     for ($offset = 0; $offset < $count; $offset += $pageSize) {
         $trace->clear();
-        $work->run(static function () use ($offset, $pageSize, $count, $journal, $data, $people, $name): void {
+        $end = min($count, $offset + $pageSize);
+        $work->run(static function () use ($offset, $end, $journal, $data, $people, $name, $compact): void {
             $events = [];
-            for ($i = $offset; $i < min($count, $offset + $pageSize); ++$i) {
+            for ($i = $offset; $i < $end; ++$i) {
                 $author = (string) ($i % $people);
                 $reviewer = (string) (($i + 1) % $people);
+                $authorName = $data->record(new Subject('person', $author), 'identity', $name("Author {$i}"));
+                $reviewerName = $data->record(new Subject('person', $reviewer), 'identity', $name("Reviewer {$i}"));
                 $events[] = new Event(
                     'review.completed',
                     [
-                        'authorName' => $data->record(
-                            new Subject('person', $author),
-                            'identity',
-                            $name("Author {$i}"),
-                        )->id,
-                        'reviewerName' => $data->record(
-                            new Subject('person', $reviewer),
-                            'identity',
-                            $name("Reviewer {$i}"),
-                        )->id,
+                        'authorName' => event_id($authorName, $compact),
+                        'reviewerName' => event_id($reviewerName, $compact),
                     ],
                     ['author' => $author, 'reviewer' => $reviewer],
                 );
@@ -101,8 +98,15 @@ try {
         $objects ? 'objects' : 'arrays',
         elapsed($start),
     );
-    replay($store, null, $trace, $pageSize, $count, $objects, false);
-    replay($store, $data, $trace, $pageSize, $count, $objects, false);
+    printf(
+        "%s references. JSONB payloads %d bytes, event heap %d bytes, reference PK %d bytes\n",
+        $compact ? 'Base64url' : 'UUIDv7',
+        $db->fetchOne("SELECT sum(pg_column_size(payload)) FROM {$prefix}events"),
+        $db->fetchOne("SELECT pg_relation_size('{$prefix}events')"),
+        $db->fetchOne("SELECT pg_relation_size('{$prefix}records_pkey')"),
+    );
+    replay($store, null, $trace, $pageSize, $count, $objects, false, $compact);
+    replay($store, $data, $trace, $pageSize, $count, $objects, false, $compact);
 
     $start = hrtime(true);
     $work->run(static function () use ($people, $data): void {
@@ -111,11 +115,40 @@ try {
         }
     });
     printf("Erase %d subjects %.1f ms\n", intdiv($people + 1, 2), elapsed($start));
-    replay($store, $data, $trace, $pageSize, $count, $objects, true);
+    replay($store, $data, $trace, $pageSize, $count, $objects, true, $compact);
 } finally {
     foreach ([...$schema->dropStatements(), "DROP TABLE IF EXISTS {$prefix}records, {$prefix}subjects"] as $sql) {
         $db->executeStatement($sql);
     }
+}
+
+// Only the low-level event payload changes. SQL and the application use the same UUIDs in both runs.
+function event_id(Reference $reference, bool $compact): string
+{
+    if (!$compact) {
+        return $reference->id;
+    }
+
+    return base64url(new UuidV7($reference->id)->toBinary());
+}
+
+function event_reference(string $value, bool $compact): Reference
+{
+    if (!$compact) {
+        return new Reference($value);
+    }
+
+    $bytes = base64_decode(strtr($value, '-_', '+/'), strict: true);
+    if (false === $bytes || 16 !== strlen($bytes) || base64url($bytes) !== $value) {
+        throw new InvalidArgumentException('Expected an unpadded Base64url UUID.');
+    }
+
+    return new Reference(UuidV7::fromBinary($bytes)->toRfc4122());
+}
+
+function base64url(string $bytes): string
+{
+    return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
 }
 
 function elapsed(int $start): float
@@ -131,6 +164,7 @@ function replay(
     int $count,
     bool $objects,
     bool $erased,
+    bool $compact,
 ): void {
     $start = hrtime(true);
     $from = null;
@@ -153,7 +187,7 @@ function replay(
         $expected = [];
         foreach ($page->events as $event) {
             foreach (['author', 'reviewer'] as $role) {
-                $references[] = new Reference($event->payload[$role . 'Name']);
+                $references[] = event_reference($event->payload[$role . 'Name'], $compact);
                 $expected[] = $erased && 0 === ((int) $event->domainIds[$role] % 2)
                     ? null
                     : ucfirst($role) . " {$seen}";

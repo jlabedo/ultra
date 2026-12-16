@@ -1022,7 +1022,7 @@ final class DecisionSchema
                 self::DELIVERIES,
                 columns: [
                     new ColumnDefinition('order_id', type: ColumnType::Text),
-                    new ColumnDefinition('address', type: ColumnType::Text),
+                    new ColumnDefinition('address', type: ColumnType::Uuid),
                 ],
                 primaryKey: ['order_id'],
             ),

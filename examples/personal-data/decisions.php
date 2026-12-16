@@ -147,8 +147,8 @@ final class Deliveries
                 'deliveries',
                 columns: [
                     new ColumnDefinition('customer_id', type: ColumnType::Text),
-                    new ColumnDefinition('address', type: ColumnType::Text),
-                    new ColumnDefinition('access', type: ColumnType::Text, nullable: true),
+                    new ColumnDefinition('address', type: ColumnType::Uuid),
+                    new ColumnDefinition('access', type: ColumnType::Uuid, nullable: true),
                 ],
                 primaryKey: ['customer_id'],
             ),

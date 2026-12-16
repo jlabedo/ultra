@@ -62,7 +62,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                 'personal_data.records',
                 $table,
                 columns: [
-                    new ColumnDefinition('id', type: ColumnType::Text),
+                    new ColumnDefinition('id', type: ColumnType::Uuid),
                     new ColumnDefinition('subject', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('category', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('value_type', type: ColumnType::Text, nullable: true),
@@ -113,7 +113,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
     public function load(array $ids): array
     {
         $rows = $this->connection->iterateNumeric(
-            "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?))",
+            "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?)::uuid)",
             [json_encode($ids, JSON_THROW_ON_ERROR)],
         );
         $records = [];
@@ -157,7 +157,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                     ON CONFLICT (subject) DO UPDATE SET erased = s.erased || excluded.erased
                     RETURNING subject, erased
                 ), incoming AS (
-                    SELECT key AS id, value->>'subject' AS subject, value->>'category' AS category,
+                    SELECT key::uuid AS id, value->>'subject' AS subject, value->>'category' AS category,
                            value->>'type' AS value_type, value->>'value' AS payload
                     FROM jsonb_each(?)
                 )

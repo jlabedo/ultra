@@ -87,7 +87,7 @@ final class CustomerDirectory
         $this->db->executeStatement(
             <<<'SQL'
                 INSERT INTO directory (customer, address, geography)
-                SELECT key, value->>0, value->>1 FROM json_each(?)
+                SELECT key, (value->>0)::uuid, (value->>1)::uuid FROM json_each(?)
                 ON CONFLICT (customer) DO UPDATE SET address = excluded.address, geography = excluded.geography
                 SQL,
             [json_encode((object) $this->updates, JSON_THROW_ON_ERROR)],
@@ -119,7 +119,7 @@ try {
     foreach ([...$schema->createStatements(), ...$storage::createStatements($prefix, $indexes)] as $sql) {
         $db->executeStatement($sql);
     }
-    $db->executeStatement('CREATE TEMP TABLE directory (customer text PRIMARY KEY, address text, geography text)');
+    $db->executeStatement('CREATE TEMP TABLE directory (customer text PRIMARY KEY, address uuid, geography uuid)');
     $db->executeStatement('CREATE INDEX ON directory (address)');
     $db->executeStatement('CREATE INDEX ON directory (geography)');
 

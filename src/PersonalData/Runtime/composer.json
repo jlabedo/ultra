@@ -11,6 +11,7 @@
     ],
     "require": {
         "php": ">=8.5",
+        "symfony/uid": "7.*|8.*",
         "ultra/unit-of-work": "*"
     },
     "suggest": {
