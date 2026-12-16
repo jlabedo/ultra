@@ -27,8 +27,15 @@ final readonly class ZonedDateTime
         }
     }
 
-    public static function fromLocal(PlainDate $date, PlainTime $time, string|\DateTimeZone $timezone): self
-    {
+    public static function fromLocal(
+        PlainDate $date,
+        PlainTime $time,
+        string|\DateTimeZone $timezone,
+        string $disambiguation = 'reject',
+    ): self {
+        if (!in_array($disambiguation, ['compatible', 'earlier', 'later', 'reject'], true)) {
+            throw new \InvalidArgumentException('Unknown local time disambiguation.');
+        }
         $zone = self::zone($timezone);
         // Read the wall fields as UTC to look up all possible offsets without PHP choosing one for us.
         $wall = new \DateTimeImmutable("{$date}T{$time}Z");
@@ -39,14 +46,31 @@ final readonly class ZonedDateTime
         }
 
         $match = null;
+        $previousOffset = null;
         foreach ($transitions as $transition) {
             $offset = (int) $transition['offset'];
+            // A forward transition skips the local interval between the two offsets.
+            if (
+                null !== $previousOffset
+                && $timestamp >= ($transition['ts'] + $previousOffset)
+                && $timestamp < ($transition['ts'] + $offset)
+                && 'reject' !== $disambiguation
+            ) {
+                $selected = 'earlier' === $disambiguation ? $offset : $previousOffset;
+                $match = $wall->setTimestamp($timestamp - $selected)->setMicrosecond($time->microsecond);
+                break;
+            }
+            $previousOffset = $offset;
             $candidate = $wall->setTimestamp($timestamp - $offset)->setMicrosecond($time->microsecond);
             if ($zone->getOffset($candidate) !== $offset) {
                 continue;
             }
             if (null !== $match && $match->getTimestamp() !== $candidate->getTimestamp()) {
-                throw new \InvalidArgumentException("Ambiguous local time {$date}T{$time} in {$zone->getName()}.");
+                if ('reject' === $disambiguation) {
+                    throw new \InvalidArgumentException("Ambiguous local time {$date}T{$time} in {$zone->getName()}.");
+                }
+                $match = 'later' === $disambiguation ? max($match, $candidate) : min($match, $candidate);
+                continue;
             }
             $match = $candidate;
         }
@@ -80,6 +104,11 @@ final readonly class ZonedDateTime
     public function time(): PlainTime
     {
         return PlainTime::parse($this->local->format('H:i:s.u'));
+    }
+
+    public function toPlainDateTime(): PlainDateTime
+    {
+        return new PlainDateTime($this->date(), $this->time());
     }
 
     public function toInstant(): Instant

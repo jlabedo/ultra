@@ -6,6 +6,7 @@ Use the immutable values in `Ultra\Time` to express what the application knows.
 | --- | --- | --- |
 | `PlainDate` | A Gregorian calendar date | `2026-03-28` |
 | `PlainTime` | A time of day | `12:00:00` |
+| `PlainDateTime` | A local date and time without an offset or timezone | `2026-03-28T12:00:00` |
 | `ZonedDateTime` | An instant in a named timezone | `2026-03-28T12:00:00+01:00[Europe/Paris]` |
 | `Instant` | A point on the timeline, rendered in UTC | `2026-03-28T11:00:00Z` |
 | `Duration` | Signed elapsed time, in microseconds | `Duration::minutes(30)` |
@@ -21,9 +22,43 @@ The native range is about 292 years on 64-bit systems. Exporting a longer durati
 `Time\TimeException`. In the other direction, `Duration::fromNative($native)` truncates
 fractions of a microsecond toward zero. On PHP 8.5, `symfony/polyfill-time` supplies the native API.
 
+## Local dates and times
+
+Use `PlainDateTime` for a wall-clock reading, such as a meeting whose timezone will be chosen later.
+Its `date` and `time` properties hold a `PlainDate` and a `PlainTime`. A date alone defaults to midnight.
+
+```php
+use Ultra\Time\PlainDateTime;
+
+$local = PlainDateTime::parse('2026-06-15 12:30:00');
+$local->date->toPlainDateTime($local->time)->equals($local); // true
+$paris = $local->toZonedDateTime('Europe/Paris');
+$paris->toInstant();       // 2026-06-15T10:30:00Z
+$paris->toPlainDateTime(); // 2026-06-15T12:30:00
+```
+
+`parse()` accepts a date followed by `T`, `t` or a space and a time in the formats supported by
+`PlainTime`. It ignores a numeric offset or bracketed zone and rejects a trailing `Z`.
+`fromDateTime()` preserves the native object's local fields. To preserve the instant instead,
+use `Instant::fromDateTime()`. Local comparisons order by date and then time. Local `add()`,
+`addDays()` and `until()` count uniform 24-hour days, including across clock changes.
+
+When choosing a named timezone, `toZonedDateTime()` follows the
+[Temporal disambiguation modes](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal/PlainDateTime/toZonedDateTime).
+For example, Paris skips 02:30 in March and repeats it in October 2026.
+
+| `disambiguation` | March 29 at 02:30 | October 25 at 02:30 |
+| --- | --- | --- |
+| `compatible` (default) | 03:30 | First occurrence |
+| `earlier` | 01:30 | First occurrence |
+| `later` | 03:30 | Second occurrence |
+| `reject` | Throws `InvalidArgumentException` | Throws `InvalidArgumentException` |
+
+`ZonedDateTime::fromLocal()` accepts the same modes and defaults to `reject`.
+
 ## Scheduling
 
-Provide a timezone name or a named `DateTimeZone` when combining local values or projecting an instant.
+Provide a timezone name or a named `DateTimeZone` when creating a zoned value or projecting an instant.
 These operations never consult the server's default timezone.
 
 ```php
@@ -65,7 +100,7 @@ $second->toInstant(); // 2026-10-25T01:30:00Z
 
 ## Comparing values
 
-`PlainDate`, `PlainTime`, `Instant` and `ZonedDateTime` each compare with their own type.
+`PlainDate`, `PlainTime`, `PlainDateTime`, `Instant` and `ZonedDateTime` each compare with their own type.
 `compareTo()` returns -1, 0 or 1. `isBefore()` and `isAfter()` are strict.
 Dates follow calendar order and times follow the clock down to the microsecond.
 
@@ -126,11 +161,11 @@ column precision in both cases and omits the UTC offset for `timestamp`.
 
 ## Parsing and clocks
 
-The four date and time types accept their string representations through `parse()`.
+The date and time types accept their string representations through `parse()`.
 Years range from 0001 to 9999. Times support one to six fractional digits after seconds.
 `PlainTime` also accepts `HH:MM`. Instants require seconds and an explicit offset or `Z`.
 Casting to string includes six fractional digits when the fraction is nonzero.
-[Mapper](../mapping/README.md#dates) supports these values directly.
+[Mapper](../mapping/README.md#ultra-time) supports these values directly.
 
 `ClockInterface::instant()` reads the clock as an `Instant`. The inherited PSR-20 method `now()`
 returns a native `DateTimeImmutable`. Custom Ultra clocks must implement

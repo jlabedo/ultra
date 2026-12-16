@@ -64,6 +64,7 @@ use Ultra\Mapper\Tests\Support\MapperTestCase;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\PlainDate;
+use Ultra\Time\PlainDateTime;
 use Ultra\Time\PlainTime;
 use Ultra\Time\ZonedDateTime;
 
@@ -440,6 +441,10 @@ final class RepresentationTest extends MapperTestCase
                     'historical' => ['ids' => null],
                 ],
             ],
+        ];
+        yield 'local date and time' => [
+            PlainDateTime::parse('2026-03-29 02:30:00.123'),
+            '2026-03-29T02:30:00.123000',
         ];
         yield 'standalone instant' => [Instant::parse('2026-06-15T14:30:00+02:00'), '2026-06-15T12:30:00Z'];
         $date = new PlainDate(2026, 10, 25);

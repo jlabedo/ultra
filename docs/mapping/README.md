@@ -312,7 +312,7 @@ The UID component is optional at runtime; it is a development dependency for the
 ## Ultra Time
 
 [Ultra Time](../time/README.md) values use scalar representations at the root and in properties.
-`Instant`, `PlainDate`, `PlainTime` and `ZonedDateTime` use their ISO strings. A zoned value includes
+`Instant`, `PlainDate`, `PlainTime`, `PlainDateTime` and `ZonedDateTime` use their ISO strings. A zoned value includes
 both offset and timezone name, preserving the selected occurrence of a repeated hour.
 `Duration` uses a signed integer count of microseconds. Invalid input raises a
 `DenormalizationException` with the affected path. Regenerate compiled normalizers when adopting these representations.

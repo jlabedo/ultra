@@ -11,6 +11,7 @@ use Ultra\Mapper\Path;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\PlainDate;
+use Ultra\Time\PlainDateTime;
 use Ultra\Time\PlainTime;
 use Ultra\Time\ZonedDateTime;
 
@@ -19,6 +20,7 @@ final class TimeCodeGeneratorBuilder implements CodeGeneratorBuilder
     public const array SCALAR_TYPES = [
         Instant::class => 'string',
         PlainDate::class => 'string',
+        PlainDateTime::class => 'string',
         PlainTime::class => 'string',
         ZonedDateTime::class => 'string',
         Duration::class => 'int',

@@ -10,12 +10,14 @@ use PHPUnit\Framework\TestCase;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\PlainDate;
+use Ultra\Time\PlainDateTime;
 use Ultra\Time\PlainTime;
 use Ultra\Time\ZonedDateTime;
 
 /** @internal */
 #[CoversClass(Instant::class)]
 #[CoversClass(PlainDate::class)]
+#[CoversClass(PlainDateTime::class)]
 #[CoversClass(PlainTime::class)]
 #[CoversClass(ZonedDateTime::class)]
 final class TemporalValuesTest extends TestCase
@@ -49,8 +51,8 @@ final class TemporalValuesTest extends TestCase
 
     #[DataProvider('orderedValues')]
     public function test_comparison_orders_values_of_the_same_type(
-        PlainDate|PlainTime|Instant|ZonedDateTime $earlier,
-        PlainDate|PlainTime|Instant|ZonedDateTime $later,
+        PlainDate|PlainTime|PlainDateTime|Instant|ZonedDateTime $earlier,
+        PlainDate|PlainTime|PlainDateTime|Instant|ZonedDateTime $later,
     ): void {
         static::assertSame(-1, $earlier->compareTo($later));
         static::assertSame(1, $later->compareTo($earlier));
@@ -73,6 +75,14 @@ final class TemporalValuesTest extends TestCase
         yield 'minute' => [new PlainTime(9, 0, 59), new PlainTime(9, 1)];
         yield 'second' => [new PlainTime(9, 0, 0, 999_999), new PlainTime(9, 0, 1)];
         yield 'microsecond' => [new PlainTime(9, 0), new PlainTime(9, 0, 0, 1)];
+        yield 'local midnight' => [
+            PlainDateTime::parse('2026-03-28T23:59:59.999999'),
+            PlainDateTime::parse('2026-03-29'),
+        ];
+        yield 'local microsecond' => [
+            PlainDateTime::parse('2026-03-28T12:00'),
+            PlainDateTime::parse('2026-03-28T12:00:00.000001'),
+        ];
         yield 'instants with different offsets' => [
             Instant::parse('2026-03-28T12:00:00+01:00'),
             Instant::parse('2026-03-28T11:00:00.000001Z'),
@@ -81,6 +91,53 @@ final class TemporalValuesTest extends TestCase
             ZonedDateTime::parse('2026-10-25T02:59:59+02:00[Europe/Paris]'),
             ZonedDateTime::parse('2026-10-25T02:00:00+01:00[Europe/Paris]'),
         ];
+    }
+
+    public function test_local_values_keep_wall_fields_until_a_zone_is_chosen(): void
+    {
+        $date = new PlainDate(2026, 6, 15);
+        $time = new PlainTime(12, 30, 0, 123_000);
+        $local = $date->toPlainDateTime($time);
+        static::assertSame('2026-06-15T00:00:00', (string) $date->toPlainDateTime());
+        static::assertSame($date, $local->date);
+        static::assertSame($time, $local->time);
+        static::assertSame('2026-06-15T12:30:00.123000', (string) $local);
+        static::assertTrue($local->equals(PlainDateTime::parse('2026-06-15 12:30:00.123')));
+        static::assertTrue($local->equals(PlainDateTime::parse('2026-06-15T12:30:00.123-04:00[America/New_York]')));
+        $paris = $local->toZonedDateTime(new \DateTimeZone('Europe/Paris'));
+        static::assertSame('2026-06-15T10:30:00.123000Z', (string) $paris->toInstant());
+        static::assertTrue($local->equals($paris->toPlainDateTime()));
+        static::assertTrue($local->equals(PlainDateTime::fromDateTime($paris->toDateTimeImmutable())));
+    }
+
+    public function test_local_arithmetic_counts_uniform_days_even_across_a_clock_change(): void
+    {
+        $start = PlainDateTime::parse('2026-03-28T12:00');
+        $end = $start->addDays(1);
+        static::assertTrue($end->equals($start->add(Duration::days(1))));
+        static::assertEquals(Duration::days(-1), $end->until($start));
+        static::assertSame('2026-03-29T02:30:00', (string) $start->add(new Duration(hours: 14, minutes: 30)));
+        static::assertSame(
+            '2024-02-29T23:59:59.999999',
+            (string) PlainDateTime::parse('2024-03-01')->add(Duration::microseconds(-1)),
+        );
+    }
+
+    public function test_local_time_disambiguation_uses_the_size_and_direction_of_the_transition(): void
+    {
+        $gap = PlainDateTime::parse('2026-03-29T02:30:00.123456');
+        $zone = 'Europe/Paris';
+        static::assertSame('2026-03-29T03:30:00.123456+02:00[Europe/Paris]', (string) $gap->toZonedDateTime($zone));
+        static::assertTrue($gap->toZonedDateTime($zone)->equals($gap->toZonedDateTime($zone, 'later')));
+        static::assertSame('01:30:00.123456', (string) $gap->toZonedDateTime($zone, 'earlier')->time());
+
+        $overlap = PlainDateTime::parse('2026-10-25T02:30');
+        static::assertSame('2026-10-25T00:30:00Z', (string) $overlap->toZonedDateTime($zone)->toInstant());
+        static::assertTrue($overlap->toZonedDateTime($zone)->equals($overlap->toZonedDateTime($zone, 'earlier')));
+        static::assertSame('2026-10-25T01:30:00Z', (string) $overlap->toZonedDateTime($zone, 'later')->toInstant());
+
+        $halfHour = PlainDateTime::parse('2026-10-04T02:15');
+        static::assertSame('02:45:00', (string) $halfHour->toZonedDateTime('Australia/Lord_Howe')->time());
     }
 
     public function test_calendar_arithmetic_preserves_the_original_and_crosses_leap_day(): void
@@ -201,6 +258,21 @@ final class TemporalValuesTest extends TestCase
         yield 'microsecond overflow' => [static fn() => new PlainTime(0, 0, 0, 1_000_000)];
         yield 'excess precision' => [static fn() => PlainTime::parse('12:00:00.1234567')];
         yield 'offset on a plain time' => [static fn() => PlainTime::parse('12:00Z')];
+        foreach ([
+            '2026-02-29T00:00',
+            '2026-01-01T24:00',
+            '2026-01-01T12:00Z',
+            '2026-01-01T12:00+24:00',
+            '2026-01-01T12:00:00.1234567',
+        ] as $value) {
+            yield $value => [static fn() => PlainDateTime::parse($value)];
+        }
+        foreach (['2026-03-29T02:30', '2026-10-25T02:30'] as $local) {
+            yield $local => [static fn() => PlainDateTime::parse($local)->toZonedDateTime('Europe/Paris', 'reject')];
+        }
+        yield 'unknown disambiguation' => [
+            static fn() => PlainDateTime::parse('2026-01-01')->toZonedDateTime('UTC', 'unknown'),
+        ];
         yield 'missing offset' => [static fn() => Instant::parse('2026-03-29T02:30:00')];
         yield 'missing database offset' => [static fn() => Instant::parse('2026-03-29 02:30:00')];
         yield 'invalid short offset' => [static fn() => Instant::parse('2026-03-29 02:30:00+24')];

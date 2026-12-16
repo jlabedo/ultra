@@ -29,6 +29,11 @@ final readonly class PlainDate
         return new self((int) $parts[1], (int) $parts[2], (int) $parts[3]);
     }
 
+    public function toPlainDateTime(PlainTime $time = new PlainTime(0, 0)): PlainDateTime
+    {
+        return new PlainDateTime($this, $time);
+    }
+
     public function at(PlainTime $time, string|\DateTimeZone $timezone): ZonedDateTime
     {
         return ZonedDateTime::fromLocal($this, $time, $timezone);
