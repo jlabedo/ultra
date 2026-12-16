@@ -19,15 +19,64 @@ Every `record()` captures one document under the subject and a required category
 several references, including references for different people. A correction produces a new reference.
 Group fields with the same lifetime and choose stable category names across event types and streams.
 
+## Map value objects
+
+Pass [UltraNormalizer](../mapping/README.md) and a map of stable type aliases to
+[PersonalData](../../src/PersonalData/Runtime/PersonalData.php). Register each exact root class
+once. Nested objects follow the normal Mapper rules. The [directory](../../examples/personal-data/directory.php)
+uses a nested `#[AsValue]` postal code so the JSON field stays a string, including leading zeroes.
+
+```php
+use Ultra\PersonalData\PersonalData;
+use Ultra\PersonalData\Reference;
+use Ultra\PersonalData\Subject;
+
+$data = new PersonalData($storage, $mapper, [
+    'address.v1' => Address::class,
+    'area.v1' => Geography::class,
+]);
+
+final readonly class AddressChanged
+{
+    /**
+     * @param Reference<Address> $address
+     * @param Reference<Geography> $geography
+     */
+    public function __construct(
+        public string $customer,
+        public Reference $address,
+        public Reference $geography,
+    ) {}
+}
+```
+
+`record()` captures the normalized value immediately. The alias travels with the private record.
+The [reference](../../src/PersonalData/Runtime/Reference.php) maps to just the ID in events and
+async envelopes. Reading a live reference uses the alias to select a class from the configured
+map. Unknown aliases, missing mappings and invalid representations fail explicitly. Erasure and
+replay of references require no value mapping.
+
+Use the same alias map on all readers and writers. Aliases follow the category naming rules below.
+A type describes how to reconstruct a value. A category determines which versions disappear together.
+Several types can share a category. Keep an alias stable across PHP renames and ensure the
+mapped class can read every live value stored under that alias.
+
+In Symfony, mark the root value class [`#[Normalizable]`](../mapping/README.md) for precompilation.
+See [StudentIdentity](../../examples/faculty/src/Faculty/StudentIdentity.php) and the
+[Faculty alias mapping](../../examples/faculty/config/services.yaml). Precompilation supports
+`allow_runtime_generation: false`.
+
 ## Erase an address and keep postal statistics
 
-The [directory example](../../examples/personal-data/directory.php) records two references on one move.
-Keep the postal code in only one document. Use a string to preserve leading zeroes.
+Capture the street and postal code in separate values during the same move.
 
 ```php
 $customer = new Subject('customer', $customerId);
-$address = $data->record($customer, 'address', ['street' => 'New Street']);
-$geography = $data->record($customer, 'geography', ['postalCode' => '01234']);
+$move = new AddressChanged(
+    $customerId,
+    $data->record($customer, 'address', new Address('New Street')),
+    $data->record($customer, 'geography', new Geography(new PostalCode('01234'))),
+);
 ```
 
 In a later unit of work, call `$data->erase($customer, 'address')`. All previous and buffered
@@ -40,42 +89,42 @@ Erasing a category permanently closes it for this subject, even if it has no rec
 categories remain writable. Erasing the subject closes every category, including future ones.
 Both operations are idempotent. Use opaque subject IDs and a small set of non-personal category
 names. Names are case-sensitive, start with an ASCII letter and may continue with letters, digits,
-underscores, periods and hyphens. A renamed category is a different category. Migrate its existing
-records and closure markers together. Use stored state for a current value that can be removed
+underscores, periods and hyphens. Changing a category name creates a separate category with its
+own erasure history. Use stored state for a current value that can be removed
 and reintroduced. There is no field-level rewrite of a historical document.
 
 ## Write and read
 
 The [Faculty decision](../../examples/faculty/src/Faculty/Write/EnrollStudentInFacultyCommand.php)
-records the name after validation. The [event](../../examples/faculty/src/Faculty/Event/StudentEnrolledInFaculty.php)
-declares `public Reference $identity`. Mapper uses its existing `#[AsValue]` support to carry only the
-reference ID in both the event payload and a mapped async message.
+records a validated name. The [event](../../examples/faculty/src/Faculty/Event/StudentEnrolledInFaculty.php)
+declares `Reference<StudentIdentity>`.
 
 ```php
-use Ultra\PersonalData\Subject;
-
 // Inside an application unit of work
 $student = new Subject('student', $studentId);
-$identity = $data->record($student, 'identity', ['firstName' => 'Ada', 'lastName' => 'Lovelace']);
+$identity = $data->record($student, 'identity', new StudentIdentity('Ada', 'Lovelace'));
 return [new StudentEnrolledInFaculty($facultyId, $studentId, $identity)];
 ```
 
-[PersonalData](../../src/PersonalData/Runtime/PersonalData.php) captures a JSON document immediately.
-Use arrays of UTF-8 strings, finite numbers, booleans, nulls and nested arrays. Normalize domain objects
-before recording them. The application owns the document shape and its evolution. For low-level
-`Event` payloads write `$identity->id` and construct `new Reference($id)` when reading.
+For a low-level `Event`, write `$identity->id` and construct `new Reference($id)` when reading.
+PHPDoc generics guide static analysis. A bare ID cannot prove that the reference belongs to a
+specific field or person. Validate ownership and expectations at untrusted input boundaries.
 
 ```php
-$name = $data->resolve($event->identity);
+$name = $data->resolve($event->identity); // StudentIdentity|null
 $names = $data->resolveMany(['author' => $author, 'reviewer' => $reviewer]);
 $work->run(fn() => $data->erase($student));
 ```
 
-- A present document returns an array, including an empty array or fields with null values.
+- A live reference resolves to its mapped object or its original JSON array. For arrays,
+  `new PersonalData($storage)` works without Mapper. Supply only UTF-8 strings, finite numbers,
+  booleans, nulls and nested arrays. Pass a root object to map nested value objects.
 - An erased reference returns `null`. An unknown ID throws `UnexpectedValueException`.
   Malformed documents and storage failures propagate. An old checkpoint cannot restore erased values.
 - `resolveMany()` preserves input keys and order. Duplicate references share one lookup and decoding.
-  A nonempty set of persisted references costs one PostgreSQL query. Pending values are visible immediately.
+  A mixed batch returns the union of the value types and `null`. Repeated IDs share an object
+  instance within a batch. Prefer immutable values. A nonempty set of persisted references
+  costs one PostgreSQL query. Pending values are visible immediately.
   The module keeps no cache of previously read values. Bound memory by resolving one display page at a time.
 - `erase()` hides existing and buffered values locally. A record created and erased before flush leaves
   just its reference. Repeated erasure is safe, including for a subject that has never been recorded.
@@ -97,7 +146,7 @@ use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 $events = new EventStoreUnitOfWork($persistentStore);
-$data = new PersonalData(new PostgresPersonalDataStorage($connection));
+$data = new PersonalData(new PostgresPersonalDataStorage($connection), $mapper, $types);
 $work = new UnitOfWork([$events, $data], new DbalTransactionManager($connection));
 ```
 
@@ -109,13 +158,16 @@ In memory, share one `InMemoryStorage` across `InMemoryPersonalDataStorage`, the
 
 In Symfony with UnitOfWorkExtension, autowire and autoconfigure the participant.
 Use the journal's transaction manager and connection. The [Faculty setup](../../examples/faculty/config/services.yaml)
-selects an adapter per environment. A PostgreSQL-only setup can use these definitions.
+selects an adapter per environment. A PostgreSQL setup with Mapper can use these definitions.
 
 ```yaml
 services:
     Ultra\PersonalData\PersonalData:
         autowire: true
         autoconfigure: true
+        arguments:
+            $types:
+                student.identity: App\Faculty\StudentIdentity
     Ultra\PersonalData\PersonalDataStorage:
         class: Ultra\PersonalData_Postgres\PostgresPersonalDataStorage
         arguments: ['@doctrine.dbal.default_connection']
@@ -125,14 +177,14 @@ Validate the command before calling `record()` or `erase()`. Return the event to
 [`DecisionAspect`](../message-handling/stateful.md). Keep personal values out of the propagated message context.
 
 Contribute `PostgresPersonalDataStorage::schema()` through a [schema provider](../schema/README.md#symfony-discovery)
-or execute its `createStatements()` for a fresh installation. Pass the same prefix to both schema and storage.
+or execute its `createStatements()` to create the tables. Pass the same prefix to both schema and storage.
 The default is `personal_data_`. Use an unqualified lowercase identifier up to 43 characters.
 Use PostgreSQL at `READ COMMITTED`. The adapter requires an active DBAL transaction for writes.
 
 Each flush serializes changes by subject in stable order. One statement claims the subjects and inserts
 the entire batch. Even a first write conflicts with erasure. Erasure adds one update in a fresh statement
 to include versions committed during a lock wait. The subject marker persists. Erased rows keep only
-the reference ID. The payload, subject and category are cleared. Budget for these markers and for contention
+the reference ID. The payload, type alias, subject and category are cleared. Budget for these markers and for contention
 on a frequently updated subject. In memory, one erasure batch scans the stored records once.
 
 ## Search a PostgreSQL projection
@@ -165,6 +217,7 @@ $ids = $connection->fetchFirstColumn(
   on the same connection only after flush. Use `resolveMany()` for buffered values.
 - Use a short top-level text field with the same naming rules as a category. Periods are literal.
   Equality compares PostgreSQL's JSON text extraction. Missing fields and JSON null do not match.
+  Use the field name in the normalized document. A scalar root has no top-level fields.
   Keep the field type consistent because a number and its text representation can match the same
   search. `ignoreCase` uses PostgreSQL `lower()`. Indexed documents must support PostgreSQL JSON
   extraction and B-tree key limits. Avoid NUL characters and unbounded values.
@@ -174,7 +227,7 @@ $ids = $connection->fetchFirstColumn(
   lookup still works and may scan all records. This is equality search only. In-memory storage
   supports the same erasure rules without SQL search.
 
-## Copies, projections and migration
+## Copies and projections
 
 - A reference confers no authorization. Resolve only after checking the caller's access to the owning resource.
   Use opaque subject keys. Keep identifying values out of event names, [domain identifiers](../event-sourcing/event-store.md#domain-identifier-values),
@@ -191,13 +244,6 @@ $ids = $connection->fetchFirstColumn(
   [queued commands and dead letters](../message-handling/async.md), exports, backups and restoration.
   Erasure affects subsequent storage reads. It cannot revoke values already read into an object or an older
   database snapshot. This is logical erasure with retained identifiers, without a guarantee of anonymity.
-- Existing events are unchanged. Before deploying a different payload shape, migrate historical values
-  and identifiers, account for copies and in-flight messages, and rebuild affected projections.
-  Adding the tables alone cannot remove old cleartext. Use fresh databases for these examples.
-- For an existing pre-category prototype, migrate before starting new writers. Assign each live
-  record a category and leave erased rows empty. Convert the old boolean subject marker to a
-  nullable JSONB object of closed categories. Map false to `{}` and true to SQL `NULL` (fully closed).
-  Apply the new checks and indexes. `createStatements()` does not upgrade existing tables.
 
 ## Verification
 

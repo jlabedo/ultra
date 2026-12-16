@@ -15,7 +15,7 @@
     },
     "suggest": {
         "ultra/in-memory-storage": "Use the in-memory adapter.",
-        "ultra/mapper": "Normalize personal data references as scalar event fields."
+        "ultra/mapper": "Map value objects and normalize references as scalar event fields."
     },
     "autoload": {
         "psr-4": {

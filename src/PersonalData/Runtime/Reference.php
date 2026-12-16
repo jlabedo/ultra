@@ -6,6 +6,7 @@ namespace Ultra\PersonalData;
 
 use Ultra\Mapper\Attribute\AsValue;
 
+/** @template-covariant T of array|object = array|object */
 #[AsValue]
 final readonly class Reference
 {

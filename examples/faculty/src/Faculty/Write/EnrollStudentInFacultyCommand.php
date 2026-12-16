@@ -6,6 +6,7 @@ namespace App\Faculty\Write;
 
 use App\Faculty\Event\StudentEnrolledInFaculty;
 use App\Faculty\State\StudentState;
+use App\Faculty\StudentIdentity;
 use App\Faculty\Support\FacultyIds;
 use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\PersonalData\PersonalData;
@@ -31,14 +32,11 @@ final readonly class EnrollStudentInFacultyCommand
             throw new \InvalidArgumentException('Student already enrolled: ' . $this->studentId);
         }
 
-        if ('' === trim($this->firstName) || '' === trim($this->lastName)) {
-            throw new \InvalidArgumentException('Student first and last name are required.');
-        }
-
-        $identity = $data->record(new Subject('student', $this->studentId), 'identity', [
-            'firstName' => trim($this->firstName),
-            'lastName' => trim($this->lastName),
-        ]);
+        $identity = $data->record(
+            new Subject('student', $this->studentId),
+            'identity',
+            new StudentIdentity($this->firstName, $this->lastName),
+        );
 
         return [new StudentEnrolledInFaculty(FacultyIds::DEFAULT, $this->studentId, $identity)];
     }

@@ -7,6 +7,7 @@ use Ultra\Events\Attribute\Event;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Mapper\Attribute\AsValue;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData\Reference;
@@ -24,9 +25,39 @@ use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
+final readonly class Address
+{
+    public function __construct(
+        public string $street,
+    ) {}
+}
+
+#[AsValue]
+final readonly class PostalCode
+{
+    public function __construct(
+        public string $value,
+    ) {
+        if (1 !== preg_match('/^[0-9]{5}$/D', $value)) {
+            throw new InvalidArgumentException('Expected five digits.');
+        }
+    }
+}
+
+final readonly class Geography
+{
+    public function __construct(
+        public PostalCode $postalCode,
+    ) {}
+}
+
 #[Event('address.changed')]
 final readonly class AddressChanged
 {
+    /**
+     * @param Reference<Address> $address
+     * @param Reference<Geography> $geography
+     */
     public function __construct(
         public string $customer,
         public Reference $address,
@@ -37,6 +68,7 @@ final readonly class AddressChanged
 #[Projection(name: 'directory', partitionBy: 'customer')]
 final class CustomerDirectory
 {
+    /** @var array<array-key, array{string, string}> */
     private array $updates = [];
 
     public function __construct(
@@ -76,12 +108,12 @@ $schema = PostgresTestSupport::schemaForImplementation($prefix, 'query-streams')
 $store = PostgresTestSupport::storeForImplementation($db, $prefix, 'query-streams');
 $journal = new EventStoreUnitOfWork($store);
 $storage = new PostgresPersonalDataStorage($db, $prefix);
-$data = new PersonalData($storage);
+$mapper = new UltraNormalizer(generationNamespace: 'PersonalDataExamples\\TypedDirectory');
+$data = new PersonalData($storage, $mapper, ['address.v1' => Address::class, 'area.v1' => Geography::class]);
 $work = new UnitOfWork([$journal, $data], new DbalTransactionManager($db));
-$mapper = new UltraNormalizer(generationNamespace: 'PersonalDataExamples\\Directory');
 $street = new TextIndex('address', 'street', ignoreCase: true);
 $postal = new TextIndex('geography', 'postalCode');
-$indexes = in_array('--scan', $argv, true) ? [] : [$street, $postal];
+$indexes = in_array('--scan', $argv ?? [], true) ? [] : [$street, $postal];
 
 try {
     foreach ([...$schema->createStatements(), ...$storage::createStatements($prefix, $indexes)] as $sql) {
@@ -99,10 +131,25 @@ try {
             $moving = $i > $count;
             $id = $moving ? '1' : (string) $i;
             $customer = new Subject('customer', $id);
-            $address = $data->record($customer, 'address', ['street' => $moving ? 'New Street' : "Street {$i}"]);
-            $geography = $data->record($customer, 'geography', ['postalCode' => $moving ? '44000' : '01234']);
-            $move = new AddressChanged($id, $address, $geography);
-            $events[] = new StoredEvent('address.changed', $mapper->toScalar($move), ['customer' => $id]);
+            $address = new Address($moving ? 'New Street' : "Street {$i}");
+            $geography = new Geography(new PostalCode($moving ? '44000' : '01234'));
+            $move = new AddressChanged(
+                $id,
+                $data->record($customer, 'address', $address),
+                $data->record($customer, 'geography', $geography),
+            );
+            $payload = $mapper->toScalar($move);
+            if (
+                !is_array($payload)
+                || $payload !== [
+                    'customer' => $id,
+                    'address' => $move->address->id,
+                    'geography' => $move->geography->id,
+                ]
+            ) {
+                throw new RuntimeException('An event must carry only the customer and reference IDs.');
+            }
+            $events[] = new StoredEvent('address.changed', $payload, ['customer' => $id]);
         }
         $journal->append($events);
         $work->flush();
@@ -131,24 +178,41 @@ try {
     $countByCode = "SELECT count(*) FROM directory WHERE geography IN ({$storage->matchingReferences($postal)})";
     echo implode("\n", $db->fetchFirstColumn("EXPLAIN (ANALYZE, BUFFERS) {$find}", ['NEW STREET'])), "\n";
 
-    $verify = static function (array $matches, int $total) use ($db, $find, $countByCode, $count): void {
+    $verify = static function (?string $street, ?string $code) use (
+        $db,
+        $find,
+        $countByCode,
+        $count,
+        $mapper,
+        $data,
+    ): void {
+        $row = $db->fetchAssociative("SELECT * FROM directory WHERE customer = '1'");
+        if (false === $row) {
+            throw new RuntimeException('Missing directory entry.');
+        }
+        $current = $mapper->fromScalar($row, AddressChanged::class);
+        [$address, $geography] = $data->resolveMany([$current->address, $current->geography]);
         if (
-            [] !== $db->fetchFirstColumn($find, ['Street 1'])
-            || $matches !== $db->fetchFirstColumn($find, ['NEW STREET'])
-            || $total !== (int) $db->fetchOne($countByCode, ['44000'])
+            null !== $address && !$address instanceof Address
+            || null !== $geography && !$geography instanceof Geography
+            || $address?->street !== $street
+            || $geography?->postalCode->value !== $code
+            || [] !== $db->fetchFirstColumn($find, ['Street 1'])
+            || (null === $street ? [] : ['1']) !== $db->fetchFirstColumn($find, ['NEW STREET'])
+            || (null === $code ? 0 : 1) !== (int) $db->fetchOne($countByCode, ['44000'])
             || ($count - 1) !== (int) $db->fetchOne($countByCode, ['01234'])
         ) {
             throw new RuntimeException('Search or postal counts diverged from the current references.');
         }
     };
-    $verify(['1'], 1);
+    $verify('New Street', '44000');
     $customer = new Subject('customer', '1');
     $work->run(fn() => $data->erase($customer, 'address'));
-    $verify([], 1);
+    $verify(null, '44000');
     $rebuild();
-    $verify([], 1);
+    $verify(null, '44000');
     $work->run(fn() => $data->erase($customer));
-    $verify([], 0);
+    $verify(null, null);
     echo "Verified current address, category erasure, replay and full erasure.\n";
 } finally {
     foreach ([...$schema->dropStatements(), "DROP TABLE IF EXISTS {$prefix}records, {$prefix}subjects"] as $sql) {

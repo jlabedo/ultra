@@ -28,3 +28,16 @@ keeps document extraction in one module and avoids copying a field during replay
 index with a category condition costs space for null entries. In the [directory example](../../examples/personal-data/directory.php)
 it let PostgreSQL estimate a selective lookup after `ANALYZE` and use both indexes. A partial index
 on the category used the personal data index but scanned the directory to complete the join.
+
+## Typed values
+
+`Reference<T>` tells static analyzers which value a caller expects. After replay PHP has only
+the reference ID. The personal record therefore carries an optional stable type alias beside
+the normalized value. The application maps aliases to classes explicitly. This keeps class
+names out of persisted representations and keeps the indexed JSON shape unchanged. One category
+can include several types, and one type can serve different retention policies.
+
+Only object users configure Mapper. Resolution selects a registered class after checking erasure,
+so replay and erasure can run without loading the value class. The Mapper compiler handles generic
+objects using their declared class without depending on PersonalData. The cost is one nullable
+column and a type mapping that readers and writers must agree on.

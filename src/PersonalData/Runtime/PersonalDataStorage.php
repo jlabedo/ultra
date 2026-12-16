@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Ultra\PersonalData;
 
 /**
- * @phpstan-type Record array{subject: string, category: string, value: string}
- * @phpstan-type Erasures array<string, array<string, true>> Categories by subject key. '*' covers every category.
+ * @phpstan-type Record array{subject: string, category: string, type: ?string, value: string}
+ * @phpstan-type Erasures array<string, array<string, true>>
  */
 interface PersonalDataStorage
 {
@@ -20,7 +20,7 @@ interface PersonalDataStorage
     /**
      * Apply in the caller's transaction. Serialize competing changes per subject.
      * @param array<string, Record|null> $records Indexed by reference ID. Null creates an already erased reference.
-     * @param Erasures $erasures
+     * @param Erasures $erasures Categories by subject key. '*' covers every category.
      * @throws SubjectErased
      */
     public function apply(array $records, array $erasures): void;

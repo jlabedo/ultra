@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\PersonalData;
 
+use Ultra\Mapper\UltraNormalizer;
 use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /**
@@ -18,22 +19,54 @@ final class PersonalData implements UnitOfWorkParticipant
     /** @var Erasures */
     private array $erasures = [];
 
+    /** @var array<class-string, string> */
+    private array $aliases = [];
+
+    /** @param array<array-key, class-string> $types Stable storage alias to exact Mapper type. */
     public function __construct(
         private readonly PersonalDataStorage $storage,
-    ) {}
+        private readonly ?UltraNormalizer $mapper = null,
+        private readonly array $types = [],
+    ) {
+        foreach ($types as $alias => $class) {
+            if (null === $mapper || !is_string($alias) || isset($this->aliases[$class])) {
+                throw new \InvalidArgumentException(
+                    'Mapped personal data needs a Mapper and one named alias per class.',
+                );
+            }
+            self::validateName($alias);
+            $this->aliases[$class] = $alias;
+        }
+    }
 
-    /** @param array<array-key, mixed> $value JSON document captured now, before flush. */
-    public function record(Subject $subject, string $category, #[\SensitiveParameter] array $value): Reference
+    /**
+     * @template T of array|object
+     * @param T $value Snapshot captured now, before flush.
+     * @return Reference<T>
+     */
+    public function record(Subject $subject, string $category, #[\SensitiveParameter] array|object $value): Reference
     {
-        self::validateCategory($category);
+        self::validateName($category);
         $key = $subject->key();
         if ($this->erased($key, $category)) {
             throw new SubjectErased('Cannot record personal data after erasure.');
         }
+        $type = null;
+        if (is_object($value)) {
+            if (null === $this->mapper || !isset($this->aliases[$value::class])) {
+                throw new \InvalidArgumentException(
+                    'Configure Mapper and a personal data alias for ' . $value::class . '.',
+                );
+            }
+            $type = $this->aliases[$value::class];
+            $value = $this->mapper->toScalar($value);
+        }
+        /** @var Reference<T> $reference */
         $reference = new Reference('p_' . bin2hex(random_bytes(16)));
         $this->records[$reference->id] = [
             'subject' => $key,
             'category' => $category,
+            'type' => $type,
             'value' => json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
         ];
 
@@ -43,15 +76,15 @@ final class PersonalData implements UnitOfWorkParticipant
     public function erase(Subject $subject, ?string $category = null): void
     {
         if (null !== $category) {
-            self::validateCategory($category);
+            self::validateName($category);
         }
         $this->erasures[$subject->key()][$category ?? '*'] = true;
     }
 
-    private static function validateCategory(string $category): void
+    private static function validateName(string $name): void
     {
-        if (1 !== preg_match('/^[a-zA-Z][a-zA-Z0-9_.-]*$/D', $category)) {
-            throw new \InvalidArgumentException('Invalid personal data category.');
+        if (1 !== preg_match('/^[a-zA-Z][a-zA-Z0-9_.-]*$/D', $name)) {
+            throw new \InvalidArgumentException('Invalid personal data category or type alias.');
         }
     }
 
@@ -60,16 +93,21 @@ final class PersonalData implements UnitOfWorkParticipant
         return isset($this->erasures[$key]['*']) || isset($this->erasures[$key][$category]);
     }
 
-    /** @return array<array-key, mixed>|null */
-    public function resolve(Reference $reference): ?array
+    /**
+     * @template T of array|object
+     * @param Reference<T> $reference
+     * @return T|null
+     */
+    public function resolve(Reference $reference): array|object|null
     {
         return $this->resolveMany([$reference])[0];
     }
 
     /**
      * @template K of array-key
-     * @param array<K, Reference> $references
-     * @return array<K, array<array-key, mixed>|null>
+     * @template T of array|object
+     * @param array<K, Reference<T>> $references
+     * @return array<K, T|null>
      */
     public function resolveMany(array $references): array
     {
@@ -89,19 +127,28 @@ final class PersonalData implements UnitOfWorkParticipant
             $result[$key] = $values[$id];
         }
 
+        /** @var array<K, T|null> $result */
         return $result;
     }
 
     /**
      * @param Record|null $record
-     * @return array<array-key, mixed>|null
+     * @return array<array-key, mixed>|object|null
      */
-    private function decode(#[\SensitiveParameter] ?array $record): ?array
+    private function decode(#[\SensitiveParameter] ?array $record): array|object|null
     {
         if (null === $record || $this->erased($record['subject'], $record['category'])) {
             return null;
         }
+        /** @var array<array-key, mixed>|scalar|null $value */
         $value = json_decode($record['value'], true, flags: JSON_THROW_ON_ERROR);
+        if (null !== $record['type']) {
+            if (null === $this->mapper || !isset($this->types[$record['type']])) {
+                throw new \UnexpectedValueException('Unknown personal data type or missing Mapper.');
+            }
+
+            return $this->mapper->fromScalar($value, $this->types[$record['type']]);
+        }
         if (!is_array($value)) {
             throw new \UnexpectedValueException('Invalid personal data document.');
         }

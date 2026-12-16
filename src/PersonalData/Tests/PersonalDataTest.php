@@ -19,12 +19,15 @@ use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\StreamRead;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
+use Ultra\Mapper\Attribute\AsValue;
+use Ultra\Mapper\Exception\DenormalizationException;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
 use Ultra\PersonalData\PersonalData;
+use Ultra\PersonalData\PersonalDataStorage;
 use Ultra\PersonalData\Reference;
 use Ultra\PersonalData\Subject;
 use Ultra\PersonalData\SubjectErased;
@@ -42,6 +45,8 @@ use Ultra\UnitOfWork\UnitOfWork;
 #[CoversNamespace('Ultra\PersonalData_Postgres')]
 final class PersonalDataTest extends TestCase
 {
+    private const array TYPES = ['person.name' => Name::class, 'person.identity' => Identity::class];
+
     private ?Connection $connection = null;
     private string $prefix;
     private array $cleanup = [];
@@ -203,14 +208,92 @@ final class PersonalDataTest extends TestCase
         }
     }
 
+    #[DataProvider('stores')]
+    public function test_mapped_snapshots_rehydrate_by_type_and_erase_by_category(string $backend): void
+    {
+        $namespace = 'PersonalDataTests\\Snapshots';
+        $mapper = new UltraNormalizer(generationNamespace: $namespace);
+        [$data, $work, , $storage] = $this->fixture($backend, mapper: $mapper);
+        $subject = new Subject('student', '1');
+        $source = new Identity(new Name('Original'));
+        $identity = $data->record($subject, 'identity', $source);
+        $nickname = $data->record($subject, 'identity', new Name('Nickname'));
+        $author = $data->record($subject, 'publication', new Name('Author'));
+        $source->lastName = new Name('Edited');
+        self::assertSame('Original', $data->resolve($identity)->lastName->value);
+        $work->flush();
+
+        $reader = new PersonalData(
+            $storage,
+            new UltraNormalizer(generationNamespace: $namespace, allowRuntimeGeneration: false),
+            self::TYPES,
+        );
+        $batch = $reader->resolveMany(['old' => $identity, 2 => $nickname, 'again' => new Reference($identity->id)]);
+        self::assertEquals(new Identity(new Name('Original')), $batch['old']);
+        self::assertSame($batch['old'], $batch['again']);
+        self::assertEquals(new Name('Nickname'), $batch[2]);
+
+        $withoutTypes = new PersonalData($storage);
+        try {
+            $withoutTypes->resolve($identity);
+            self::fail('A missing type must not silently return an array.');
+        } catch (\UnexpectedValueException) {
+            $work->run(fn() => $data->erase($subject, 'identity'));
+        }
+        self::assertSame([null, null], $withoutTypes->resolveMany([$identity, $nickname]));
+        self::assertEquals(new Name('Author'), $reader->resolve($author));
+        $work->run(fn() => $data->erase($subject));
+        self::assertNull($reader->resolve($author));
+    }
+
+    public function test_unregistered_objects_and_ambiguous_mappings_are_rejected(): void
+    {
+        $storage = new InMemoryPersonalDataStorage();
+        $mapper = new UltraNormalizer();
+        $data = new PersonalData($storage, $mapper, self::TYPES);
+        foreach ([
+            fn() => $data->record(new Subject('student', '1'), 'identity', new \stdClass()),
+            fn() => new PersonalData($storage, types: self::TYPES),
+            fn() => new PersonalData($storage, $mapper, [Name::class]),
+            fn() => new PersonalData($storage, $mapper, ['old' => Name::class, 'new' => Name::class]),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Expected an invalid type declaration or unregistered object to fail.');
+            } catch (\InvalidArgumentException) {
+                self::assertFalse($data->hasPendingChanges());
+            }
+        }
+    }
+
+    public function test_stored_values_cannot_select_an_arbitrary_class_or_skip_mapper_validation(): void
+    {
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Invalid');
+        [$data, $work] = $this->fixture('postgres', mapper: $mapper);
+        $subject = new Subject('student', '1');
+        $ref = $work->run(fn() => $data->record($subject, 'identity', new Identity(new Name('Ada'))));
+        $sql = "UPDATE {$this->prefix}records SET value_type = ?, payload = '{}' WHERE id = ?";
+        $this->connection->executeStatement($sql, [\stdClass::class, $ref->id]);
+        try {
+            $data->resolve($ref);
+            self::fail('A class name in storage is not a registered alias.');
+        } catch (\UnexpectedValueException) {
+            $this->connection->executeStatement($sql, ['person.identity', $ref->id]);
+        }
+        $this->expectException(DenormalizationException::class);
+        $data->resolve($ref);
+    }
+
     public function test_resolution_batches_reads_and_never_treats_corruption_as_erasure(): void
     {
         $trace = new SqlTrace();
-        [$data, $work] = $this->fixture('postgres', trace: $trace);
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Batch');
+        [$data, $work] = $this->fixture('postgres', trace: $trace, mapper: $mapper);
         $trace->clear();
         $references = [];
         for ($i = 0; $i < 1000; ++$i) {
-            $references[] = $data->record(new Subject('sender', (string) $i), 'identity', [$i]);
+            $value = 0 === ($i % 2) ? [$i] : new Name((string) $i);
+            $references[] = $data->record(new Subject('sender', (string) $i), 'identity', $value);
         }
         self::assertSame([], $data->resolveMany([]));
         $expected = $data->resolveMany($references);
@@ -218,7 +301,9 @@ final class PersonalDataTest extends TestCase
         $work->flush();
         self::assertCount(1, array_filter(array_column($trace->entries(), 'sql')));
         $trace->clear();
-        self::assertSame([...$expected, ...$expected], $data->resolveMany([...$references, ...$references]));
+        $resolved = $data->resolveMany([...$references, ...$references]);
+        self::assertEquals([...$expected, ...$expected], $resolved);
+        self::assertSame($resolved[1], $resolved[1001]);
         self::assertCount(1, $trace->entries());
         $this->connection->executeStatement("UPDATE {$this->prefix}records SET payload = 'null' WHERE id = ?", [
             $references[0]->id,
@@ -229,10 +314,11 @@ final class PersonalDataTest extends TestCase
 
     public function test_delivery_after_erasure_carries_only_the_original_reference(): void
     {
-        [$data, $work] = $this->fixture('memory');
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\TypedQueue');
+        [$data, $work] = $this->fixture('memory', mapper: $mapper);
         $subject = new Subject('student', '1');
-        $name = $work->run(fn() => $data->record($subject, 'identity', ['name' => 'Ada']));
-        $codec = new MapperAsyncEnvelopeCodec(new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Queue'));
+        $name = $work->run(fn() => $data->record($subject, 'identity', new Name('Ada')));
+        $codec = new MapperAsyncEnvelopeCodec($mapper);
         $encoded = $codec->encode(new AsyncEnvelope(new Enrollment($name), MessageContext::fromArray([])));
         self::assertSame(['identity' => $name->id], json_decode($encoded->body, true, flags: JSON_THROW_ON_ERROR));
 
@@ -252,11 +338,12 @@ final class PersonalDataTest extends TestCase
     public function test_pending_erasure_discards_data_before_sql_and_blocks_new_writes(?string $category): void
     {
         $trace = new SqlTrace();
-        [$data, $work] = $this->fixture('postgres', trace: $trace);
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Erasure');
+        [$data, $work] = $this->fixture('postgres', trace: $trace, mapper: $mapper);
         $subject = new Subject('student', '1');
         $first = $work->run(fn() => $data->record($subject, 'identity', ['name' => 'Ada']));
         $trace->clear();
-        $last = $data->record($subject, 'identity', ['name' => 'Augusta']);
+        $last = $data->record($subject, 'identity', new Name('Augusta'));
         $data->erase($subject, $category);
         try {
             $data->record($subject, 'identity', ['name' => 'No']);
@@ -265,12 +352,13 @@ final class PersonalDataTest extends TestCase
             $work->flush();
         }
         self::assertStringNotContainsString('Augusta', serialize($trace->entries()));
+        self::assertStringNotContainsString('person.name', serialize($trace->entries()));
         self::assertCount(2, array_filter(array_column($trace->entries(), 'sql')));
         self::assertSame([null, null], $data->resolveMany([$first, $last]));
         self::assertSame(
             2,
             (int) $this->connection->fetchOne(
-                "SELECT count(*) FROM {$this->prefix}records WHERE subject IS NULL AND category IS NULL AND payload IS NULL",
+                "SELECT count(*) FROM {$this->prefix}records WHERE subject IS NULL AND category IS NULL AND value_type IS NULL AND payload IS NULL",
             ),
         );
     }
@@ -279,12 +367,13 @@ final class PersonalDataTest extends TestCase
     {
         $name = new TextIndex('identity', 'lastName', ignoreCase: true);
         $street = new TextIndex('address', 'street');
-        [$data, $work] = $this->fixture('postgres', indexes: [$name, $street]);
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Search');
+        [$data, $work] = $this->fixture('postgres', indexes: [$name, $street], mapper: $mapper);
         $db = $this->connection;
         $storage = new PostgresPersonalDataStorage($db, $this->prefix);
         $customer = new Subject('customer', '1');
-        $old = $data->record($customer, 'identity', ['lastName' => "O'Neil"]);
-        $new = $data->record($customer, 'identity', ['lastName' => 'King']);
+        $old = $data->record($customer, 'identity', new Identity(new Name("O'Neil")));
+        $new = $data->record($customer, 'identity', new Identity(new Name('King')));
         $address = $data->record($customer, 'address', ['street' => 'King', 'lastName' => "O'Neil"]);
         $data->record($customer, 'notes', ['body' => "Unindexed\0text"]);
         $work->flush();
@@ -420,12 +509,13 @@ final class PersonalDataTest extends TestCase
         }
     }
 
-    /** @return array{PersonalData, UnitOfWork, ?EventStoreUnitOfWork} */
+    /** @return array{PersonalData, UnitOfWork, ?EventStoreUnitOfWork, PersonalDataStorage} */
     private function fixture(
         string $backend,
         bool $journal = false,
         ?SqlTrace $trace = null,
         array $indexes = [],
+        ?UltraNormalizer $mapper = null,
     ): array {
         if ('memory' === $backend) {
             $memory = new InMemoryStorage();
@@ -457,11 +547,11 @@ final class PersonalDataTest extends TestCase
             }
         }
 
-        $data = new PersonalData($storage);
+        $data = new PersonalData($storage, $mapper, null === $mapper ? [] : self::TYPES);
         $events = null === $store ? null : new EventStoreUnitOfWork($store);
         $work = new UnitOfWork(array_filter([$events, $data]), $transactions);
 
-        return [$data, $work, $events];
+        return [$data, $work, $events, $storage];
     }
 
     protected function tearDown(): void
@@ -476,8 +566,24 @@ final class PersonalDataTest extends TestCase
     }
 }
 
+#[AsValue]
+final readonly class Name
+{
+    public function __construct(
+        public string $value,
+    ) {}
+}
+
+final class Identity
+{
+    public function __construct(
+        public Name $lastName,
+    ) {}
+}
+
 final readonly class Enrollment
 {
+    /** @param Reference<Name> $identity */
     public function __construct(
         public Reference $identity,
     ) {}

@@ -10,10 +10,14 @@ export ULTRA_TEST_POSTGRES_DSN=pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_tes
 
 ## Search a customer directory
 
-[directory.php](directory.php) writes two references per move to a PostgreSQL event store.
+[directory.php](directory.php) writes `Reference<Address>` and `Reference<Geography>` per move to a
+PostgreSQL event store. It checks the scalar event payload on every append. The private records
+use [Mapper aliases](../../docs/personal-data/README.md#map-value-objects) `address.v1` and `area.v1`.
+The nested `PostalCode` validates five digits and maps to a string through `#[AsValue]`.
 The [projection](../../docs/projections/README.md) applies pages of 500 events through
 `ProjectionRuntime` and stores just the current reference IDs in a temporary directory.
-The script drives replay directly so it can discard the projection and start over.
+The script drives replay directly so it can discard the projection and start over. It resolves
+the current pair in one batch and checks both object types alongside the indexed searches.
 
 ```sh
 php examples/personal-data/directory.php 10001
@@ -42,8 +46,8 @@ on PostgreSQL 18. The lookup matched one row. The append includes PHP work and t
 
 | Personal field indexes | Append 10,002 moves | SQL planning | SQL execution |
 | --- | ---: | ---: | ---: |
-| None | 573.2 ms | 0.344 ms | 5.586 ms |
-| Street and postal code | 616.0 ms | 0.387 ms | 0.026 ms |
+| None | 745.2 ms | 0.463 ms | 6.259 ms |
+| Street and postal code | 762.0 ms | 0.487 ms | 0.029 ms |
 
 The common postal code matches almost the entire directory. Expect a different plan for that count.
 
@@ -55,15 +59,28 @@ in both roles while leaving the other person's history intact.
 
 ```sh
 php examples/personal-data/replay.php 10001 500 query-streams
-php examples/personal-data/replay.php 10001 500 hstore
-php examples/personal-data/replay.php 50000 1000 query-streams
+php examples/personal-data/replay.php 10001 500 query-streams --objects
+php examples/personal-data/replay.php 10001 500 hstore --objects
+php examples/personal-data/replay.php 50000 1000 query-streams --objects
 ```
 
 The arguments select review count, page size and journal. The script appends one page per transaction,
 counts facts without resolving names, checks every historical name, erases every other subject
 and checks all versions again.
 Each enriched page resolves both roles in one query. Use an uneven last page to check pagination.
-The script reports wall times including PHP checks, SQL tracing and client transport.
+The default stores arrays without Mapper. `--objects` maps `ReviewName` to the same JSON shape.
+The script checks the recovered type and value of every live name. Wall times include PHP checks,
+SQL tracing and client transport.
+
+These are local medians from seven runs per representation on PostgreSQL 18 with 10,001 reviews,
+20,002 versions and 500 reviews per page using `query-streams`. Both versions used zero personal
+data queries for facts alone and 21 per enriched replay. Timing variation between runs exceeded
+the differences in medians.
+
+| Representation | Append | Replay with names | Replay after erasure |
+| --- | ---: | ---: | ---: |
+| Array | 786.2 ms | 683.2 ms | 642.8 ms |
+| ReviewName | 775.4 ms | 663.9 ms | 638.8 ms |
 
 For application examples see the [Faculty decision](../faculty/src/Faculty/Write/EnrollStudentInFacultyCommand.php)
 and its [projection](../faculty/src/Faculty/Read/FacultyReadModelProjection.php). Run `composer install`

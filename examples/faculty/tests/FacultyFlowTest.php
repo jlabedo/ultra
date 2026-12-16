@@ -10,6 +10,7 @@ use App\Faculty\Query\GetFacultyOverviewQuery;
 use App\Faculty\Query\GetStudentProfileByIdQuery;
 use App\Faculty\Query\ListCourseStatsQuery;
 use App\Faculty\Query\ListStudentProfilesQuery;
+use App\Faculty\StudentIdentity;
 use App\Faculty\Support\EventTypes;
 use App\Faculty\Support\FacultyIds;
 use App\Faculty\Write\CreateCourseCommand;
@@ -198,10 +199,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
                 [
                     'facultyId' => FacultyIds::DEFAULT,
                     'studentId' => 'student-1',
-                    'identity' => $data->record($subject, 'identity', [
-                        'firstName' => 'Ada',
-                        'lastName' => 'Lovelace',
-                    ])->id,
+                    'identity' => $data->record($subject, 'identity', new StudentIdentity('Ada', 'Lovelace'))->id,
                 ],
                 [
                     'faculty' => FacultyIds::DEFAULT,
@@ -226,10 +224,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
                 [
                     'facultyId' => FacultyIds::DEFAULT,
                     'studentId' => 'student-1',
-                    'identity' => $data->record($subject, 'identity', [
-                        'firstName' => 'Augusta Ada',
-                        'lastName' => 'King',
-                    ])->id,
+                    'identity' => $data->record($subject, 'identity', new StudentIdentity('Augusta Ada', 'King'))->id,
                 ],
                 [
                     'faculty' => FacultyIds::DEFAULT,
@@ -258,7 +253,8 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         $work = $container->get(UnitOfWork::class);
 
         $mediator->send(new CreateCourseCommand('course', 'History', 3));
-        [$enrolled] = $mediator->send(new EnrollStudentInFacultyCommand('s1', 'Ada', 'Lovelace'));
+        [$enrolled] = $mediator->send(new EnrollStudentInFacultyCommand('s1', ' Ada ', 'Lovelace'));
+        self::assertEquals(new StudentIdentity('Ada', 'Lovelace'), $data->resolve($enrolled->identity));
         $mediator->send(new SubscribeStudentToCourseCommand('course', 's1'));
         $this->drainWorkers();
         $before = $events->load(StreamQuery::all());
@@ -266,6 +262,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         self::assertSame('Ada', $mediator->send(new GetStudentProfileByIdQuery('s1'))->firstName);
 
         $work->run(fn() => $data->erase(new Subject('student', 's1')));
+        self::assertNull($data->resolve($enrolled->identity));
         $profile = $mediator->send(new GetStudentProfileByIdQuery('s1'));
         self::assertNull($profile->firstName);
         self::assertNull($profile->lastName);

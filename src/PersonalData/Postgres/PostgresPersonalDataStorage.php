@@ -65,6 +65,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                     new ColumnDefinition('id', type: ColumnType::Text),
                     new ColumnDefinition('subject', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('category', type: ColumnType::Text, nullable: true),
+                    new ColumnDefinition('value_type', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('payload', type: ColumnType::Text, nullable: true),
                 ],
                 indexes: [
@@ -79,6 +80,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                 primaryKey: ['id'],
                 checks: [
                     'erased_record' => '(subject IS NULL) = (payload IS NULL) AND (category IS NULL) = (payload IS NULL)',
+                    'erased_type' => 'subject IS NOT NULL OR value_type IS NULL',
                 ],
             ),
         ]);
@@ -111,18 +113,19 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
     public function load(array $ids): array
     {
         $rows = $this->connection->iterateNumeric(
-            "SELECT id, subject, category, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?))",
+            "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?))",
             [json_encode($ids, JSON_THROW_ON_ERROR)],
         );
         $records = [];
-        /** @var array{string, string|null, string|null, string|null} $row */
+        /** @var array{string, string|null, string|null, string|null, string|null} $row */
         foreach ($rows as $row) {
-            [$id, $subject, $category, $payload] = $row;
+            [$id, $subject, $category, $type, $payload] = $row;
             $records[$id] = null === $subject
                 ? null
                 : [
                     'subject' => $subject,
                     'category' => $category ?? throw new \UnexpectedValueException('Missing personal data category.'),
+                    'type' => $type,
                     'value' => $payload ?? throw new \UnexpectedValueException('Missing personal data payload.'),
                 ];
         }
@@ -154,10 +157,11 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                     ON CONFLICT (subject) DO UPDATE SET erased = s.erased || excluded.erased
                     RETURNING subject, erased
                 ), incoming AS (
-                    SELECT key AS id, value->>'subject' AS subject, value->>'category' AS category, value->>'value' AS payload
+                    SELECT key AS id, value->>'subject' AS subject, value->>'category' AS category,
+                           value->>'type' AS value_type, value->>'value' AS payload
                     FROM jsonb_each(?)
                 )
-                INSERT INTO {$this->tablePrefix}records (id, subject, category, payload)
+                INSERT INTO {$this->tablePrefix}records (id, subject, category, value_type, payload)
                 SELECT * FROM incoming WHERE NOT EXISTS (
                     SELECT FROM incoming JOIN claimed USING (subject)
                     WHERE erased IS NULL OR jsonb_exists(erased, category)
@@ -176,7 +180,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
         if ([] !== $erasures) {
             $this->connection->executeStatement(
                 <<<SQL
-                    UPDATE {$this->tablePrefix}records SET subject = NULL, category = NULL, payload = NULL
+                    UPDATE {$this->tablePrefix}records SET subject = NULL, category = NULL, value_type = NULL, payload = NULL
                     FROM jsonb_each(?) WHERE subject = key AND jsonb_exists_any(value, ARRAY['*', category])
                     SQL,
                 [json_encode($erasures, JSON_THROW_ON_ERROR)],

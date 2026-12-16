@@ -9,6 +9,7 @@ use App\Faculty\Event\CourseCreated;
 use App\Faculty\Event\StudentEnrolledInFaculty;
 use App\Faculty\Event\StudentSubscribedToCourse;
 use App\Faculty\Event\StudentUnsubscribedFromCourse;
+use App\Faculty\StudentIdentity;
 use Ultra\PersonalData\PersonalData;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
@@ -77,18 +78,12 @@ final class FacultyReadModelProjection
         return array_map($this->profile(...), array_keys($students), $identities);
     }
 
-    /** @param array{firstName: string, lastName: string}|null $identity */
-    private function profile(string $studentId, ?array $identity): StudentProfileView
+    private function profile(string $studentId, ?StudentIdentity $identity): StudentProfileView
     {
         $subscriptions = array_keys($this->state->students[$studentId]['subscribedCourseIds']);
         sort($subscriptions);
 
-        return new StudentProfileView(
-            $studentId,
-            $identity['firstName'] ?? null,
-            $identity['lastName'] ?? null,
-            $subscriptions,
-        );
+        return new StudentProfileView($studentId, $identity?->firstName, $identity?->lastName, $subscriptions);
     }
 
     #[ProjectionHandler]
