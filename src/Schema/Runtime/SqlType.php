@@ -11,6 +11,7 @@ final readonly class SqlType
         public string $sql,
         public ?ColumnType $family,
         public ?int $length = null,
+        public ?int $precision = null,
     ) {}
 
     public static function resolve(ColumnType|self|string $type): self
@@ -105,7 +106,7 @@ final readonly class SqlType
                 ColumnType::TimestampWithTimeZone === $family ? 'with' : 'without',
             );
 
-        return new self($sql, $family);
+        return new self($sql, $family, precision: $precision);
     }
 
     public function equivalentTo(self $other): bool

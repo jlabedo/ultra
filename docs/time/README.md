@@ -121,7 +121,8 @@ $expiresAt->in('Europe/Paris')->format('H:i e'); // 03:00 Europe/Paris
 ```
 
 [Mapped Table](../stored-state/mapped-table.md#column-types) also accepts an `Instant` directly
-for `timestamptz` columns.
+for both `timestamptz` and `timestamp` columns. It truncates fractional seconds to the
+column precision in both cases and omits the UTC offset for `timestamp`.
 
 ## Parsing and clocks
 

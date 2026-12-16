@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\JsonNull;
+use Ultra\Schema\SqlType;
 use Ultra\Time\Instant;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -140,17 +141,55 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_timestamp_with_time_zone_preserves_an_instant(string $backend): void
+    public function test_timestamp_with_time_zone_truncates_an_instant_to_the_column_precision(string $backend): void
     {
-        $fixture = $this->fixture($backend, columnTypes: ['accepted_at' => 'timestamptz']);
-        $instant = Instant::parse('2026-05-25T12:34:56.123456+02:00');
-        $fixture->rows->withKey('entry')->insert()->setColumn('accepted_at', $instant);
+        $fixture = $this->fixture($backend, columnTypes: [
+            'seconds' => 'timestamptz(0)',
+            'millis' => SqlType::timestampWithTimeZone(3),
+            'micros' => 'timestamptz',
+        ]);
+        $instant = Instant::parse('2026-05-25T12:34:56.987654+02:00');
+        $values = ['seconds' => $instant, 'millis' => $instant, 'micros' => $instant];
+        $expected = [
+            'seconds' => '2026-05-25T10:34:56Z',
+            'millis' => '2026-05-25T10:34:56.987Z',
+            'micros' => '2026-05-25T10:34:56.987654Z',
+        ];
+        $row = $fixture->rows->withKey('entry')->insert()->setColumns($values);
+        static::assertSame($expected, $row->get(array_keys($values)));
         $fixture->flush();
 
         $row = $fixture->newRows()->withKey('entry');
-        $stored = $row->get(['accepted_at']);
-        static::assertTrue($instant->equals(Instant::parse($stored['accepted_at'])));
-        $row->expectColumnValues(['accepted_at' => $instant]);
+        $stored = $row->get(array_keys($values));
+        foreach ($expected as $column => $timestamp) {
+            static::assertTrue(Instant::parse($timestamp)->equals(Instant::parse($stored[$column])));
+        }
+        $row->expectColumnValues($values);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_timestamp_without_time_zone_truncates_an_instant_in_utc_to_the_column_precision(string $backend): void
+    {
+        $fixture = $this->fixture($backend, columnTypes: [
+            'seconds' => 'TIMESTAMP(0) WITHOUT TIME ZONE',
+            'millis' => SqlType::timestamp(3),
+            'micros' => 'timestamp',
+        ]);
+        $instant = Instant::parse('1970-01-01T01:59:59.987654+02:00');
+        $values = ['seconds' => $instant, 'millis' => $instant, 'micros' => $instant];
+        $expected = [
+            'seconds' => '1969-12-31 23:59:59',
+            'millis' => '1969-12-31 23:59:59.987',
+            'micros' => '1969-12-31 23:59:59.987654',
+        ];
+        $row = $fixture->rows->withKey('entry')->insert()->setColumns($values);
+        static::assertSame($expected, $row->get(array_keys($values)));
+        $fixture->flush();
+
+        $row = $fixture->newRows()->withKey('entry');
+        static::assertSame($expected, $row->get(array_keys($values)));
+        $row->expectColumnValues($values);
         $fixture->flush();
     }
 

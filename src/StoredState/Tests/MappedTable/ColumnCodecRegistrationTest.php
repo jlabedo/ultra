@@ -21,6 +21,7 @@ use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
+use Ultra\Time\Instant;
 
 #[CoversNamespace('Ultra\MappedTable')]
 final class ColumnCodecRegistrationTest extends RowSetTestCase
@@ -118,6 +119,8 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         $compiled = new $class();
         $compiled->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter(new InMemoryRowDatabase()));
         $entry = $compiled->get('public.levels')->withKey('entry')->insert()->setColumn('level', 12);
+        $entry->setColumn('created_at', Instant::fromEpochMicroseconds(999999));
+        self::assertSame(['created_at' => '1970-01-01 00:00:00'], $entry->get(['created_at']));
         self::assertSame(['level' => 'rank:12'], $entry->get(['level']));
     }
 
@@ -140,6 +143,7 @@ final class LevelsSchema
             'levels',
             columns: [
                 new ColumnDefinition('id', type: 'text'),
+                new ColumnDefinition('created_at', type: 'timestamp(0)'),
                 new ColumnDefinition('level', type: 'smallint', codec: 'test.level_codec'),
             ],
             primaryKey: ['id'],

@@ -212,7 +212,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         $arguments = match (true) {
             $codec instanceof ArrayCodec => [$this->inlineCodec($codec->element)],
             $codec instanceof IntegerCodec => [$codec->int32],
-            $codec instanceof TemporalCodec => [$codec->format],
+            $codec instanceof TemporalCodec => [$codec->format, $codec->precision],
             $codec instanceof TextCodec => [$codec->maxLength, $codec->stringableKeys],
             [] === get_mangled_object_vars($codec)
                 && 0 === (new \ReflectionClass($codec)->getConstructor()?->getNumberOfRequiredParameters() ?? 0)

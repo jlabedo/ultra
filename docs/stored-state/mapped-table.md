@@ -587,10 +587,26 @@ normalizes `2026-3-7` and `2026-03-07` to the same key, `2026-03-07`.
 UUID columns accept strings and `Stringable` values, including Symfony UUIDs. For column values, date
 and timestamp codecs accept strings and `DateTimeInterface`. Mapped Table converts date objects to `YYYY-MM-DD`
 and timestamp objects to SQL date and time strings with microseconds. A `timestamp` keeps the object's local time.
-A `timestamptz` includes the object's offset. It also accepts an
-[`Instant`](../time/README.md#storing-an-instant) directly. Non-key date and timestamp strings are kept as written.
+A `timestamptz` includes the object's offset. Non-key date and timestamp strings are kept as written.
 PostgreSQL interprets those strings and applies column precision. Committed reads return the spelling
 provided by PostgreSQL, which depends on the session settings.
+
+Both timestamp types accept an [`Instant`](../time/README.md#storing-an-instant) directly.
+The default codec truncates its fractional seconds to the declared precision (0–6, default 6)
+before buffering writes and expectations. It writes UTC with a `Z` suffix for `timestamptz`
+and without an offset for `timestamp`. This truncation applies only to `Instant` values.
+
+```php
+use Ultra\Time\Instant;
+
+$instant = Instant::parse('2026-05-25T12:34:56.987654+02:00');
+$row->setColumn('accepted_at', $instant);
+// timestamp(0) stores 2026-05-25 10:34:56
+// timestamp(3) stores 2026-05-25 10:34:56.987
+// timestamptz(3) receives 2026-05-25T10:34:56.987Z
+```
+
+For `timestamp` without time zone, readers must interpret values written from an `Instant` as UTC.
 
 Buffered expectations recognize equivalent UUID spellings. ISO timestamps with seconds compare by
 local date and time. ISO `timestamptz` strings with explicit offsets compare by instant.

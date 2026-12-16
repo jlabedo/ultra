@@ -15,7 +15,12 @@ final class TemporalCodec extends ColumnCodec
 
     public function __construct(
         public readonly string $format = self::OFFSET_TIMESTAMP,
-    ) {}
+        public readonly int $precision = 6,
+    ) {
+        if ($precision < 0 || $precision > 6) {
+            throw new \InvalidArgumentException('Timestamp precision must be between zero and six.');
+        }
+    }
 
     public static function representation(): string
     {
@@ -24,8 +29,13 @@ final class TemporalCodec extends ColumnCodec
 
     public function normalize(mixed $value): string
     {
-        if (self::OFFSET_TIMESTAMP === $this->format && $value instanceof Instant) {
-            return (string) $value;
+        if ($value instanceof Instant) {
+            if (self::OFFSET_TIMESTAMP === $this->format) {
+                return 6 === $this->precision ? (string) $value : $this->formatInstant($value, 'Y-m-d\TH:i:s') . 'Z';
+            }
+            if (self::LOCAL_TIMESTAMP === $this->format) {
+                return $this->formatInstant($value, 'Y-m-d H:i:s');
+            }
         }
 
         if ($value instanceof \DateTimeInterface) {
@@ -34,7 +44,7 @@ final class TemporalCodec extends ColumnCodec
 
         return is_string($value)
             ? $value
-            : throw new \InvalidArgumentException('Expected a date string or DateTimeInterface.');
+            : throw new \InvalidArgumentException('Expected a date string, DateTimeInterface or Instant.');
     }
 
     public function equivalent(mixed $left, mixed $right): bool
@@ -47,6 +57,17 @@ final class TemporalCodec extends ColumnCodec
             && null !== ($canonical = $this->comparisonString($left))
             && $canonical === $this->comparisonString($right)
         );
+    }
+
+    private function formatInstant(Instant $instant, string $secondsFormat): string
+    {
+        if (0 === $this->precision) {
+            return $instant->format($secondsFormat);
+        }
+
+        $timestamp = $instant->format($secondsFormat . '.u');
+
+        return 6 === $this->precision ? $timestamp : substr($timestamp, 0, $this->precision - 6);
     }
 
     private function comparisonString(string $value): ?string
