@@ -88,6 +88,14 @@ readonly class MutableTemporalValue
     ) {}
 }
 
+readonly class Bookings
+{
+    /** @param list<Booking> $bookings */
+    public function __construct(
+        public array $bookings,
+    ) {}
+}
+
 readonly class Booking
 {
     public function __construct(

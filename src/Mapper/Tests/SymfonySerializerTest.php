@@ -25,6 +25,7 @@ use Symfony\Component\Serializer\Normalizer\DenormalizerInterface;
 use Symfony\Component\Serializer\Serializer;
 use Ultra\Mapper\Attribute\CollectDenormalizationErrors;
 use Ultra\Mapper\Tests\Fixtures\Address;
+use Ultra\Mapper\Tests\Fixtures\Bookings;
 use Ultra\Mapper\Tests\Fixtures\DerivedRuntimeEmail;
 use Ultra\Mapper\Tests\Fixtures\Foo;
 use Ultra\Mapper\Tests\Fixtures\MaybeAddressList;
@@ -60,6 +61,7 @@ final class SymfonySerializerTest extends MapperTestCase
         $container->addCompilerPass(new SerializerPass());
         new MapperExtension($this->generationNamespace, allowRuntimeGeneration: false)->build($container);
         $container->register(Address::class, Address::class)->addResourceTag(TagNames::NORMALIZABLE);
+        $container->register(Bookings::class, Bookings::class)->addResourceTag(TagNames::NORMALIZABLE);
         $container->register(TemporalValue::class, TemporalValue::class)->addResourceTag(TagNames::NORMALIZABLE);
         $container->register(MaybeAddressList::class, MaybeAddressList::class)->setAutoconfigured(true);
         $container->register(Search::class, Search::class)->setAutoconfigured(true);
@@ -221,6 +223,27 @@ final class SymfonySerializerTest extends MapperTestCase
         }
         self::assertFalse($this->serializer->supportsNormalization(new DerivedRuntimeEmail('test@example.com')));
         self::assertFalse($this->serializer->supportsDenormalization([], Foo::class));
+    }
+
+    public function test_datetime_format_applies_to_instants_and_zoned_dates_in_nested_responses(): void
+    {
+        $booking = [
+            'date' => '2026-10-25',
+            'time' => '02:30:00',
+            'duration' => 1_800_000_000,
+            'createdAt' => '2026-06-15T12:30:00.123456Z',
+            'scheduledFor' => '2026-10-25T02:30:00+01:00[Europe/Paris]',
+        ];
+        $canonical = ['bookings' => [$booking]];
+        $value = $this->serializer->denormalize($canonical, Bookings::class);
+        $booking['createdAt'] = '15/06/2026 12:30 +00:00';
+        $booking['scheduledFor'] = '25/10/2026 02:30 +01:00';
+
+        self::assertSame(
+            ['bookings' => [$booking]],
+            $this->serializer->normalize($value, context: ['datetime_format' => 'd/m/Y H:i P']),
+        );
+        self::assertSame($canonical, $this->serializer->normalize($value));
     }
 
     public function test_normalization_forwards_mapper_context_and_rejects_unsupported_groups(): void

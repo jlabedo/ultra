@@ -50,7 +50,12 @@ final class TimeCodeGeneratorBuilder implements CodeGeneratorBuilder
 
             public function generateNormalization(string $objectVar): string
             {
-                return Duration::class === $this->class ? "{$objectVar}->inMicroseconds()" : "(string) {$objectVar}";
+                return match ($this->class) {
+                    Duration::class => "{$objectVar}->inMicroseconds()",
+                    Instant::class, ZonedDateTime::class => "(isset(\$context['datetime_format'])"
+                        . " ? {$objectVar}->format(\$context['datetime_format']) : (string) {$objectVar})",
+                    default => "(string) {$objectVar}",
+                };
             }
 
             public function generateDenormalization(string $dataVar, MethodBodyBuilder $bodyBuilder, Path $path): string

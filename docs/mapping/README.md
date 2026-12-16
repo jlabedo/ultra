@@ -317,6 +317,20 @@ both offset and timezone name, preserving the selected occurrence of a repeated 
 `Duration` uses a signed integer count of microseconds. Invalid input raises a
 `DenormalizationException` with the affected path. Regenerate compiled normalizers when adopting these representations.
 
+Pass `datetime_format` to `toScalar()` or Symfony Serializer for a single response.
+It formats `Instant` in UTC and `ZonedDateTime` in its own timezone, including in nested objects
+and collections. Ultra Time values ignore the Mapper's `defaultContext` so calls without an
+explicit format retain the canonical representation.
+
+```php
+$instant = \Ultra\Time\Instant::parse('2026-06-15T14:30:00+02:00');
+$mapper->toScalar($instant, ['datetime_format' => 'Y-m-d H:i:s']); // 2026-06-15 12:30:00
+$mapper->toScalar($instant); // 2026-06-15T12:30:00Z
+```
+
+The format applies only to output. Denormalization still expects the original ISO syntax,
+including the timezone name for `ZonedDateTime`.
+
 ## Custom normalizers
 
 Register RuntimeNormalizerInterface implementations during configuration, before normalization or code generation. Registration uses exact handled types. Already generated normalizers take precedence in the in-memory cache, and registered runtime types influence generated code for nested values.

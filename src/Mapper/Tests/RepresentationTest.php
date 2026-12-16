@@ -145,6 +145,19 @@ final class RepresentationTest extends MapperTestCase
         static::assertSame('2024-06-01', $configured->toScalar($date));
     }
 
+    public function test_ultra_time_uses_only_the_per_call_datetime_format(): void
+    {
+        $normalizer = $this->normalizer(['datetime_format' => 'Y']);
+        $instant = Instant::parse('2026-06-15T14:30:00.123456+02:00');
+        $zoned = $instant->in('Europe/Paris');
+        $context = ['datetime_format' => 'H:i:s.u P'];
+
+        static::assertSame('12:30:00.123456 +00:00', $normalizer->toScalar($instant, $context));
+        static::assertSame('14:30:00.123456 +02:00', $normalizer->toScalar($zoned, $context));
+        static::assertSame((string) $instant, $normalizer->toScalar($instant));
+        static::assertSame((string) $zoned, $normalizer->toScalar($zoned));
+    }
+
     public function test_normalization_context_supplies_the_format_to_dates_in_nested_objects(): void
     {
         $normalizer = $this->normalizer(['date_format' => 'Y-m-d']);
