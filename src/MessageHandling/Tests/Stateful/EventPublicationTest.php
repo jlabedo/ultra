@@ -16,6 +16,8 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\StatefulMessageHandling\DecisionMode;
+use Ultra\StatefulMessageHandling\Send;
+use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StateStore\StateStore;
 use Ultra\Time\ClockInterface;
@@ -63,7 +65,7 @@ final class EventPublicationTest extends DecisionTestCase
         }
     }
 
-    public function test_an_invalid_declared_identifier_rejects_the_batch_before_publication(): void
+    public function test_an_invalid_declared_identifier_rejects_the_batch_before_any_dispatch(): void
     {
         $store = new InMemoryEventStore();
         $bus = new DecisionEventBus();
@@ -75,6 +77,7 @@ final class EventPublicationTest extends DecisionTestCase
             ->withService($bus, EventBusInterface::class)
             ->boot();
         $command = new InspectDecisionWithoutState([
+            new Send(new ShipOrder('order')),
             new DecisionNotification('Order paid'),
             new DecisionRecorded('order'),
             new DecisionRecorded(null),

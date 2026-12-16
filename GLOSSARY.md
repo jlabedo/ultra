@@ -14,6 +14,9 @@ A state reconstructed from the history of relevant events.
 **Stored state**:
 A state represented by its persisted current values.
 
+**Saga**:
+A process that uses persisted progress to decide what to do when an event arrives. Each instance has a business identity that ties related events to the same decision state.
+
 **Read model**:
 Persisted data maintained to answer a set of application queries. A read model can be maintained by applying events or by recalculating it from current source state.
 

@@ -231,11 +231,23 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
             })
             ->boot();
 
-        $container->mediator()->send(new GreetingMessage('Alice'));
+        $schedule = AsyncDispatch::scheduledAt(Instant::parse('3000-01-01T00:00:00Z'));
+        $container->mediator()->send(
+            new GreetingMessage('Alice'),
+            $schedule
+                ->asContext()
+                ->withLocal('runtime', new \stdClass())
+                ->with('tenant', 'alpha'),
+        );
 
         static::assertFalse($executed);
         static::assertCount(1, $sender->envelopes);
         static::assertInstanceOf(GreetingMessage::class, $sender->envelopes[0]->message);
+        static::assertSame($schedule->availableAt, $sender->options?->availableAt);
+        $context = $sender->envelopes[0]->messageContext;
+        static::assertSame('alpha', $context->get('tenant'));
+        static::assertNull($context->local('runtime'));
+        static::assertNull(AsyncDispatch::fromContext($context));
     }
 }
 
@@ -290,10 +302,12 @@ final class RecordingAsyncSender implements AsyncMessageSender
 {
     /** @var list<AsyncEnvelope> */
     public array $envelopes = [];
+    public ?AsyncEnqueueOptions $options = null;
 
     public function enqueue(AsyncEnvelope $envelope, ?AsyncEnqueueOptions $options = null): AsyncMessageId
     {
         $this->envelopes[] = $envelope;
+        $this->options = $options;
 
         return $options->messageId ?? AsyncMessageId::generate();
     }

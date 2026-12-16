@@ -223,6 +223,25 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         return count(array_filter($this->state->values['messages'], fn(array $m) => $m['queue'] === $this->name));
     }
 
+    /**
+     * Inspect this queue in enqueue order without reserving or releasing any delivery.
+     * Includes delayed and leased messages.
+     *
+     * @return array<array-key, AsyncEnvelope> Indexed by message ID.
+     */
+    public function pendingEnvelopes(): array
+    {
+        $envelopes = [];
+        foreach ($this->state->values['messages'] as $id => $entry) {
+            if ($entry['queue'] !== $this->name) {
+                continue;
+            }
+            $envelopes[$id] = $entry['envelope'];
+        }
+
+        return $envelopes;
+    }
+
     public function countFailed(): int
     {
         return count(array_filter($this->state->values['deadLetters'], fn(array $d) => $d['queue'] === $this->name));

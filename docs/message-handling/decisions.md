@@ -1,15 +1,15 @@
 # Decision bindings and examples
 
-Stateful decision handling built on the mediator, with two persistence approaches: event-sourced states and stored states. The decision aspect loads state parameters and applies recognized returned effects with optimistic concurrency protection. The signature declares injected state dependencies; callers remain responsible for additional query and service dependencies.
+The mediator and event bus both support decisions with event-sourced states or stored states. The decision aspect loads state parameters and applies recognized returned effects with optimistic concurrency protection. The signature declares injected state dependencies. Callers remain responsible for additional query and service dependencies.
 
-See the [shared concepts and consistency responsibilities](stateful.md). The event-sourced path is described below; the stored-state path uses [StateStore](../stored-state/README.md) and can [return states and events together](stateful.md#event-publication-and-commit).
+See the [shared concepts and consistency responsibilities](stateful.md). The examples below use event-sourced states. The [shipment saga](sagas.md) uses [StateStore](../stored-state/README.md) and returns a state and a [command to send](stateful.md#commands-as-decision-effects) together.
 
 ## Design
 
-- **Decision handlers**: Decision logic can live on a self-handling command or a separate handler. A method marked with `#[DecisionHandler]` declares the state dependencies that the compiler analyzes for loading and injection.
-- **States are event-sourced entities**: State classes come from `ultra/event-sourced-state` and use `#[EventSourcedEntity]` plus public `#[EventSourcingHandler]` methods (one typed event parameter) to fold the events selected by their loader. No aggregate root is required.
-- **Consistency by signature**: Parameters of the decision handler are either **state** (hydrated from the event store by stream) or **services** (resolved from the container). The aspect infers which is which and loads only the streams needed for that command.
-- **Identity by convention**: For every tag declared by `#[EventSourcedEntity(tags: ['course', 'student'])]`, the engine accepts the command’s `{tag}Id` property, its `{tag}` property, or its public instance `{tag}Id()` method. Exactly one candidate must exist; multiple candidates are a compile-time error; `#[BindTo]` chooses explicitly.
+- **Decision handlers** can live on a self-handling command, a separate handler or an event subscriber. A method marked with `#[DecisionHandler]` declares the state dependencies that the compiler analyzes for loading and injection.
+- **Event-sourced states** use `#[EventSourcedEntity]` plus public `#[EventSourcingHandler]` methods (one typed event parameter) to fold the events selected by their loader. No aggregate root is required.
+- **Consistency by signature** means the aspect loads the streams required by the declared event-sourced states and guards the resulting append. The container resolves service dependencies.
+- **Identity by convention** applies to each tag declared by `#[EventSourcedEntity(tags: ['course', 'student'])]`. The engine accepts the message’s `{tag}Id` property, its `{tag}` property, or its public instance `{tag}Id()` method. Exactly one candidate must exist. Use `#[BindTo]` to resolve ambiguity.
 - **Events are DTOs**: Events are plain classes with `#[Event('type.name')]`. For persisted events, stream routing uses the properties marked `#[DomainIdentifier]`.
 
 Event-sourced state bindings accept `string|\Stringable` identifiers from properties or methods,
@@ -22,6 +22,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 | Attribute | Target | Purpose |
 |-----------|--------|---------|
 | `#[DecisionHandler]` | Method | Marks a method as a decision handler for the aspect. |
+| `#[EventHandler]` | Method | Subscribes a method to events on the event bus. |
 | `#[SelfHandler]` | Method | Mediator self-handler marker for commands that handle themselves. |
 | `#[EventSourcedEntity(tags: ['course', 'student'])]` | Class | Marks a decision state and declares its identity tags. Decision handlers require at least one tag and bind one value per tag. Aliases reuse their target tag’s value; see [state matching and aliases](../event-sourcing/states.md). |
 | `#[EventSourcingHandler]` | Method | Marks a public event replay handler on a state / entity. |
@@ -33,6 +34,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 
 ## Core types
 
+- **Send** wraps a command and optional context for [dispatch as a decision effect](stateful.md#commands-as-decision-effects).
 - **Violation** – `code` + `message` for invariant failures.
 - **InvariantViolation** – Exception carrying `list<Violation>`, thrown by decision handlers when a rule is broken.
 - **DecisionMode** – Context key and value that switch a send to experimental CHECK mode (see [its current limitations](stateful.md#experimental-check-mode)).
@@ -45,7 +47,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 ```php
 $mediator = /* mediator instance */;
 
-$events = $mediator->send($command);  // returns emitted event DTOs
+$result = $mediator->send($command);  // the decision's original return value
 ```
 
 Decision commands can be self-handling messages, as in this example, or use a separate `#[Handles]` handler:
@@ -72,7 +74,7 @@ final class CreateCourseCommand
 3. Always pass a state object, even when the stream has no events yet.
 4. Resolve service parameters from the container.
 5. Call the decision handler and classify returned effects.
-6. Append events with domain identifiers under the loading rounds' append conditions, then publish all registered returned events on the bus.
+6. Append events with domain identifiers under the loading rounds' append conditions, then [publish events and send commands in return order](stateful.md#event-publication-and-commit).
 
 ### Multi-tag states
 
@@ -178,6 +180,64 @@ final class CourseCapacityState
 ```
 
 The aspect always hydrates an object. Commands should ask the state whether it has been initialized instead of relying on `null`.
+
+## Test a decision in isolation
+
+Use [`Decision`](../../src/MessageHandling/Stateful/Testing/Decision.php) in a PHPUnit test
+to check what a single handler returns. It ships with `ultra/ultra` and
+`ultra/stateful-message-handling`. Install `phpunit/phpunit` as a development dependency.
+
+For example, the [shipment saga](sagas.md) schedules a check when stock arrives before payment.
+Pass `null` for the missing progress and compare the entire decision, including the delay.
+
+```php
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\StatefulMessageHandling\Send;
+use Ultra\StatefulMessageHandling\Testing\Decision;
+use Ultra\Time\Duration;
+
+$saga = new ShipmentSaga();
+
+Decision::given(null)
+    ->when($saga->onStockReserved(...), new StockReserved('a'))
+    ->then(
+        new ShipmentProgress('a', paid: false, stockReserved: true),
+        new Send(new ExpireReservation('a'), AsyncDispatch::delayedBy(Duration::minutes(30))->asContext()),
+    );
+
+Decision::given(new ShipmentProgress('a', paid: true, stockReserved: true))
+    ->when($saga->expire(...), new ExpireReservation('a'))
+    ->thenNothing();
+```
+
+`given()` takes the handler's states and other dependencies as positional or named PHP
+arguments. Supply ready-to-use objects, including any test doubles. `when()` calls the
+handler once, prepending the message if supplied. For a self-handling command, pass
+its bound method alone. For example, an empty course state rejects a subscription.
+
+```php
+$command = new SubscribeStudentToCourseCommand('c', 's');
+
+Decision::given(new CourseCapacityState(), new StudentSubscriptionState())
+    ->when($command->decide(...))
+    ->thenViolates('course.not_found');
+```
+
+Choose an [assertion](../../src/MessageHandling/Stateful/Testing/DecisionAssertions.php) for the outcome.
+
+- `then(...$expected)` compares the complete sequence by value using PHPUnit, including
+  duplicates and each `Send` context. A single return value counts as one item. Arrays
+  contribute their values in iteration order.
+- `thenNothing()` expects a successful decision returning `null`, `void` or an empty array.
+- `thenViolates(...)` expects an `InvariantViolation` and compares all its codes in order.
+  Exception messages can change independently. Other exceptions escape from `when()`.
+
+The handler uses the supplied objects directly, including any services it calls. The test
+skips the decision aspect, so Ultra does not resolve bindings, load or save state, publish
+returned events or send returned commands. Use a
+[decision integration test](decision-scenarios.md) to check those steps and transaction
+behavior. See [IsolatedDecisionTest](../../src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php)
+for runnable examples.
 
 ## Example
 

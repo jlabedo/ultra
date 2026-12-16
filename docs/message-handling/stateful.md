@@ -4,9 +4,9 @@ Read this contract when changing decision effects, state injection or CHECK. See
 
 ## Two persistence approaches
 
-Decision logic can live on a self-handling message marked with #[SelfHandler] or
-on a separate handler marked with #[Handles]. Both organizations are supported;
-#[DecisionHandler] identifies decision behavior independently of that routing choice.
+Use `#[DecisionHandler]` on a self-handling message (`#[SelfHandler]`), a separate mediator
+handler (`#[Handles]`) or an event subscriber (`#[EventHandler]`). See [sagas](sagas.md)
+for a decision that resumes from persisted progress each time a related event arrives.
 
 Event-sourced state and stored state are peer approaches. Neither requires a state to represent a complete domain entity or an aggregate root. See the [glossary](../../GLOSSARY.md) and the [architectural rationale](../adr/0001-decision-specific-states.md).
 
@@ -30,11 +30,65 @@ This is only part of a decision's consistency boundary. The caller is responsibl
 
 CHECK is an early proof of concept whose long-term usefulness and contract remain unresolved. Its current design should not be treated as a settled validation API.
 
-The decision aspect loads states and executes the handler and its services. CHECK returns violations from an InvariantViolation, or an empty list on success, and bypasses the saving, appending and publication of returned effects. Other exceptions propagate. Stored-state expectations are registered before CHECK runs. Effects performed directly by the handler or its services are not prevented by this mode.
+The decision aspect loads states and executes the handler and its services. CHECK returns violations from an InvariantViolation, or an empty list on success. It skips returned state saves, event appends, publications and command sends. Other exceptions propagate. Stored-state expectations are registered before CHECK runs. Effects performed directly by the handler or its services are not prevented by this mode.
+
+## Commands as decision effects
+
+Return [`Send`](../../src/MessageHandling/Stateful/Send.php) from a `#[DecisionHandler]` to
+dispatch a command through `MediatorInterface::send()`. Return it on its own or mix it with
+states, events and other sends in a flat array.
+
+```php
+use Ultra\StatefulMessageHandling\Send;
+
+return [$progress, new Send(new ShipOrder($progress->orderId))];
+```
+
+The aspect sends the wrapped command for each occurrence of `Send` it reaches. Returning a
+bare command leaves it undispatched. The caller receives the original decision result,
+including the `Send` objects. A child decision applies its own effects. Its return value
+does not replace the parent's result. [CHECK](#experimental-check-mode) skips returned sends.
+
+Each command gets a [child context](README.md#handler-metadata) from the final decision context,
+including changes from inner advice. Only propagated entries are inherited. To add or
+override values for one command, pass an array or a `MessageContext` as you would with the
+mediator. Other effects keep their own contexts.
+
+```php
+return new Send(new ShipOrder($orderId), context: ['locale' => 'fr']);
+```
+
+`Send` converts arrays to an immutable `MessageContext` at construction. The default
+propagator assigns a fresh message ID and records the decision message as the cause,
+even if the supplied context contains those IDs. Unless overridden, the child inherits
+the parent's correlation ID and gets the current time as its occurrence time. Local
+entries supplied on the effect are available during that command's dispatch.
+
+The command follows its usual route. A synchronous handler joins the active
+[unit of work](../transactions/README.md#unitofwork). An `#[Asynchronous]` handler queues
+the command using the [configured sender](async.md#outbox-and-external-effects).
+Sending requires a mediator. A decision without state dependencies can return `Send` without
+an event registry, event bus or store.
+
+The [shipment saga](sagas.md#check-the-reservation-at-delivery) uses the same argument
+to [schedule a command](async.md#schedule-a-command) when stock is reserved before payment.
+
+```php
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\Time\Duration;
+
+return new Send(
+    new ExpireReservation($orderId),
+    AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
+);
+```
+
+The queue applies the delay for an `#[Asynchronous]` handler. A synchronous handler
+still runs immediately.
 
 ## Event publication and commit
 
-A decision can return one object or an array containing both mapped states and registered events. For example, a decision can update a company and emit an event together.
+A decision can update a mapped state and emit an event together.
 
 ```php
 return [
@@ -49,10 +103,21 @@ to the event store and published on the bus. Events without any are published on
 An invalid declared identifier value fails the decision before append or publication. See the
 [domain identifier contract](../event-sourcing/event-store.md#domain-identifier-values).
 
-The aspect buffers returned mapped states through the configured state store, appends the events
-with domain identifiers in a single batch, and then publishes all registered returned events.
-Append and publication each follow return order. The stored metadata and bus delivery share the
-same child context. For each event, Ultra takes the occurrence time from
+The aspect prepares all returned effects before dispatch. It buffers mapped states, then
+appends events with domain identifiers in a single batch in return order. Finally it publishes
+registered events and sends commands in their combined return order. For example, given
+`[new Send($command), $event, $state]`, a synchronous command handler runs before the
+event's subscribers and can already read the entire appended batch and buffered states.
+For an asynchronous handler this ordering applies to the enqueue. The worker executes
+the handler separately.
+
+If a returned effect requires a missing mediator, event bus, event store or normalizer, the
+aspect throws a `LogicException` before applying the effects. A routing or handler failure
+propagates and stops subsequent dispatches. Use a shared [transaction](../transactions/README.md)
+to roll back participating writes and enqueues. Synchronous external calls cannot be undone.
+
+The stored metadata and bus delivery share the same child context. For each event, Ultra
+takes the occurrence time from
 the DTO property marked `#[Ultra\Events\Attribute\OccurredAt]` when declared,
 or uses the [child context occurrence time](README.md#handler-metadata).
 Mark at most one instance property, typed as non-nullable `DateTimeImmutable` or a subclass.
@@ -62,9 +127,10 @@ microseconds and UTC offset. The stored event exposes the same instant in `Event
 Synchronous subscribers can read buffered changes in the same unit of work
 before flush and commit.
 
-Append requires an event store and a normalizer. Publication requires an event bus. A missing
-required service causes a `LogicException`. Without event-sourced state reads, the batch is appended
-without automatic append conditions. Those conditions are checked only when there is a batch to append.
+Append requires an event store and a normalizer. Publication requires an event bus.
+Without event-sourced state reads, the batch is appended without automatic append conditions.
+Those conditions are checked only when there is a batch to append. Returning just a `Send`
+does not check append conditions from the parent decision's event-sourced reads.
 
 For handlers producing external effects, follow the [asynchronous delivery and outbox contract](async.md#outbox-and-external-effects).
 
@@ -102,21 +168,24 @@ The guarantee suites live in `src/MessageHandling/Tests/Stateful`; persistence p
 | Ambiguous, missing, cyclic or incompatible bindings fail during compilation | [BindingDeclarationTest](../../src/MessageHandling/Tests/Stateful/BindingDeclarationTest.php) |
 | Loaded dependencies guard append or flush, even when they produce no returned save and during CHECK | [ReadConsistencyTest](../../src/MessageHandling/Tests/Stateful/ReadConsistencyTest.php) |
 | CHECK executes the decision and services, preserves violations, propagates other exceptions and bypasses returned effects | [CheckModeTest](../../src/MessageHandling/Tests/Stateful/CheckModeTest.php) |
-| Returned mapped states are saved and events with domain identifiers are appended, including decisions without injected state. The original result is preserved | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
+| [Isolated decisions](decisions.md#test-a-decision-in-isolation) compare ordered return values and distinguish no effects from invariant violations | [IsolatedDecisionTest](../../src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php) |
+| [Integration scenarios](decision-scenarios.md) seed history, dispatch through the mediator and inspect persisted events and state after success or rejection | [DecisionScenarioTest](../../src/MessageHandling/Tests/Stateful/DecisionScenarioTest.php) |
+| Decisions prepare state and events before dispatching effects in order. Sends preserve the parent result and isolate context overrides and schedules per command | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
 | Decisions publish registered events once after preparing states and any append, and share the child context with stored metadata where applicable | [EventPublicationTest](../../src/MessageHandling/Tests/Stateful/EventPublicationTest.php) |
+| A saga resumes by business ID, rechecks pending reservations at delivery, detects competing inserts and rolls back progress and queued commands together | [SagaTest](../../src/MessageHandling/Tests/Stateful/SagaTest.php) |
 | Dumped Symfony containers assemble each available persistence family and apply effects independently of the handler's state parameters | [ContainerAssemblyTest](../../src/MessageHandling/Tests/Stateful/ContainerAssemblyTest.php) |
 
 Providers express alternative persistence families, binding forms or result shapes. Shared support assembles
 real extensions and cleans generated files; assertions remain in the suites. Cases run in PHPUnit's main
 process. Each compilation owns a directory and a logical Mapper generation namespace; dumped containers
-also have distinct class names. Every application receives fresh stores and services; applications with
-events also receive a fresh test event bus.
+also have distinct class names. Applications have independent buffers and services. The saga
+conflict test shares one backing database between two applications.
 The coexistence cases compile the same fixtures twice, remove the first application's generated files and
 verify that both applications remain usable with independent state.
 
-The test bus is injected through `EventBusInterface`, including as a synthetic service in dumped containers.
-Publication ordering and context propagation still use the instrumented bus in `EventPublicationTest`;
-the routing guarantees belong to [MessageHandling](README.md#guarantee-suites).
+`SagaTest` uses the compiled event bus and queue worker. `EventPublicationTest` uses an instrumented
+`EventBusInterface` to observe publication ordering and context propagation. Routing guarantees
+belong to [MessageHandling](README.md#guarantee-suites).
 
 Use the shared [test-refactoring rules](../development.md#refactoring-tests) to maintain these guarantees
 and compare coverage and mutations.

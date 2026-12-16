@@ -8,6 +8,32 @@ first failure. Continue polling after reporting the failure to process ready mes
 Postgres reservations use leases and `SKIP LOCKED`. Workers can renew a lease through the receiver while
 processing long-running work.
 
+## Schedule a command
+
+Pass [`AsyncDispatch`](../../src/MessageHandling/Runtime/Async/AsyncDispatch.php) as a local
+context option. Both the mediator and a [`Send` decision effect](stateful.md#commands-as-decision-effects)
+accept this context as their second argument.
+
+```php
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\Time\Duration;
+
+$mediator->send(
+    new ExpireReservation($orderId),
+    AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
+);
+```
+
+The schedule leaves routing unchanged. A synchronous handler runs immediately, even
+when the context contains a delay. Mark the handler `#[Asynchronous]` to defer delivery.
+Its proxy passes the schedule to the configured sender. Only propagated context entries
+reach the worker.
+
+The in-memory and PostgreSQL queues measure the delay from enqueue time. With a
+[buffered sender](#outbox-and-external-effects), that happens at flush. For a known instant
+use `AsyncDispatch::scheduledAt($datePoint)`. A worker can reserve the message once it is
+due and committed. Delivery can happen later, so check the current state before acting.
+
 ## Consume a queue
 
 Inject `QueueWorker` to consume any registered queue. Both entry points accept an
@@ -41,6 +67,16 @@ Pass queue names as positional arguments to restrict consumption, for example
 time in seconds and accepts fractions. The worker checks it before each reservation.
 An in-flight delivery can finish after the deadline. Zero processes no deliveries.
 Omitting the option drains until the selected queues have no eligible delivery.
+
+## Inspect an in-memory queue
+
+`InMemoryQueue::pendingEnvelopes()` returns envelopes for that queue name in enqueue
+order, keyed by message ID. It includes delayed and leased deliveries, excludes dead
+letters and leaves leases and attempt counts unchanged. [Decision integration tests](decision-scenarios.md)
+use this view to inspect a step without consuming its messages.
+
+The default in-memory queue created by `QueueExtension` uses the registered
+`Ultra\Time\ClockInterface` when available. Otherwise it uses the system clock.
 
 ## Retries and dead letters
 

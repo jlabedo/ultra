@@ -50,8 +50,11 @@ abstract class DecisionTestCase extends TestCase
      * @param list<class-string> $events
      * @return UltraLight<UltraLightContainer>
      */
-    protected function application(array $classes, array $events = [], bool $stored = false): UltraLight
-    {
+    protected function application(
+        array $classes,
+        array $events = [],
+        ?InMemoryRowDatabase $database = null,
+    ): UltraLight {
         $dir = $this->buildDirectory();
         $application = new UltraLight()
             ->withBuildDir($dir)
@@ -71,8 +74,7 @@ abstract class DecisionTestCase extends TestCase
                 ->withService(new \Ultra\StatefulMessageHandling\Tests\DecisionEventBus(), EventBusInterface::class)
                 ->withAlias(EventStore::class, InMemoryEventStore::class);
         }
-        if ($stored) {
-            $database = new InMemoryRowDatabase();
+        if (null !== $database) {
             $adapter = new InMemoryMappedTableAdapter($database, tablePolicies: [
                 DecisionSchema::ORDERS => new MappedTablePolicy(allowAbsentObservations: true),
             ]);
@@ -125,7 +127,7 @@ abstract class DecisionTestCase extends TestCase
             \Ultra\StatefulMessageHandling\Tests\DependentCompanyRow::class,
             \Ultra\StatefulMessageHandling\Tests\DependentUsageRow::class,
             ...$commands,
-        ], stored: true);
+        ], database: new InMemoryRowDatabase());
     }
 
     /** @return UltraLight<UltraLightContainer> */
@@ -182,7 +184,7 @@ abstract class DecisionTestCase extends TestCase
         return $this->application(
             $classes,
             'stored' === $family ? [] : [\Ultra\EventSourcedState\Tests\Example\Event\CourseCreated::class],
-            'events' !== $family,
+            'events' === $family ? null : new InMemoryRowDatabase(),
         )->withService(
             new \Ultra\StatefulMessageHandling\Tests\DecisionService(),
             \Ultra\StatefulMessageHandling\Tests\DecisionService::class,
