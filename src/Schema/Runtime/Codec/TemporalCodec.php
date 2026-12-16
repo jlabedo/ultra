@@ -6,6 +6,7 @@ namespace Ultra\Schema\Codec;
 
 use Ultra\Schema\ColumnCodec;
 use Ultra\Time\Instant;
+use Ultra\Time\PlainDateTime;
 
 final class TemporalCodec extends ColumnCodec
 {
@@ -29,22 +30,31 @@ final class TemporalCodec extends ColumnCodec
 
     public function normalize(mixed $value): string
     {
-        if ($value instanceof Instant) {
-            if (self::OFFSET_TIMESTAMP === $this->format) {
-                return 6 === $this->precision ? (string) $value : $this->formatInstant($value, 'Y-m-d\TH:i:s') . 'Z';
+        if (self::LOCAL_TIMESTAMP === $this->format) {
+            if ($value instanceof PlainDateTime) {
+                return $this->truncate("{$value->date} {$value->time}");
             }
-            if (self::LOCAL_TIMESTAMP === $this->format) {
-                return $this->formatInstant($value, 'Y-m-d H:i:s');
+            if ($value instanceof Instant) {
+                return $this->truncate($value->format(self::LOCAL_TIMESTAMP));
             }
+        }
+        if (self::OFFSET_TIMESTAMP === $this->format && $value instanceof Instant) {
+            return 6 === $this->precision ? (string) $value : $this->truncate($value->format('Y-m-d\TH:i:s.u')) . 'Z';
         }
 
         if ($value instanceof \DateTimeInterface) {
             return $value->format($this->format);
         }
 
-        return is_string($value)
-            ? $value
-            : throw new \InvalidArgumentException('Expected a date string, DateTimeInterface or Instant.');
+        if (is_string($value)) {
+            return $value;
+        }
+
+        throw new \InvalidArgumentException(match ($this->format) {
+            self::LOCAL_TIMESTAMP => 'Expected a date string, DateTimeInterface, Instant or PlainDateTime.',
+            self::OFFSET_TIMESTAMP => 'Expected a date string, DateTimeInterface or Instant.',
+            default => 'Expected a date string or DateTimeInterface.',
+        });
     }
 
     public function equivalent(mixed $left, mixed $right): bool
@@ -59,15 +69,14 @@ final class TemporalCodec extends ColumnCodec
         );
     }
 
-    private function formatInstant(Instant $instant, string $secondsFormat): string
+    private function truncate(string $timestamp): string
     {
-        if (0 === $this->precision) {
-            return $instant->format($secondsFormat);
+        $point = strpos($timestamp, '.');
+        if (false === $point || 6 === $this->precision) {
+            return $timestamp;
         }
 
-        $timestamp = $instant->format($secondsFormat . '.u');
-
-        return 6 === $this->precision ? $timestamp : substr($timestamp, 0, $this->precision - 6);
+        return substr($timestamp, 0, 0 === $this->precision ? $point : $point + 1 + $this->precision);
     }
 
     private function comparisonString(string $value): ?string

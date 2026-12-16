@@ -11,6 +11,7 @@ use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\JsonNull;
 use Ultra\Schema\SqlType;
 use Ultra\Time\Instant;
+use Ultra\Time\PlainDateTime;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -169,19 +170,33 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_timestamp_without_time_zone_truncates_an_instant_in_utc_to_the_column_precision(string $backend): void
+    public function test_timestamp_without_time_zone_truncates_utc_and_local_values_to_the_column_precision(string $backend): void
     {
         $fixture = $this->fixture($backend, columnTypes: [
             'seconds' => 'TIMESTAMP(0) WITHOUT TIME ZONE',
             'millis' => SqlType::timestamp(3),
             'micros' => 'timestamp',
+            'local_seconds' => SqlType::timestamp(0),
+            'local_millis' => 'timestamp(3)',
+            'local_micros' => 'timestamp',
         ]);
         $instant = Instant::parse('1970-01-01T01:59:59.987654+02:00');
-        $values = ['seconds' => $instant, 'millis' => $instant, 'micros' => $instant];
+        $local = PlainDateTime::parse('2026-03-29T02:59:59.987654');
+        $values = [
+            'seconds' => $instant,
+            'millis' => $instant,
+            'micros' => $instant,
+            'local_seconds' => $local,
+            'local_millis' => $local,
+            'local_micros' => $local,
+        ];
         $expected = [
             'seconds' => '1969-12-31 23:59:59',
             'millis' => '1969-12-31 23:59:59.987',
             'micros' => '1969-12-31 23:59:59.987654',
+            'local_seconds' => '2026-03-29 02:59:59',
+            'local_millis' => '2026-03-29 02:59:59.987',
+            'local_micros' => '2026-03-29 02:59:59.987654',
         ];
         $row = $fixture->rows->withKey('entry')->insert()->setColumns($values);
         static::assertSame($expected, $row->get(array_keys($values)));
@@ -191,6 +206,15 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         static::assertSame($expected, $row->get(array_keys($values)));
         $row->expectColumnValues($values);
         $fixture->flush();
+    }
+
+    public function test_timestamp_with_time_zone_rejects_a_plain_date_time(): void
+    {
+        $fixture = $this->fixture('memory', columnTypes: ['accepted_at' => 'timestamptz']);
+        $row = $fixture->rows->withKey('entry')->insert();
+
+        $this->expectException(\InvalidArgumentException::class);
+        $row->setColumn('accepted_at', PlainDateTime::parse('2026-03-29T02:30'));
     }
 
     #[DataProvider('backends')]

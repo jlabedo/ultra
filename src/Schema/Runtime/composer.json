@@ -17,7 +17,7 @@
         "doctrine/dbal": "Required to execute PostgreSQL migrations through UltraBundle.",
         "symfony/dependency-injection": "Required to discover schema fragments during Symfony compilation.",
         "ultra/container": "Required to register SchemaExtension.",
-        "ultra/time": "Required for Instant inputs to timestamp codecs."
+        "ultra/time": "Required for Instant and PlainDateTime inputs to timestamp codecs."
     },
     "bin": ["bin/ultra-schema"],
     "autoload": {

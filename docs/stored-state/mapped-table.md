@@ -594,7 +594,7 @@ provided by PostgreSQL, which depends on the session settings.
 Both timestamp types accept an [`Instant`](../time/README.md#storing-an-instant) directly.
 The default codec truncates its fractional seconds to the declared precision (0–6, default 6)
 before buffering writes and expectations. It writes UTC with a `Z` suffix for `timestamptz`
-and without an offset for `timestamp`. This truncation applies only to `Instant` values.
+and without an offset for `timestamp`.
 
 ```php
 use Ultra\Time\Instant;
@@ -607,6 +607,10 @@ $row->setColumn('accepted_at', $instant);
 ```
 
 For `timestamp` without time zone, readers must interpret values written from an `Instant` as UTC.
+To preserve local date and time fields, pass a [`PlainDateTime`](../time/README.md#local-dates-and-times).
+The codec truncates the fraction to the column precision without applying a timezone.
+For example, `2026-03-29T02:59:59.987654` becomes `2026-03-29 02:59:59.987` in a `timestamp(3)`.
+Reads still return strings. A `timestamptz` column rejects `PlainDateTime` because it has no offset.
 
 Buffered expectations recognize equivalent UUID spellings. ISO timestamps with seconds compare by
 local date and time. ISO `timestamptz` strings with explicit offsets compare by instant.
