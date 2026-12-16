@@ -11,7 +11,7 @@ a stream does not require exclusive ownership by a domain entity.
 - **Event** – Neutral event value used for both `append()` input and `load()` output on the write side. It contains `eventType`, `payload`, `domainIds`, `metadata`, and `occurredAt`.
 - **StreamQuery** – Immutable branch list for stream queries. Each branch matches domain identifiers with AND semantics and event types with OR semantics. An empty event type list means all event types. Use `all()` for unfiltered reads, `forStream(...)->ofTypes(...)` for one branch, and `anyOf(...)` for OR-composition. `none()` has no branches and matches no events.
 - **Sequence** – Persistence ordering value. Sequence `0` is the beginning position; persisted events use positive sequence numbers.
-- **Checkpoint** – Gap-aware sequence position with a stable `gapFloor` plus explicitly observed `gapSeqNos`.
+- **Checkpoint** – The set of persisted events already observed for a query, including transaction visibility for PostgreSQL.
 - **LoadResult** – Result of `load()`: visible `Event` objects, the base `StreamQuery`, the next `Checkpoint`, `hasMore` for pagination, and `appendCondition()` for optimistic writes.
 - **AppendCondition** – Optimistic-concurrency expectation tied to one exact `StreamQuery` and the checkpoint that was loaded for it.
 
@@ -119,12 +119,20 @@ Callers cannot assume a shared snapshot across reads.
 
 `Checkpoint` is a persistence cursor, not an in-memory overlay token.
 
-- `Checkpoint::beginning()` starts at sequence `0` with no gap entries.
-- `Checkpoint::at($sequence)` is a simple upper bound with no gap entries.
+- `Checkpoint::beginning()` starts with an empty list of snapshots, `{"snapshots":[]}`.
+- `Checkpoint::at($sequence)` includes all transactions through that sequence. For example, `{"snapshots":[{"through":7}]}` covers sequences 1 to 7. The in-memory store uses this form.
 - Catch-up reads use `from` to skip everything already seen.
 - Replay reads use `to` to reproduce the visible set captured by a previous checkpoint.
 - Optimistic writes pass `load()->appendCondition()` to `append()`.
 - It should not be patched to account for in-process pending writes.
+
+Persist the complete `serialize()` result and restore it with `Checkpoint::deserialize()`.
+Each snapshot covers a journal prefix. The checkpoint represents their union. PostgreSQL snapshots also record which transactions were visible within that prefix. When testing membership,
+pass both the sequence and the corresponding `LoadResult::$transactionIds` entry to
+`contains()`. In-memory results only require the sequence. Use `merge()` to combine
+observations for the same scope and `covers()` to check whether a cursor subsumes
+another. A broader query's checkpoint can be applied to a narrower scope that it
+fully includes. See [PostgreSQL visibility and upgrades](postgres.md#transactional-checkpoints).
 
 This matters when using the unit of work wrapper.
 
@@ -138,6 +146,7 @@ It gives read-your-own-writes semantics while still keeping optimistic concurren
 - Pages with `hasMore = true` contain persisted events only.
 - The final catch-up page (`hasMore = false`) appends all matching buffered pending events in append order,
   even when the visible event count then exceeds `batchSize`. This also applies when the persisted stream is empty.
+- Pending events have null entries in `sequences` and, on PostgreSQL, `transactionIds`.
 - Bounded replay (`to`) excludes pending events on every page.
 - `load()->checkpoint` stays the checkpoint from the wrapped store.
 - `flush()` forwards all buffered events in a single inner `append(...)` call.

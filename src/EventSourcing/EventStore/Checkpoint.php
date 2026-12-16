@@ -6,125 +6,95 @@ namespace Ultra\EventStore;
 
 final readonly class Checkpoint
 {
-    public Sequence $gapFloor;
+    /** @var list<TransactionSnapshot> */
+    public array $snapshots;
 
-    /** @var list<Sequence> */
-    public array $gapSeqNos;
-
-    /**
-     * @param array<array-key, mixed> $gapSeqNos Sequence values are checked, sorted and deduplicated.
-     */
-    public function __construct(Sequence $gapFloor, array $gapSeqNos)
+    public function __construct(TransactionSnapshot ...$snapshots)
     {
-        $this->gapFloor = $gapFloor;
-        $this->gapSeqNos = self::normalizeGapSeqNos($gapFloor, $gapSeqNos);
+        $prefixes = [];
+        foreach ($snapshots as $candidate) {
+            if (array_any($prefixes, static fn(TransactionSnapshot $s): bool => $s->covers($candidate))) {
+                continue;
+            }
+            $prefixes = array_filter($prefixes, static fn(TransactionSnapshot $s): bool => !$candidate->covers($s));
+            $prefixes[] = $candidate;
+        }
+        $this->snapshots = array_values($prefixes);
     }
 
     public static function beginning(): self
     {
-        return new self(Sequence::beginning(), []);
+        return new self();
     }
 
     public static function at(Sequence $sequence): self
     {
-        return new self($sequence, []);
+        return 0 === $sequence->value ? self::beginning() : new self(new TransactionSnapshot($sequence->value));
     }
 
     public function serialize(): string
     {
-        return json_encode([
-            'gapFloor' => $this->gapFloor->value,
-            'gapSeqNos' => $this->gapSeqNoValues(),
-        ], JSON_THROW_ON_ERROR);
+        return json_encode(['snapshots' => $this->snapshots], JSON_THROW_ON_ERROR);
     }
 
     public static function deserialize(string $serialized): self
     {
-        $data = json_decode($serialized, true, 512, JSON_THROW_ON_ERROR);
-        if (!is_array($data)) {
-            throw new \InvalidArgumentException('Checkpoint must deserialize to an object.');
+        $data = json_decode($serialized, false, 512, JSON_THROW_ON_ERROR);
+        if (!$data instanceof \stdClass || 1 !== count((array) $data) || !is_array($data->snapshots ?? null)) {
+            throw new \InvalidArgumentException('Invalid checkpoint payload.');
         }
+        return new self(...array_map(TransactionSnapshot::restore(...), $data->snapshots));
+    }
 
-        $gapFloor = $data['gapFloor'] ?? null;
-        $gapSeqNos = $data['gapSeqNos'] ?? null;
-
-        if (!is_int($gapFloor) || !is_array($gapSeqNos)) {
-            throw new \InvalidArgumentException('Checkpoint payload is missing gapFloor or gapSeqNos.');
+    public function contains(Sequence $sequence, ?int $xid = null): bool
+    {
+        if (0 === $sequence->value) {
+            return true;
         }
-
-        return new self(new Sequence($gapFloor), array_map(static function (mixed $sequence): Sequence {
-            if (!is_int($sequence)) {
-                throw new \InvalidArgumentException('Checkpoint gap sequence numbers must be integers.');
+        $requiresTransaction = false;
+        foreach ($this->snapshots as $snapshot) {
+            if ($sequence->value > $snapshot->through) {
+                continue;
             }
-
-            return new Sequence($sequence);
-        }, array_values($gapSeqNos)));
-    }
-
-    public function record(Sequence $sequence, bool $inGap): self
-    {
-        if ($sequence->isAtOrBefore($this->gapFloor) || $this->containsGapSeqNo($sequence)) {
-            return $this;
-        }
-
-        if ($inGap) {
-            return new self($this->gapFloor, [...$this->gapSeqNos, $sequence]);
-        }
-
-        return new self($sequence, $this->gapSeqNos);
-    }
-
-    public function contains(Sequence $sequence): bool
-    {
-        return $sequence->isAtOrBefore($this->gapFloor) || $this->containsGapSeqNo($sequence);
-    }
-
-    /**
-     * @return list<int>
-     */
-    public function gapSeqNoValues(): array
-    {
-        return array_map(static fn(Sequence $sequence): int => $sequence->value, $this->gapSeqNos);
-    }
-
-    public function isSimplePosition(): bool
-    {
-        return [] === $this->gapSeqNos;
-    }
-
-    private function containsGapSeqNo(Sequence $sequence): bool
-    {
-        foreach ($this->gapSeqNos as $gapSeqNo) {
-            if (0 === $sequence->compareTo($gapSeqNo)) {
+            if (null === $snapshot->xmax || null !== $xid && $snapshot->visible($xid)) {
                 return true;
             }
+            $requiresTransaction = true;
         }
-
+        if ($requiresTransaction && null === $xid) {
+            throw new \LogicException('Snapshot membership requires the event transaction ID.');
+        }
         return false;
     }
 
-    /**
-     * @param array<array-key, mixed> $gapSeqNos
-     *
-     * @return list<Sequence>
-     */
-    private static function normalizeGapSeqNos(Sequence $gapFloor, array $gapSeqNos): array
+    /** A partial page of late commits can end before the previous prefix. */
+    public function merge(self $other): self
     {
-        $values = [];
-        foreach ($gapSeqNos as $sequence) {
-            if (!$sequence instanceof Sequence) {
-                throw new \InvalidArgumentException('Checkpoint gap sequence numbers must be Sequence instances.');
-            }
+        return new self(...$this->snapshots, ...$other->snapshots);
+    }
 
-            if ($sequence->isAtOrBefore($gapFloor)) {
-                continue;
-            }
+    public function covers(self $other): bool
+    {
+        return array_all($other->snapshots, fn(TransactionSnapshot $candidate): bool => array_any(
+            $this->snapshots,
+            static fn(TransactionSnapshot $s): bool => $s->covers($candidate),
+        ));
+    }
 
-            $values[$sequence->value] = $sequence;
+    /** Restrict a bounded replay to the portion already returned. */
+    public function through(int $end): self
+    {
+        if (0 === $end) {
+            return self::beginning();
         }
-
-        ksort($values, SORT_NUMERIC);
-
-        return array_values($values);
+        return new self(...array_map(
+            static fn(TransactionSnapshot $s): TransactionSnapshot => new TransactionSnapshot(
+                min($end, $s->through),
+                $s->xmax,
+                $s->inProgress,
+                $s->own,
+            ),
+            $this->snapshots,
+        ));
     }
 }

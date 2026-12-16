@@ -81,7 +81,7 @@ Les appends « Quick » de Marten déplacent du travail dans PostgreSQL ; leur c
 
 ## 4. Positions, trous et ordre de projection
 
-Ultra utilise `xid`, `pg_current_snapshot()` et un checkpoint constitué d’un plancher et de séquences **déjà observées au-dessus du plancher**. `gapSeqNos` n’est donc pas la liste des événements manquants. Cela permet de récupérer ensuite un commit tardif de séquence inférieure, sans répéter les événements déjà vus, et de rejouer l’ensemble capturé avec `to`. [Checkpoint](../../src/EventSourcing/EventStore/Checkpoint.php), [tests](../../src/EventSourcing/Tests/CheckpointReplayTest.php).
+Ultra associe chaque préfixe du journal à la visibilité des transactions PostgreSQL. Un commit tardif peut ainsi être lu au rattrapage et rester exclu du rejeu borné à la lecture initiale. Voir le [contrat des checkpoints transactionnels](../event-sourcing/postgres.md#transactional-checkpoints).
 
 Le daemon Marten avance jusqu’à un high-water mark sûr. La documentation actuelle décrit une attente tant qu’une transaction peut encore remplir un trou, puis un saut du trou prouvé mort. Un plafond d’attente optionnel réintroduit un risque de manquer un commit tardif. Ce n’est donc pas simplement un timeout fixe. [Daemon](https://martendb.io/events/projections/async-daemon).
 
@@ -89,7 +89,7 @@ Les deux mécanismes répondent à des besoins différents. Le checkpoint Ultra 
 
 Le contrat Projection promet l’ordre par dimension de partition. Il faut donc vérifier ce contrat avec les différentes stratégies d’append, particulièrement les écritures concurrentes permises par `bucket`, dans un scénario de commits inversés sur **la même partition**. La présence de tests de catch-up sans perte ne suffit pas à démontrer l’ordre d’application entre plusieurs pages. C’est un audit recommandé, pas un défaut de projection reproduit ici. [Contrat](../projections/README.md), [concurrence](../../src/EventSourcing/Tests/ConcurrentAppendTest.php).
 
-Autre point à mesurer : une transaction longue peut maintenir le plancher bas. `Checkpoint::record()` recrée et normalise la liste des séquences observées ; sa taille et le coût des lectures méritent une mesure sous transaction longue, puis après sa clôture. Une stratégie de watermark peut inspirer une option de replay stable, sans supprimer le checkpoint DCB existant.
+Le coût du rattrapage depuis un ancien checkpoint dépend notamment des transactions à réexaminer et des index utilisés. Une stratégie de watermark peut inspirer une option de replay stable, sans supprimer le checkpoint DCB existant.
 
 ## 5. Fonctionnalités pertinentes à ajouter
 

@@ -53,7 +53,10 @@ final readonly class ProjectionReplay implements RefreshWork
                     'Projection traversal requires persisted event sequences.',
                 );
                 $id = $event->domainIds[$this->definition->partitionDimension];
-                if (isset($local[$id]) && $local[$id]->contains(new Sequence($sequence))) {
+                if (
+                    isset($local[$id])
+                    && $local[$id]->contains(new Sequence($sequence), $page->transactionIds[$index] ?? null)
+                ) {
                     continue;
                 }
                 $missing[] = $event;
@@ -63,7 +66,7 @@ final readonly class ProjectionReplay implements RefreshWork
             }
 
             foreach ($local as $id => $checkpoint) {
-                if (!self::covers($page->checkpoint, $checkpoint)) {
+                if (!$page->checkpoint->covers($checkpoint)) {
                     continue;
                 }
                 $covered[] = new ScopeCursor((string) $id, null);
@@ -82,7 +85,7 @@ final readonly class ProjectionReplay implements RefreshWork
         /** @var array<array-key, StreamRead> $reads */
         $reads = [];
         foreach ($batch->scopes as $entry) {
-            $from = null === $entry->cursor ? $global : self::merge($global, Checkpoint::deserialize($entry->cursor));
+            $from = null === $entry->cursor ? $global : $global->merge(Checkpoint::deserialize($entry->cursor));
             $reads[$entry->scope] = new StreamRead($this->definition->streamQueryForPartition($entry->scope), $from);
         }
         $cursors = [];
@@ -113,26 +116,5 @@ final readonly class ProjectionReplay implements RefreshWork
             }
         }
         return new ScopeResult(array_values($cursors), scheduleTraversal: true);
-    }
-
-    private static function merge(Checkpoint $global, Checkpoint $local): Checkpoint
-    {
-        return new Checkpoint(
-            $global->gapFloor->isAtOrBefore($local->gapFloor) ? $local->gapFloor : $global->gapFloor,
-            [...$global->gapSeqNos, ...$local->gapSeqNos],
-        );
-    }
-
-    private static function covers(Checkpoint $global, Checkpoint $local): bool
-    {
-        if (!$local->gapFloor->isAtOrBefore($global->gapFloor)) {
-            return false;
-        }
-        foreach ($local->gapSeqNos as $sequence) {
-            if (!$global->contains($sequence)) {
-                return false;
-            }
-        }
-        return true;
     }
 }

@@ -54,6 +54,7 @@ abstract class StorageTestCase extends EventStoreTestCase
         return new EventStoreFixture(
             PostgresTestSupport::storeForImplementation($connection, $prefix, $backend),
             $connection,
+            $prefix,
         );
     }
 

@@ -12,5 +12,6 @@ final readonly class EventStoreFixture
     public function __construct(
         public EventStore $store,
         public ?Connection $connection = null,
+        public string $prefix = '',
     ) {}
 }

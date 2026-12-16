@@ -181,7 +181,9 @@ final class PersonalDataTest extends TestCase
         self::assertSame($before->sequences, $after->sequences);
         $pages = $events->loadMany([new StreamRead($query), new StreamRead(StreamQuery::all())]);
         foreach ($pages as $page) {
-            self::assertEquals($before->checkpoint, $page->checkpoint);
+            self::assertTrue($page->checkpoint->covers($before->checkpoint));
+            self::assertSame($before->sequences, $page->sequences);
+            self::assertEquals($before->events, $page->events);
             $payload = $page->events[0]->payload;
             self::assertNull($data->resolve(new Reference($payload['name'])));
             self::assertSame(['name' => 'Grace'], $data->resolve(new Reference($payload['mentor'])));
@@ -193,7 +195,8 @@ final class PersonalDataTest extends TestCase
             });
             self::fail('An erased subject must reject future writes.');
         } catch (SubjectErased) {
-            self::assertEquals($before, $events->load($query));
+            self::assertEquals($before, $events->load($query, to: $before->checkpoint));
+            self::assertSame([], $events->load($query, from: $before->checkpoint)->events);
         }
 
         try {

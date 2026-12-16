@@ -67,6 +67,7 @@ final readonly class PostgresEventStoreSchema
         $prefix = strtolower($this->tablePrefix);
         $events = $prefix . 'events';
         $indexes = [
+            new IndexDefinition('xid_sequence', $events . '_xid_sequence_idx', ['xid', 'sequence']),
             new IndexDefinition(
                 'event_type_sequence',
                 $events . '_event_type_sequence_idx',

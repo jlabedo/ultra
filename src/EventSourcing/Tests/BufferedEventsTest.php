@@ -73,7 +73,13 @@ final class BufferedEventsTest extends StorageTestCase
         static::assertSame([1], $pages['a']->sequences);
         static::assertFalse($pages['b']->hasMore);
         static::assertSame([2, null], $pages['b']->sequences);
-        static::assertEquals($store->load($pages['b']->baseQuery)->checkpoint, $pages['b']->checkpoint);
+        $finished = $pages['b'];
+        $replay = $store->load($finished->baseQuery, to: $finished->checkpoint);
+        static::assertSame([2], $replay->sequences);
+        static::assertSame([], $store->load($finished->baseQuery, from: $finished->checkpoint)->events);
+        if ('memory' !== $backend) {
+            static::assertSame([$replay->transactionIds[0], null], $finished->transactionIds);
+        }
     }
 
     #[DataProvider('persistedHistories')]

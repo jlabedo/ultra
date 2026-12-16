@@ -85,10 +85,7 @@ final class InMemoryEventStore implements EventStore
             return new LoadResult($events, $to, $query, sequences: $sequences);
         }
 
-        $checkpoint = $from ?? Checkpoint::beginning();
-        foreach ($rows as [$sequence]) {
-            $checkpoint = $checkpoint->record($sequence, inGap: false);
-        }
+        $checkpoint = [] === $rows ? $from ?? Checkpoint::beginning() : Checkpoint::at($rows[array_key_last($rows)][0]);
 
         return new LoadResult($events, $checkpoint, $query, $hasMore, $sequences);
     }

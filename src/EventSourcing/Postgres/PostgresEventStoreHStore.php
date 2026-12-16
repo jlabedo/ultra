@@ -17,6 +17,7 @@ use Ultra\EventStore\StreamQuery;
  */
 final class PostgresEventStoreHStore extends PostgresEventStore
 {
+    protected const string IDENTIFIER_VALUE = 'e.domain_ids -> CAST(? AS text)';
     protected const string DOMAIN_COLUMNS = 'hstore_to_json(e.domain_ids) AS domain_ids';
 
     protected function identifierSource(): string

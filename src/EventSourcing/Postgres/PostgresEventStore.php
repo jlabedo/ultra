@@ -13,9 +13,9 @@ use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
-use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\StreamRead;
+use Ultra\EventStore\TransactionSnapshot;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
@@ -24,6 +24,7 @@ use Ultra\Time\Instant;
 /** @internal Shared journal reads, checkpointing and transactional appends. */
 abstract class PostgresEventStore implements EventStore
 {
+    protected const string IDENTIFIER_VALUE = 'e.domain_ids ->> CAST(? AS text)';
     protected const string IDENTIFIER_SEQUENCE = 'e.sequence';
     protected const string DOMAIN_COLUMNS = 'e.domain_ids';
 
@@ -62,7 +63,13 @@ abstract class PostgresEventStore implements EventStore
         }
 
         if ($query->isEmpty()) {
-            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: []);
+            return new LoadResult(
+                [],
+                $to ?? $from ?? Checkpoint::beginning(),
+                $query,
+                sequences: [],
+                transactionIds: [],
+            );
         }
 
         return null === $to
@@ -103,6 +110,10 @@ abstract class PostgresEventStore implements EventStore
         }
         $name = array_key_first($first->domainIdentifiers);
         $inputs = [];
+        $minXmax = PHP_INT_MAX;
+        $maxThrough = 0;
+        $minAfter = PHP_INT_MAX;
+        $active = [];
         foreach ($reads as $slot => $read) {
             $branch = $read->query->branches[0] ?? null;
             if (
@@ -115,32 +126,88 @@ abstract class PostgresEventStore implements EventStore
             ) {
                 return null;
             }
+            $snapshots = $read->from->snapshots ?? [];
+            if (count($snapshots) > 1) {
+                return null;
+            }
+            $snapshot = $snapshots[0] ?? null;
+            if (null !== $snapshot?->xmax) {
+                $maxThrough = max($maxThrough, $snapshot->through);
+                $minXmax = min($minXmax, $snapshot->xmax);
+                foreach ($snapshot->inProgress as $xid) {
+                    $active[$xid] = $xid;
+                }
+            }
+            $minAfter = min($minAfter, $snapshot->through ?? 0);
             $inputs[] = [
+                'through' => $snapshot->through ?? 0,
+                'xmax' => $snapshot?->xmax,
+                'active' => $snapshot->inProgress ?? [],
+                'own' => $snapshot?->own,
                 'slot' => $slot,
                 'identifier' => $branch->domainIdentifiers[$name],
-                'after_seq' => $read->from?->gapFloor->value ?? 0,
-                'gaps' => $read->from?->gapSeqNoValues() ?? [],
             ];
         }
         $filter = [] === $first->eventTypes
             ? ''
             : ' AND e.event_type IN (' . implode(', ', array_fill(0, count($first->eventTypes), '?')) . ')';
-        $sql = sprintf(<<<'SQL'
-            WITH snap AS (SELECT pg_current_snapshot() AS s)
+        $source = $this->identifierSource();
+        $sequence = static::IDENTIFIER_SEQUENCE;
+        $domain = static::DOMAIN_COLUMNS;
+        $table = $this->eventsTable();
+        $identifier = static::IDENTIFIER_VALUE;
+        // A constant bound lets the planner cost the xid index. Per-slot bounds alone
+        // can produce a primary-key scan of the entire journal for each identifier.
+        // OFFSET 0 keeps that index scan independent of the join. Materialize only
+        // matches so a single stale cursor cannot make every slot rescan the backlog.
+        $sql = <<<SQL
+            WITH inputs AS MATERIALIZED (
+                SELECT * FROM jsonb_to_recordset(CAST(? AS jsonb)) AS input(
+                    slot int, identifier text, through bigint, xmax xid8, active xid8[], own xid8
+                ) LIMIT ?
+            ), late AS MATERIALIZED (
+                SELECT r.slot, e.*
+                FROM (
+                    SELECT * FROM {$table} e
+                    WHERE e.sequence <= ? AND (e.xid >= ?::xid8 OR e.xid = ANY(?::xid8[])) {$filter}
+                    OFFSET 0
+                ) e
+                JOIN inputs r ON {$identifier} = r.identifier
+                WHERE r.xmax IS NOT NULL AND e.sequence <= r.through
+                  AND (e.xid >= r.xmax OR e.xid = ANY(r.active)) AND e.xid IS DISTINCT FROM r.own
+            )
             SELECT r.slot, page.*
-            FROM jsonb_to_recordset(CAST(? AS jsonb)) AS r(slot int, identifier text, after_seq bigint, gaps bigint[])
-            CROSS JOIN snap
+            FROM inputs r
             CROSS JOIN LATERAL (
-                SELECT e.sequence, CASE WHEN e.xid >= pg_snapshot_xmin(snap.s) THEN 1 ELSE 0 END AS in_gap,
-                       e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id,
-                       %s, e.occurred_at
-                FROM %s
-                  AND %3$s > r.after_seq AND %3$s <> ALL(r.gaps) %4$s
-                ORDER BY %3$s LIMIT ?
+                (SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id,
+                        e.correlation_id, e.causation_id, {$domain}, e.occurred_at
+                 FROM {$source}
+                   AND {$sequence} > ? AND {$sequence} > r.through {$filter}
+                 ORDER BY {$sequence} LIMIT ?)
+                UNION ALL
+                (SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id,
+                        e.correlation_id, e.causation_id, {$domain}, e.occurred_at
+                 FROM late e WHERE e.slot = r.slot
+                 ORDER BY e.sequence LIMIT ?)
+                ORDER BY sequence LIMIT ?
             ) page
-            ORDER BY r.slot, page.sequence
-            SQL, static::DOMAIN_COLUMNS, $this->identifierSource(), static::IDENTIFIER_SEQUENCE, $filter);
-        $params = [json_encode($inputs, JSON_THROW_ON_ERROR), $name, ...$first->eventTypes, $limit + 1];
+            SQL;
+        $params = [
+            json_encode($inputs, JSON_THROW_ON_ERROR),
+            count($inputs),
+            $maxThrough,
+            (string) $minXmax,
+            $this->transactionArrayLiteral(array_values($active)),
+            ...$first->eventTypes,
+            $name,
+            $name,
+            $minAfter,
+            ...$first->eventTypes,
+            $limit + 1,
+            $limit + 1,
+            $limit + 1,
+        ];
+        $sql = $this->withSnapshot($sql, true);
         $rows = [];
         foreach ($this->connection->executeQuery($sql, $params)->iterateAssociative() as $row) {
             $rows[(int) $row['slot']][] = $row;
@@ -186,20 +253,29 @@ abstract class PostgresEventStore implements EventStore
      */
     private function readPages(array $queries, array $params, array $types, array &$rows): void
     {
-        $sql =
-            'WITH snap AS (SELECT pg_current_snapshot() AS s) '
-            . implode(' UNION ALL ', $queries)
-            . ' ORDER BY slot, sequence';
+        $sql = $this->withSnapshot(implode(' UNION ALL ', $queries), true);
         foreach ($this->connection->executeQuery($sql, $params, $types)->iterateAssociative() as $row) {
             $rows[(int) $row['slot']][] = $row;
         }
+    }
+
+    /** Send the active transaction list once per page, even under high write concurrency. */
+    private function withSnapshot(string $sql, bool $many): string
+    {
+        $partition = $many ? 'PARTITION BY slot' : '';
+        $order = $many ? 'slot, sequence' : 'sequence';
+        return <<<SQL
+            SELECT page.*, CASE WHEN row_number() OVER ({$partition} ORDER BY sequence) = 1
+                   THEN pg_current_snapshot() END AS snapshot, pg_current_xact_id_if_assigned() AS own
+            FROM ({$sql}) page ORDER BY {$order}
+            SQL;
     }
 
     private function fetchCapturedEvents(StreamQuery $query, ?Checkpoint $from, int $batchSize): LoadResult
     {
         [$sql, $params, $types] = $this->captureQuery($query, $from, $batchSize);
         $rows = $this->connection
-            ->executeQuery('WITH snap AS (SELECT pg_current_snapshot() AS s) ' . $sql, $params, $types)
+            ->executeQuery($this->withSnapshot($sql, false), $params, $types)
             ->fetchAllAssociative();
         return $this->capturedPage($rows, $query, $from, $batchSize);
     }
@@ -208,24 +284,34 @@ abstract class PostgresEventStore implements EventStore
     private function captureQuery(StreamQuery $query, ?Checkpoint $from, int $batchSize, ?int $slot = null): array
     {
         [$domain, $values, $bindings] = $this->queryPredicate($query);
-        [$position, $params, $types] = $this->fromPredicate($from);
+        $select = sprintf(
+            'SELECT %se.sequence, e.xid,
+                    e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id,
+                    %s, e.occurred_at
+             FROM %s e',
+            null === $slot ? '' : $slot . ' AS slot, ',
+            static::DOMAIN_COLUMNS,
+            $this->eventsTable(),
+        );
+        $end = 0;
+        $transactional = false;
+        foreach ($from->snapshots ?? [] as $snapshot) {
+            $end = max($end, $snapshot->through);
+            $transactional = $transactional || null !== $snapshot->xmax;
+        }
+        // Separate the ordered tail from late commits so LIMIT can seek straight into the sequence index.
+        $sql = "{$select} WHERE e.sequence > ? AND ({$domain}) ORDER BY e.sequence LIMIT ?";
+        $params = [$end, ...$values, $batchSize + 1];
+        $types = [ParameterType::INTEGER, ...$bindings, ParameterType::INTEGER];
+        if (!$transactional) {
+            return [$sql, $params, $types];
+        }
+        // Ordering the late branch by an expression avoids a LIMIT-driven primary-key scan of old history.
+        [$late, $lateParams, $lateTypes] = $this->fromPredicate($from, $end);
         return [
-            sprintf(
-                'SELECT %se.sequence,
-                        CASE WHEN e.xid >= pg_snapshot_xmin(snap.s) THEN 1 ELSE 0 END AS in_gap,
-                        e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id,
-                        %s, e.occurred_at
-                 FROM %s e, snap
-                 WHERE (%s) AND (%s)
-                 ORDER BY e.sequence ASC LIMIT ?',
-                null === $slot ? '' : $slot . ' AS slot, ',
-                static::DOMAIN_COLUMNS,
-                $this->eventsTable(),
-                $position,
-                $domain,
-            ),
-            [...$params, ...$values, $batchSize + 1],
-            [...$types, ...$bindings, ParameterType::INTEGER],
+            "({$sql}) UNION ALL ({$select} WHERE ({$late}) AND ({$domain}) ORDER BY e.sequence + 0 LIMIT ?) ORDER BY sequence LIMIT ?",
+            [...$params, ...$lateParams, ...$values, $batchSize + 1, $batchSize + 1],
+            [...$types, ...$lateTypes, ...$bindings, ParameterType::INTEGER, ParameterType::INTEGER],
         ];
     }
 
@@ -236,7 +322,7 @@ abstract class PostgresEventStore implements EventStore
         if ($hasMore) {
             array_pop($rows);
         }
-        return $this->loadResult($rows, $this->captureCheckpoint($from, $rows), $query, $hasMore);
+        return $this->loadResult($rows, $this->captureCheckpoint($from, $rows, $hasMore), $query, $hasMore);
     }
 
     public function append(array $events, AppendCondition ...$appendConditions): void
@@ -371,7 +457,7 @@ abstract class PostgresEventStore implements EventStore
 
         $rows = $this->connection
             ->executeQuery(
-                sprintf('SELECT e.sequence, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, %s, e.occurred_at
+                sprintf('SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, %s, e.occurred_at
                  FROM %s e
                  WHERE %s
                  ORDER BY e.sequence ASC
@@ -389,7 +475,7 @@ abstract class PostgresEventStore implements EventStore
 
         return $this->loadResult(
             $rows,
-            $this->captureCheckpoint($from, $rows, capturedInGap: false),
+            ($from ?? Checkpoint::beginning())->merge($to->through((int) $rows[$batchSize - 1]['sequence'])),
             $query,
             hasMore: true,
         );
@@ -408,6 +494,7 @@ abstract class PostgresEventStore implements EventStore
             $query,
             $hasMore,
             array_map(static fn(array $row): int => (int) $row['sequence'], $rows),
+            array_map(static fn(array $row): int => (int) $row['xid'], $rows),
         );
     }
 
@@ -419,50 +506,72 @@ abstract class PostgresEventStore implements EventStore
     /**
      * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
      */
-    private function fromPredicate(?Checkpoint $from): array
+    private function fromPredicate(?Checkpoint $from, ?int $end = null): array
     {
-        if (null === $from) {
+        if (null === $from || [] === $from->snapshots) {
             return ['TRUE', [], []];
         }
 
-        $predicate = ['e.sequence > ?'];
-        $params = [$from->gapFloor->value];
-        $types = [ParameterType::INTEGER];
-        $gapSeqNos = $from->gapSeqNoValues();
-
-        if ([] !== $gapSeqNos) {
-            $predicate[] = 'e.sequence <> ALL(?)';
-            $params[] = $this->sequenceArrayLiteral($gapSeqNos);
-            $types[] = ParameterType::STRING;
+        $predicate = [];
+        $params = [];
+        $types = [];
+        if (null !== $end) {
+            $predicate[] = 'e.sequence <= ?';
+            $params[] = $end;
+            $types[] = ParameterType::INTEGER;
         }
-
+        foreach ($from->snapshots as $snapshot) {
+            [$sql, $values, $bindings] = $this->unseen($snapshot, $snapshot->through !== $end);
+            $predicate[] = $sql;
+            array_push($params, ...$values);
+            array_push($types, ...$bindings);
+        }
         return [implode(' AND ', $predicate), $params, $types];
     }
 
-    /**
-     * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
-     */
+    /** @return array{string, list<int|string>, list<ParameterType>} */
+    private function unseen(TransactionSnapshot $snapshot, bool $includeTail): array
+    {
+        if (null === $snapshot->xmax) {
+            return ['e.sequence > ?', [$snapshot->through], [ParameterType::INTEGER]];
+        }
+        $params = [];
+        $types = [];
+        $tail = '';
+        if ($includeTail) {
+            $tail = 'e.sequence > ? OR ';
+            $params[] = $snapshot->through;
+            $types[] = ParameterType::INTEGER;
+        }
+        $sql = 'e.xid >= ?::xid8';
+        $params[] = (string) $snapshot->xmax;
+        $types[] = ParameterType::STRING;
+        if ([] !== $snapshot->inProgress) {
+            $sql = '(' . $sql . ' OR e.xid = ANY(?::xid8[]))';
+            $params[] = $this->transactionArrayLiteral($snapshot->inProgress);
+            $types[] = ParameterType::STRING;
+        }
+        if (null !== $snapshot->own) {
+            $sql .= ' AND e.xid <> ?::xid8';
+            $params[] = (string) $snapshot->own;
+            $types[] = ParameterType::STRING;
+        }
+        return ['(' . $tail . $sql . ')', $params, $types];
+    }
+
+    /** @return array{string, list<int|string>, list<ParameterType>} */
     private function toPredicate(Checkpoint $to): array
     {
-        $params = [$to->gapFloor->value];
-        $types = [ParameterType::INTEGER];
-
-        if ($to->isSimplePosition()) {
-            return ['e.sequence <= ?', $params, $types];
-        }
-
-        $params[] = $this->sequenceArrayLiteral($to->gapSeqNoValues());
-        $types[] = ParameterType::STRING;
-
-        return ['(e.sequence <= ? OR e.sequence = ANY(?))', $params, $types];
+        [$sql, $params, $types] = $this->fromPredicate($to);
+        return ['NOT (' . $sql . ')', $params, $types];
     }
 
     /**
-     * @param list<int> $sequences
+     * @param list<int> $transactionIds
      */
-    private function sequenceArrayLiteral(array $sequences): string
+    private function transactionArrayLiteral(array $transactionIds): string
     {
-        return sprintf('{%s}', implode(',', $sequences));
+        return sprintf('{%s}', implode(',', $transactionIds));
     }
 
     private function andPredicates(string ...$predicates): string
@@ -476,17 +585,28 @@ abstract class PostgresEventStore implements EventStore
     /**
      * @param list<array<string, mixed>> $rows
      */
-    private function captureCheckpoint(?Checkpoint $from, array $rows, ?bool $capturedInGap = null): Checkpoint
+    private function captureCheckpoint(?Checkpoint $from, array $rows, bool $hasMore): Checkpoint
     {
         $checkpoint = $from ?? Checkpoint::beginning();
-
-        foreach ($rows as $row) {
-            $checkpoint = $checkpoint->record(
-                new Sequence((int) $row['sequence']),
-                $capturedInGap ?? 1 === (int) $row['in_gap'],
-            );
+        if ([] === $rows) {
+            return $checkpoint;
         }
-
-        return $checkpoint;
+        $last = $rows[array_key_last($rows)];
+        [, $xmax, $active] = explode(':', (string) $rows[0]['snapshot']);
+        $own = null === $last['own'] ? null : (int) $last['own'];
+        $end = (int) $last['sequence'];
+        // A complete catch-up also checked the tail of every older prefix.
+        if (!$hasMore) {
+            foreach ($checkpoint->snapshots as $prefix) {
+                $end = max($end, $prefix->through);
+            }
+        }
+        $snapshot = new TransactionSnapshot(
+            $end,
+            (int) $xmax,
+            '' === $active ? [] : array_map('intval', explode(',', $active)),
+            $own,
+        );
+        return $checkpoint->merge(new Checkpoint($snapshot));
     }
 }

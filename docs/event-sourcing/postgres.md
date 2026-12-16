@@ -14,17 +14,46 @@ Both implementations share the same public contract:
 - `append(array $events, AppendCondition ...$appendConditions): void`
 
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
-The store checks `xid` on returned rows to track gaps. New schemas omit the standalone
-`xid` index because journal queries select their rows by sequence, type or identifier.
-Each unbounded read uses `pg_current_snapshot()` to build a gap-aware checkpoint in sequence space.
+### Transactional checkpoints
+
+Sequence allocation and commit order can differ. An earlier transaction can append
+on both sides of another writer's uncommitted event. While that writer is still open,
+a reader may see sequences 1 and 3. It must return 2 once on catch-up after commit,
+while replay to the original checkpoint still returns only 1 and 3.
+
+In this example, the transaction holding sequence 2 has ID 763. The first
+checkpoint can have the following form.
+
+```json
+{"snapshots":[{"through":3,"xmax":763,"inProgress":[],"own":null}]}
+```
+
+Each captured prefix records its sequence boundary and visibility from the
+same statement's `pg_current_snapshot()`. Below `xmax`, transactions outside the
+`inProgress` list were complete. The reader also sees its own writes, identified
+by `own` from `pg_current_xact_id_if_assigned()`. The journal records top-level transaction
+IDs. The store can search both the ordered sequence tail and transactions missing
+from the prefix using the `(xid, sequence)` index. Late events are delivered on a subsequent
+read and do not reorder earlier deliveries.
+
+A partial page of late commits can stop below a previous prefix. The checkpoint
+retains both observations until one covers the other. Bounded replay restricts
+the saved observations to the page boundary. Optimistic append checks use the
+same unseen-event predicate as catch-up.
 
 For [multi-stream reads](event-store.md#reading-multiple-streams) by one exact identifier
-on the same dimension with identical event type filters, both stores use one statement.
-Each input row supplies its own identifier, stable floor and observed sequences.
-A lateral query limits each page independently. QueryStreams scans the identifier
-index in sequence order and looks up each candidate by journal primary key.
-HStore uses containment on the journal. Mixed query shapes use `UNION ALL` in
-groups of up to 256 reads, split earlier if needed for the parameter limit.
+on the same dimension with identical event type filters and at most one snapshot
+per input, both stores use one statement. The batch shares candidate late rows
+and checks visibility separately for each input. A lateral query limits each page
+independently. QueryStreams scans the identifier index in sequence order for the
+tail. HStore uses containment on the journal. Mixed query shapes and compound
+snapshots use `UNION ALL` in groups of up to 256 reads, split earlier if needed for
+the parameter limit.
+
+**Upgrade**. Generate and apply the schema migration adding the journal's
+`(xid, sequence)` index. The old serialized checkpoint format is rejected. Rebuild derived
+state and its cursors together from the beginning of the journal before resuming
+consumers. A previous sequence position cannot recover events skipped by older readers.
 
 Both variants persist the occurrence time supplied by the event in a required `occurred_at timestamptz` column.
 

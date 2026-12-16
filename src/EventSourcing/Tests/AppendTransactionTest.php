@@ -26,6 +26,10 @@ final class AppendTransactionTest extends StorageTestCase
             self::event('renamed', ['course' => 'c1']),
         ]);
         static::assertTrue($connection->isTransactionActive());
+        $own = $fixture->store->load($query, batchSize: 1);
+        static::assertSame([1], $own->sequences);
+        static::assertSame([1], $fixture->store->load($query, to: $own->checkpoint)->sequences);
+        static::assertSame([2], $fixture->store->load($query, from: $own->checkpoint)->sequences);
         static::assertCount(2, $fixture->store->load($query)->events);
         $connection->rollBack();
         static::assertSame([], $fixture->store->load($query)->events);

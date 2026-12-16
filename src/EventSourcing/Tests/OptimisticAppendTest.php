@@ -12,7 +12,6 @@ use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
-use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
 use Ultra\Testing\SqlTrace;
@@ -132,14 +131,14 @@ final class OptimisticAppendTest extends StorageTestCase
         $trace = new SqlTrace();
         $store = $this->tracedStore($backend, $trace);
         $store->append([
-            self::event('subscribed', ['course' => 'target'], ['name' => 'at floor']),
+            self::event('subscribed', ['course' => 'target'], ['name' => 'first']),
             self::event('cancelled', ['course' => 'target'], ['name' => 'different type']),
-            self::event('subscribed', ['course' => 'target'], ['name' => 'seen gap']),
+            self::event('subscribed', ['course' => 'target'], ['name' => 'second']),
         ]);
         $target = StreamQuery::forStream(new DomainIdentifier('course', 'target'))->ofTypes('subscribed');
         $conditions = [new AppendCondition(Checkpoint::beginning(), StreamQuery::none())];
         if ($conditionCount > 0) {
-            $conditions[] = new AppendCondition(new Checkpoint(new Sequence(1), [new Sequence(3)]), $target);
+            $conditions[] = $store->load($target)->appendCondition();
         }
         for ($index = 1; $index < $conditionCount; ++$index) {
             $query = StreamQuery::forStream(new DomainIdentifier('course', 'other-' . $index));
@@ -157,7 +156,7 @@ final class OptimisticAppendTest extends StorageTestCase
         }
         static::assertStringContainsString('INSERT INTO', $statements[$batches + 1]);
         static::assertSame(
-            ['at floor', 'seen gap', 'appended'],
+            ['first', 'second', 'appended'],
             array_column(array_column($store->load($target)->events, 'payload'), 'name'),
         );
     }
