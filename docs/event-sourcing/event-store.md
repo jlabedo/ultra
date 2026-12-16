@@ -22,6 +22,9 @@ that instant with microsecond precision. Stream ordering uses `sequence`.
 
 Install `ultra/in-memory-storage` to use the standalone in-memory adapter.
 
+To keep erasable values out of immutable payloads, identifiers and metadata, see
+[personal data references](../personal-data/README.md).
+
 ## Event metadata
 
 The `metadata` array defaults to `[]`. For a direct append, supply metadata values

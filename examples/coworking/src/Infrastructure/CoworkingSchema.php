@@ -10,9 +10,14 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\ColumnType;
 use Ultra\Schema\PostgresSqlGenerator;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SchemaReconciler;
+use Ultra\Schema\TableDefinition;
 
 /** Creates the tables of the four flavors side by side. */
 final readonly class CoworkingSchema
@@ -23,9 +28,29 @@ final readonly class CoworkingSchema
         private string $eventStoreTablePrefix = 'cw_es_',
     ) {}
 
+    #[DefineSchema]
+    #[MapTable('cw_es_member_emails')]
+    public static function emailClaims(): SchemaDefinition
+    {
+        return new SchemaDefinition([
+            new TableDefinition(
+                'cw_es_member_emails',
+                columns: [
+                    new ColumnDefinition('email', type: ColumnType::Text),
+                    new ColumnDefinition('member_id', type: ColumnType::Text, constraints: ['UNIQUE']),
+                ],
+                primaryKey: ['email'],
+            ),
+        ]);
+    }
+
     public function reset(): void
     {
-        $stateStoreSchema = SchemaDefinition::merge(BookingSchema::definition(), DirectBookingSchema::definition());
+        $stateStoreSchema = SchemaDefinition::merge(
+            self::emailClaims(),
+            BookingSchema::definition(),
+            DirectBookingSchema::definition(),
+        );
         $operations = new SchemaReconciler()->reconcile(new SchemaDefinition([]), $stateStoreSchema);
         $statements = new PostgresSqlGenerator()->generate($operations);
 

@@ -10,6 +10,7 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 
 abstract class FacultyKernelTestCase extends KernelTestCase
 {
@@ -72,11 +73,15 @@ abstract class FacultyKernelTestCase extends KernelTestCase
             return;
         }
 
+        $connection->executeStatement("DROP TABLE IF EXISTS {$this->tablePrefix}records, {$this->tablePrefix}subjects");
         foreach (new PostgresEventStoreHStoreSchema($this->tablePrefix)->dropStatements() as $statement) {
             $connection->executeStatement($statement);
         }
 
-        foreach (new PostgresEventStoreHStoreSchema($this->tablePrefix)->createStatements() as $statement) {
+        foreach ([
+            ...new PostgresEventStoreHStoreSchema($this->tablePrefix)->createStatements(),
+            ...PostgresPersonalDataStorage::createStatements($this->tablePrefix),
+        ] as $statement) {
             $connection->executeStatement($statement);
         }
 
@@ -90,6 +95,7 @@ abstract class FacultyKernelTestCase extends KernelTestCase
             return;
         }
 
+        $connection->executeStatement("DROP TABLE IF EXISTS {$this->tablePrefix}records, {$this->tablePrefix}subjects");
         foreach (new PostgresEventStoreHStoreSchema($this->tablePrefix)->dropStatements() as $statement) {
             $connection->executeStatement($statement);
         }

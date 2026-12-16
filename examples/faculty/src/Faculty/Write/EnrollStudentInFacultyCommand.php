@@ -8,6 +8,8 @@ use App\Faculty\Event\StudentEnrolledInFaculty;
 use App\Faculty\State\StudentState;
 use App\Faculty\Support\FacultyIds;
 use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\PersonalData\PersonalData;
+use Ultra\PersonalData\Subject;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
 
 final readonly class EnrollStudentInFacultyCommand
@@ -23,7 +25,7 @@ final readonly class EnrollStudentInFacultyCommand
      */
     #[SelfHandler]
     #[DecisionHandler]
-    public function decide(StudentState $student): array
+    public function decide(StudentState $student, PersonalData $data): array
     {
         if ($student->isEnrolled()) {
             throw new \InvalidArgumentException('Student already enrolled: ' . $this->studentId);
@@ -33,13 +35,11 @@ final readonly class EnrollStudentInFacultyCommand
             throw new \InvalidArgumentException('Student first and last name are required.');
         }
 
-        return [
-            new StudentEnrolledInFaculty(
-                FacultyIds::DEFAULT,
-                $this->studentId,
-                trim($this->firstName),
-                trim($this->lastName),
-            ),
-        ];
+        $identity = $data->record(new Subject('student', $this->studentId), 'identity', [
+            'firstName' => trim($this->firstName),
+            'lastName' => trim($this->lastName),
+        ]);
+
+        return [new StudentEnrolledInFaculty(FacultyIds::DEFAULT, $this->studentId, $identity)];
     }
 }

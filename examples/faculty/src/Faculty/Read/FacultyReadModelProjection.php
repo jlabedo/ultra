@@ -9,6 +9,7 @@ use App\Faculty\Event\CourseCreated;
 use App\Faculty\Event\StudentEnrolledInFaculty;
 use App\Faculty\Event\StudentSubscribedToCourse;
 use App\Faculty\Event\StudentUnsubscribedFromCourse;
+use Ultra\PersonalData\PersonalData;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 
@@ -16,6 +17,7 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 final class FacultyReadModelProjection
 {
     public function __construct(
+        private readonly PersonalData $data,
         private readonly FacultyReadModelState $state = new FacultyReadModelState(),
     ) {}
 
@@ -62,29 +64,31 @@ final class FacultyReadModelProjection
             return null;
         }
 
-        $subscriptions = array_keys($student['subscribedCourseIds']);
-        sort($subscriptions);
-
-        return new StudentProfileView($studentId, $student['firstName'], $student['lastName'], $subscriptions);
+        return $this->profile($studentId, $this->data->resolve($student['identity']));
     }
 
-    /**
-     * @return list<StudentProfileView>
-     */
+    /** @return list<StudentProfileView> */
     public function students(): array
     {
         $students = $this->state->students;
         ksort($students);
+        $identities = $this->data->resolveMany(array_column($students, 'identity'));
 
-        $views = [];
-        foreach ($students as $studentId => $student) {
-            $subscriptions = array_keys($student['subscribedCourseIds']);
-            sort($subscriptions);
+        return array_map($this->profile(...), array_keys($students), $identities);
+    }
 
-            $views[] = new StudentProfileView($studentId, $student['firstName'], $student['lastName'], $subscriptions);
-        }
+    /** @param array{firstName: string, lastName: string}|null $identity */
+    private function profile(string $studentId, ?array $identity): StudentProfileView
+    {
+        $subscriptions = array_keys($this->state->students[$studentId]['subscribedCourseIds']);
+        sort($subscriptions);
 
-        return $views;
+        return new StudentProfileView(
+            $studentId,
+            $identity['firstName'] ?? null,
+            $identity['lastName'] ?? null,
+            $subscriptions,
+        );
     }
 
     #[ProjectionHandler]
@@ -111,8 +115,7 @@ final class FacultyReadModelProjection
     public function onStudentEnrolledInFaculty(StudentEnrolledInFaculty $event): void
     {
         $this->state->students[$event->studentId] = [
-            'firstName' => $event->firstName,
-            'lastName' => $event->lastName,
+            'identity' => $event->identity,
             'subscribedCourseIds' => $this->state->students[$event->studentId]['subscribedCourseIds'] ?? [],
         ];
     }

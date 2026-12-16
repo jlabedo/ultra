@@ -9,6 +9,7 @@ Ultra is a collection of composable PHP application building blocks. Each buildi
 - [Contributor instructions](AGENTS.md): change rules and verification requirements.
 - [MappedTable with Symfony](examples/mapped-table-symfony/README.md) demonstrates workshop reservations with a compiled container, owner collections and query guards.
 - [Symfony event sourcing example](examples/symfony-event-sourcing/README.md): Unit of Work, PostgreSQL events and a Mapped Table projection.
+- [Personal data](docs/personal-data/README.md) covers erasable references, transactional writes and replay.
 - [IAM example](examples/iam/README.md): tenant-scoped RBAC with StateStore writes, direct SQL authorization reads and transactional auditing.
 
 Runtime requirements and tooling are defined in [composer.json](composer.json).

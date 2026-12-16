@@ -11,8 +11,8 @@ final readonly class StudentProfileView implements \JsonSerializable
      */
     public function __construct(
         public string $studentId,
-        public string $firstName,
-        public string $lastName,
+        public ?string $firstName,
+        public ?string $lastName,
         public array $subscribedCourseIds,
     ) {}
 

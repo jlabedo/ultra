@@ -14,6 +14,8 @@ use App\Tests\Driver\StateStoreDirectDriver;
 use App\Tests\Driver\StateStoreDriver;
 use Psr\Container\ContainerInterface;
 use Ultra\EventSourcedState\EventSourcedStateStore;
+use Ultra\EventStore\EventStore;
+use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\StateStore\StateStore;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -182,6 +184,22 @@ final class ConcurrentDecisionsTest extends CoworkingKernelTestCase
 
         self::assertSame(['b1'], $first->bookingsOnDay('blue', '2026-09-10'));
         self::assertSame(['b2'], $first->bookingsOnDay('red', '2026-09-10'));
+    }
+
+    public function test_a_racing_email_claim_rolls_back_the_losing_registration_without_journaling_email(): void
+    {
+        [$first, $second] = $this->drivers('eventSourced');
+        $first->registerCompany('acme', 'Acme', 600);
+        $this->assertLosesRace(
+            fn() => $first->registerMember('m1', 'acme', 'Ada@Example.test'),
+            fn() => $second->registerMember('m2', 'acme', 'ada@example.test'),
+        );
+
+        $events = self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events;
+        self::assertCount(2, $events);
+        self::assertSame('m2', $events[1]->domainIds['member']);
+        self::assertStringNotContainsString('@', serialize($events));
+        $first->registerMember('m1', 'acme', 'another@example.test');
     }
 
     private function assertLosesRace(callable $loser, callable $winner): void

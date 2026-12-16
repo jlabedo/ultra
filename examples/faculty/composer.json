@@ -37,6 +37,7 @@
         "ultra/mapper-compiler": "dev-main",
         "ultra/message-handling": "dev-main",
         "ultra/message-handling-compiler": "dev-main",
+        "ultra/personal-data-postgres": "dev-main",
         "ultra/projection": "dev-main",
         "ultra/projection-postgres": "dev-main",
         "ultra/state-store": "dev-main",

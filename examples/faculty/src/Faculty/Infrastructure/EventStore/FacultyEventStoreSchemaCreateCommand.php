@@ -11,6 +11,7 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 
 #[AsCommand(
     name: 'faculty:event-store:schema:create',
@@ -41,7 +42,10 @@ final class FacultyEventStoreSchemaCreateCommand extends Command
             return self::FAILURE;
         }
 
-        foreach (new PostgresEventStoreHStoreSchema($this->tablePrefix)->createStatements() as $statement) {
+        foreach ([
+            ...new PostgresEventStoreHStoreSchema($this->tablePrefix)->createStatements(),
+            ...PostgresPersonalDataStorage::createStatements($this->tablePrefix),
+        ] as $statement) {
             $this->connection->executeStatement($statement);
         }
 

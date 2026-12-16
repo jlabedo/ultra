@@ -18,8 +18,11 @@ use App\Faculty\Write\SubscribeStudentToCourseCommand;
 use App\Faculty\Write\UnsubscribeStudentFromCourseCommand;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
+use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\MediatorInterface;
+use Ultra\PersonalData\PersonalData;
+use Ultra\PersonalData\Subject;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -174,6 +177,8 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         /** @var MediatorInterface $mediator */
         $mediator = self::getContainer()->get(MediatorInterface::class);
 
+        $data = self::getContainer()->get(PersonalData::class);
+        $subject = new Subject('student', 'student-1');
         $eventStore->append([
             new Event(
                 EventTypes::COURSE_CREATED,
@@ -193,8 +198,10 @@ final class FacultyFlowTest extends FacultyKernelTestCase
                 [
                     'facultyId' => FacultyIds::DEFAULT,
                     'studentId' => 'student-1',
-                    'firstName' => 'Ada',
-                    'lastName' => 'Lovelace',
+                    'identity' => $data->record($subject, 'identity', [
+                        'firstName' => 'Ada',
+                        'lastName' => 'Lovelace',
+                    ])->id,
                 ],
                 [
                     'faculty' => FacultyIds::DEFAULT,
@@ -219,8 +226,10 @@ final class FacultyFlowTest extends FacultyKernelTestCase
                 [
                     'facultyId' => FacultyIds::DEFAULT,
                     'studentId' => 'student-1',
-                    'firstName' => 'Augusta Ada',
-                    'lastName' => 'King',
+                    'identity' => $data->record($subject, 'identity', [
+                        'firstName' => 'Augusta Ada',
+                        'lastName' => 'King',
+                    ])->id,
                 ],
                 [
                     'faculty' => FacultyIds::DEFAULT,
@@ -237,6 +246,36 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         self::assertSame('Augusta Ada', $student->firstName);
         self::assertSame('King', $student->lastName);
         self::assertSame(['course-1'], $student->subscribedCourseIds);
+    }
+
+    public function test_erasing_a_student_preserves_subscriptions_and_replay_without_copying_the_name(): void
+    {
+        self::bootKernel();
+        $container = self::getContainer();
+        $mediator = $container->get(MediatorInterface::class);
+        $data = $container->get(PersonalData::class);
+        $events = $container->get(EventStore::class);
+        $work = $container->get(UnitOfWork::class);
+
+        $mediator->send(new CreateCourseCommand('course', 'History', 3));
+        [$enrolled] = $mediator->send(new EnrollStudentInFacultyCommand('s1', 'Ada', 'Lovelace'));
+        $mediator->send(new SubscribeStudentToCourseCommand('course', 's1'));
+        $this->drainWorkers();
+        $before = $events->load(StreamQuery::all());
+        self::assertStringNotContainsString('Lovelace', serialize([$before->events, $enrolled]));
+        self::assertSame('Ada', $mediator->send(new GetStudentProfileByIdQuery('s1'))->firstName);
+
+        $work->run(fn() => $data->erase(new Subject('student', 's1')));
+        $profile = $mediator->send(new GetStudentProfileByIdQuery('s1'));
+        self::assertNull($profile->firstName);
+        self::assertNull($profile->lastName);
+        self::assertSame(['course'], $profile->subscribedCourseIds);
+        self::assertEquals($before, $events->load(StreamQuery::all()));
+
+        // The decision still folds the original enrollment and subscription.
+        $mediator->send(new UnsubscribeStudentFromCourseCommand('course', 's1'));
+        $this->drainWorkers();
+        self::assertSame([], $mediator->send(new ListStudentProfilesQuery())[0]->subscribedCourseIds);
     }
 
     private function drainWorkers(): void

@@ -23,26 +23,29 @@ final readonly class RegisterMember
         public string $email,
     ) {}
 
-    /** Derived identity: the uniqueness boundary is the normalized email, not the raw input. */
     public function normalizedEmail(): string
     {
         return BookingPolicy::normalizeEmail($this->email);
     }
 
+    /** @return array{EmailRegistrationState, MemberRegistered} */
     #[SelfHandler]
     #[DecisionHandler]
     public function decide(
         MemberState $member,
         CompanyState $company,
         #[BindTo(method: 'normalizedEmail')]
-        EmailRegistrationState $email,
-    ): MemberRegistered {
+        ?EmailRegistrationState $email,
+    ): array {
         Violations::throwIfAny([
             $member->exists ? new Violation('member.already_registered', 'Member already exists.') : null,
             !$company->exists ? new Violation('company.not_found', 'Company does not exist.') : null,
-            $email->taken ? new Violation('member.email_taken', 'Email is already used by another member.') : null,
+            null !== $email ? new Violation('member.email_taken', 'Email is already used by another member.') : null,
         ]);
 
-        return new MemberRegistered($this->memberId, $this->companyId, $this->normalizedEmail());
+        return [
+            new EmailRegistrationState($this->normalizedEmail(), $this->memberId),
+            new MemberRegistered($this->memberId, $this->companyId),
+        ];
     }
 }

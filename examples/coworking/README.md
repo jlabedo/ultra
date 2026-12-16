@@ -4,7 +4,7 @@ The same booking domain is implemented four times against one Postgres database,
 
 | Flavor | Code | Persistence |
 |---|---|---|
-| Event sourced | `src/Booking/EventSourced` | `#[DecisionHandler]` + `DecisionAspect`, Postgres event store |
+| Event sourced | `src/Booking/EventSourced` | `#[DecisionHandler]` + `DecisionAspect`, Postgres event store and a stored email claim |
 | State store | `src/Booking/StateStore` | `#[DecisionHandler]` + `DecisionAspect`, normalized tables and compiled query guards |
 | State store direct | `src/Booking/StateStoreDirect` | Plain service, `StateStore`, compiled query guards and SQL expectations |
 | Classic | `src/Booking/Classic` | Doctrine ORM entities, repository queries, pessimistic locks |
@@ -13,7 +13,7 @@ The same booking domain is implemented four times against one Postgres database,
 
 The [StateStore schema](src/Booking/StateStore/Persistence/BookingSchema.php) and
 [direct StateStore schema](src/Booking/StateStoreDirect/Persistence/BookingSchema.php) drive both
-MappedTable compilation and PostgreSQL DDL. The test reset recreates their nine tables in one
+MappedTable compilation and PostgreSQL DDL. The test reset recreates their tables in one
 transaction, including the booking indexes and the foreign keys checked at commit by default.
 
 The decision-based StateStore variant also queries bookings directly for usage and availability. It stores no
@@ -52,6 +52,18 @@ saving any booking. The repository keeps no pending-write overlay; StateStore ow
 No intermediate flush is needed. Duplicate
 emails also have a database unique constraint, as in the Doctrine variant. Foreign keys are deferred to commit so
 new related states can be saved in one flush regardless of table order.
+
+## Email claims
+
+The event-sourced [registration](src/Booking/EventSourced/Write/RegisterMember.php) combines member and
+company history with one stored claim per normalized address in `cw_es_member_emails`. This table is
+independent of the StateStore variant. The same transaction appends the membership and inserts its claim.
+A [competing claim](tests/ConcurrentDecisionsTest.php) rolls back the losing event. The email lives only
+in the current claim for this variant, outside the event payload and domain identifiers.
+
+[Releasing a claim](tests/EventSourcedBookingTest.php) allows another member to register with that address.
+Membership history survives. The claims table is authoritative and must be restored separately.
+Use [personal data references](../../docs/personal-data/README.md) when historical versions are needed.
 
 ## Domain
 

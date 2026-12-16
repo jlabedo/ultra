@@ -24,14 +24,23 @@ services:
         exclude:
             - '../src/Kernel.php'
 
+    app.faculty.storage:
+        class: Ultra\InMemory\InMemoryStorage
+
+    Ultra\PersonalData\PersonalData: ~
+    Ultra\PersonalData\PersonalDataStorage:
+        factory: ['@App\Faculty\Infrastructure\EventStore\FacultyEventStoreFactory', 'personalData']
+
     Ultra\EventStore\EventStore:
         factory: ['@App\Faculty\Infrastructure\EventStore\FacultyEventStoreFactory', 'create']
 
     Ultra\Projection\Bundle\ProjectionImplementationInterface:
         class: Ultra\Projection\InMemory\InMemoryProjectionImplementation
+        arguments: ['@app.faculty.storage']
 
     App\Faculty\Infrastructure\EventStore\FacultyEventStoreFactory:
         arguments:
+            $storage: '@app.faculty.storage'
             $tablePrefix: '%app.faculty_event_store_table_prefix%'
 
     Ultra\Transaction\DbalTransactionManager:

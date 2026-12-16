@@ -15,7 +15,5 @@ final readonly class MemberRegistered
         public string $memberId,
         #[DomainIdentifier('company')]
         public string $companyId,
-        #[DomainIdentifier('email')]
-        public string $email,
     ) {}
 }

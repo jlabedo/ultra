@@ -1,0 +1,23 @@
+{
+    "name": "ultra/personal-data-postgres",
+    "description": "Ultra Framework - Personal data in PostgreSQL",
+    "type": "library",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Jean de La Bédoyère",
+            "email": "1191198+jlabedo@users.noreply.github.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.5",
+        "doctrine/dbal": "^4.0",
+        "ultra/personal-data": "self.version",
+        "ultra/schema": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\PersonalData_Postgres\\": ""
+        }
+    }
+}

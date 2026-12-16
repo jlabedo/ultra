@@ -7,6 +7,7 @@ namespace App\Faculty\Event;
 use App\Faculty\Support\EventTypes;
 use Ultra\Events\Attribute\DomainIdentifier;
 use Ultra\Events\Attribute\Event;
+use Ultra\PersonalData\Reference;
 
 #[Event(EventTypes::STUDENT_ENROLLED_IN_FACULTY)]
 final readonly class StudentEnrolledInFaculty
@@ -16,7 +17,6 @@ final readonly class StudentEnrolledInFaculty
         public string $facultyId,
         #[DomainIdentifier('student')]
         public string $studentId,
-        public string $firstName,
-        public string $lastName,
+        public Reference $identity,
     ) {}
 }

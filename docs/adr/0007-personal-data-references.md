@@ -1,0 +1,30 @@
+# Keep personal values outside the event journal
+
+An event can belong to multiple streams and involve several people. Each person can have many historical values.
+Ultra uses explicit references to immutable versions and erases them by subject in the same transaction system
+as the journal. [Personal data](../personal-data/README.md) composes with the existing ordered flush.
+
+A transparent EventStore decorator could replace fields on append. The decision would still publish its
+original DTO on the bus, potentially persisting another clear copy in an asynchronous envelope. Restoring
+those fields on load would also make state reconstruction depend on the availability of personal data.
+Explicit references give every consumer the same event, even after erasure. Mapper already compiles
+the scalar representation, and consumers choose which references to resolve together.
+
+This costs a separate storage operation and an explicit lookup where the value matters. Applications
+must model the erased case. A current uniqueness claim belongs in stored state, since an identifier
+used to select the stream must remain stable throughout replay.
+
+## Categories and search
+
+A category is explicit at the time of recording. Encoding the category in the subject ID would
+require an inventory of past categories to erase a person. One subject marker instead serializes
+all changes for the person, including the first write in a previously unseen category. This also
+makes a full erasure permanent across future categories. Independent categories of a hot subject
+can contend on the same row.
+
+For equality search, the PostgreSQL adapter derives both the index and the lookup from the same
+expression. The projection selects the current reference and applies access restrictions. This
+keeps document extraction in one module and avoids copying a field during replay. A full expression
+index with a category condition costs space for null entries. In the [directory example](../../examples/personal-data/directory.php)
+it let PostgreSQL estimate a selective lookup after `ANALYZE` and use both indexes. A partial index
+on the category used the personal data index but scanned the directory to complete the join.

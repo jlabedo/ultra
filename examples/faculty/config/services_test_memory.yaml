@@ -1,4 +1,8 @@
 services:
+    Ultra\PersonalData\PersonalDataStorage:
+        class: Ultra\PersonalData\InMemoryPersonalDataStorage
+        arguments: ['@Ultra\InMemory\InMemoryStorage']
+
     Ultra\EventStore\EventStore: '@Ultra\EventStore\InMemoryEventStore'
     Ultra\Projection\Bundle\ProjectionImplementationInterface: '@Ultra\Projection\InMemory\InMemoryProjectionImplementation'
 
@@ -8,4 +12,4 @@ services:
     App\Faculty\Read\FacultyReadModelProjection:
         autoconfigure: true
         factory: ['App\Tests\FacultyReadModelFixture', 'projection']
-        arguments: ['@Ultra\InMemory\InMemoryStorage']
+        arguments: ['@Ultra\InMemory\InMemoryStorage', '@Ultra\PersonalData\PersonalData']

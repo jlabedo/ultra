@@ -13,19 +13,10 @@ use Ultra\EventSourcedState\Attribute\EventSourcingHandler;
 #[EventSourcedEntity(tags: ['student'])]
 final class StudentState
 {
-    private string $studentId = '';
-
     private bool $enrolled = false;
-    private string $firstName = '';
-    private string $lastName = '';
 
     /** @var array<string, true> */
     private array $subscribedCourseIds = [];
-
-    public function firstName(): string
-    {
-        return $this->firstName;
-    }
 
     public function isEnrolled(): bool
     {
@@ -35,11 +26,6 @@ final class StudentState
     public function isSubscribedTo(string $courseId): bool
     {
         return isset($this->subscribedCourseIds[$courseId]);
-    }
-
-    public function lastName(): string
-    {
-        return $this->lastName;
     }
 
     public function subscriptionCount(): int
@@ -61,9 +47,6 @@ final class StudentState
     #[EventSourcingHandler]
     public function onStudentEnrolledInFaculty(StudentEnrolledInFaculty $event): void
     {
-        $this->studentId = $event->studentId;
-        $this->firstName = $event->firstName;
-        $this->lastName = $event->lastName;
         $this->enrolled = true;
     }
 

@@ -1,0 +1,25 @@
+{
+    "name": "ultra/personal-data",
+    "description": "Ultra Framework - Personal data",
+    "type": "library",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Jean de La Bédoyère",
+            "email": "1191198+jlabedo@users.noreply.github.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.5",
+        "ultra/unit-of-work": "*"
+    },
+    "suggest": {
+        "ultra/in-memory-storage": "Use the in-memory adapter.",
+        "ultra/mapper": "Normalize personal data references as scalar event fields."
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\PersonalData\\": ""
+        }
+    }
+}

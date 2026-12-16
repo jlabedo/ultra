@@ -283,6 +283,7 @@ final class PhpunitAudit extends SingleCommandApplication
             'EventSourcing' => 'Event sourcing',
             'StoredState' => 'Stored state',
             'Mapper' => 'Mapping',
+            'PersonalData' => 'Personal data',
             'Projection' => 'Projections',
             'CacheRefresh' => 'Cache refresh',
             'UnitOfWork' => 'Transactions',

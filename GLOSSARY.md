@@ -40,3 +40,12 @@ One reservation of an asynchronous message. An attempt counts even if the messag
 
 **Dead letter**:
 An asynchronous message quarantined after its attempt budget is exhausted. It retains its envelope and terminal failure details for inspection and replay.
+
+**Data subject**:
+The identity under which all personal information can be erased together. A subject can occur in many streams and one event can concern several subjects.
+
+**Personal data category**:
+A name grouping versions that can be erased together for one subject, such as a customer's addresses.
+
+**Personal data reference**:
+An opaque identifier for one historical value belonging to one subject and category. It continues to identify that version after erasure.
