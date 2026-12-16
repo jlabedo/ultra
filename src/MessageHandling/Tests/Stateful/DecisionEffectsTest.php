@@ -12,7 +12,11 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\RecordingEventStore;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\MessageHandling\Async\InMemoryQueue;
+use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\Around;
+use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\Exception\NoHandlerFound;
@@ -20,14 +24,17 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StateStore\StateStore;
 use Ultra\Time\ClockInterface;
+use Ultra\Time\Duration;
 use Ultra\Time\StatickClock;
 use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class DecisionEffectsTest extends DecisionTestCase
@@ -88,27 +95,124 @@ final class DecisionEffectsTest extends DecisionTestCase
             ->boot()
             ->get('test.mediator');
 
+        $local = new \stdClass();
+        $custom = new Send(new ShipOrder('custom'), context: [
+            'tenant' => 'other',
+            '.service' => $local,
+            MessageContextKeys::MESSAGE_ID => 'supplied',
+            MessageContextKeys::CAUSATION_ID => 'supplied',
+        ]);
         $send = new Send(new ShipOrder('order'));
-        $mediator->send(new InspectDecisionWithoutState([$send, $send]), [
+        $mediator->send(new InspectDecisionWithoutState([$custom, $send, $send]), [
             MessageContextKeys::MESSAGE_ID => 'parent',
             MessageContextKeys::CORRELATION_ID => 'trace',
             MessageContextKeys::OCCURRED_AT => '2025-01-02T03:04:05.000001+02:00',
             '.local' => new \stdClass(),
         ]);
-        static::assertCount(2, $handler->contexts);
+        static::assertCount(3, $handler->contexts);
+        static::assertSame('other', $handler->contexts[0]->get('tenant'));
+        static::assertSame($local, $handler->contexts[0]->local('service'));
+        static::assertSame('acme', $handler->contexts[1]->get('tenant'));
+        static::assertNull($handler->contexts[1]->local('service'));
+        $ids = [];
         foreach ($handler->contexts as $context) {
             $metadata = new MessageMetadata($context);
             static::assertNotSame('parent', $metadata->messageId());
+            static::assertNotSame('supplied', $metadata->messageId());
+            $ids[] = $metadata->messageId();
             static::assertSame('parent', $metadata->causationId());
             static::assertSame('trace', $metadata->correlationId());
             static::assertEquals($clock->now(), $metadata->occurredAt());
-            static::assertSame('acme', $context->get('tenant'));
             static::assertFalse($context->has('.local'));
         }
-        static::assertNotSame(
-            $handler->contexts[0]->get(MessageContextKeys::MESSAGE_ID),
-            $handler->contexts[1]->get(MessageContextKeys::MESSAGE_ID),
-        );
+        static::assertCount(3, array_unique($ids));
+    }
+
+    public function test_a_dispatch_context_delays_only_its_command_from_enqueue_and_preserves_child_metadata(): void
+    {
+        $clock = new StatickClock(new \DateTimeImmutable('2026-03-04T05:06:07Z'));
+        $handler = new class {
+            public array $deliveries = [];
+
+            #[Handles]
+            #[Asynchronous]
+            public function ship(ShipOrder $command, MessageContext $context): void
+            {
+                $this->deliveries[$command->orderId] = $context;
+            }
+        };
+        $container = $this
+            ->application([InspectDecisionWithoutState::class])
+            ->withBundle(new UnitOfWorkExtension(), new QueueExtension())
+            ->withService($clock, ClockInterface::class)
+            ->withClass(InMemoryQueue::class)
+            ->withService($handler)
+            ->withAlias('test.queue', InMemoryQueue::class)
+            ->withAlias('test.work', UnitOfWork::class)
+            ->boot();
+        $mediator = $container->get('test.mediator');
+        $worker = $container->get(QueueWorker::class);
+        $effects = [
+            new Send(
+                new ShipOrder('later'),
+                AsyncDispatch::delayedBy(Duration::seconds(10))->asContext()->with('locale', 'fr'),
+            ),
+            new Send(new ShipOrder('now')),
+            new Send(new ShipOrder('zero'), AsyncDispatch::delayedBy(Duration::zero())->asContext()),
+        ];
+        $decision = new InspectDecisionWithoutState($effects);
+        static::assertSame([], $mediator->send($decision, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK]));
+        static::assertSame(0, $container->get('test.queue')->count());
+
+        $container->get('test.work')->run(function () use ($mediator, $decision, $effects, $clock): void {
+            static::assertSame($effects, $mediator->send($decision, [
+                MessageContextKeys::MESSAGE_ID => 'parent',
+                MessageContextKeys::CORRELATION_ID => 'trace',
+            ]));
+            $clock->sleep(Duration::seconds(5));
+        });
+        static::assertSame(2, $worker->drain());
+        static::assertSame(['now', 'zero'], array_keys($handler->deliveries));
+        static::assertFalse($handler->deliveries['now']->has('locale'));
+        $clock->sleep(Duration::seconds(9));
+        static::assertFalse($worker->processOne());
+        $clock->sleep(Duration::seconds(1));
+        static::assertSame(1, $worker->drain());
+        $context = $handler->deliveries['later'];
+        static::assertSame('fr', $context->get('locale'));
+        static::assertNull(AsyncDispatch::fromContext($context));
+        $metadata = new MessageMetadata($context);
+        static::assertSame('parent', $metadata->causationId());
+        static::assertSame('trace', $metadata->correlationId());
+        static::assertEquals(new \DateTimeImmutable('2026-03-04T05:06:07Z'), $metadata->occurredAt());
+    }
+
+    public function test_send_validates_array_context_like_the_mediator(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Use a local key');
+        new Send(new ShipOrder('order'), ['service' => new \stdClass()]);
+    }
+
+    public function test_a_schedule_in_the_send_context_does_not_defer_a_synchronous_handler(): void
+    {
+        $handler = new class {
+            public ?AsyncDispatch $dispatch = null;
+
+            #[Handles]
+            public function ship(ShipOrder $command, MessageContext $context): void
+            {
+                $this->dispatch = AsyncDispatch::fromContext($context);
+            }
+        };
+        $mediator = $this
+            ->application([InspectDecisionWithoutState::class])
+            ->withService($handler)
+            ->boot()
+            ->get('test.mediator');
+        $schedule = AsyncDispatch::delayedBy(Duration::minutes(1));
+        $mediator->send(new InspectDecisionWithoutState(new Send(new ShipOrder('order'), $schedule->asContext())));
+        static::assertSame($schedule, $handler->dispatch);
     }
 
     public function test_a_child_decision_failure_discards_the_parent_and_earlier_child_writes(): void

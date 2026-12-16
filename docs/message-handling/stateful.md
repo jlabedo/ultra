@@ -50,16 +50,41 @@ including the `Send` objects. A child decision applies its own effects. Its retu
 does not replace the parent's result. [CHECK](#experimental-check-mode) skips returned sends.
 
 Each command gets a [child context](README.md#handler-metadata) from the final decision context,
-including changes from inner advice. The default propagator retains correlation, records the
-decision message as the cause and assigns a fresh message ID and occurrence time. Local
-entries stay with the parent.
+including changes from inner advice. Only propagated entries are inherited. To add or
+override values for one command, pass an array or a `MessageContext` as you would with the
+mediator. Other effects keep their own contexts.
+
+```php
+return new Send(new ShipOrder($orderId), context: ['locale' => 'fr']);
+```
+
+`Send` converts arrays to an immutable `MessageContext` at construction. The default
+propagator assigns a fresh message ID and records the decision message as the cause,
+even if the supplied context contains those IDs. Unless overridden, the child inherits
+the parent's correlation ID and gets the current time as its occurrence time. Local
+entries supplied on the effect are available during that command's dispatch.
 
 The command follows its usual route. A synchronous handler joins the active
 [unit of work](../transactions/README.md#unitofwork). An `#[Asynchronous]` handler queues
 the command using the [configured sender](async.md#outbox-and-external-effects).
 Sending requires a mediator. A decision without state dependencies can return `Send` without
-an event registry, event bus or store. The [shipment saga](sagas.md) shows a queued command
-alongside a state save.
+an event registry, event bus or store.
+
+The [shipment saga](sagas.md#check-the-reservation-at-delivery) uses the same argument
+to [schedule a command](async.md#schedule-a-command) when stock is reserved before payment.
+
+```php
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\Time\Duration;
+
+return new Send(
+    new ExpireReservation($orderId),
+    AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
+);
+```
+
+The queue applies the delay for an `#[Asynchronous]` handler. A synchronous handler
+still runs immediately.
 
 ## Event publication and commit
 
@@ -143,9 +168,9 @@ The guarantee suites live in `src/MessageHandling/Tests/Stateful`; persistence p
 | Ambiguous, missing, cyclic or incompatible bindings fail during compilation | [BindingDeclarationTest](../../src/MessageHandling/Tests/Stateful/BindingDeclarationTest.php) |
 | Loaded dependencies guard append or flush, even when they produce no returned save and during CHECK | [ReadConsistencyTest](../../src/MessageHandling/Tests/Stateful/ReadConsistencyTest.php) |
 | CHECK executes the decision and services, preserves violations, propagates other exceptions and bypasses returned effects | [CheckModeTest](../../src/MessageHandling/Tests/Stateful/CheckModeTest.php) |
-| Decisions save states and append one batch before dispatching events and commands in order. Sends preserve the parent result, propagate child contexts and share the work boundary | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
+| Decisions prepare state and events before dispatching effects in order. Sends preserve the parent result and isolate context overrides and schedules per command | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |
 | Decisions publish registered events once after preparing states and any append, and share the child context with stored metadata where applicable | [EventPublicationTest](../../src/MessageHandling/Tests/Stateful/EventPublicationTest.php) |
-| Event subscribers resume decisions by business ID, detect competing inserts and roll back stored progress and queued commands together in a shared transaction | [SagaTest](../../src/MessageHandling/Tests/Stateful/SagaTest.php) |
+| A saga resumes by business ID, rechecks pending reservations at delivery, detects competing inserts and rolls back progress and queued commands together | [SagaTest](../../src/MessageHandling/Tests/Stateful/SagaTest.php) |
 | Dumped Symfony containers assemble each available persistence family and apply effects independently of the handler's state parameters | [ContainerAssemblyTest](../../src/MessageHandling/Tests/Stateful/ContainerAssemblyTest.php) |
 
 Providers express alternative persistence families, binding forms or result shapes. Shared support assembles

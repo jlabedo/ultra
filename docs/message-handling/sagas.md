@@ -1,8 +1,8 @@
 # Sagas
 
 An order can ship once payment has cleared and stock is reserved. Either event can arrive
-first. A [saga](../../GLOSSARY.md) remembers the first fact and decides whether to act when
-the next event arrives.
+first. A [saga](../../GLOSSARY.md) remembers the first fact. If stock arrives first, it also
+requests a check in 30 minutes to expire an unpaid reservation.
 
 Put `#[EventHandler]` and `#[DecisionHandler]` on the same method. The first subscribes it to
 the event bus. The second loads the decision state and applies the returned effects, even
@@ -13,8 +13,8 @@ to request shipment.
 ## Identify one shipment
 
 The [shipment example](../../src/MessageHandling/Tests/Stateful/Example/Shipment) assumes one
-shipment per order. Its [stored state](../stored-state/mapping.md) contains just the two facts
-needed for that decision.
+reservation and one shipment per order. Its [stored state](../stored-state/mapping.md)
+records payment, reservation and whether the reservation expired.
 
 ```php
 use Ultra\StateStore\Attribute\State;
@@ -28,6 +28,7 @@ final readonly class ShipmentProgress
         public string $orderId,
         public bool $paid,
         public bool $stockReserved,
+        public bool $expired = false,
     ) {}
 }
 ```
@@ -45,10 +46,14 @@ accept a nullable state so either event can start the process. Each method ignor
 has already recorded and preserves the other fact when updating progress.
 
 ```php
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
 use Ultra\StatefulMessageHandling\Send;
+use Ultra\Time\Duration;
 
 final class ShipmentSaga
 {
@@ -59,31 +64,50 @@ final class ShipmentSaga
         #[BindTo('orderReference')]
         ?ShipmentProgress $progress,
     ): array {
-        if ($progress?->paid) {
+        if ($progress?->paid || $progress?->expired) {
             return [];
         }
 
-        return $this->advance(
-            new ShipmentProgress($event->orderReference, paid: true, stockReserved: $progress?->stockReserved ?? false),
+        $next = new ShipmentProgress(
+            $event->orderReference,
+            paid: true,
+            stockReserved: $progress?->stockReserved ?? false,
         );
+
+        return $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
     }
 
     #[EventHandler]
     #[DecisionHandler]
     public function onStockReserved(StockReserved $event, ?ShipmentProgress $progress): array
     {
-        if ($progress?->stockReserved) {
+        if ($progress?->stockReserved || $progress?->expired) {
             return [];
         }
 
-        return $this->advance(
-            new ShipmentProgress($event->orderId, paid: $progress?->paid ?? false, stockReserved: true),
-        );
+        $next = new ShipmentProgress($event->orderId, paid: $progress?->paid ?? false, stockReserved: true);
+
+        return [
+            $next,
+            $next->paid
+                ? new Send(new ShipOrder($next->orderId))
+                : new Send(
+                    new ExpireReservation($next->orderId),
+                    AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
+                ),
+        ];
     }
 
-    private function advance(ShipmentProgress $next): array
+    #[Handles]
+    #[Asynchronous]
+    #[DecisionHandler]
+    public function expire(ExpireReservation $command, ShipmentProgress $progress): ?ShipmentProgress
     {
-        return $next->paid && $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
+        if ($progress->paid || !$progress->stockReserved) {
+            return null;
+        }
+
+        return new ShipmentProgress($command->orderId, paid: false, stockReserved: false, expired: true);
     }
 }
 ```
@@ -91,15 +115,27 @@ final class ShipmentSaga
 | Publication | Progress after commit | Command queued |
 | --- | --- | --- |
 | `$bus->publish(new PaymentReceived('a'))` | Order A paid | None |
-| `$bus->publish(new StockReserved('b'))` | Order B reserved | None |
+| `$bus->publish(new StockReserved('b'))` | Order B reserved | `ExpireReservation('b')` after 30 minutes |
 | `$bus->publish(new StockReserved('a'))` | Order A paid and reserved | `ShipOrder('a')` |
 | `$bus->publish(new StockReserved('a'))` | Unchanged | None |
+| `$bus->publish(new PaymentReceived('b'))` | Order B paid and reserved | `ShipOrder('b')` |
 
-The guards in the handlers make repeated deliveries harmless. Keep the completed row while late
-deliveries are possible. Deleting it would let two old events start another shipment.
-These flags work because each fact holds for the rest of the process. If a reservation can
-expire, model that transition and decide how to handle a late payment or compensate for
-work already done.
+## Check the reservation at delivery
+
+The first reservation for an unpaid order [schedules a check](async.md#schedule-a-command).
+Repeated reservations leave the original deadline in place. The command carries the order ID
+so the worker can load the latest progress when it runs `expire()`.
+
+- In the sequence above, B's payment commits before the check. The worker acknowledges the
+  pending command without changing progress or requesting a second shipment.
+- If B is still unpaid, the check marks the reservation expired. Late payments and repeated
+  reservations cannot reopen it. Keep the terminal row while late deliveries are possible.
+
+The queue makes the check eligible after 30 minutes. A payment can still win if the worker
+runs late. For a strict cutoff, persist the deadline and check it in the payment decision too.
+This example records expiry in the saga. Releasing physical inventory and refunding a late
+payment require their own business decisions. If an order can be reserved again, include a
+reservation ID so an old check cannot expire the new reservation.
 
 ## Persist progress and deliver the next step
 
@@ -108,9 +144,9 @@ work already done.
    [StateStore setup](../stored-state/symfony.md) and [unit-of-work wiring](../transactions/symfony.md).
    The progress table holds the entire decision state. This example needs no event store.
 2. Register [`ShipOrder`](../../src/MessageHandling/Tests/Stateful/Example/Shipment/ShipOrder.php)
-   and its `#[Handles]` handler. The mediator routes the command inside `Send` to that handler.
-   The example marks the handler `#[Asynchronous]` and the command `#[Normalizable]` so
-   [Mapper](../mapping/README.md) can precompile the normalizer used by the PostgreSQL queue.
+   and its asynchronous handler, plus [`ExpireReservation`](../../src/MessageHandling/Tests/Stateful/Example/Shipment/ExpireReservation.php).
+   The saga handles the latter itself. Both commands are `#[Normalizable]` so
+   [Mapper](../mapping/README.md) can precompile the normalizers used by the PostgreSQL queue.
 3. Configure the [transactional outbox](async.md#outbox-and-external-effects) on the same
    connection and unit of work as the progress update so both commit together. A completed
    row means shipment was requested. The worker may still need to contact the shipping service.
@@ -131,8 +167,9 @@ with the compiled bus, in-memory storage and queue worker.
 bin/phpunit src/MessageHandling/Tests/Stateful/SagaTest.php
 ```
 
-The tests interleave two orders, repeat events, race two first deliveries and roll back a
-completed decision after flush. Only the successful retry leaves a command for the shipping handler.
+The tests interleave two orders, repeat events and race two first deliveries. They advance a
+controlled clock to check expiry and obsolete deadlines, and roll back after flush to verify
+that neither a shipment nor an expiry command survives a failed decision.
 
 For progress already recorded in event history, the Faculty example takes another route.
 An [event subscriber](../../examples/faculty/src/Faculty/Automation/AllCoursesFullyBookedNotifier/WhenCourseAvailabilityChangesThenMaybeSendNotification.php)

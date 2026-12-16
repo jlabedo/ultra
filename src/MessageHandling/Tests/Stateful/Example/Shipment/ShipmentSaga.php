@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
+use Ultra\MessageHandling\Async\AsyncDispatch;
+use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
 use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
 use Ultra\StatefulMessageHandling\Send;
+use Ultra\Time\Duration;
 
 final class ShipmentSaga
 {
@@ -19,32 +23,50 @@ final class ShipmentSaga
         #[BindTo('orderReference')]
         ?ShipmentProgress $progress,
     ): array {
-        if ($progress?->paid) {
+        if ($progress?->paid || $progress?->expired) {
             return [];
         }
 
-        return $this->advance(
-            new ShipmentProgress($event->orderReference, paid: true, stockReserved: $progress?->stockReserved ?? false),
+        $next = new ShipmentProgress(
+            $event->orderReference,
+            paid: true,
+            stockReserved: $progress?->stockReserved ?? false,
         );
+
+        return $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
     }
 
-    /** @return list<ShipmentProgress|Send<ShipOrder>> */
+    /** @return list<ShipmentProgress|Send<ShipOrder>|Send<ExpireReservation>> */
     #[EventHandler]
     #[DecisionHandler]
     public function onStockReserved(StockReserved $event, ?ShipmentProgress $progress): array
     {
-        if ($progress?->stockReserved) {
+        if ($progress?->stockReserved || $progress?->expired) {
             return [];
         }
 
-        return $this->advance(
-            new ShipmentProgress($event->orderId, paid: $progress?->paid ?? false, stockReserved: true),
-        );
+        $next = new ShipmentProgress($event->orderId, paid: $progress?->paid ?? false, stockReserved: true);
+
+        return [
+            $next,
+            $next->paid
+                ? new Send(new ShipOrder($next->orderId))
+                : new Send(
+                    new ExpireReservation($next->orderId),
+                    AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
+                ),
+        ];
     }
 
-    /** @return non-empty-list<ShipmentProgress|Send<ShipOrder>> */
-    private function advance(ShipmentProgress $next): array
+    #[Handles]
+    #[Asynchronous]
+    #[DecisionHandler]
+    public function expire(ExpireReservation $command, ShipmentProgress $progress): ?ShipmentProgress
     {
-        return $next->paid && $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
+        if ($progress->paid || !$progress->stockReserved) {
+            return null;
+        }
+
+        return new ShipmentProgress($command->orderId, paid: false, stockReserved: false, expired: true);
     }
 }

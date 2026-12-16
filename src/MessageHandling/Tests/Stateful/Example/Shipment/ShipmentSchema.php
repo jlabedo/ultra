@@ -24,6 +24,7 @@ final class ShipmentSchema
                     new ColumnDefinition('order_id', type: ColumnType::Text),
                     new ColumnDefinition('paid', type: ColumnType::Boolean),
                     new ColumnDefinition('stock_reserved', type: ColumnType::Boolean),
+                    new ColumnDefinition('expired', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['order_id'],
             ),

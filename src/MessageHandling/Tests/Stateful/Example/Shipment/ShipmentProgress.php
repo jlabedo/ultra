@@ -15,5 +15,6 @@ final readonly class ShipmentProgress
         public string $orderId,
         public bool $paid,
         public bool $stockReserved,
+        public bool $expired = false,
     ) {}
 }

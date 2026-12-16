@@ -84,7 +84,11 @@ final readonly class DecisionAspect
                 if (null === $this->mediator) {
                     throw new \LogicException('Sending returned commands requires a mediator.');
                 }
-                $dispatches[] = [$effect, $this->contextPropagator->createChildContext($result->context->propagated())];
+                $context = $this->contextPropagator->createChildContext(
+                    $result->context->propagated(),
+                    $effect->context,
+                );
+                $dispatches[] = [$effect, $context];
                 continue;
             }
 

@@ -34,7 +34,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 
 ## Core types
 
-- **Send** wraps a command for [dispatch as a decision effect](stateful.md#commands-as-decision-effects).
+- **Send** wraps a command and optional context for [dispatch as a decision effect](stateful.md#commands-as-decision-effects).
 - **Violation** – `code` + `message` for invariant failures.
 - **InvariantViolation** – Exception carrying `list<Violation>`, thrown by decision handlers when a rule is broken.
 - **DecisionMode** – Context key and value that switch a send to experimental CHECK mode (see [its current limitations](stateful.md#experimental-check-mode)).
