@@ -7,7 +7,7 @@ Source code and documentation follow functional contexts. Use the task table to 
 | When working on | Read | Source context | Owning packages |
 | --- | --- | --- | --- |
 | Routing, advice, handlers or message context | [Message handling](message-handling/README.md) | [MessageHandling](../src/MessageHandling) | MessageHandling, MessageHandling_Compiler |
-| Decision effects including Send, state injection, derived IDs or CHECK | [Stateful contracts](message-handling/stateful.md), then [bindings and examples](message-handling/decisions.md) | [MessageHandling](../src/MessageHandling) | StatefulMessageHandling |
+| Decision effects including Send, state injection, or derived IDs | [Stateful contracts](message-handling/stateful.md), then [bindings and examples](message-handling/decisions.md) | [MessageHandling](../src/MessageHandling) | StatefulMessageHandling |
 | Testing a decision's returned effects or violations in isolation | [Isolated decision tests](message-handling/decisions.md#test-a-decision-in-isolation) | [MessageHandling](../src/MessageHandling) | StatefulMessageHandling |
 | Testing decisions through the compiled buses, stores and worker | [Decision integration tests](message-handling/decision-scenarios.md) | [MessageHandling](../src/MessageHandling) | StatefulMessageHandling |
 | Modeling a saga that remembers progress across events | [Sagas](message-handling/sagas.md) | [MessageHandling](../src/MessageHandling), [StoredState](../src/StoredState) | MessageHandling, StatefulMessageHandling, StateStore |

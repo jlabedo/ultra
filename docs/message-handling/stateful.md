@@ -1,6 +1,6 @@
 # Stateful message handling
 
-Read this contract when changing decision effects, state injection or CHECK. See [bindings and examples](decisions.md) for configuration.
+Read this contract when changing decision effects or state injection. See [bindings and examples](decisions.md) for configuration.
 
 ## Two persistence approaches
 
@@ -20,17 +20,11 @@ The signature can declare event-sourced states, stored states, or neither. An ev
 For `#[DecisionHandler]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. The event batch, when there is one to append, is guarded by the append conditions from all event-sourced loading rounds. Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
 
 Enable [absence observations](../stored-state/mapped-table.md#table-policy) on tables whose missing states can
-remain check-only in the flush plan. This includes nullable states that can be missing in CHECK mode.
+remain check-only in the flush plan.
 
 `#[StateReader]` resolves bindings and loads stored states without registering the decision handler's optimistic expectations. Enroll those dependencies explicitly when a reader participates in a decision.
 
 This is only part of a decision's consistency boundary. The caller is responsible for additional dependencies, including reads performed by services and queries that need explicit expectations or query guards. See [StateStore](../stored-state/README.md) for those mechanisms.
-
-## Experimental CHECK mode
-
-CHECK is an early proof of concept whose long-term usefulness and contract remain unresolved. Its current design should not be treated as a settled validation API.
-
-The decision aspect loads states and executes the handler and its services. CHECK returns violations from an InvariantViolation, or an empty list on success. It skips returned state saves, event appends, publications and command sends. Other exceptions propagate. Stored-state expectations are registered before CHECK runs. Effects performed directly by the handler or its services are not prevented by this mode.
 
 ## Commands as decision effects
 
@@ -47,7 +41,7 @@ return [$progress, new Send(new ShipOrder($progress->orderId))];
 The aspect sends the wrapped command for each occurrence of `Send` it reaches. Returning a
 bare command leaves it undispatched. The caller receives the original decision result,
 including the `Send` objects. A child decision applies its own effects. Its return value
-does not replace the parent's result. [CHECK](#experimental-check-mode) skips returned sends.
+does not replace the parent's result.
 
 Each command gets a [child context](README.md#handler-metadata) from the final decision context,
 including changes from inner advice. Only propagated entries are inherited. To add or
@@ -150,7 +144,6 @@ A concurrency conflict is distinct from a business invariant violation. Retry po
 - [EventSourcedDecisionStates](../../src/MessageHandling/Stateful/EventSourcedDecisionStates.php)
 - [StoredDecisionStates](../../src/MessageHandling/Stateful/StoredDecisionStates.php)
 - [StateStoreReadAspect](../../src/MessageHandling/Stateful/StateStoreReadAspect.php)
-- [DecisionMode](../../src/MessageHandling/Stateful/DecisionMode.php)
 - [EventStoreUnitOfWork](../../src/EventSourcing/EventStore/EventStoreUnitOfWork.php)
 - [AsyncQueueUnitOfWork](../../src/MessageHandling/Runtime/Async/AsyncQueueUnitOfWork.php)
 - [PostgresAsyncQueue](../../src/MessageHandling/PostgresQueue/PostgresAsyncQueue.php)
@@ -166,8 +159,8 @@ The guarantee suites live in `src/MessageHandling/Tests/Stateful`; persistence p
 | Self and separate handlers receive the requested state, including nested and composite identities, multi-tag event-sourced states and nullable stored states and read-only handlers; independent compilations retain their own services and states after generated-file cleanup | [StateInjectionTest](../../src/MessageHandling/Tests/Stateful/StateInjectionTest.php) |
 | Independent and dependent states load in the right rounds, observe prior decisions and propagate missing source states | [DependentStateLoadingTest](../../src/MessageHandling/Tests/Stateful/DependentStateLoadingTest.php) |
 | Ambiguous, missing, cyclic or incompatible bindings fail during compilation | [BindingDeclarationTest](../../src/MessageHandling/Tests/Stateful/BindingDeclarationTest.php) |
-| Loaded dependencies guard append or flush, even when they produce no returned save and during CHECK | [ReadConsistencyTest](../../src/MessageHandling/Tests/Stateful/ReadConsistencyTest.php) |
-| CHECK executes the decision and services, preserves violations, propagates other exceptions and bypasses returned effects | [CheckModeTest](../../src/MessageHandling/Tests/Stateful/CheckModeTest.php) |
+| Loaded dependencies guard append or flush, even when they produce no returned save | [ReadConsistencyTest](../../src/MessageHandling/Tests/Stateful/ReadConsistencyTest.php) |
+| Invariant violations preserve the violation list, message and cause | [InvariantViolationTest](../../src/MessageHandling/Tests/Stateful/InvariantViolationTest.php) |
 | [Isolated decisions](decisions.md#test-a-decision-in-isolation) compare ordered return values and distinguish no effects from invariant violations | [IsolatedDecisionTest](../../src/MessageHandling/Tests/Stateful/IsolatedDecisionTest.php) |
 | [Integration scenarios](decision-scenarios.md) seed history, dispatch through the mediator and inspect persisted events and state after success or rejection | [DecisionScenarioTest](../../src/MessageHandling/Tests/Stateful/DecisionScenarioTest.php) |
 | Decisions prepare state and events before dispatching effects in order. Sends preserve the parent result and isolate context overrides and schedules per command | [DecisionEffectsTest](../../src/MessageHandling/Tests/Stateful/DecisionEffectsTest.php) |

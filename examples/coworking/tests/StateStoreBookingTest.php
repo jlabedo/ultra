@@ -6,14 +6,11 @@ namespace App\Tests;
 
 use App\Booking\Domain\Slot;
 use App\Booking\StateStore\Repository\BookingRepository;
-use App\Booking\StateStore\Write\BookWeekly;
 use App\Tests\Driver\BookingDriver;
 use App\Tests\Driver\StateStoreDriver;
 use Doctrine\DBAL\Connection;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MessageHandling\MediatorInterface;
-use Ultra\StatefulMessageHandling\DecisionMode;
-use Ultra\StatefulMessageHandling\Violation;
 use Ultra\StateStore\StateStore;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -22,30 +19,6 @@ use Ultra\UnitOfWork\UnitOfWork;
  */
 final class StateStoreBookingTest extends BookingScenarioTestCase
 {
-    public function test_check_mode_validates_the_entire_weekly_series_without_saving_occurrences(): void
-    {
-        $this->givenAcmeWithAdaAndGrace(monthlyMinutes: 120);
-        $mediator = self::getContainer()->get(MediatorInterface::class);
-        $slot = Slot::of('2026-09-08 10:00', '2026-09-08 11:00');
-        self::assertSame([], $mediator->send(new BookWeekly('valid', 'blue', 'ada', $slot, 2), [
-            DecisionMode::CONTEXT_KEY => DecisionMode::CHECK,
-        ]));
-        self::assertNull($this->driver()->bookingStatus('valid#0'));
-        self::assertNull($this->driver()->bookingStatus('valid#1'));
-        self::assertSame(0, $this->driver()->usedMinutes('acme', '2026-09'));
-
-        $violations = $mediator->send(new BookWeekly('invalid', 'blue', 'ada', $slot, 3), [
-            DecisionMode::CONTEXT_KEY => DecisionMode::CHECK,
-        ]);
-        self::assertSame(
-            ['quota.exceeded'],
-            array_map(static fn(Violation $violation): string => $violation->code, $violations),
-        );
-        self::assertNull($this->driver()->bookingStatus('invalid#0'));
-        $this->driver()->bookWeekly('valid', 'blue', 'ada', $slot, 2);
-        self::assertSame(120, $this->driver()->usedMinutes('acme', '2026-09'));
-    }
-
     public function test_a_second_booking_after_affected_writes_is_rejected_and_both_decisions_are_discarded(): void
     {
         $this->givenAcmeWithAdaAndGrace(monthlyMinutes: 120);

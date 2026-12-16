@@ -119,18 +119,9 @@ Boundaries such as `roomDay` and `companyMonth` are computed from command data.
 **Done for commands:** `#[BindTo(method: ...)]` computes an id with a plain method, so commands are `readonly class`
 again. Events still derive their tags with hooks, since `#[DomainIdentifier]` only targets properties.
 
-## 5. Check mode could not use services (Bug, fixed)
+## 5. Decision validation (historical)
 
-`EventSourcedDecisionAspect` used to call a separate `check()` method, passing states matched by parameter name
-and `null` for everything else. `BookRoom::check()` needed the clock, so it got a `TypeError`.
-`StateStoreDecisionAspect` had no check mode at all, and `check()` had to repeat the `decide()` signature.
-
-**Fixed:** check mode (`DecisionMode::CONTEXT_KEY => DecisionMode::CHECK`) now runs `decide()` itself, with the same
-states and services. It returns the violations of a thrown `InvariantViolation` (or `[]`) and discards the effects,
-in both aspects. `check()` methods and `CommandHasNoCheckException` are gone.
-
-Trade-off: check mode reports what `decide()` throws. A decision that validates in several `throwIfAny` groups only
-surfaces the first failing group.
+The experimental validation mode was removed. Rejected decisions throw `InvariantViolation`.
 
 ## 6. State store: several decisions could not expect the same row in one unit of work (Bug, fixed)
 
@@ -308,7 +299,7 @@ Creating company, member and room states can still precede booking in the same u
 affect the declared booking queries.
 
 **The decision variants retain capabilities that this service does not reproduce:** automatic expectations for
-declared states, mediator dispatch and advice, and check mode returning domain violations without saving effects.
+declared states, mediator dispatch and advice.
 Those capabilities should be evaluated on their own value. `SelfHandler` combines the message and its decision in
 one place; it also ties business behavior to dispatch conventions. `DecisionHandler` makes mapped state dependencies
 visible in signatures and binds consistency checks to them. Guarded repositories now express query-shaped rules
@@ -330,7 +321,7 @@ require observations. It does not derive composite or calendar scopes or enroll 
 ## 11. StateStore decisions with guarded queries
 
 The decision-based flavor now uses the same query-guard protocol as direct StateStore, while keeping
-`SelfHandler`, `DecisionHandler`, automatic mapped-state expectations, dependent company bindings and check mode.
+`SelfHandler`, `DecisionHandler`, automatic mapped-state expectations and dependent company bindings.
 Its repository declares separate `state_store_company_usage` and `state_store_room_bookings` guards, because the
 two flavors watch different tables. Both scopes cover whole companies or rooms; finer calendar scopes are not
 derived by the framework.
@@ -355,7 +346,7 @@ email-claim state. It no longer demonstrates a need to materialize query results
 
 The trade-off is explicit: StateStore decisions now read through injected repositories, rather than operating
 only on preloaded values. Query dependencies must remain complete, callbacks run again at flush, and an observed
-query cannot follow an affected local write. Check mode still validates the request and discards its effects.
+query cannot follow an affected local write.
 Tests cover successful and failing weekly checks, whole-series quota and conflict rollback, the rejection of a
 second affected decision before a transaction starts, and related-state creation followed by booking in one flush.
 Competing-kernel tests also reject a booking introduced while a bulk closure is being decided.
@@ -370,7 +361,7 @@ to store separate copies for query-shaped rules.
 Direct StateStore trades Doctrine's long pessimistic transaction for decisions prepared outside a transaction,
 followed by guarded query rechecks and optimistic writes in one flush. Its query guards keep explicit dependency
 declarations, automatically enroll affected writes, and reject decision queries after affected local writes. DecisionHandler offers more automatic consistency
-checking for its declared boundaries and dispatch/check-mode integration; that benefit should justify the extra
+checking for its declared boundaries and mediator integration; that benefit should justify the extra
 model and ceremony for the application. EventSourcedState remains useful when deriving schedules and quota from
 recorded domain facts is itself valuable.
 

@@ -20,26 +20,18 @@ readonly class UnsubscribeStudentFromCourseCommand
     ) {}
 
     /**
-     * @return list<Violation>
-     */
-    public function check(CourseCapacityState $course, StudentSubscriptionState $student): array
-    {
-        return array_values(array_filter([
-            !$course->exists() ? new Violation('course.not_found', 'Course does not exist') : null,
-            !$student->isSubscribedTo($this->courseId)
-                ? new Violation('student.not_subscribed', 'Student is not subscribed to this course')
-                : null,
-        ]));
-    }
-
-    /**
      * @return list<StudentUnsubscribed>
      */
     #[SelfHandler]
     #[DecisionHandler]
     public function decide(CourseCapacityState $course, StudentSubscriptionState $student): array
     {
-        $violations = $this->check($course, $student);
+        $violations = array_values(array_filter([
+            !$course->exists() ? new Violation('course.not_found', 'Course does not exist') : null,
+            !$student->isSubscribedTo($this->courseId)
+                ? new Violation('student.not_subscribed', 'Student is not subscribed to this course')
+                : null,
+        ]));
 
         if ([] !== $violations) {
             throw new InvariantViolation($violations);

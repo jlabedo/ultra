@@ -10,7 +10,6 @@ use Ultra\EventStore\Exception\ConcurrencyException as EventConcurrencyException
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -143,19 +142,14 @@ final class ReadConsistencyTest extends DecisionTestCase
     }
 
     #[DataProvider('readObservations')]
-    public function test_stored_reads_are_expected_without_returned_saves_including_during_check(
-        bool $exists,
-        bool $check,
-    ): void {
+    public function test_stored_reads_are_expected_without_returned_saves(bool $exists): void
+    {
         $container = $this->inspectedApplication('stored')->boot();
         $database = $container->get(InMemoryRowDatabase::class);
         if ($exists) {
             $database->seedRow('decision_orders', 'order_id', ['order_id' => 'order', 'status' => 'paid']);
         }
-        $container->get('test.mediator')->send(
-            new InspectDecisionOrder('order', null),
-            $check ? [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK] : [],
-        );
+        $container->get('test.mediator')->send(new InspectDecisionOrder('order', null));
         $database->seedRow('decision_orders', 'order_id', ['order_id' => 'order', 'status' => 'concurrent']);
         $this->expectException(ConcurrencyException::class);
         $this->flush($container);
@@ -163,10 +157,8 @@ final class ReadConsistencyTest extends DecisionTestCase
 
     public static function readObservations(): iterable
     {
-        yield 'loaded, normal' => [true, false];
-        yield 'missing, normal' => [false, false];
-        yield 'loaded, CHECK' => [true, true];
-        yield 'missing, CHECK' => [false, true];
+        yield 'loaded' => [true];
+        yield 'missing' => [false];
     }
 
     #[DataProvider('sourceRounds')]

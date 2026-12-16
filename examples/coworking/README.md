@@ -27,9 +27,6 @@ states, resolves dependent company identities, and saves the returned bookings. 
 `SelfHandler` decision, with no intermediate dispatch or flush. Rescheduling returns one moved booking; cancelling
 and bulk closure return only cancelled bookings. All affected writers automatically acquire their query guards.
 Decisions perform reads through injected dependencies; they no longer operate solely on preloaded state values.
-Check mode runs those reads and validations but discards the returned effects.
-The decision-based booking table enables [check-only absence observations](../../docs/stored-state/mapped-table.md#table-policy)
-so that check mode can protect booking identifiers without saving the bookings.
 
 The direct variant uses four normalized tables (company, member, room, booking), like Doctrine. It has no schedule
 or usage copies to maintain. `BookingService` calls `UnitOfWork::run()` explicitly, without the mediator,

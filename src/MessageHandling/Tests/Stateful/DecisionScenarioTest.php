@@ -23,7 +23,6 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\QueueExtension;
-use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Testing\DecisionScenario;
 use Ultra\StatefulMessageHandling\Tests\Example\Command\CreateCourseCommand;
@@ -46,11 +45,7 @@ final class DecisionScenarioTest extends DecisionTestCase
         $command = new SubscribeStudentToCourseCommand('c', 's');
         $subscription = new StudentSubscribed('c', 's');
 
-        $scenario
-            ->givenEvents(new CourseCreated('c', 'Math', 1))
-            ->whenSent($command, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK])
-            ->thenReturned([])
-            ->thenAppended();
+        $scenario->givenEvents(new CourseCreated('c', 'Math', 1));
         static::assertSame([], $listener->tenants);
 
         $scenario->whenSent($command)->thenAppended($subscription)->thenReturned([$subscription]);

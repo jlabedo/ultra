@@ -67,10 +67,6 @@ final readonly class DecisionAspect
             $states = [...$states, ...$stored->load($config['stored'], $message)];
         }
 
-        if (DecisionMode::isCheck($context)) {
-            return DecisionMode::check(static fn(): ProceedResult => $proceed(provided: $states), $context);
-        }
-
         $result = $proceed(provided: $states);
         $returnedObjects = [];
         $storedEvents = [];

@@ -37,7 +37,6 @@ Other value types fail with `LogicException` identifying the state parameter and
 - **Send** wraps a command and optional context for [dispatch as a decision effect](stateful.md#commands-as-decision-effects).
 - **Violation** – `code` + `message` for invariant failures.
 - **InvariantViolation** – Exception carrying `list<Violation>`, thrown by decision handlers when a rule is broken.
-- **DecisionMode** – Context key and value that switch a send to experimental CHECK mode (see [its current limitations](stateful.md#experimental-check-mode)).
 - **EventSourcedEntityLoader** – Pre-compiled loader that builds the typed query for an entity and rehydrates it from a shared batch of loaded `Ultra\EventStore\Event` values.
 
 ## Usage
@@ -156,18 +155,6 @@ final readonly class BookRoom
 - Limitation: a method can only depend on states of the same flavor. An event-sourced state cannot feed a state-store
   id, or the reverse, because each aspect loads its own states independently.
 
-### Experimental CHECK mode
-
-Read the [CHECK contract and limitations](stateful.md#experimental-check-mode) before using or changing this proof of concept.
-
-```php
-use Ultra\StatefulMessageHandling\DecisionMode;
-
-$violations = $mediator->send($command, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK]);
-```
-
-Check mode reports what `decide()` reports: group all rules you want surfaced together into one `InvariantViolation`.
-
 ### Stream Existence
 
 If your domain needs to distinguish “no events yet” from “existing stream”, model that explicitly on the state:
@@ -241,7 +228,7 @@ for runnable examples.
 
 ## Example
 
-The [course commands](../../src/MessageHandling/Tests/Stateful/Example/Command) use the event-sourced [events](../../src/EventSourcing/Tests/State/Example/Event) and [states](../../src/EventSourcing/Tests/State/Example/State). The [guarantee suites](stateful.md#test-ownership-and-maintenance) exercise course creation, subscriptions, unsubscriptions and CHECK alongside stored-state decisions.
+The [course commands](../../src/MessageHandling/Tests/Stateful/Example/Command) use the event-sourced [events](../../src/EventSourcing/Tests/State/Example/Event) and [states](../../src/EventSourcing/Tests/State/Example/State). The [guarantee suites](stateful.md#test-ownership-and-maintenance) exercise course creation, subscriptions and unsubscriptions alongside stored-state decisions.
 
 ## Dependencies
 

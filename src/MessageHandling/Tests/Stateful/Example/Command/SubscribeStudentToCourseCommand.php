@@ -20,27 +20,19 @@ readonly class SubscribeStudentToCourseCommand
     ) {}
 
     /**
-     * @return list<Violation>
-     */
-    public function check(CourseCapacityState $course, StudentSubscriptionState $student): array
-    {
-        return array_values(array_filter([
-            !$course->exists() ? new Violation('course.not_found', 'Course does not exist') : null,
-            $course->isFull() ? new Violation('course.full', 'Course has reached maximum capacity') : null,
-            $student->isSubscribedTo($this->courseId)
-                ? new Violation('student.already_subscribed', 'Student is already subscribed')
-                : null,
-        ]));
-    }
-
-    /**
      * @return list<StudentSubscribed>
      */
     #[SelfHandler]
     #[DecisionHandler]
     public function decide(CourseCapacityState $course, StudentSubscriptionState $student): array
     {
-        $violations = $this->check($course, $student);
+        $violations = array_values(array_filter([
+            !$course->exists() ? new Violation('course.not_found', 'Course does not exist') : null,
+            $course->isFull() ? new Violation('course.full', 'Course has reached maximum capacity') : null,
+            $student->isSubscribedTo($this->courseId)
+                ? new Violation('student.already_subscribed', 'Student is already subscribed')
+                : null,
+        ]));
 
         if ([] !== $violations) {
             throw new InvariantViolation($violations);

@@ -9,7 +9,6 @@ use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StatefulMessageHandling\Violation;
@@ -66,23 +65,12 @@ final class DependentStateLoadingTest extends DecisionTestCase
             'Math',
             1,
         ));
-        static::assertEquals(
-            [new \Ultra\EventSourcedState\Tests\Example\Event\StudentSubscribed('course', 'ada')],
-            $mediator->send(new \Ultra\StatefulMessageHandling\Tests\Example\Command\SubscribeStudentToCourseCommand(
-                'course',
-                'ada',
-            )),
+        $subscribe = new \Ultra\StatefulMessageHandling\Tests\Example\Command\SubscribeStudentToCourseCommand(
+            'course',
+            'ada',
         );
-        static::assertSame(
-            ['course.full', 'student.already_subscribed'],
-            array_map(static fn(Violation $v): string => $v->code, $mediator->send(
-                new \Ultra\StatefulMessageHandling\Tests\Example\Command\SubscribeStudentToCourseCommand(
-                    'course',
-                    'ada',
-                ),
-                [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK],
-            )),
-        );
+        $effects = [new \Ultra\EventSourcedState\Tests\Example\Event\StudentSubscribed('course', 'ada')];
+        static::assertEquals($effects, $mediator->send($subscribe));
         try {
             $mediator->send(new \Ultra\StatefulMessageHandling\Tests\Example\Command\SubscribeStudentToCourseCommand(
                 'course',
@@ -116,16 +104,7 @@ final class DependentStateLoadingTest extends DecisionTestCase
                 'ada',
             )))->events,
         );
-        static::assertSame(
-            [],
-            $mediator->send(
-                new \Ultra\StatefulMessageHandling\Tests\Example\Command\SubscribeStudentToCourseCommand(
-                    'course',
-                    'ada',
-                ),
-                [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK],
-            ),
-        );
+        static::assertEquals($effects, $mediator->send($subscribe));
     }
 
     #[DataProvider('eventBindings')]
@@ -196,10 +175,12 @@ final class DependentStateLoadingTest extends DecisionTestCase
             'company_id' => 'unknown',
         ]);
         $mediator = $container->get('test.mediator');
-        static::assertSame($codes, array_map(static fn(Violation $v): string => $v->code, $mediator->send(
-            new ChargeDependentMinutes($memberId, '2026-09', 10),
-            [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK],
-        )));
+        try {
+            $mediator->send(new ChargeDependentMinutes($memberId, '2026-09', 10));
+            static::fail('Missing dependencies must reject the decision.');
+        } catch (InvariantViolation $exception) {
+            static::assertSame($codes, array_map(static fn(Violation $v): string => $v->code, $exception->violations));
+        }
         static::assertNull($mediator->send(new GetDependentUsage($memberId, '2026-09')));
         static::assertNull($container->get('test.state_store')->load(DependentUsageRow::class, 'unknown@2026-09'));
     }

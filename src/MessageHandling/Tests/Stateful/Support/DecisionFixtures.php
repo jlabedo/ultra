@@ -928,7 +928,6 @@ final readonly class InspectDecisionCourse
     public function __construct(
         public mixed $courseId,
         public mixed $result,
-        public ?\Throwable $failure = null,
     ) {}
 
     #[SelfHandler]
@@ -936,10 +935,6 @@ final readonly class InspectDecisionCourse
     public function decide(CourseCapacityState $course, DecisionService $service): mixed
     {
         $service->called();
-        if (null !== $this->failure) {
-            throw $this->failure;
-        }
-
         return $this->result;
     }
 }
@@ -949,7 +944,6 @@ final readonly class InspectDecisionOrder
     public function __construct(
         public string $orderId,
         public mixed $result,
-        public ?\Throwable $failure = null,
     ) {}
 
     #[SelfHandler]
@@ -957,10 +951,6 @@ final readonly class InspectDecisionOrder
     public function decide(?DecisionOrderState $order, DecisionService $service): mixed
     {
         $service->called();
-        if (null !== $this->failure) {
-            throw $this->failure;
-        }
-
         return $this->result;
     }
 }
@@ -971,7 +961,6 @@ final readonly class InspectMixedDecision
         public string $courseId,
         public string $orderId,
         public mixed $result,
-        public ?\Throwable $failure = null,
     ) {}
 
     #[SelfHandler]
@@ -979,10 +968,6 @@ final readonly class InspectMixedDecision
     public function decide(?DecisionOrderState $order, DecisionService $service, CourseCapacityState $course): mixed
     {
         $service->called();
-        if (null !== $this->failure) {
-            throw $this->failure;
-        }
-
         return $this->result;
     }
 }

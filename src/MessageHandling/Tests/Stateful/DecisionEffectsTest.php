@@ -25,7 +25,6 @@ use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\MessageHandling\QueueExtension;
-use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -61,7 +60,6 @@ final class DecisionEffectsTest extends DecisionTestCase
         $send = new Send($command);
         $decision = new InspectDecisionWithoutState($send);
         static::assertSame($command, $mediator->send(new InspectDecisionWithoutState($command)));
-        static::assertSame([], $mediator->send($decision, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK]));
         static::assertSame([], $handler->commands);
         static::assertSame($send, $mediator->send($decision));
         static::assertSame([$command], $handler->commands);
@@ -161,9 +159,6 @@ final class DecisionEffectsTest extends DecisionTestCase
             new Send(new ShipOrder('zero'), AsyncDispatch::delayedBy(Duration::zero())->asContext()),
         ];
         $decision = new InspectDecisionWithoutState($effects);
-        static::assertSame([], $mediator->send($decision, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK]));
-        static::assertSame(0, $container->get('test.queue')->count());
-
         $container->get('test.work')->run(function () use ($mediator, $decision, $effects, $clock): void {
             static::assertSame($effects, $mediator->send($decision, [
                 MessageContextKeys::MESSAGE_ID => 'parent',
@@ -301,12 +296,6 @@ final class DecisionEffectsTest extends DecisionTestCase
         $effects = [new Send($first), $notification, $event, new Send($second), $record, $state, $other];
         $command = new InspectDecisionWithoutState($effects);
         $mediator = $container->get('test.mediator');
-
-        static::assertSame([], $mediator->send($command, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK]));
-        static::assertNull($container->get('test.state_store')->load(DecisionOrderState::class, 'order'));
-        static::assertSame([], $store->appendCalls);
-        static::assertSame([], $bus->events);
-        static::assertSame([], $handler->observations);
 
         static::assertSame($effects, $mediator->send($command));
         static::assertEquals($state, $container->get('test.state_store')->load(DecisionOrderState::class, 'order'));

@@ -15,7 +15,6 @@ use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\ProceedResult;
-use Ultra\StatefulMessageHandling\DecisionMode;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -123,10 +122,6 @@ final class EventPublicationTest extends DecisionTestCase
             ? new InspectMixedDecision('course', 'order', $effects)
             : new InspectDecisionOrder('order', $effects);
         $mediator = $container->get('test.mediator');
-
-        static::assertSame([], $mediator->send($command, [DecisionMode::CONTEXT_KEY => DecisionMode::CHECK]));
-        static::assertSame([], $bus->publications);
-        static::assertNull($bus->states->load(DecisionOrderState::class, 'order'));
 
         static::assertSame($effects, $mediator->send($command));
         static::assertCount(1, $bus->publications);
