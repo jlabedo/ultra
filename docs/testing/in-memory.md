@@ -5,6 +5,12 @@ and projection implementation. The bundle keeps one `InMemoryStorage` per active
 Successive kernels share events, queued messages, refresh requests and receipts, and projection
 checkpoints. Each container builds the adapters, their dependencies, handlers and unit-of-work buffers.
 
+For HTTP tests, [start one session per test](#symfony-and-phpunit). For a container
+without HttpKernel, use [standalone DI](#standalone-dependencyinjection).
+If a read model looks stale, check [worker execution](#running-projection-workers)
+and [projection isolation](#projection-isolation). For mixed SQL and memory writes,
+check [rollback ownership](#transaction-rollback).
+
 ## Symfony and PHPUnit
 
 The bundle and fixture are included in `ultra/ultra`. When installing individual packages, add
@@ -50,6 +56,8 @@ final class RegistrationTest extends WebTestCase
 }
 ```
 
+### Manual lifecycle
+
 For manual lifecycle management, call `InMemoryTestBundle::startStorage()` before booting the
 first kernel in each test. Shut down the last kernel before calling
 `InMemoryTestBundle::endStorage()` in cleanup. `startStorage()` returns the new backing store
@@ -58,6 +66,8 @@ has its own storage.
 
 For manual adapter assembly, create an [`InMemoryStorage`](../transactions/README.md#shared-in-memory-storage)
 and inject it into the adapters that need to share data.
+
+### Verify across requests
 
 The [Faculty test configuration](../../examples/faculty/config/services_test_memory.yaml) selects
 memory adapters for the interfaces bound by the application. The

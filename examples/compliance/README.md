@@ -5,6 +5,10 @@ Une requête SQL définit les habilitations d’un sujet : chaque groupe d’exi
 requiert au moins un justificatif d’un des types proposés dans ce groupe. `base` et
 `base_v2` sont des définitions métier immuables qui coexistent dans le même catalogue.
 
+Pour un essai isolé, lancer la [démo](#exécuter-lexemple). Pour observer un retrait
+entre deux lectures, utiliser les [processus séparés](#exécuter-les-traitements-en-arrière-plan).
+Pour diagnostiquer un écart, comparer les [lectures](#lectures) après traitement des lots.
+
 ## Exécuter l’exemple
 
 Depuis la racine du dépôt, lancer le PostgreSQL du [guide de développement](../../docs/development.md#setup).
@@ -23,8 +27,8 @@ Les tests et la démo sans arguments créent puis suppriment leur propre schéma
 
 ## Exécuter les traitements en arrière-plan
 
-Depuis `examples/compliance`, installer le schéma, écrire les événements puis
-traiter les messages disponibles. Ces commandes peuvent s’exécuter dans des
+Conserver le DSN exporté à l’étape précédente. Depuis `examples/compliance`, installer
+le schéma, écrire les événements puis traiter les lots disponibles. Ces commandes peuvent s’exécuter dans des
 processus distincts avec le même DSN et le même `ULTRA_COMPLIANCE_SCHEMA`
 (`compliance` par défaut).
 

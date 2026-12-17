@@ -11,6 +11,8 @@ The same booking domain is implemented four times against one Postgres database,
 
 `src/Booking/Domain` holds the pure rules (`BookingPolicy`, `Slot`) shared by all four, so the flavors only differ in how state is loaded, checked and saved.
 
+## Storage and query guards
+
 The [StateStore schema](src/Booking/StateStore/Persistence/BookingSchema.php) and
 [direct StateStore schema](src/Booking/StateStoreDirect/Persistence/BookingSchema.php) drive both
 MappedTable compilation and PostgreSQL DDL. The test reset recreates their tables in one
@@ -87,8 +89,13 @@ the quota boundary depends on the member's company, a series touches a runtime n
 
 ## Running
 
+From the repository root, use a disposable PostgreSQL database. Check `DATABASE_URL`
+before running the suite. The [schema reset](src/Infrastructure/CoworkingSchema.php)
+drops tables with `CASCADE`.
+
 ```bash
 docker compose up -d   # from the repository root
+cd examples/coworking
 composer install
 vendor/bin/phpunit
 ```
@@ -96,5 +103,8 @@ vendor/bin/phpunit
 The tests recreate the example tables. For a retained Doctrine schema with UTC timestamps stored without
 a timezone, apply [the booking migration](src/Infrastructure/migrate-utc-bookings.sql) once. The two
 State Store variants already use `TIMESTAMPTZ`. The event payloads keep their `start` and `end` fields.
+
+Check the shared booking scenarios across all four implementations. The default
+[PHPUnit selection](phpunit.xml.dist) excludes exploratory cases in the `finding` group.
 
 See [FINDINGS.md](FINDINGS.md) for the design review.

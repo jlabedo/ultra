@@ -1,8 +1,15 @@
 # Marten et l’event store d’Ultra
 
-Étude au 12 octobre 2026. Ultra : commit `2705be3`, code et suites de garanties lus. Marten : documentation publique `latest (v9.x)` et sources au commit [`b2844a1`](https://github.com/JasperFx/marten/tree/b2844a105f9ae58b15e6ff99215883618b9d1789). La documentation courante comprend des ajouts numérotés jusqu’à 9.47 ; ce rapport ne certifie pas leur disponibilité dans une version NuGet particulière. Aucun benchmark comparatif ni exécution de Marten n’a été réalisé.
+Cette étude du 12 octobre 2026 compare les [capacités observées](#1-comparatif-des-capacités)
+et propose des [pistes de travail](#5-fonctionnalités-pertinentes-à-ajouter).
+Pour les garanties actuelles, consulter [Event sourcing](../event-sourcing/README.md),
+[Projection](../projections/README.md) et [MessageHandling](../message-handling/README.md).
 
-Ce document est une étude et une proposition de travail, pas un nouveau contrat ni un engagement de roadmap. Les contrats Ultra restent dans [Event sourcing](../event-sourcing/README.md), [Projection](../projections/README.md) et [MessageHandling](../message-handling/README.md). « Absent » signifie qu’aucun mécanisme dédié n’a été identifié dans les packages concernés ; un développement applicatif reste possible.
+## Périmètre de la comparaison
+
+- **Ultra** — lecture du code et des suites de garanties au commit `2705be3`.
+- **Marten** — documentation publique `latest (v9.x)` et sources au commit [`b2844a1`](https://github.com/JasperFx/marten/tree/b2844a105f9ae58b15e6ff99215883618b9d1789). La documentation mentionnait des ajouts jusqu’à 9.47. Leur disponibilité dans chaque version NuGet reste à vérifier.
+- **Méthode** — [analyse documentaire](#sources-et-vérification) sans exécution de Marten ni benchmark comparatif. « Absent » indique qu’aucun mécanisme dédié n’a été identifié dans les packages étudiés. Une application peut le fournir.
 
 ## Conclusion
 
@@ -14,8 +21,6 @@ Je conserverais le modèle d’Ultra. Les emprunts les plus intéressants concer
 2. l’exploitation des projections et leur évolution en production ;
 3. l’évolution des événements persistés ;
 4. l’accélération du chargement d’état quand les historiques deviennent longs.
-
-Marten n’est pas une preuve qu’il faut reconstruire Ultra autour de racines d’agrégat. Inversement, Ultra ne peut pas considérer le DCB comme une capacité que Marten n’aurait pas.
 
 ## 1. Comparatif des capacités
 

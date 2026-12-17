@@ -1,6 +1,15 @@
 # Cache refresh
 
-A work has an ID, a family, a key interpreted by that family and one nullable binary cursor. One worker executes one batch for a work at a time. Different works can advance independently. Producers resolve the affected works and supply optional text tags. A whole-work invalidation starts a traversal. A tagged invalidation brings only the scopes named by its tags up to date.
+Choose the refresh scope before scheduling work. A whole-work invalidation starts
+a traversal from the work’s nullable binary cursor. Tagged invalidations update the
+[scopes](../../GLOSSARY.md#refresh-scope) selected by the family.
+
+- **Route a change** through [typed tags](#typed-invalidations) or submit [resolved work IDs](#producer).
+- **Keep output atomic** with [source writes](#refresh-after-source-writes) and check [transaction ownership](#transaction-lifetime).
+- **Read after writing** with a [receipt](#waiting-for-your-own-writes). To make progress in the caller, [run work while waiting](#running-refresh-work-while-waiting).
+- **Operate a worker** using [PostgreSQL](#postgresql-setup) or [memory](#in-memory-worker). For failed batches, check [recovery](#worker-and-recovery).
+
+## Work identity
 
 The pair `(family, work_key)` identifies a fixed [RefreshInstance](../../src/CacheRefresh/Runtime/RefreshInstance.php).
 Projections and [typed families](#typed-invalidations) use the same registration path.
@@ -302,7 +311,7 @@ finish after the deadline. Size batches for the latency expected of the calling 
 
 ## In-memory worker
 
-The in-memory worker opens a batch transaction only after finding eligible work. If the
+The [in-memory worker](../../src/CacheRefresh/Tests/InMemoryCacheRefreshTest.php) opens a batch transaction only after finding eligible work. If the
 queue is empty or the worker's filters exclude all pending work, `processOne()` returns
 false without opening a transaction, including when its transaction manager delegates to DBAL.
 
@@ -310,9 +319,13 @@ false without opening a transaction, including when its transaction manager dele
 
 The worker selects the oldest eligible request among its configured families, skipping works locked by other workers. An optional family argument restricts `processOne()` and `drain()`. If no configured work is ready and unlocked, `processOne()` returns false and `drain()` exits. Invoke the worker again to pick up later commits, unlocked works and retries whose deadline has passed.
 
+### Traversal and targeted batches
+
 The worker locks one work for the duration of a batch. For a traversal it calls `traverse($pass)`. The returned cursor may contain arbitrary bytes, including an empty string. The handler chooses whether to keep it even when the pass completes. Returning `more: true` puts a continuation at the back of the pending requests. A whole-work invalidation arriving during a pass waits for that pass to finish.
 
 For tagged requests the worker takes a bounded batch, deduplicates tags and calls `refreshScopes($batch)`. This leaves the traversal cursor intact. The oldest eligible request for the work chooses the next batch kind. A traversal and targeted corrections can take turns. Each batch commits its materialized output, consumed requests and cursors together when the worker owns the transaction. If a caller already owns a transaction, batches join it through savepoints and their locks remain held until the caller commits. The [daily counter fixture](../../src/CacheRefresh/Tests/DailyCounts.php) shows both operations for a counter per user and day.
+
+### Deferred failures
 
 A handler exception rolls the batch back to a savepoint. Failed requests retain their diagnostic, failure count and retry deadline, with exponential delays from one second to a cap of 256 seconds. Failed inputs retry individually. Other eligible scopes can proceed, and fresh invalidations of a failed scope observe its delay. `processOne()` returns true for a deferred attempt and `drain()` counts it. Infrastructure errors that prevent updating the request propagate to the caller.
 

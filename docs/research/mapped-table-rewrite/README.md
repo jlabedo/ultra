@@ -1,9 +1,14 @@
 # MappedTable rewrite brief
 
-Start in a fresh repository with this brief, the [scenario data](scenarios.json) and the
-[performance protocol](performance.md). Develop the interface against the observable behavior below.
-The first prototype should run directly with in-memory storage and PostgreSQL. Add container compilation
-next, then validate integration with the application unit of work and projection lifecycle.
+This brief describes a prototype in a fresh repository. Keep the [scenario data](scenarios.json)
+and [performance protocol](performance.md) beside it.
+
+1. Implement the [observable contract](#observable-contract) directly in memory and PostgreSQL.
+   Run every [portable scenario](#executable-scenario-data) on both backends and compare results after flush.
+2. Add container compilation and integration with the application unit of work.
+   Verify the [multi-session and lifecycle cases](#integration-cases) on the indicated backends.
+3. Record [scope decisions](#decisions-to-revisit) and their effect on guarantees.
+   Compare timings only for workloads with equivalent outcomes.
 
 ## Observable contract
 
@@ -67,9 +72,9 @@ flush represents an independently committed change with no in-flight contention.
 | `reconcile` | Supply the desired items for the owner as an object keyed by item ID. |
 | `flush` | Run the prepared work in a transaction. Assert `ok` or a concurrency `conflict`, then assert that the runner has no pending work. |
 
-Keep the executable scenarios small and shared by the storage implementations. The following cases also
-need functional coverage through the prototype's interface. They require a second table, two concurrent
-sessions or a real container.
+## Integration cases
+
+Exercise these cases through the prototype’s public interface with a second table, concurrent sessions or a compiled container.
 
 | Case | Initial state, action and result | Run on |
 | --- | --- | --- |

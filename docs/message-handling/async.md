@@ -16,11 +16,9 @@ For standalone delivery without a router, tag each `MessageHandlerInterface` ser
 with `ultra.message_async_handler` and set the tag's `route` attribute.
 Public service IDs alone do not register routes.
 
-The worker reserves a delivery, executes the handler and acknowledges it. Routing, handler lookup, execution
-and acknowledgement failures are reported to the queue and propagate to the caller. `drain()` stops at the
-first failure. Continue polling after reporting the failure to process ready messages, including retries.
-Postgres reservations use leases and `SKIP LOCKED`. Workers can renew a lease through the receiver while
-processing long-running work.
+Preserve [route compatibility](#deployment-compatibility)
+while messages are outstanding. For effects outside the database, plan for
+[repeated delivery](#outbox-and-external-effects).
 
 ## Persistent message types
 
@@ -90,6 +88,12 @@ use `AsyncDispatch::scheduledAt($datePoint)`. A worker can reserve the message o
 due and committed. Delivery can happen later, so check the current state before acting.
 
 ## Consume a queue
+
+The worker reserves a delivery, executes the handler and acknowledges it.
+Routing, lookup, execution and acknowledgement failures are reported to the queue and
+propagate to the caller. `drain()` stops at the first failure. Report the failure and
+resume polling for ready work, including [retries](#retries-and-dead-letters).
+PostgreSQL uses leases and `SKIP LOCKED`. Renew long-running leases through the receiver.
 
 Inject `QueueWorker` to consume any registered queue. Both entry points accept an
 optional list of queue names:

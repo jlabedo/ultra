@@ -3,6 +3,16 @@
 Schema defines relational tables and generates reviewable PostgreSQL migrations. Applications supply their
 own definitions and can compose them from fragments.
 
+## Choose the migration path
+
+| Starting point | First action | Verify before proceeding |
+| --- | --- | --- |
+| New definition | Generate from [Symfony](#from-symfony) or [PHP](#from-a-php-definition). | [Validate history](#review-and-validate) before [applying SQL](#apply-from-symfony). |
+| Existing database | Choose a [snapshot baseline](#snapshot-only-baseline) or [initial SQL migration](#adopt-an-existing-database) for fresh installs too. | The existing database matches the recorded starting structure. |
+| Shared Doctrine database | [Assign ownership](#coexist-with-doctrine) before diffing. | Each tool manages only its own objects. |
+| Rename | Keep the [stable identity](#current-reconciliation-contract). | Review the generated operations for unintended drops. |
+| Replacement | [Expand in stages](#replace-a-table-in-stages). | Backfill and switch readers before retiring old objects. |
+
 ## Generate a migration
 
 ### From Symfony
@@ -38,7 +48,9 @@ vendor/bin/ultra-schema generate config/schema.php migrations/schema create-tabl
 The command uses Symfony Console 7.4 or 8.x. Run `vendor/bin/ultra-schema generate --help` to see the
 arguments and options. Generation starts from an empty schema when the history is empty. To use the
 same history for existing and fresh databases, [generate an initial SQL migration](#adopt-an-existing-database).
-For a snapshot-only baseline of an existing database, pass a definition of its current Ultra-managed tables:
+### Snapshot-only baseline
+
+Pass a definition of its current Ultra-managed tables:
 
 ```bash
 vendor/bin/ultra-schema init config/schema.php migrations/schema
@@ -218,6 +230,8 @@ start a new history from a baseline that matches the deployed database. If the p
 already journaled, configure a separate metadata table for the new history.
 
 See [SchemaReconciler](../../src/Schema/Runtime/SchemaReconciler.php) and [PostgresSqlGenerator](../../src/Schema/Runtime/PostgresSqlGenerator.php).
+
+### Keys and constraints
 
 Tables can declare a primary key by ordered column IDs and foreign keys by constraint name. A foreign key maps
 local column IDs to the complete referenced primary key in key order. The reconciler removes obsolete references

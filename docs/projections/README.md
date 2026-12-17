@@ -2,6 +2,11 @@
 
 A projection materializes EventStore history through a [CacheRefresh work](../cache-refresh/README.md). Projection owns event routing, ordered application and the serialized EventStore checkpoint. CacheRefresh stores that checkpoint and owns pending refresh requests and batch exclusion. PostgreSQL and in-memory deployments use the same projection runtime.
 
+Choose [partition ordering](#partition-ordering) before declaring the projection.
+For freshness at commit, use [synchronous refresh](#synchronous-projections).
+For eventual updates, [register and run a worker](#postgresql-asynchronous-projections).
+To change an existing view, follow [replacement](#rebuilding-and-replacing-projections).
+
 ## Declaring a projection
 
 ```php
@@ -45,19 +50,33 @@ set `ProjectionExtension::DEFAULT_MODE_PARAMETER` to `'synchronous'` before comp
 
 ## PostgreSQL asynchronous projections
 
-With `PostgresProjectionImplementation`, each projection owns one fixed [CacheRefresh work](../cache-refresh/README.md) in the family named by the projection. The key is the empty tuple `[]`. An asynchronous append sends one invalidation per distinct partition it touches. The tag is the exact partition identifier. The first matching append registers the work and schedules both the targeted refresh and the initial traversal. To start from existing history before another append, run:
+1. [Install the schemas](#storage-and-deployment) before starting producers or workers.
+   Symfony includes the CacheRefresh fragment for PostgreSQL projection storage.
+   Use empty read-model tables for a new projection.
+2. Register the projection. The first matching append schedules initial traversal and
+   one targeted refresh per distinct partition. To replay existing history before
+   another append, pass the name declared in `#[Projection]`. For the example above, run
 
 ```bash
-bin/console ultra:projection:register <projection-id>
+bin/console ultra:projection:register account_balance
 ```
 
-Registration records the initial replay request and returns after commit. Repeating it preserves the read model and cursor. Run the [CacheRefresh worker](../cache-refresh/README.md#worker-and-recovery) when the application wants to advance replay. Each batch reads from the persistent EventStore, applies and flushes through `ProjectionRuntime`, and commits the complete serialized checkpoint, including gaps. A restarted worker resumes from the committed checkpoint.
+Registration returns after commit. Repeating it preserves the read model and cursor.
+Each projection has one work in the family named by the projection, with key `[]`.
+Each tag is the exact partition identifier.
 
-In Symfony, run `bin/console ultra:cache-refresh:drain` to process available batches and exit. To process a single projection, pass the name declared in its `#[Projection]` attribute, for example `bin/console ultra:cache-refresh:drain orders`. See [CacheRefresh setup](../cache-refresh/README.md#postgresql-setup) for application scheduling and staged deployment.
+### Run and verify replay
 
-Symfony includes the CacheRefresh schema fragment for PostgreSQL projection storage. Apply the migration before using the producer or worker. Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the persistent EventStore and the catalog. See the [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+1. Run `bin/console ultra:cache-refresh:drain` for available batches or append the
+   declared projection name to restrict the worker to one family.
+2. Check the read model and [checkpoint](#partition-and-traversal-checkpoints).
+   Each batch commits the applied events and checkpoint together. A restarted
+   [worker](../cache-refresh/README.md#worker-and-recovery) resumes there.
 
-A newly registered work starts at the beginning of the journal. Use empty tables for its read model.
+Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the
+persistent EventStore and catalog. See [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+
+### Freshness and concurrency
 
 To return a view that includes a command's events, use
 [CacheRefresh receipts](../cache-refresh/README.md#waiting-for-your-own-writes).
@@ -170,10 +189,10 @@ exercises a repository and a transactional projection buffer.
 
 ## Rebuilding and replacing projections
 
-Create new read-model tables through a migration and give the replacement a distinct ID
-(for example `order_summary_v2`). Register it and drain its refresh family. The projection
-versions have independent checkpoints. Keep readers on the old model until the replacement
-catches up before switching traffic.
+1. Migrate empty read-model tables and declare a distinct ID such as `order_summary_v2`.
+2. [Register and drain](#postgresql-asynchronous-projections) the replacement while readers use the old model.
+3. Switch readers once the new model has caught up. Check traversal and outstanding
+   targeted corrections separately. A [receipt](#freshness-and-concurrency) can finish during a rebuild.
 
 ## Synchronous projections
 
@@ -250,9 +269,7 @@ Projection authors must choose a dimension that covers their ordering dependenci
 Traversal uses [dimension queries](../event-sourcing/event-store.md#domain-identifier-values)
 to exclude events missing the partition identifier before pagination.
 
-ProjectionRuntime currently dispatches through handler metadata and dynamic
-method calls. This is a deliberate readability trade-off: the expected gain from
-generated dispatch does not justify its additional complexity.
+For the rationale behind metadata-driven handler dispatch, see [ADR 0002](../adr/0002-prefer-compiled-runtime-code.md).
 
 ## Guarantee suites
 

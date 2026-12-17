@@ -1,30 +1,19 @@
 # Development and verification
 
-## Installing in an application
+For a consuming application, [install Ultra from GitHub](#installing-in-an-application).
+For repository work, [set up the checkout](#setup) and select the checks below.
 
-Ultra requires PHP 8.5 or later when installed as the complete monorepo. Git must be available during dependency installation. Add its GitHub repository to the consuming application's root `composer.json`:
+## Verification
 
-```json
-{
-    "repositories": [
-        {
-            "type": "git",
-            "url": "https://github.com/jlabedo/ultra.git"
-        }
-    ],
-    "require": {
-        "ultra/ultra": "dev-main"
-    }
-}
-```
-
-Merge these entries into the application's existing configuration, then run `composer update ultra/ultra --with-all-dependencies`. Commit the application's `composer.lock` to pin the installed commit. Review updates against the affected context contracts: the development branch has no backward compatibility guarantee.
-
-This installs the root package, including all building blocks and their runtime dependencies. The root package requires Symfony DependencyInjection and HttpKernel 8.1 or later. Composer reads the repository's root manifest; it does not discover the packages under `src/` as separate VCS packages. The root package replaces their Composer names so other dependencies can require those components without installing duplicate copies. Individual package distribution and versioned releases are future work.
-
-Declare the VCS repository in each consuming application's root manifest. It takes precedence over Packagist by default, where the name `ultra/ultra` is already used by an unrelated project. Composer does not inherit repository declarations from dependencies. See [Composer's VCS repository documentation](https://getcomposer.org/doc/05-repositories.md#vcs).
-
-The explicit `git` driver fetches the public repository over HTTPS without GitHub credentials or API metadata requests. Composer's automatic `vcs` driver uses the GitHub API and can request authentication when its rate limit is reached. This setting applies to Ultra; other dependencies keep their own download mechanisms. Ultra's development dependencies and development autoload mappings are not enabled, and its Composer scripts are not executed, when it is installed as an application dependency.
+| Change | Check | Completion criterion |
+| --- | --- | --- |
+| Behavior | [Context tests](#tests), including [PostgreSQL](#postgresql-tests) for persistence | Each changed guarantee has a passing functional case. Report skipped coverage. |
+| PHP source | [Mago](#mago) | Formatting, lint and analysis pass for their configured scopes. |
+| Installation or package isolation | [Composer consumers](#composer-consumers) | The affected application installs and runs with its declared dependencies. |
+| Test design | [Guarantee workflow](#refactoring-tests) | Each guarantee has an owner and removed cases have equivalent protection. |
+| Test duration or mutation coverage | [Timing audit](#timing-audit) or [mutation testing](#mutation-testing) | Compare identical selections under the same conditions. |
+| Performance | [Benchmarks](#benchmarks) | Validate sample results before comparing timings. |
+| Documentation | [Documentation checks](#documentation-changes) | Changed pages and incoming links resolve, including anchors. |
 
 ## Setup
 
@@ -34,12 +23,140 @@ The versioned [tools/composer.lock](../tools/composer.lock) pins development too
 
 For Postgres integration, start the database defined by [docker-compose.yml](../docker-compose.yml) with `docker compose up -d`.
 
+## Tests
+
+Run [PHPUnit](../bin/phpunit) from the repository root ([configuration](../phpunit.xml)):
+
+```bash
+bin/phpunit
+bin/phpunit --coverage-text
+bin/phpunit src/StoredState/Tests
+```
+
+For worker processes, fixture isolation, SQL traces or tooling, locate the [shared testing suite](../src/Testing/Tests/README.md).
+For functional application tests with Ultra's storage in memory across Symfony kernel reboots,
+see [in-memory test sessions](testing/in-memory.md).
+
+### Composer consumers
+
+The complete package's installation guarantee is owned by [ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php). It installs Ultra in a separate application without development dependencies and exercises mapper compilation, Symfony assembly, stores, and projection commands. The test belongs to `slow`, requires Composer on `PATH` and network access to resolve its public dependencies. Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
+The same suite exercises standalone packages, including in-memory test services and
+read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
+
+### PostgreSQL tests
+
+Postgres tests use the local database through DBAL's `pdo_pgsql` driver by default; PHP must have `pdo_pgsql` enabled.
+Set `ULTRA_TEST_POSTGRES_DSN` to use another database or driver. An explicit `pgsql://` DSN keeps the native `pgsql` driver.
+
+[`PostgresConnectionSupport`](../src/Testing/Postgres/PostgresConnectionSupport.php), provided by
+[`ultra/testing-postgres`](../src/Testing/Postgres/composer.json), owns PostgreSQL connection creation,
+sharing and reset independently of storage fixtures. Examples install it as a Composer development dependency.
+`sharedConnection($dsn)` reuses the primary session.
+Pass a name as the second argument
+to reuse a separate session for a concurrent actor; names identify independent connections within each DSN.
+Call `resetSharedConnection()` in `finally` to roll back nested transactions and release session advisory locks.
+Fixtures restore session settings they change, such as `search_path` or `lock_timeout`.
+Shared connections close at process shutdown. `CooperativeLockingTest` reuses a named competing session and
+bounds expected lock waits with a transaction-local `lock_timeout` of 10 ms, after the holder has acquired its locks.
+For isolated-schema setup with two shared sessions, see [IAM example verification](../examples/iam/README.md#exécution).
+
+For opt-in SQL observations, `PostgresConnectionSupport::connection($dsn, $configuration)` accepts DBAL
+configuration before the driver is created. `SqlTrace` and `SqlTraceMiddleware` collect driver SQL,
+parameters, types, durations, transaction calls and failures. See the
+[standalone SQL inspection example](../examples/mapped-table-sql/README.md#reuse-the-collector) for setup and
+measurement limits. Shared connections retain their existing assembly and are not retroactively instrumented.
+
+### Timing audit
+
+Run the audit from the repository root. From elsewhere, use the absolute path to the wrapper.
+
+```bash
+bin/phpunit-audit
+bin/phpunit-audit --runs=5 --top=30
+bin/phpunit-audit --runs=1 --top=10 -- src/StoredState/Tests
+bin/phpunit-audit -v
+bin/phpunit-audit --no-ansi > var/phpunit-audit.txt
+```
+
+Arguments after `--` go to PHPUnit. The wrapper runs from the repository root with its
+usual environment and [test selection](../phpunit.xml). Use `-v` for raw PHPUnit output
+on stderr and `--no-ansi` for a plain report on stdout. Failed runs surface their output.
+[Audit tests](../src/Testing/Tests/PhpunitAuditTest.php) cover exit status and invalid reports.
+
+- **Compare like runs.** The audit defaults to three passes without a process timeout.
+  A changed case selection stops the audit. Nonzero PHPUnit exit statuses are retained.
+- **Read the ranking.** Each pass sums datasets per method. The default report ranks
+  the top 20 by median total and shows case counts, slowest-case medians, failures
+  and skips. A spread above 20% of the median signals noise.
+- **Separate overhead.** Command time includes startup, discovery and temporary JUnit logging.
+  Case time includes setup and teardown but excludes providers and class hooks. The median
+  difference helps explain time outside cases.
+- **Interpret shares.** Context percentages use the sum of method medians. Check
+  `Unmapped` when adding contexts. The root mediator and mapper applications count
+  toward their contexts, while IAM has a separate integration category.
+
+### Mutation testing
+
+Target the package and its guarantee suite together.
+
+```bash
+bin/infection --filter=src/StoredState/MappedTable --test-framework-extra-args=src/StoredState/Tests/MappedTable
+```
+
+When covering `CooperativeLockingTest`, use `--threads=1`: its query guard names share database-wide advisory
+locks, even across isolated schemas. Run `--noop` with the same selection and settings before comparing results;
+all unchanged mutants must survive. Concurrent runs against that database can produce false detections.
+
+Report skipped coverage when the change requires database verification. Example applications may have their own Composer setup and test configuration; follow their local instructions.
+
+## Refactoring tests
+
+1. **Find the guarantee.** Locate its existing scenario in the owning context. Extend the case or provider when setup and assertions fit. Add a case for each uncovered outcome. Distribute cross-cutting features among their owners, such as deletion affecting buffering, observations, collection ownership and query guards.
+2. **Exercise the caller’s interface.** Name each case for the observable outcome. Reserve implementation-detail coverage for complex logic or hard-to-reproduce failures. Reuse fixtures for setup and cleanup, keeping assertions in the suites. Remove duplicate setup paths.
+3. **Prove the change.** For a regression, show the case failing on the previous implementation or a deliberately broken variant, then passing on the fix. For simple fixture changes or performance-only refactors, use existing functional suites or a disposable probe. Keep platform guarantees such as PostgreSQL DDL atomicity outside context suites.
+4. **Account for removed cases.** Before deletion, identify the remaining scenario protecting each guarantee. Compare covered source lines and detection of the same mutants on unchanged production code. Investigate survivors before adding cases.
+
+### Concurrency and isolation
+
+- For exclusion, acquire the holder’s lock first, observe a bounded competing `lock_timeout`, then retry after commit.
+- For resumption, observe the competing request waiting on that lock and verify the same request after release. A readiness barrier alone still permits sequential execution.
+- Use concurrent workers for requests that must overlap. Keep those cases in the `slow` group.
+- Give independent compilations distinct generated class identities. Reserve method-level process isolation for cases requiring a fresh interpreter.
+
+## Mago
+
+The repository's [Mago wrapper](../bin/mago) uses [mago.toml](../mago.toml). Run it from the repository root:
+
+```bash
+bin/mago format --check
+bin/mago lint
+bin/mago analyze
+bin/mago lint src/StoredState/StateStore/StateStore.php
+bin/mago config --show linter
+bin/mago list-files --command analyzer
+```
+
+The first run requires network access to download the platform binary. For download failures, see
+the [Composer installation guide](https://mago.carthage.software/latest/en/guide/installation/#composer).
+
+Check [mago.toml](../mago.toml) for file selection, exclusions and disabled diagnostics.
+Formatting reaches test fixtures that lint and analysis skip. Example applications share the
+`App` namespace but have separate dependencies, so analyze each with its own configuration.
+For shared infrastructure, check inclusion with `bin/mago list-files --command analyzer`.
+
+PHPDoc must describe stored values as well as accepted inputs. PHP converts numeric string array keys to integers;
+use `array-key` for maps that can contain such keys so analysis preserves necessary string conversions.
+Validation boundaries take unvalidated inputs and describe the narrower type only after validation. Review automatic
+analysis fixes against the guarantee suites before retaining them.
+
+Use `bin/mago format` to apply formatting with the same configuration.
+
 ## Continuous integration
 
-[GitHub Actions](../.github/workflows/checks.yml) runs Mago's formatting, lint and
-analysis checks, plus the default PHPUnit suites and the `slow` group, on pushes
-and pull requests. Test runs use PHP 8.5 and PostgreSQL 18, with the test DSN set
-explicitly. CI fails on skipped tests.
+[GitHub Actions](../.github/workflows/checks.yml) defines the PHP and PostgreSQL versions,
+extensions, readiness probe and exact check commands. To reproduce a test failure, use its
+explicit DSN and run the matching PHPUnit command. CI treats skipped cases as failures
+and runs Compliance separately from the root suite.
 
 ## Benchmarks
 
@@ -99,138 +216,78 @@ Use `/baseline` as the first script argument in place of `.`. Run the scripts
 from the current checkout for all revisions. Warm up each scenario before
 recording alternating samples.
 
-## Mago
-
-The repository's [Mago wrapper](../bin/mago) uses [mago.toml](../mago.toml). Run it from the repository root:
-
-```bash
-bin/mago format --check
-bin/mago lint
-bin/mago analyze
-bin/mago lint src/StoredState/StateStore/StateStore.php
-bin/mago config --show linter
-bin/mago list-files --command analyzer
-```
-
-The first run requires network access to download the platform binary. For download failures, see
-the [Composer installation guide](https://mago.carthage.software/latest/en/guide/installation/#composer).
-
-Source selection covers `src/`, `tests/`, `examples/*/src/**/*.php` and `examples/*/tests/**/*.php`.
-Analysis loads dependency metadata from `vendor/` and `tools/vendor/phpunit/`, where the tooling bootstrap
-installs PHPUnit. For progressive adoption, the analyzer excludes `src/*/Tests/**`, `tests/**` and `examples/**`.
-The linter excludes test scenarios, fixtures and integration applications under `src/*/Tests/**`, `tests/**`
-and `examples/*/tests/**`; example sources remain linted. All selected files remain formatted. Shared
-infrastructure in `src/Testing/` outside its `Tests/` directory remains analyzed and linted.
-The configuration disables selected stylistic rules and the linter's `cyclomatic-complexity`, `kan-defect`,
-`too-many-methods`, `excessive-parameter-list` and `halstead` metrics to avoid broad structural refactoring during
-adoption. The `no-else-clause` and `no-boolean-flag-parameter` rules are disabled: alternatives with shared
-continuation and boolean domain facts do not require structural changes solely to satisfy lint advice.
-Analyzer checks such as unused definitions, dead code and exception declarations are disabled as well.
-The analyzer ignores `mixed-assignment` because validation and dynamic dispatch
-boundaries legitimately assign values before their types are known. Other diagnostics involving `mixed`,
-concrete type errors and unresolved symbols remain reported. There is no baseline suppressing existing issues,
-so remaining analysis errors still fail the command.
-
-Example applications have overlapping `App` namespaces and separate dependency sets; their type analysis
-requires an application-specific configuration.
-
-PHPDoc must describe stored values as well as accepted inputs. PHP converts numeric string array keys to integers;
-use `array-key` for maps that can contain such keys so analysis preserves necessary string conversions.
-Validation boundaries take unvalidated inputs and describe the narrower type only after validation. Review automatic
-analysis fixes against the guarantee suites before retaining them.
-
-Use `bin/mago format` to apply formatting with the same configuration.
-
-## Tests
-
-Run [PHPUnit](../bin/phpunit) from the repository root ([configuration](../phpunit.xml)):
-
-```bash
-bin/phpunit
-bin/phpunit --coverage-text
-bin/phpunit src/StoredState/Tests
-```
-
-For functional application tests with Ultra's storage in memory across Symfony kernel reboots,
-see [in-memory test sessions](testing/in-memory.md).
-
-The complete package's installation guarantee is owned by [ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php). It installs Ultra in a separate application without development dependencies and exercises mapper compilation, Symfony assembly, stores, and projection commands. The test belongs to `slow`, requires Composer on `PATH` and network access to resolve its public dependencies. Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
-The same suite exercises standalone packages, including in-memory test services and
-read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
-
-Postgres tests use the local database through DBAL's `pdo_pgsql` driver by default; PHP must have `pdo_pgsql` enabled.
-Set `ULTRA_TEST_POSTGRES_DSN` to use another database or driver. An explicit `pgsql://` DSN keeps the native `pgsql` driver.
-
-[`PostgresConnectionSupport`](../src/Testing/Postgres/PostgresConnectionSupport.php), provided by
-[`ultra/testing-postgres`](../src/Testing/Postgres/composer.json), owns PostgreSQL connection creation,
-sharing and reset independently of storage fixtures. Examples install it as a Composer development dependency.
-`sharedConnection($dsn)` reuses the primary session.
-Pass a name as the second argument
-to reuse a separate session for a concurrent actor; names identify independent connections within each DSN.
-Call `resetSharedConnection()` in `finally` to roll back nested transactions and release session advisory locks.
-Fixtures restore session settings they change, such as `search_path` or `lock_timeout`.
-Shared connections close at process shutdown. `CooperativeLockingTest` reuses a named competing session and
-bounds expected lock waits with a transaction-local `lock_timeout` of 10 ms, after the holder has acquired its locks.
-For isolated-schema setup with two shared sessions, see [IAM example verification](../examples/iam/README.md#exécution).
-
-For opt-in SQL observations, `PostgresConnectionSupport::connection($dsn, $configuration)` accepts DBAL
-configuration before the driver is created. `SqlTrace` and `SqlTraceMiddleware` collect driver SQL,
-parameters, types, durations, transaction calls and failures. See the
-[standalone SQL inspection example](../examples/mapped-table-sql/README.md#reuse-the-collector) for setup and
-measurement limits. Shared connections retain their existing assembly and are not retroactively instrumented.
-
-### Timing audit
-
-After setup, run the executable audit from any directory:
-
-```bash
-bin/phpunit-audit
-bin/phpunit-audit --runs=5 --top=30
-bin/phpunit-audit --runs=1 --top=10 -- src/StoredState/Tests
-bin/phpunit-audit -v
-bin/phpunit-audit --no-ansi > var/phpunit-audit.txt
-```
-
-The audit uses Symfony Process to run the existing `bin/phpunit` wrapper from the repository root three times by default, without a process timeout. It preserves the wrapper's environment, PHPUnit configuration and PAO. The default test selection and excluded groups come from [phpunit.xml](../phpunit.xml). Arguments after `--` are passed to PHPUnit.
-
-Symfony Console renders the report on stdout with styled summaries and aligned tables of runs, slowest methods and functional contexts. Long method names and source locations wrap to fit the terminal. Use `--no-ansi` to save plain text as shown above. Progress goes to stderr; raw PHPUnit/PAO output is streamed there with `-v` and shown on unsuccessful runs. Symfony Console also provides `--help`, verbosity and color options.
-
-Each passage writes a temporary JUnit report, removed after collection. Command durations include process startup, test discovery and JUnit logging; dependency installation is excluded by requiring installed dependencies before starting. PHPUnit's individual case durations include `setUp` and `tearDown`, but exclude work such as data-provider evaluation and class-level hooks. The report also shows the median difference between command duration and summed case durations.
-
-The top 20 methods are ranked by the median of their total case duration per passage, combining all datasets before taking the median. The report includes the case count, the median of each passage's slowest case, failures/skips and variation. A spread greater than 20% of the median is flagged; it is a noise indicator, not a performance budget. Nonzero PHPUnit exit statuses are retained, and changes to the case selection between passages stop the audit rather than producing an inconsistent ranking.
-
-Functional context totals sum these method medians; percentages refer to that sum, not the total command duration. Attribution uses the context directory under `src/`, following [documentation routing](README.md#task-routing). All package roles and test subdirectories within a context share that attribution. The root mediator and mapper applications belong to their corresponding contexts; IAM has a separate integration category. New contexts without an attribution appear as `Unmapped` until the audit's mapping is updated.
-
-For mutation testing:
-
-```bash
-bin/infection --filter=src/StoredState/MappedTable --test-framework-extra-args=src/StoredState/Tests/MappedTable
-```
-
-When covering `CooperativeLockingTest`, use `--threads=1`: its query guard names share database-wide advisory
-locks, even across isolated schemas. Run `--noop` with the same selection and settings before comparing results;
-all unchanged mutants must survive. Concurrent runs against that database can produce false detections.
-
-Report skipped coverage when the change requires database verification. Example applications may have their own Composer setup and test configuration; follow their local instructions.
-
-## Refactoring tests
-
-Use the owning context's guarantees to organize suites and name cases by observable outcomes. For each change, find the existing scenario protecting its guarantee. Extend that case or its data provider when the arrangement and assertions fit; add a case or suite for a distinct guarantee that remains unprotected. When a feature spans guarantees, distribute its cases among their existing owners: deletion can affect buffering, observations, collection ownership and query guards. Review nearby cases for duplication as part of the same change, and extend their shared fixture instead of creating a parallel setup path.
-
-Exercise behavior through the caller's interface. Reserve implementation-detail coverage for complex logic or hard-to-reproduce failures. Share setup and cleanup, keeping assertions in the suites. Verify simple fixture changes and performance-only refactors through existing functional suites or a disposable probe; PostgreSQL's own DDL atomicity does not need a context guarantee suite.
-
-For concurrency, establish the critical state before releasing the competitor. An exclusion test can acquire the holder's lock, check a bounded `lock_timeout` in the competing transaction, then retry after commit. To verify that an in-flight request resumes correctly, observe it waiting on the held lock and check that same request after release. Name the case for the guarantee it demonstrates; a readiness barrier alone can still allow sequential execution.
-
-Before deleting a case, identify the remaining scenario protecting its guarantee and compare covered source lines and detection of the same mutants on unchanged production code. Investigate surviving mutants before adding cases. Verify claimed regression tests against the previous implementation or a deliberately broken variant; a performance refactor can preserve an existing guarantee without introducing another regression case.
-
-Give independent generated compilations distinct class identities; reserve method-level process isolation for cases that need a fresh interpreter. Use concurrent workers only when the scenario requires requests in flight together, and keep these cases in the `slow` group.
-
 ## Reviewing changes
 
 Review against the [contributor rules](../AGENTS.md) and the affected [context contracts](README.md#task-routing). Assess supporting edits using the [test workflow](#refactoring-tests) and [documentation rules](#documentation-changes); retain changes that make the requested behavior easier to understand or verify.
 
 ## Documentation changes
 
-Update the owning context page when a guarantee or caller responsibility changes. Keep local fixture and harness implementation details in code when they do not change that contract.
+1. Locate the [reference owner](README.md#reference-ownership). Keep fixture and harness details in code unless they affect the contract.
+2. Check changed guarantees against implementation and tests. Label proposals and historical results with their scope.
+3. Resolve each relative link from its source page. For moved pages or headings, check incoming links and their section anchors too.
+4. Run `git diff --check`. For documentation-only changes, run the relevant application tests when executable examples change or a claim needs runtime verification.
 
-Verify relative file links and section anchors in changed pages and their incoming references. Run `git diff --check`. A documentation-only change does not require executing the application suite unless it changes executable examples or claims that need runtime verification.
+## Commit messages
+
+Write commit messages in English so history uses the same vocabulary as code and contracts. Use this subject format:
+
+```text
+type(Context): imperative description of the change
+```
+
+1. Choose the type by purpose. A correction with regression coverage still uses `fix`.
+2. Copy the exact directory name from `src/` for the owning context, including compiler and integration changes. Use `Testing` for shared test infrastructure and `Repository` for repository-wide work or changes without a single owner.
+3. Describe the behavior, guarantee or constraint in an imperative subject readable in `git log --oneline`. Preserve exact code identifiers and domain terms.
+4. For cross-context work, name the other contexts in the body. When the subject leaves the reason or consequences unclear, explain the trigger, tradeoffs, relevant symbols or contract paths and verification performed or skipped.
+5. Compare the message with the staged diff. Split unrelated changes and account for every remaining change.
+
+| Purpose | Type |
+| --- | --- |
+| New behavior, correction or performance improvement | `feat`, `fix` or `perf` |
+| Restructuring with unchanged behavior | `refactor` |
+| Tests only or documentation only | `test` or `docs` |
+| Dependencies or build tooling | `build` |
+| CI configuration | `ci` |
+
+```text
+fix(Mapper): isolate generated normalizer identities by compilation namespace
+test(MessageHandling): run binding compilation failures in process
+perf(StoredState): bound cooperative lock waits in PostgreSQL tests
+docs(Repository): define searchable commit messages
+```
+
+## Installing in an application
+
+Install Git and check the [root runtime requirements](../composer.json), including PHP 8.5+
+and the Symfony version constraints. Merge the following entries into the consuming
+application’s root `composer.json`. Composer reads repositories only from the root application.
+
+```json
+{
+    "repositories": [
+        {
+            "type": "git",
+            "url": "https://github.com/jlabedo/ultra.git"
+        }
+    ],
+    "require": {
+        "ultra/ultra": "dev-main"
+    }
+}
+```
+
+1. Run `composer update ultra/ultra --with-all-dependencies`.
+2. Verify that `composer.lock` points to `jlabedo/ultra` and commit the lock file to pin
+   the revision. The same package name on Packagist belongs to an unrelated project.
+3. Before upgrading, check affected [context contracts](README.md#task-routing).
+   The development branch can introduce breaking changes.
+
+### What Composer installs
+
+The [Git driver](https://getcomposer.org/doc/05-repositories.md#vcs) fetches Ultra over
+HTTPS without GitHub API metadata requests. Other dependencies use their own download mechanisms.
+
+Composer installs the monorepo as one package with its runtime dependencies. The root
+`replace` entries satisfy individual component requirements. Nested manifests under
+`src/` do not become separate VCS packages. Ultra’s development dependencies,
+development autoload mappings and repository scripts stay outside the consuming application.

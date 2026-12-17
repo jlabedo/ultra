@@ -1,26 +1,16 @@
 # Mapped Table
 
-Adapter-backed row-set unit of work for explicitly buffered row operations.
+`MappedRowSet` buffers row changes and optimistic expectations. `MappedTableUnitOfWork`
+orders and flushes its row sets through one adapter on one storage resource.
 
-## Purpose
-
-`Ultra\MappedTable\MappedRowSet` buffers row-level changes. `MappedTableUnitOfWork` flushes all of its
-row sets through one adapter bound to a single storage resource.
-
-The core package owns:
-
-- row-plan buffering
-- read-through access that reflects buffered row changes before flush
-- row-set reads that reflect buffered row changes before flush
-- optimistic expectation merging
-- row-set key expectations for detecting inserts and deletes
-- dependency ordering and row ordering for concurrent writers
-- fluent row update configuration
-
-Adapters own:
-
-- how a storage backend is persisted
-- backend-specific concurrency checks
+| Task | Start with | Check before flush |
+| --- | --- | --- |
+| Map a table | [Schema compilation](#compile-row-sets-from-schema) or [manual assembly](#manual-assembly-and-whole-table-membership) | Declare the full immutable key and [column codecs](#column-codecs). |
+| Reconcile a collection | [Owner keys](#defined-row-sets-and-owner-collections) | Observe membership if concurrent inserts or deletions must invalidate the decision. |
+| Protect a read | [Row observations](#reading-and-observing-rows) or [query guards](query-guards.md) | Enable [absence checks](#table-policy) for missing keys that may remain check-only. |
+| Compose writes | [Increments](#incrementing-integer-columns), [JSONB](#updating-jsonb-objects) or [conditions](#conditional-column-writes) | Check missing-row behavior and operation order. |
+| Implement storage | [Adapter contract](#adapter-contract) and [coordinated flush](#coordinated-flush) | Keep checks and writes in the same transaction. |
+| Investigate PostgreSQL | [Key requirements](#postgresql-adapter), [batches](#statement-batching) and [SQL inspection](#sql-inspection) | Verify the actual statements and rollback path. |
 
 ## Defined row sets and owner collections
 
@@ -149,6 +139,8 @@ the caller rolls back and clears the pending buffers. The transactional unit of 
 expectation or a mutation. It immediately validates each key value through its column codec and
 stores the resulting `int` or `string` in the handle's `MappedKey`.
 
+### Key normalization
+
 For a single-column key, pass the input value directly. For example, a `date` key accepts a
 `DateTimeImmutable` and uses the calendar date in the object's time zone. Arrays passed to `withKey()`
 are interpreted as complete keys by column name. If a column's codec accepts an array value, place it
@@ -158,6 +150,8 @@ an associative key when constructed and exposes its normalized key as a `MappedK
 The built-in integer codec accepts integers and signed decimal strings as keys. For example, `01`
 and `1` address the same buffered row and produce one row plan. The same key normalization applies
 to owners and to expectations on a key column.
+
+### Read one row
 
 ```php
 $line = $lines->withKey(['order_id' => 'o-42', 'line_id' => 'l-7']);
@@ -176,6 +170,8 @@ It adds value expectations only for returned non-key columns read from storage, 
 `null`. Buffered column values leave existing storage expectations in place. Use `observe([])` to
 depend on existence alone.
 
+### Grouped reads
+
 `getMany($keys, $columns)` reads known keys of one table with the same projection and buffered view as
 `get()`. It shares a single storage read for keys that need it and registers no expectations. The result
 is a list in input order, including repeated keys and `null` for each missing row. An empty input
@@ -187,6 +183,8 @@ unapplied.
 Use a membership observation or query guard when the decision depends on how the keys were selected.
 
 Use a fresh handle after the buffer is flushed or cleared.
+
+### Read an owner collection
 
 `rowsForOwner($owner, $columns)` returns the owner's rows as `MappedRow` objects with a separate complete key.
 Omit `$columns` or pass `null` to return all mapped non-key columns. Pass `[]` for the complete keys alone
@@ -332,6 +330,8 @@ $database->transactional($unitOfWork->flush(...));
 ```
 
 `withKey($key)->delete()` buffers a conditional deletion, retaining existing column and presence expectations.
+### Deletion and cancelled inserts
+
 Deleting a row without a buffered insertion or absence expectation requires it to exist at flush.
 A deletion cancels a buffered insertion and keeps the row absent in the local view until flush or clear.
 When only the insertion required absence, the cancellation emits no SQL for that key. Any row already in
@@ -341,6 +341,8 @@ An explicit or observed absence survives cancellation. An observation of the buf
 membership expectation that delegates checking its key to the insertion's row plan also retains the
 absence check. Deleting an expected-absent row without a pending insertion checks that absence and
 rejects a competing creation.
+
+### Whole-table membership
 
 A row set without owner columns supports whole-table membership operations.
 `expectSameRowKeys(...)` buffers an optimistic expectation that the table's row-key set has not changed before
@@ -487,11 +489,15 @@ configured for UTF-8. These settings are the application's responsibility. A tab
 different key collation can use a UUID primary key for Mapped Table.
 For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL default.
 
+### Concurrent membership checks
+
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
 In the default multi-writer mode, row-set key expectations acquire transaction-scoped advisory locks.
 For owner-scoped expectations, PostgreSQL handles up to 256 owners per batch, subject to the bind parameter
 limit. It first acquires the owner locks in plan order, then reads the complete row keys for those owners
 in a separate statement. Under `READ COMMITTED` the read takes its snapshot after any wait for those locks.
+
+### Statement batching
 
 Consecutive updates with the same ordered lists of written and expected columns and the same SQL
 expression shapes can share a statement. A change of shape starts a separate batch. Deletions and
@@ -515,6 +521,8 @@ A mismatch between planned and affected rows raises `ConcurrencyException`. Roll
 conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
 triggers once per statement and chooses the order in which a statement visits its rows. See the
 [flush benchmark](mapped-table-postgres-benchmark.md).
+
+### Check-only expectations
 
 Present rows with check-only expectations are checked in one `SELECT ... FOR SHARE` per table and stay locked
 against concurrent writers until the transaction ends.

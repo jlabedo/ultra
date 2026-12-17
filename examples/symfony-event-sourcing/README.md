@@ -10,6 +10,11 @@ Prérequis : PHP 8.5 avec `pdo_pgsql`, Composer et PostgreSQL 18 (la version uti
 par le dépôt). Depuis la racine du dépôt, `docker compose up -d` démarre la base
 locale décrite dans le [guide de développement](../../docs/development.md#setup).
 
+Utiliser une base dédiée ou un schéma PostgreSQL vide. `schema` crée les tables
+une seule fois et échoue si celles de l'event store existent déjà. La création est
+transactionnelle. `DATABASE_URL` a pour valeur par défaut la connexion locale ci-dessous.
+L'application n'utilise pas de fichier `.env`.
+
 ```bash
 cd examples/symfony-event-sourcing
 composer install
@@ -22,10 +27,7 @@ php bin/console ultra:cache-refresh:drain order_summary
 php bin/console app:orders list
 ```
 
-Utiliser une base dédiée ou un schéma PostgreSQL vide : `schema` crée les tables
-une seule fois et échoue si celles de l'event store existent déjà. La création est
-transactionnelle. `DATABASE_URL` a pour valeur par défaut la connexion locale ci-dessus ;
-l'application n'utilise pas de fichier `.env`.
+### Vérifier le rattrapage
 
 `app:orders list` affiche les lignes de `order_summary`. La liste est vide avant
 le passage du worker et contient ensuite `order-1`, `Ada`, `shipped`. Les invocations sont
@@ -33,9 +35,9 @@ des processus indépendants : événements, activité et checkpoints sont persis
 Une deuxième création ou expédition du même identifiant est refusée.
 
 Les commandes passent par `MediatorInterface` et ses handlers de décision.
-La commande traite les lots CacheRefresh disponibles, puis se termine. Chaque lot est appliqué dans sa propre transaction.
+`ultra:cache-refresh:drain` traite les lots CacheRefresh disponibles, puis se termine. Chaque lot est appliqué dans sa propre transaction.
 
-Pour déployer une nouvelle version, créer sa table de lecture et lui donner un identifiant distinct. La commande `ultra:projection:register <projection-id>` planifie son rejeu depuis le début. L’ancienne table reste disponible pendant le rattrapage.
+Pour déployer une nouvelle version, suivre le [remplacement d’une projection](../../docs/projections/README.md#rebuilding-and-replacing-projections).
 
 ## Parcours et responsabilités
 
@@ -88,6 +90,8 @@ sans extension `hstore`. L'exemple utilise les packages locaux via le dépôt Co
 [guide d'installation](../../docs/development.md#installing-in-an-application).
 
 ## Vérification
+
+Depuis `examples/symfony-event-sourcing`, conserver la même `DATABASE_URL`.
 
 ```bash
 composer test

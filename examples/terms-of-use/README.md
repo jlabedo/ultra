@@ -1,6 +1,9 @@
 # Terms of Use example
 
-This small Symfony application models a single current set of terms of use.
+Compare this event-sourced application with the [stored-state version](../terms-of-use-state-store/README.md).
+Both expose the same HTTP API and apply the following rules.
+
+## Acceptance rules
 
 - `DefineTermsOfUse` makes an identifier/URL pair current.
 - `AcceptCurrentTermsOfUse` records the exact pair currently in force for a user.
@@ -10,11 +13,15 @@ The acceptance stores both the identifier and URL. Consequently, changing either
 one requires a fresh acceptance. A user does not need to accept anything while
 no current terms have been defined.
 
-The write commands load the current-terms and user streams together. This gives
-the acceptance command optimistic concurrency over both streams: it cannot
-silently accept an outdated version if the terms change concurrently.
+[DefineTermsOfUse](src/TermsOfUse/Write/DefineTermsOfUse.php) loads only the current terms.
+[AcceptCurrentTermsOfUse](src/TermsOfUse/Write/AcceptCurrentTermsOfUse.php) loads both
+the current terms and the user's acceptance. An intervening change to either stream
+invalidates the guarded append.
 
 ## Run
+
+From `examples/terms-of-use`, run the [flow tests](tests/TermsOfUseFlowTest.php)
+to verify the full sequence in one kernel. The last command starts the optional HTTP server.
 
 ```bash
 composer install
@@ -22,11 +29,11 @@ composer test
 symfony server:start --dir=public
 ```
 
-The example uses `InMemoryEventStore`; restarting the application clears its
-data. Replace that service with a durable event-store implementation for a
-production application.
-
 ## HTTP API
+
+The [configured event store](config/services.yaml) lives in memory. Treat the calls
+below as individual request examples. To preserve events across independent requests,
+configure a [persistent event store](../../docs/event-sourcing/postgres.md).
 
 ```bash
 curl -X PUT http://127.0.0.1:8000/terms-of-use/current \

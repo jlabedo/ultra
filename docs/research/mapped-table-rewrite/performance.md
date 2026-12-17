@@ -1,7 +1,9 @@
 # MappedTable performance reference
 
+## Prepare the workloads
+
 Use one PostgreSQL connection and a dedicated temporary table with columns `owner TEXT`, `id INTEGER`
-and `status TEXT NOT NULL`, primary key `(owner, id)). Declare `owner` as the collection key and prepare
+and `status TEXT NOT NULL`, primary key `(owner, id)`. Declare `owner` as the collection key and prepare
 all static mapping information ahead of the measured run. Reset and seed the table outside each sample.
 
 | Workload | Action and expected final state |
@@ -12,11 +14,15 @@ all static mapping information ahead of the measured run. Reset and seed the tab
 | `reconcile-200` | Seed 100 draft items for each of A and B. Observe A's keys. Reconcile A to IDs 1 through 50 with status `paid`, reconcile B to empty and flush. Only the 50 paid items for A should remain. |
 | `guarded-100` | Observe a guarded SQL count for owner A in an empty table. Insert 100 paid items for A in the same unit of work. During flush acquire the guard and replay the count before the inserts. Verify the 100 paid items. |
 
+## Measure time and memory
+
 Run sequentially on an idle database with five warmups and 30 measured operations per workload. Measure
 wall time from the start of the decision through transaction completion and clearing the buffer. Include all
 storage calls during that operation. Run fixture setup, verification and connection setup outside the timer.
 Record the additional PHP allocation at its peak during each sample, relative to the amount immediately
 before the decision. Report medians and the nearest-rank p95 across samples.
+
+## Count driver calls
 
 Trace a separate execution per workload. Count executed SQL statements, excluding transaction calls and
 fixture statements. Report the number of INSERT, UPDATE, DELETE and SELECT statements, and the number

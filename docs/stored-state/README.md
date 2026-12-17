@@ -1,23 +1,26 @@
 # State Store
 
-Mapper-backed object state loading, saving and deletion on top of `Ultra\MappedTable\MappedRowSet`.
+`StateStore` hydrates typed readonly states through Mapper and buffers changes in
+[MappedTable](mapped-table.md). Choose a read by the facts that must still hold at flush.
 
-## Purpose
+| Decision depends on | Read | Protection |
+| --- | --- | --- |
+| Display only | `load()` or `exists()` | None |
+| Root presence | `observeExists()` | Creation or deletion |
+| State values and collection membership | `observe()` or `observeMany()` | Optimistic root columns and item keys |
+| Rows selected by a predicate | [Query guard](query-guards.md) | Replay under cooperative locks |
 
-`Ultra\StateStore\StateStore` lets you treat one mapped row as a typed readonly state object:
+Inside a [unit of work](../transactions/README.md#unitofwork), ship the
+[example order](../../src/StoredState/Tests/Support/States.php) only if it exists.
+For an absent order, the observation still needs a check at flush.
+Enable [absence checks](mapped-table.md#table-policy) on the orders table.
 
 ```php
 $state = $stateStore->observe(OrderState::class, 'order-123');
-$changedState = $state->withOrderStatus('shipped');
-$stateStore->save($changedState);
+if (null !== $state) {
+    $stateStore->save($state->withOrderStatus('shipped'));
+}
 ```
-
-The package owns:
-
-- attribute-based state-to-row mapping
-- row hydration through `Ultra\Mapper\UltraNormalizer`
-- optimistic write expectations backed by `Ultra\MappedTable`
-- support for multiple state classes over the same table
 
 ## Mapping and integration
 
@@ -47,8 +50,7 @@ presence or absence. It selects the identifier columns, without hydrating the st
 its collections. Column changes and collection changes do not invalidate this observation;
 a competing deletion or creation does. It sees buffered writes and retains earlier expectations.
 Use it for references whose existence is the only dependency. Use `observe()` when the decision
-also depends on values or collection membership. Existing stronger expectations are not removed
-by a subsequent `observeExists()` call.
+also depends on values or collection membership.
 
 The presence check also applies to states containing only an identifier or having no optimistic columns.
 Columns marked `optimistic: false` remain excluded from value comparisons. Scalar and composite identifiers use
@@ -74,7 +76,7 @@ When a missing row stays an absence check in the final plan, enable
 
 State classes targeting the same physical table and complete key mapping share the container's
 `MappedRowSet`. Each state class reads and writes the columns it maps. See [Symfony integration](symfony.md)
-for the required definitions and [mapping](mapping.md) for manual assembly.
+for the required definitions and [mapping](mapping.md) for column and collection attributes.
 
 ## Deletion
 

@@ -24,7 +24,7 @@ remain check-only in the flush plan.
 
 `#[StateReader]` resolves bindings and loads stored states without registering the decision handler's optimistic expectations. Enroll those dependencies explicitly when a reader participates in a decision.
 
-This is only part of a decision's consistency boundary. The caller is responsible for additional dependencies, including reads performed by services and queries that need explicit expectations or query guards. See [StateStore](../stored-state/README.md) for those mechanisms.
+This is only part of a decision's consistency boundary. The caller is responsible for additional dependencies, including reads performed by services and queries that need explicit expectations or query guards. Use [row observations](../stored-state/README.md#reads-and-observations) or [query guards](../stored-state/query-guards.md) for those dependencies.
 
 ## Commands as decision effects
 

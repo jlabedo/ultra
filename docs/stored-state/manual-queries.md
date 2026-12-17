@@ -1,9 +1,9 @@
 # Manual queries and deferred guards
 
-Read when a set-based invariant needs explicit query expectations or locks without compiled dependency declarations. For named dependency guards, use the [query guard contract](query-guards.md).
+Use manual guards when the application chooses the lock keys for every writer.
+For dependencies derived from row plans, use [named query guards](query-guards.md).
 
-
-For rules expressed as SQL queries, record the guards and the observed results during the decision:
+## Record the decision
 
 ```php
 $unitOfWork->run(function () use ($stateStore, $repository, $company, $room, $slot, $booking): void {
@@ -22,18 +22,27 @@ $unitOfWork->run(function () use ($stateStore, $repository, $company, $room, $sl
 });
 ```
 
+### Make the result repeatable
+
+Callbacks must be read-only, repeatable, and use the flush connection. Capture stable parameters
+and query committed data directly. `StateStore::load()` includes buffered changes. Query results are compared **before this unit of
+work's writes**. Account for pending changes separately when deciding, without adding them to the SQL expectation.
+The unguarded API has no dependency metadata, so it cannot detect when these results ignore affected local writes.
+
 `observeQuery($query, ?string $name = null)` executes the callback immediately, registers its result as the expected
 value, and returns it. `expectQuery($query, $expected, ?string $name = null)` registers an expectation without
 executing the callback. Expected values must be scalars, null or arrays of these values. Comparison uses `===`:
 cast database numeric values, normalize timestamps, and sort unordered query results in the callback. A mismatch
 throws `Ultra\UnitOfWork\Exception\ConcurrencyException`; the optional name identifies the failed expectation.
 
+### Coordinate all writers
+
 `lock($state)` records a guard for the state's physical table and mapped key, including
 composite keys and missing rows. Registering a guard takes no database lock. It neither replaces `expect()` nor protects against writers that
 do not request the same guard. The developer chooses the guards and must use them in every action affecting the
 invariant: booking, cancellation, reschedule and bulk closure, for example.
 
-The MappedTable coordinator flushes StateStore work in **one transaction**:
+## Flush in one transaction
 
 1. Derive any compiled query guards, acquire them in name/value order, then acquire requested manual advisory locks
    in physical table/key order.
@@ -49,8 +58,3 @@ or rolls back the entire flush and clears the queues on success or failure. Call
 and guard-only work also counts as pending. This mechanism uses no `SERIALIZABLE` isolation and does not prelock
 every row that will be written. Ordered manual guards do not remove every possible database deadlock, particularly
 when other writers or callbacks acquire additional locks in a different order.
-
-Callbacks must be read-only, repeatable, and use the flush connection. Capture stable parameters; they must read
-committed database data, not `StateStore::load()`'s buffered view. Query results are compared **before this unit of
-work's writes**. Account for pending changes separately when deciding, without adding them to the SQL expectation.
-The unguarded API has no dependency metadata, so it cannot detect when these results ignore affected local writes.

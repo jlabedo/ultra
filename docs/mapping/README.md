@@ -1,8 +1,11 @@
 # Mapper
 
-Mapper has a role similar to the normalization part of Symfony Serializer: it transforms PHP objects into PHP arrays and reconstructs objects from those representations. Its APIs also support scalar values where appropriate. It does not provide JSON or XML encoding and decoding, and business rules belong to the application. Object-to-object conversion remains an open evolution rather than a current promised capability.
+Mapper converts PHP objects to arrays or scalar representations and reconstructs
+objects from them. Applications own encoding and business rules. For representation
+choices, see [collections in unions](#unions-with-collections), [dates](#dates),
+[Symfony UUIDs](#symfony-uuids) or [custom normalizers](#custom-normalizers).
 
-Compiled normalizers are a central example of Ultra's preference for moving work to compilation. See the [compilation decision](../adr/0002-prefer-compiled-runtime-code.md).
+## Require precompiled normalizers
 
 By default, `UltraNormalizer` generates missing normalizers on first use when Mapper_Compiler is available,
 then caches and loads the generated PHP classes. Set `allowRuntimeGeneration: false` on `UltraNormalizer`
@@ -45,6 +48,8 @@ When a nested mapped type shares the root type's source file, the compiler emits
 for the root type. PHP executes the check when the normalizer file is first loaded, so classes from the same
 source file are available before hydrating nested objects, including items in collections. The usual
 autoloader must be able to load the root type.
+
+## Isolate generated classes
 
 `UltraNormalizer`, `MapperCompilerPass` and `MapperExtension` accept a `generationNamespace` argument,
 defaulting to `Ultra\Normalizer\Generated`. Use a distinct namespace for each configuration that affects generated

@@ -1,9 +1,10 @@
 # Treat projections as cache families
 
-**Implemented.** This extends [ADR 0005](0005-asynchronous-refresh.md) with
-synchronous targeted refresh and replaces mutable layouts with fixed instances.
-See [Cache refresh](../cache-refresh/README.md), [Projections](../projections/README.md)
-and [execution diagrams](../research/cache-refresh-projections.md).
+This decision extends [ADR 0005](0005-asynchronous-refresh.md) with synchronous targeted
+refresh and replaces mutable layouts with fixed instances. For implementation details,
+follow [typed invalidations](../cache-refresh/README.md#typed-invalidations) or
+[projection checkpoints](../projections/README.md#partition-and-traversal-checkpoints).
+For a worked example, compare the [two schedules](../research/cache-refresh-projections.md#one-append-two-possible-schedules).
 
 ## Decision
 
@@ -11,7 +12,7 @@ A family defines how to calculate a view. A projection is the family that
 calculates it by replaying EventStore history. A customer total can instead
 be recalculated from current rows. Both can run in either mode.
 
-The unit of freshness is a [refresh scope](../../GLOSSARY.md). A synchronous
+The unit of freshness is a [refresh scope](../../GLOSSARY.md#refresh-scope). A synchronous
 family finishes affected scopes in the transaction that changes its source.
 For a source produced by a worker, that means the worker transaction. The
 original command may have committed earlier. An asynchronous family records

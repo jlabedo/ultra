@@ -1,7 +1,16 @@
 # Cache refresh and projections
 
-Examples and experiments for the [cache family architecture](../adr/0006-cache-families.md). The current contracts live in
-[Cache refresh](../cache-refresh/README.md) and [Projections](../projections/README.md).
+For current behavior, use [Cache refresh](../cache-refresh/README.md) and
+[Projections](../projections/README.md). [ADR 0006](../adr/0006-cache-families.md)
+records the design choice.
+
+| Investigation | Evidence |
+| --- | --- |
+| Which transaction sees the result? | [Append schedules](#one-append-two-possible-schedules), [flush waves](#process-one-wave-at-a-time) and [failure boundaries](#failure-and-reprocessing-boundaries) |
+| What if data changes behind the cursor? | [Corrections during construction](#corrections-during-construction) and [pilot verification](#pilot-verification-scenarios) |
+| Could row plans emit tags automatically? | [Proposed producer](#optional-producer-for-mappedtable) and [validation cases](#verification-before-enabling-automatic-production) |
+| How does replay affect writers? | [Concurrent replay](#concurrent-replay-measurements), [append cost](#event-store-choice-and-append-cost) and [page size](#projection-traversal-page-size) |
+| Why do grouped reads vary by environment? | [Published port](#why-grouped-reads-were-slower-through-the-published-port) and [direct network](#grouped-replay-on-the-direct-docker-network) |
 
 ## What is shared today?
 
@@ -322,8 +331,8 @@ Q3 receives no request. The traversal and correction for Q2 remain independent.
 
 ## Optional producer for MappedTable
 
-Start with explicit tags and EventStore routing. An optional integration can
-later derive the same tags from [coordinated row writes](../stored-state/mapped-table.md#coordinated-flush).
+**Proposal.** Applications currently supply explicit tags or use EventStore routing.
+A future integration could derive the same tags from [coordinated row writes](../stored-state/mapped-table.md#coordinated-flush).
 The cache engine only consumes the resulting tags. MappedTable keeps ownership
 of plan semantics. Keep the integration optional in both packages.
 
@@ -413,6 +422,10 @@ late commits and targeted corrections during backfill. The [worker suite](../../
 covers a lock conflict in a later wave and retry of the original request.
 
 ## First implementation measurements
+
+These results describe the revisions and environments named in each experiment.
+To repeat them, use the [direct PostgreSQL protocol](../development.md#direct-postgresql-benchmarks)
+and validate the resulting views before comparing timings.
 
 Local PostgreSQL 18.6, QueryStreams, comparing `ba1c7d55` with the single-work
 implementation. The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php)

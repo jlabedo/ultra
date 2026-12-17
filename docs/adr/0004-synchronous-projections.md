@@ -1,6 +1,8 @@
 # Synchronous projections and reconstruction
 
-Superseded by [asynchronous projection and cache refresh](0005-asynchronous-refresh.md).
+**Historical.** [ADR 0005](0005-asynchronous-refresh.md) retired the activation protocol below.
+For synchronous refresh today, use [ADR 0006](0006-cache-families.md) and the
+[projection contract](../projections/README.md#synchronous-projections).
 
 ## Decision
 
@@ -34,16 +36,3 @@ Writers and worker application transactions hold a shared transaction-scoped bar
 Catch-up uses the event store's gap-aware checkpoints and persistent reads, never the pending-event overlay or a naive maximum sequence. Activity and queue messages remain scheduling hints. Reconstruction must be explicitly started for a new projection even when there are no new appends.
 
 Only appends handling a locally declared synchronous projection acquire the shared registration barrier. First registration can proceed alongside unrelated appends. Checking every registered definition on each append required a registry scan even for unrelated events. Writers now check only matching synchronous definitions as part of their phase lookup. Deployment owns compatibility across writers under this original deployment contract. Online replacement while serving an older read-model generation is outside this first design.
-
-## Verification and implementation tracking
-
-The authoritative current behavior belongs in [the projection contract](../projections/README.md). This ADR records the target design, not a claim that every item below is already implemented.
-
-- [x] Declaration modes and validation.
-- [x] Shared batch execution and private persistence participants.
-- [x] Single transactional append integration, direct and buffered.
-- [x] Managed activation state and transaction-scoped barriers, memory and PostgreSQL adapters.
-- [x] Managed worker validation and explicit reconstruction/activation.
-- [x] Symfony assembly and operator entry points.
-- [x] Functional coverage of modes, rollback, buffering, resume and concurrency.
-- [x] Updated current contracts and deployment constraints.

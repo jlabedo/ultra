@@ -3,20 +3,14 @@
 One `UnitOfWork` coordinates ordered participants and a transaction manager. Reuse it for
 sequential work. Concurrent operations need separate instances and buffers.
 
+For application code, start with [run and nested failures](#unitofwork).
+For immediate SQL or locks, check [transaction ownership](#recommended-ownership).
+For a custom participant, implement the lifecycle below and choose a [priority](#priority).
+
 ## Core Contract
 
-```php
-interface UnitOfWorkParticipant
-{
-    public function hasPendingChanges(): bool;
-
-    public function flush(): void;
-
-    public function clear(): void;
-}
-```
-
-`UnitOfWorkParticipant` implementations do not open transactions themselves.
+[UnitOfWorkParticipant](../../src/UnitOfWork/Runtime/UnitOfWorkParticipant.php)
+leaves transaction management to the caller.
 
 - `hasPendingChanges()` returns true only when flushing would perform transactional work.
 - `flush()` assumes the caller has already opened the surrounding transaction, if one is needed.

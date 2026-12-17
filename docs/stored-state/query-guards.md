@@ -4,6 +4,11 @@ Query guards protect decisions based on queries over mapped rows. Readers reques
 writers request exclusive guards for the same name and value. Queries run once during the decision and
 are replayed under the guards inside the flush transaction.
 
+Choose a guard value shared by every writer that can change the result.
+For a worked example, follow the [tenant guard](../../examples/iam/README.md)
+or [booking rules](../../examples/coworking/README.md). For explicit row locks, use
+[manual guards](manual-queries.md).
+
 ## MappedTable query guards
 
 A dependency identifies a row set by its Schema table ID, the physical column that supplies the guard value and the
@@ -74,6 +79,8 @@ outside the owner key is usable for direct row writes. A guarded row set rejects
 because the plan cannot identify all guard values it would change.
 An observation of membership alone does not request a writer guard.
 
+### Observe before buffering writes
+
 Call `$guard->observe($value, $query)` before preparing writes affecting that value. It rejects conflicting
 pending changes before invoking the callback, including changes from direct writes against the shared
 row set. `lock($value)` requests a shared guard without reading or recording a query. Callbacks must read
@@ -102,8 +109,6 @@ dependency. StateStore observations protect the row values and membership that t
 - `PendingQueryChangesException` reports the guard, value, row set and key when an initial query would
   ignore an affected local mutation.
 - `ConcurrencyException` reports a result that changed when the query replayed.
-
-Use [manual queries and locks](manual-queries.md) for explicit SQL expectations or row locks.
 
 ## Tests
 

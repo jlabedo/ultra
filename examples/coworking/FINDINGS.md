@@ -1,8 +1,14 @@
 # Findings: DecisionHandler under a set-based domain
 
-The coworking domain (see [README.md](README.md)) is implemented four times with the same pure rules. The scenario
-suite passes on all four flavors. Tests that reproduce an open gap go in the `finding` group
-(`vendor/bin/phpunit --group finding`), which the default run excludes; it is empty once every bug below is fixed.
+For the [booking rules and test setup](README.md), start with the example.
+For current guarantees, consult [decision dependencies](../../docs/message-handling/decisions.md#dependent-states)
+and [query guards](../../docs/stored-state/query-guards.md).
+
+- **Current design** — compare [direct StateStore and Doctrine](#10-direct-statestore-a-closer-comparison-with-doctrine) with [decisions using guarded queries](#11-statestore-decisions-with-guarded-queries).
+- **Historical findings** — sections 1–9 cover the initial implementation, including schedules and usage later replaced by guarded queries. Fixed defects explain the evolution of the example.
+- **Reproduction** — run `vendor/bin/phpunit --group finding` from this example for any remaining gap cases.
+
+## Comparison at the time of review
 
 | | Event sourced | State store decisions | State store direct | Classic (Doctrine ORM) |
 |---|---|---|---|---|
@@ -19,11 +25,6 @@ commands and events. They exclude tests, shared domain rules, configuration, DDL
 The direct variant has 176 non-blank service lines, 72 repository lines and 94 state lines; Doctrine has 192,
 55 and 117 respectively. These are source-size measurements, not performance measurements. Mapping conventions
 and the placement of validation code also affect the result.
-
-Sections 1–9 record findings from the initial implementation, including the former materialized StateStore
-schedules and usage. That model has since been replaced with guarded queries while keeping DecisionHandler;
-see section 11 for the current implementation. Framework fixes identified by those original scenarios remain
-applicable. The table above measures the current source.
 
 Each finding is classified:
 

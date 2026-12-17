@@ -1,16 +1,16 @@
 # Decision bindings and examples
 
-The mediator and event bus both support decisions with event-sourced states or stored states. The decision aspect loads state parameters and applies recognized returned effects with optimistic concurrency protection. The signature declares injected state dependencies. Callers remain responsible for additional query and service dependencies.
+Use `#[DecisionHandler]` on a self-handling command, a separate `#[Handles]` method or an event subscriber.
+The [shipment saga](sagas.md) returns stored state and a [command to send](stateful.md#commands-as-decision-effects) together.
+For each state parameter, identify the [message property or method](#multi-tag-states)
+that supplies its ID. If that method needs another state, check the [loading rounds](#dependent-states).
 
-See the [shared concepts and consistency responsibilities](stateful.md). The examples below use event-sourced states. The [shipment saga](sagas.md) uses [StateStore](../stored-state/README.md) and returns a state and a [command to send](stateful.md#commands-as-decision-effects) together.
+The examples below use [event-sourced states](../event-sourcing/states.md).
+For stored states, see [mapping](../stored-state/mapping.md) and the
+[Terms of Use example](../../examples/terms-of-use-state-store/README.md).
+Both paths share the [consistency contract](stateful.md#consistency-responsibilities).
 
-## Design
-
-- **Decision handlers** can live on a self-handling command, a separate handler or an event subscriber. A method marked with `#[DecisionHandler]` declares the state dependencies that the compiler analyzes for loading and injection.
-- **Event-sourced states** use `#[EventSourcedEntity]` plus public `#[EventSourcingHandler]` methods (one typed event parameter) to fold the events selected by their loader. No aggregate root is required.
-- **Consistency by signature** means the aspect loads the streams required by the declared event-sourced states and guards the resulting append. The container resolves service dependencies.
-- **Identity by convention** applies to each tag declared by `#[EventSourcedEntity(tags: ['course', 'student'])]`. The engine accepts the message’s `{tag}Id` property, its `{tag}` property, or its public instance `{tag}Id()` method. Exactly one candidate must exist. Use `#[BindTo]` to resolve ambiguity.
-- **Events are DTOs**: Events are plain classes with `#[Event('type.name')]`. For persisted events, stream routing uses the properties marked `#[DomainIdentifier]`.
+## Identifier values
 
 Event-sourced state bindings accept `string|\Stringable` identifiers from properties or methods,
 including dependent methods. Values are converted before loading under the
@@ -43,37 +43,13 @@ Other value types fail with `LogicException` identifying the state parameter and
 
 ### Running a command
 
-```php
-$mediator = /* mediator instance */;
-
-$result = $mediator->send($command);  // the decision's original return value
-```
-
-Decision commands can be self-handling messages, as in this example, or use a separate `#[Handles]` handler:
-
-```php
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-
-final class CreateCourseCommand
-{
-    #[SelfHandler]
-    #[DecisionHandler]
-    public function decide(CourseCapacityState $course): array
-    {
-        // return events
-    }
-}
-```
-
-`send()` will:
-
-1. Resolve stream queries from the command instance.
-2. Load each dependency round in a single query and hydrate each state by replaying its `#[EventSourcingHandler]` methods over the shared batch.
-3. Always pass a state object, even when the stream has no events yet.
-4. Resolve service parameters from the container.
-5. Call the decision handler, classify returned effects and buffer [personal data](stateful.md#personal-data-effects) and mapped states.
-6. Append events with domain identifiers under the loading rounds' append conditions, then [publish events and send commands in return order](stateful.md#event-publication-and-commit).
+The [course creation command](../../src/MessageHandling/Tests/Stateful/Example/Command/CreateCourseCommand.php)
+binds `CourseCapacityState` through the command’s `courseId`. On `$mediator->send($command)`,
+the aspect reconstructs the state even for an empty stream. The handler checks
+`$course->exists()` and returns a `CourseCreated` event for a new course.
+The mediator returns the original decision result.
+For mixed results, check [personal data buffering](stateful.md#personal-data-effects) and
+[effect ordering](stateful.md#event-publication-and-commit) for append, publication and command dispatch.
 
 ### Multi-tag states
 
@@ -157,16 +133,8 @@ final readonly class BookRoom
 
 ### Stream Existence
 
-If your domain needs to distinguish “no events yet” from “existing stream”, model that explicitly on the state:
-
-```php
-final class CourseCapacityState
-{
-    public function exists(): bool { ... }
-}
-```
-
-The aspect always hydrates an object. Commands should ask the state whether it has been initialized instead of relying on `null`.
+Model existence on event-sourced state, as in [CourseCapacityState](../../src/EventSourcing/Tests/State/Example/State/CourseCapacityState.php).
+For stored states, [parameter nullability](stateful.md#two-persistence-approaches) controls missing-row behavior.
 
 ## Test a decision in isolation
 
@@ -230,18 +198,10 @@ for runnable examples.
 
 The [course commands](../../src/MessageHandling/Tests/Stateful/Example/Command) use the event-sourced [events](../../src/EventSourcing/Tests/State/Example/Event) and [states](../../src/EventSourcing/Tests/State/Example/State). The [guarantee suites](stateful.md#test-ownership-and-maintenance) exercise course creation, subscriptions and unsubscriptions alongside stored-state decisions.
 
-## Dependencies
-
-- **Event store**: `Ultra\EventStore\EventStore` (load by `StreamQuery`, append with zero-to-many `AppendCondition` values). Build queries with the fluent API: `StreamQuery::forStream(DomainIdentifier ...)->ofTypes(...)` for one branch; `StreamQuery::anyOf(StreamQuery ...$branches)` for OR of branches.
-- **PSR-11 container** for service parameters.
-- **EventRegistryInterface**: maps event type strings (from `#[Event]`) to DTO class names so the engine can rehydrate events when building state from loaded events.
-- **UltraNormalizer**: normalizes event DTOs into payload arrays and rehydrates events from loaded payloads (codegen-backed).
-
 ## Symfony
 
 When using Symfony, register `Ultra\StatefulMessageHandling\StatefulMessageHandlingExtension` for the decision aspect and `Ultra\Events\EventsExtension` to recognize returned events. Register `Ultra\EventSourcedState\EventSourcedStateExtension` when the handler injects event-sourced states.
 
-## Notes
+## Pending events
 
-- Decision-state hydration and the projection runtime both consume `Ultra\EventStore\Event`.
-- If you wrap the store with `Ultra\EventStore\EventStoreUnitOfWork`, states can observe pending in-process events through `load()`, while optimistic concurrency still stays tied to the wrapped store’s persisted `AppendCondition`.
+If you wrap the store with `Ultra\EventStore\EventStoreUnitOfWork`, states can observe pending in-process events through `load()`, while optimistic concurrency still stays tied to the wrapped store’s persisted `AppendCondition`.

@@ -1,10 +1,6 @@
 # Event Sourced State
 
-Event-sourced state loading on top of `Ultra\EventStore`.
-
-## Purpose
-
-This package owns the event-sourced state model:
+## Declare a state
 
 - `#[EventSourcedEntity]` state classes declare the stream tags they can be loaded from.
 - `#[EventSourcingHandler]` methods fold event DTOs into state objects.
@@ -14,11 +10,15 @@ This package owns the event-sourced state model:
 
 The companion `ultra/event-sourced-state-compiler` package analyzes event-sourced entities and generates optimized loaders.
 
+## Replay across pages
+
 `EventSourcedStateStore::load()` follows [event-store pagination](event-store.md#eventstore-interface)
 through `hasMore` and the returned checkpoints, passing a lazy event generator to `EventSourcedEntityLoader::hydrate(iterable $events, ...)`.
 The compiled loader creates one state and folds each page as it arrives, releasing the page before loading the next.
 Each persisted page is read once. Replay memory is bounded by the current page; the state and pending buffer retain their own data.
 With `EventStoreUnitOfWork`, the final page includes matching pending events, applied once after the persisted history.
+
+For command-side identifiers, see [decision bindings](../message-handling/decisions.md#multi-tag-states).
 
 ## Matching Event Tags
 

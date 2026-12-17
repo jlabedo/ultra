@@ -1,9 +1,14 @@
 # MappedTable rewrite preparation in Ultra
 
-Copy only the [portable brief directory](mapped-table-rewrite/) to a fresh repository to start the prototype.
-This page stays in Ultra for reference and later integration.
+For a prototype, copy the directory containing the [portable brief](mapped-table-rewrite/README.md),
+its scenario data and its performance protocol. Keep this page in Ultra. The
+[current contract](../stored-state/mapped-table.md) remains the reference for integration.
 
 ## Reference verification
+
+After [repository setup](../development.md#setup), run the shared scenarios, then the
+context and projection guarantees. Check both memory and PostgreSQL results before
+collecting [performance samples](mapped-table-rewrite/performance.md).
 
 ```sh
 bin/phpunit src/StoredState/Tests/MappedTable/RewriteScenariosTest.php

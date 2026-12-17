@@ -1,5 +1,9 @@
 # Mapped Table PostgreSQL flush benchmark
 
+Use this benchmark to isolate [flush cost](#what-is-measured). To measure an entire
+decision through transaction completion, use the [rewrite protocol](../research/mapped-table-rewrite/performance.md).
+For individual SQL statements and failures, [trace a scenario](../../examples/mapped-table-sql/README.md).
+
 ## Run
 
 From the repository root, install the Composer dependencies and start the
@@ -12,6 +16,9 @@ php "$benchmark" --rows=1,10,100,1000 --samples=21
 ```
 
 Select individual workloads by passing their names, for example `php "$benchmark" update delete --rows=100,1000`.
+
+### Compare revisions
+
 To repeat the before-and-after comparison, copy the same [driver script](../../examples/mapped-table-sql/bin/benchmark-flush.php)
 to the baseline revision and run it against the same database with the same settings.
 

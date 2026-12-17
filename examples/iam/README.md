@@ -6,6 +6,11 @@ composants existants d'Ultra. Les commandes passent par `StateStore`,
 une seule requête Postgres, sans hydratation d'agrégats ni cache de permissions.
 Il est indépendant de Symfony et de l'event sourcing.
 
+Pour reproduire le scénario, suivre [l’exécution](#exécution).
+Pour modifier une permission, suivre [l’écriture](#écriture), puis vérifier
+[la lecture d’autorisation](#lecture-et-intégration-applicative) et
+[la garde du tenant](#concurrence--une-garde-par-tenant).
+
 ## Modèle et politique
 
 | Concept | Responsabilité |
@@ -211,15 +216,21 @@ Pour une base existante avec des colonnes `BIGINT` en secondes Unix, appliquer u
 Elle conserve les attributions sans expiration et les entrées du journal. Les anciens instantanés
 JSON restent inchangés. Le schéma neuf utilise directement les nouveaux types.
 
+### Installation autonome et tests
+
 L'exemple peut aussi être installé indépendamment avec `composer install` puis
 `ULTRA_TEST_POSTGRES_DSN=... composer test` depuis `examples/iam`. Depuis la racine,
 utiliser la configuration PHPUnit IAM comme ci-dessus. Les tests utilisent un schéma Postgres neuf par cas
 et deux connexions partagées pour simuler les décisions concurrentes, via le
-[support de test commun](../../docs/development.md#tests). La création du schéma
+[support de test commun](../../docs/development.md#postgresql-tests). La création du schéma
 et des tables est validée dans une transaction avant les commandes IAM, qui
 gardent leurs propres transactions. Le nettoyage termine les transactions restantes,
 restaure les paramètres de session et supprime le schéma dans une transaction.
 Les tests de contention utilisent un `lock_timeout` de 10 ms. Sans DSN,
-les tests d'intégration sont ignorés. Après modification des classes de State,
+les tests d'intégration sont ignorés.
+
+### Régénérer les normalizers
+
+Après modification des classes de State,
 supprimer `examples/iam/var/normalizers` pour régénérer les normalizers ; cette
 composition explicite les génère une fois puis les réutilise.

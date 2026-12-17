@@ -1,10 +1,9 @@
 # Event Store
 
-Typed event store API with checkpointed reads and query-scoped optimistic concurrency.
-
-A stream is an ordered, filtered sequence of events. Current filters select
-events by domain identifiers and event names. An event can match multiple streams;
-a stream does not require exclusive ownership by a domain entity.
+An event may match several [streams](../../GLOSSARY.md#stream). To protect a decision,
+read each relevant query through its final page and pass the resulting conditions to
+[append](#eventstore-interface). For replay, retain the [gap-aware checkpoint](#checkpoint-semantics).
+For uncommitted changes, check the [buffered view](#eventstoreunitofwork).
 
 ## Core Model
 
@@ -44,8 +43,7 @@ receive metadata from the propagated message context. See
 
 `StreamQuery::forDimension('customerId')->ofTypes('placed')` matches every
 placed event carrying that identifier, including an empty string. The filter
-applies inside its own branch before pagination. It replaces `forSegment()`
-for traversal. Dimension queries are read-only. Append conditions require
+applies inside its own branch before pagination. Dimension queries are read-only. Append conditions require
 exact domain identifiers so the lock namespace is known.
 
 `DomainIdentifier` accepts a `string|\Stringable` value, including UUID objects. It immediately
@@ -65,21 +63,8 @@ that identifier's canonical representation.
 
 ## EventStore Interface
 
-```php
-interface EventStore
-{
-    public function load(
-        StreamQuery $query,
-        ?Checkpoint $from = null,
-        ?Checkpoint $to = null,
-        int $batchSize = 1000,
-    ): LoadResult;
-
-    public function loadMany(array $reads, ?int $batchSize = null): array;
-
-    public function append(array $events, AppendCondition ...$appendConditions): void;
-}
-```
+See [EventStore](../../src/EventSourcing/EventStore/EventStore.php) for signatures,
+batch defaults and exceptions.
 
 `from` is the last checkpoint already seen. `to` is an optional replay or upper bound checkpoint.
 The checkpoint returned by `load()` is the next cursor for catch-up and paginated reads.

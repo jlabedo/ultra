@@ -6,10 +6,9 @@ reducing deadlock risks while checking optimistic expectations at write time. An
 needs a wider atomic operation can open the transaction itself. The flush joins it and the
 application owns its final commit or rollback.
 
-The flush records projection invalidations in the write transaction. Projection workers
-apply batches and advance their checkpoints in their own transactions. Selecting storage adapters independently of that manager lets the in-memory test
-bundle extend rollback to its stores while keeping the application's database transaction.
+[Cache families](0006-cache-families.md) use the source transaction for synchronous
+refresh and for recording asynchronous requests. Workers own their batch transactions.
+Separating adapter selection from transaction ownership lets in-memory stores participate
+in rollback alongside the application's database.
 
-The test bundle retains backing data across kernel reboots. The current container creates
-the adapters and resolves dependencies such as clocks. The shared memory store and its
-transaction manager can also be used directly, independent of the test lifecycle.
+See [test sessions](../testing/in-memory.md) for kernel lifecycle and [shared storage](../transactions/README.md#shared-in-memory-storage) for standalone use.

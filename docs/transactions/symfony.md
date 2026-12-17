@@ -1,8 +1,11 @@
 # Unit-of-work Symfony integration
 
-[UnitOfWorkExtension](../../src/UnitOfWork/Runtime/UnitOfWorkExtension.php) wires services directly from the UnitOfWork package.
+[UnitOfWorkExtension](../../src/UnitOfWork/Runtime/UnitOfWorkExtension.php)
+registers a shared `UnitOfWork`. Bind `TransactionManager` to the connection used
+by all participating database resources. Without a binding the extension falls back
+to `NoTransactionManager`.
 
-The extension registers the shared UnitOfWork and its transaction manager. For unit of work behavior, nested failures and flush ordering, read the [transaction contract](README.md).
+## Optional participants
 
 EventStore integration is optional. When its package is installed and an `EventStore` service is declared,
 the extension decorates it with `EventStoreUnitOfWork` and includes it in the unit of work.
@@ -13,7 +16,9 @@ unit-of-work participants still flush and clear normally.
 When the queue is configured, the extension buffers sends and acknowledgements and wraps
 each delivery in the application unit of work. See [async delivery](../message-handling/async.md).
 
-When MessageHandlingExtension is installed, the unit of work's around advice wraps compiled handlers. A read-only handler opens no transaction unless it requests one or participants report pending work. The extension defaults to NoTransactionManager if no TransactionManager service exists. Configure a real transaction manager for the same connection as participating database resources.
+When MessageHandlingExtension is installed, the unit of work's around advice wraps compiled handlers. A read-only handler opens no transaction unless it requests one or participants report pending work. See [nested failure handling](README.md#unitofwork).
+
+## Projection connection
 
 The unit of work and projections resolve the same `Ultra\Transaction\TransactionManager`
 service. Configuring `ultra.projection.postgres` supplies a DBAL transaction manager for

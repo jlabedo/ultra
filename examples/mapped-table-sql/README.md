@@ -1,13 +1,14 @@
 # Inspecting MappedTable SQL
 
-Standalone PHP scenarios for inspecting a `MappedRowSet` plan and the SQL its PostgreSQL adapter actually
-executes. The runner uses a real PostgreSQL database. The collector observes DBAL driver calls; it does not
-simulate responses or generate a separate SQL preview.
+Compare the buffered [row plan](../../docs/stored-state/mapped-table.md#sql-inspection)
+with DBAL calls on a real PostgreSQL database. To add a case, [write a scenario](#write-a-scenario).
+To instrument an existing connection factory, [install the collector](#reuse-the-collector).
 
 ## Run a scenario
 
-From the repository root, install dependencies with `composer install` and start the development database
-with `docker compose up -d`. Then run:
+Finish [repository setup](../../docs/development.md#setup), including PostgreSQL.
+Run from the repository root. The last command deliberately exits with status 1
+after the stale expectation triggers rollback.
 
 ```bash
 export ULTRA_TEST_POSTGRES_DSN='pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test'
@@ -24,7 +25,9 @@ the native driver; `pdo-pgsql://` selects PDO. The collector works with both.
 | --- | --- |
 | [batch-writes](scenarios/batch-writes.php) | Repeated changes to `a` merge in the plan. Its absence expectation is enforced by the INSERT it shares with `b` and `c`. The statement uses `DEFAULT` for columns each row omits. |
 | [check-only](scenarios/check-only.php) | A read precedes BEGIN. The scenario enables standalone absence checks, which take shared advisory locks. |
-| [optimistic-conflict](scenarios/optimistic-conflict.php) | The first two updates share one statement. A stale expectation leaves the batch one row short, so the caller rolls it back and the third update never executes. This demonstration exits with status 1. |
+| [optimistic-conflict](scenarios/optimistic-conflict.php) | The first two updates share one statement. A stale expectation leaves the batch one row short, so the caller rolls it back and the third update never executes. |
+
+## Read the report
 
 The report prints the immutable plan captured after application work, before flush and clear. It lists row
 keys, resolved modes, expected presence and columns, writes, expected membership, ignored keys and retained

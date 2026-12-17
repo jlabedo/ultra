@@ -27,7 +27,8 @@ conteneur Symfony compilé. Il adresse les clés composites avec des tableaux as
 ## Exécuter la démonstration
 
 Depuis la racine du dépôt, avec PHP 8.5 et `pdo_pgsql` disponibles, démarrer PostgreSQL
-et installer les dépendances de l’exemple.
+et installer les dépendances de l’exemple. Le compte doit pouvoir créer et supprimer
+un schéma PostgreSQL dédié à chaque exécution.
 
 ```bash
 docker compose up -d --wait postgres
@@ -36,13 +37,18 @@ export MAPPED_TABLE_DATABASE_DSN='pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_
 php examples/mapped-table-symfony/bin/demo.php
 ```
 
-Le script compile le conteneur avant d’ouvrir les connexions, puis crée deux instances du même
-conteneur pour simuler le site et le guichet. Le guichet confirme la dernière place pendant que la
-décision du site est encore en attente de flush. Le script retire ensuite l’atelier. Chaque exécution
-crée et supprime son propre schéma PostgreSQL, ce qui nécessite le droit `CREATE` sur la base.
+Le script compile le conteneur avant d’ouvrir les connexions, puis simule le site et le guichet.
+Vérifier les trois résultats de la démonstration.
+
+1. L’atelier compte cinq places réservées sur six.
+2. Le guichet confirme la dernière place. Le site détecte le conflit au flush, puis refuse une nouvelle tentative car les six places sont prises.
+3. Après le retrait, le total des places réservées revient à zéro.
+
 [Compilation du conteneur](src/WorkshopContainer.php) · [Scénario exécutable](bin/demo.php)
 
 ## Tests d’intégration
+
+Depuis la racine, conserver `MAPPED_TABLE_DATABASE_DSN` dans le même terminal.
 
 ```bash
 composer --working-dir=examples/mapped-table-symfony test

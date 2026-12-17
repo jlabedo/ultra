@@ -1,11 +1,11 @@
 # Event sourcing
 
-This context spans Events, EventStore, EventStore_Postgres, EventSourcedState and EventSourcedState_Compiler. Events supplies event names and domain identifiers; EventStore stores and selects events, while EventSourcedState reconstructs decision-specific states. Generated loaders move state discovery out of the runtime path.
+- To select history or protect an append, use the [event store](event-store.md).
+- To fold events into decision state, declare [handlers and tag aliases](states.md).
+- To choose storage or investigate concurrent appends, compare the [PostgreSQL adapters](postgres.md).
+- To route persisted events into a read model, declare a [projection](../projections/README.md#declaring-a-projection).
 
-- [Event store and stream queries](event-store.md)
-- [Event-sourced states and loaders](states.md)
-- [Postgres persistence](postgres.md)
-- [Decision-specific states: architectural rationale](../adr/0001-decision-specific-states.md)
+## Event registration
 
 Event resource tags must resolve to an existing class and a string event name. Invalid declarations fail
 during container compilation with `LogicException`; names default to the event class when omitted.
@@ -29,6 +29,8 @@ The context's suites live in `src/EventSourcing/Tests`, including its compiler a
 | Every append condition guards its exact query before insertion | [OptimisticAppendTest](../../src/EventSourcing/Tests/OptimisticAppendTest.php) |
 | Pending events appear on the final catch-up page; persisted checkpoints, ordered flush and clear retain their responsibilities | [BufferedEventsTest](../../src/EventSourcing/Tests/BufferedEventsTest.php) |
 | Postgres appends join caller transactions and roll back their own failures atomically | [AppendTransactionTest](../../src/EventSourcing/Tests/AppendTransactionTest.php) |
+| Symfony migrations install the selected backend | [PostgresEventStoreSchemaTest](../../src/EventSourcing/Tests/PostgresEventStoreSchemaTest.php) |
+| Benchmark reads distinguish one page from full history | [BenchmarkTest](../../src/EventSourcing/Tests/BenchmarkTest.php) |
 | Lock namespaces cover typed and wildcard identifier subsets | [LockNamespaceTest](../../src/EventSourcing/Tests/LockNamespaceTest.php) |
 | Competing guarded appends serialize, while independent writes and late commits remain correct | [ConcurrentAppendTest](../../src/EventSourcing/Tests/ConcurrentAppendTest.php) |
 | Generated loaders bind each entity tag once and reuse alias values | [StateTagBindingTest](../../src/EventSourcing/Tests/StateTagBindingTest.php) |

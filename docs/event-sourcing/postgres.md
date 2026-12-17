@@ -7,11 +7,9 @@ PostgreSQL implementations of `Ultra\EventStore\EventStore`. Both require Postgr
 - **PostgresEventStoreHStore** – Stores events in one `events` table and evaluates queries directly from the persisted `hstore` domain identifiers.
 - **PostgresEventStoreQueryStreams** – Stores events once and also indexes one row per domain identifier in `event_domain_ids` for relational query replay.
 
-Both implementations share the same public contract:
-
-- `load(StreamQuery, ?Checkpoint $from = null, ?Checkpoint $to = null, int $batchSize = 1000): LoadResult`
-- `loadMany(array $reads, ?int $batchSize = null): array`
-- `append(array $events, AppendCondition ...$appendConditions): void`
+Both implement the [same read and append contract](event-store.md#eventstore-interface).
+Compare [query costs](#choosing-an-implementation) before selecting a backend.
+For a new deployment, install the matching [schema](#schema-migrations).
 
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
 ### Transactional checkpoints

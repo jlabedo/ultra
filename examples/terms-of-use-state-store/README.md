@@ -1,8 +1,9 @@
 # Terms of Use state-store example
 
-This is the state-store counterpart to `examples/terms-of-use`: it exposes the
-same commands, status query, and HTTP API without an event store or event
-replay.
+This application implements the same [acceptance rules](../terms-of-use/README.md#acceptance-rules)
+as the event-sourced example. It persists current values through [StateStore](../../docs/stored-state/README.md).
+
+## Map the two identities
 
 - The current terms live in one `current_terms_of_use` row.
 - Each user acceptance lives in one `user_terms_of_use_acceptance` row.
@@ -12,13 +13,16 @@ replay.
   return their next state. The `#[DecisionHandler]` aspect owns loading, saving,
   and optimistic expectations.
 
-The acceptance keeps both the terms identifier and URL. A change to either
-value makes `mustAcceptCurrentTermsOfUse()` return `true`. With no current terms,
-the status is `false` because there is nothing to accept. The state-row key
-`currentTermsOfUseStateId` (`current`) is technical; `TermsOfUse::$id` identifies
-the document version accepted by a user.
+`currentTermsOfUseStateId` always selects the row named `current`.
+`TermsOfUse::$id` identifies the document version inside that row.
+The [status query](src/TermsOfUse/Query/GetTermsOfUseAcceptanceStatus.php) uses
+`#[StateReader]` to load both states without registering write expectations.
 
 ## Run
+
+From `examples/terms-of-use-state-store`, run the [flow tests](tests/TermsOfUseFlowTest.php).
+Check that accepting clears the prompt and that changing either the identifier or URL
+restores it. The last command starts the optional HTTP server.
 
 ```bash
 composer install
@@ -26,28 +30,9 @@ composer test
 symfony server:start --dir=public
 ```
 
-The example configures `InMemoryMappedTableAdapter`, so all state is
-lost when the application stops. Substitute a persistent mapped-row adapter for
-a production use case. Business handlers only express the domain transition.
-
-## Framework note
-
-This example exposed that `StatefulMessageHandling` was coupled to the event
-store and event-sourced state packages even though its state-store decision
-aspect does not use them. Those dependencies are now optional, allowing this
-example to stay free of event-sourcing infrastructure.
-
-`#[StateReader]` is the read-only counterpart to `#[DecisionHandler]`: it
-injects states into a query without registering optimistic write expectations.
-
 ## HTTP API
 
-```bash
-curl -X PUT http://127.0.0.1:8000/terms-of-use/current \
-  -H 'content-type: application/json' \
-  -d '{"id":"2026-01","url":"https://example.test/terms/2026-01"}'
-
-curl http://127.0.0.1:8000/users/ada/terms-of-use/status
-
-curl -X POST http://127.0.0.1:8000/users/ada/terms-of-use/acceptance
-```
+Use the [same requests](../terms-of-use/README.md#http-api) as the event-sourced application.
+The [configured adapter](config/services.yaml) keeps rows in memory for the lifetime
+of its database instance. For independent requests that share data, configure a
+[persistent adapter and transaction manager](../../docs/stored-state/symfony.md#adapter-and-transaction-connection).
