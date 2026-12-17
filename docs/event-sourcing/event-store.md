@@ -22,6 +22,9 @@ that instant with microsecond precision. Stream ordering uses `sequence`.
 
 Install `ultra/in-memory-storage` to use the standalone in-memory adapter.
 All `InMemoryEventStore` instances in a PHP process share one increasing sequence counter.
+The first append seeds it with the current Unix time in microseconds. Each subsequent
+event increments the counter by one. Separate processes do not coordinate their counters,
+so overlapping runs or a clock adjustment can produce overlapping sequences.
 Starting a new test session clears the event history but keeps the counter advancing.
 Rolling back an append leaves its sequence numbers unused.
 

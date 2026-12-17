@@ -12,7 +12,7 @@ final class InMemoryEventStore implements EventStore
 {
     use LoadsStreamsIndividually;
 
-    private static int $lastSequence = 0;
+    private static ?int $nextSequence = null;
 
     /** @var InMemoryArray<array<int, Event>> */
     private readonly InMemoryArray $events;
@@ -49,8 +49,13 @@ final class InMemoryEventStore implements EventStore
             }
         }
 
+        if ([] === $events) {
+            return;
+        }
+
+        self::$nextSequence ??= (int) (microtime(true) * 1_000_000);
         foreach ($events as $event) {
-            $this->events->values[++self::$lastSequence] = $event;
+            $this->events->values[self::$nextSequence++] = $event;
         }
     }
 
