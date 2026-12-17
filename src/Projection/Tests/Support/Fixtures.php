@@ -16,6 +16,7 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
+use Ultra\Projection\ProjectionEvent;
 
 #[EventAttribute('student.subscribed')]
 final readonly class StudentSubscribed
@@ -222,9 +223,13 @@ final class TrackingProjection
 
     public int $resets = 0;
 
+    /** @var list<ProjectionEvent> */
+    public array $records = [];
+
     #[ProjectionHandler]
-    public function onCourseCreated(RunnerCourseCreated $event): void
+    public function onCourseCreated(RunnerCourseCreated $event, ProjectionEvent $record): void
     {
+        $this->records[] = $record;
         $this->applied[] = $event->name;
         $this->names[$event->courseId] = $event->name;
     }

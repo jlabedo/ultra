@@ -25,6 +25,7 @@ use Ultra\Projection\Tests\Support\ProjectionWithoutFlush;
 use Ultra\Projection\Tests\Support\RuntimeProjection;
 use Ultra\Projection\Tests\Support\StudentSubscribed;
 use Ultra\Projection\Tests\Support\TestProjectionClass;
+use Ultra\Projection\Tests\Support\TrackingProjection;
 use Ultra\Projection\Tests\Support\VariadicMetadataProjection;
 
 /** @internal */
@@ -113,6 +114,15 @@ final class DefinitionContractTest extends ProjectionTestCase
         static::assertSame(['subscribed:student-1', 'created:course-2', 'created:course-3'], $projection->handled);
         static::assertSame(1, $projection->subscriptionArgumentCount);
         static::assertSame([$metadata, []], $projection->courseMetadata);
+    }
+
+    public function test_batch_offsets_cannot_supply_a_missing_journal_sequence(): void
+    {
+        $runtime = new ProjectionRuntime(new TrackingProjection(), new UltraNormalizer());
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('ProjectionEvent requires a journal sequence.');
+        $runtime->applyBatch([new Event('unrelated', [], ['courseId' => 'A']), self::courseCreatedEvent('A', 'Math')]);
     }
 
     public function test_an_explicit_definition_controls_runtime_identity(): void

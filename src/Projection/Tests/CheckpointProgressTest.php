@@ -6,6 +6,7 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\EventStore\Event;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\InMemory\InMemoryProjectionRefresh;
 use Ultra\Projection\ProjectingEventStore;
@@ -28,12 +29,15 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $refresh = $fixture->refresh(new \Ultra\Projection\ProjectionCatalog($runtime));
         $eventStore->append([
             self::courseCreatedEvent('course-1', 'Math'),
-            self::courseCreatedEvent('course-2', 'Science'),
+            new Event('unrelated', [], ['courseId' => 'course-2']),
+            self::courseCreatedEvent('course-2', 'Science', ['sequence' => 999]),
         ]);
 
         $refresh->activate($runtime->projectionId());
         $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
         static::assertGreaterThan(0, $worker->drain());
+        static::assertSame([1, 3], array_column($projection->records, 'sequence'));
+        static::assertSame(['sequence' => 999], $projection->records[1]->envelope->metadata);
         static::assertSame(
             [
                 'course-1' => 'Math',

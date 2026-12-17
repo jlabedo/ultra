@@ -126,16 +126,17 @@ final readonly class ProjectionDefinition
                 $secondType = $secondParameter->getType();
                 if (
                     !$secondType instanceof \ReflectionNamedType
-                    || !in_array($secondType->getName(), ['array', Event::class], true)
+                    || !in_array($secondType->getName(), ['array', Event::class, ProjectionEvent::class], true)
                     || $secondType->allowsNull()
                     || $secondParameter->isPassedByReference()
                     || $secondParameter->isVariadic()
                 ) {
                     throw new \LogicException(sprintf(
-                        '#[ProjectionHandler] method %s::%s must declare its second parameter as a non-nullable array or %s passed by value and without variadics.',
+                        '#[ProjectionHandler] method %s::%s must declare its second parameter as a non-nullable array or an instance of %s or %s passed by value and without variadics.',
                         $reflection->getName(),
                         $method->getName(),
                         Event::class,
+                        ProjectionEvent::class,
                     ));
                 }
                 $secondParameterType = $secondType->getName();

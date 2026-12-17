@@ -59,10 +59,10 @@ final readonly class ProjectionReplay implements RefreshWork
                 ) {
                     continue;
                 }
-                $missing[] = $event;
+                $missing[$sequence] = $event;
             }
             if ([] !== $missing) {
-                $this->catalog->runtime($this->definition->projectionId)->applyBatch($missing);
+                $this->catalog->runtime($this->definition->projectionId)->applyBatch($missing, keyedBySequence: true);
             }
 
             foreach ($local as $id => $checkpoint) {
@@ -112,7 +112,7 @@ final readonly class ProjectionReplay implements RefreshWork
                 if (count($pages) > 1) {
                     ksort($events);
                 }
-                $runtime->applyBatch(array_values($events));
+                $runtime->applyBatch($events, keyedBySequence: true);
             }
         }
         return new ScopeResult(array_values($cursors), scheduleTraversal: true);

@@ -57,6 +57,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
         $worker = $refresh->worker();
         self::assertTrue($worker->processOne());
         self::assertSame(['History', 'Current', 'Neighbor'], self::applied($model));
+        self::assertSame([2, 3, 1], $model->sequences);
         $projection->append([self::courseCreatedEvent($id, 'During backfill')]);
         $worker->drain();
         self::assertSame(['History', 'Current', 'Neighbor', 'During backfill'], self::applied($model));
@@ -82,6 +83,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
             self::courseCreatedEvent('1', 'Latest'),
         ]);
         self::assertSame(['Already applied', 'History', 'Updated', 'Latest'], self::applied($model));
+        self::assertSame([2, 1, 3, 4], $model->sequences);
         self::assertSame(
             ['apply', 'flush', 'apply', 'apply', 'apply', 'flush'],
             array_column($model->rows(), 'action'),

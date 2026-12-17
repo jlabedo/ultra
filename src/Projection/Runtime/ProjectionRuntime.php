@@ -22,8 +22,8 @@ final class ProjectionRuntime
         $this->definition = $definition ?? ProjectionDefinition::fromProjection($projection);
     }
 
-    /** @param list<Event> $events */
-    public function applyBatch(array $events): void
+    /** @param array<int, Event> $events Keyed by journal sequence, or a list for unsequenced input. */
+    public function applyBatch(array $events, bool $keyedBySequence = false): void
     {
         if ($this->applying) {
             throw new \LogicException(sprintf('Projection "%s" already has an active batch.', $this->projectionId()));
@@ -31,9 +31,9 @@ final class ProjectionRuntime
 
         $this->applying = true;
         try {
-            $apply = function () use ($events): void {
-                foreach ($events as $event) {
-                    $this->apply($event);
+            $apply = function () use ($events, $keyedBySequence): void {
+                foreach ($events as $sequence => $event) {
+                    $this->apply($event, $keyedBySequence ? $sequence : null);
                 }
                 $this->flush();
             };
@@ -67,7 +67,7 @@ final class ProjectionRuntime
         $this->projection->{$this->definition->flushMethod}();
     }
 
-    public function apply(Event $event): void
+    public function apply(Event $event, ?int $sequence = null): void
     {
         $handler = $this->definition->handlerFor($event);
         if (null === $handler) {
@@ -78,10 +78,14 @@ final class ProjectionRuntime
         $method = $handler->method;
         if (null !== $handler->secondParameterType) {
             // @mago-expect analysis:string-member-selector
-            $this->projection->{$method}(
-                $deserialized,
-                Event::class === $handler->secondParameterType ? $event : $event->metadata,
-            );
+            $this->projection->{$method}($deserialized, match ($handler->secondParameterType) {
+                Event::class => $event,
+                ProjectionEvent::class => new ProjectionEvent(
+                    $event,
+                    $sequence ?? throw new \LogicException('ProjectionEvent requires a journal sequence.'),
+                ),
+                default => $event->metadata,
+            });
 
             return;
         }

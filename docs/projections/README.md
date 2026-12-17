@@ -82,6 +82,26 @@ A second parameter typed `Ultra\EventStore\Event` receives the envelope instead.
 For example, `onAccountCredited(AccountCredited $event, Event $envelope)` can read
 `$envelope->occurredAt` during replay.
 
+For the journal sequence and envelope together, declare `Ultra\Projection\ProjectionEvent`
+as the second parameter. Only handlers that request it allocate this object.
+
+```php
+#[ProjectionHandler]
+public function onAccountCredited(AccountCredited $event, ProjectionEvent $record): void
+{
+    $this->credits->insert($event, $record->sequence, $record->envelope->occurredAt);
+}
+```
+
+The sequence is the positive integer assigned by the journal. Filtering can leave gaps,
+and targeted replay can deliver a later sequence before an earlier one in another
+partition. Use the projection checkpoint to track replay progress.
+
+Synchronous and asynchronous replay supply the sequence automatically. When calling
+the runtime directly, use `apply($event, sequence: $sequence)` or
+`applyBatch([$sequence => $event], keyedBySequence: true)`. A handler requesting
+`ProjectionEvent` fails if the caller omits the sequence. Ordinary batch offsets are ignored.
+
 Workers pass the `Event::$metadata` array loaded from the EventStore. See the
 [event metadata contract](../event-sourcing/event-store.md#event-metadata) for the default
 value and the responsibilities of direct append callers.

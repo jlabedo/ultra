@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
+use Ultra\Projection\ProjectionEvent;
 
 #[Projection(name: 'durable_projection', partitionBy: 'courseId')]
 class DurableProjection
@@ -19,9 +20,13 @@ class DurableProjection
         public readonly string $table,
     ) {}
 
+    /** @var list<int> */
+    public array $sequences = [];
+
     #[ProjectionHandler]
-    public function apply(RunnerCourseCreated $event): void
+    public function apply(RunnerCourseCreated $event, ProjectionEvent $record): void
     {
+        $this->sequences[] = $record->sequence;
         $this->record('apply', $event->courseId, $event->name);
     }
 
