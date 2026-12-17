@@ -7,6 +7,7 @@ namespace Ultra\Projection\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\Event;
+use Ultra\EventStore\StreamQuery;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\InMemory\InMemoryProjectionRefresh;
 use Ultra\Projection\ProjectingEventStore;
@@ -36,7 +37,8 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $refresh->activate($runtime->projectionId());
         $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
         static::assertGreaterThan(0, $worker->drain());
-        static::assertSame([1, 3], array_column($projection->records, 'sequence'));
+        $sequences = $eventStore->load(StreamQuery::all())->sequences;
+        static::assertSame([$sequences[0], $sequences[2]], array_column($projection->records, 'sequence'));
         static::assertSame(['sequence' => 999], $projection->records[1]->envelope->metadata);
         static::assertSame(
             [

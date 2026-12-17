@@ -153,13 +153,14 @@ final class CheckpointReplayTest extends StorageTestCase
             self::event('created', ['course' => '1']),
             self::event('created', ['course' => '1']),
         ]);
+        $start = $store->load(StreamQuery::all(), batchSize: 1)->sequences[0];
         $one = StreamQuery::forStream(new DomainIdentifier('course', '1'))->ofTypes('created');
         $other = StreamQuery::forStream(new DomainIdentifier('course', '01'))->ofTypes('created');
         $reads = [
-            '01' => new StreamRead($other, Checkpoint::at(new Sequence(1))),
+            '01' => new StreamRead($other, Checkpoint::at(new Sequence($start))),
             17 => new StreamRead($one, Checkpoint::beginning()),
-            'same' => new StreamRead($one, Checkpoint::at(new Sequence(4))),
-            'empty' => new StreamRead($other, Checkpoint::at(new Sequence(999))),
+            'same' => new StreamRead($one, Checkpoint::at(new Sequence($start + 3))),
+            'empty' => new StreamRead($other, Checkpoint::at(new Sequence($start + 1000))),
         ];
         static::assertSame([], $store->loadMany([]));
         foreach ([
@@ -167,7 +168,7 @@ final class CheckpointReplayTest extends StorageTestCase
             $reads
                 + [
                     'all' => new StreamRead(StreamQuery::all()),
-                    'none' => new StreamRead(StreamQuery::none(), Checkpoint::at(new Sequence(3))),
+                    'none' => new StreamRead(StreamQuery::none(), Checkpoint::at(new Sequence($start + 2))),
                     'combined' => new StreamRead(StreamQuery::anyOf($one, $other)),
                 ],
         ] as $batch) {
@@ -188,9 +189,9 @@ final class CheckpointReplayTest extends StorageTestCase
                 );
             }
             static::assertTrue($pages[17]->hasMore);
-            static::assertSame([1], $pages[17]->sequences);
+            static::assertSame([$start], $pages[17]->sequences);
             static::assertSame(
-                [4, 5],
+                [$start + 3, $start + 4],
                 $store->loadMany([
                     'next' => new StreamRead($one, $pages[17]->checkpoint),
                 ])['next']->sequences,
@@ -302,24 +303,26 @@ final class CheckpointReplayTest extends StorageTestCase
                 ['name' => 'outside bound stream'],
             ),
         ]);
-        $saved = $store->load(StreamQuery::all())->checkpoint;
+        $history = $store->load(StreamQuery::all());
+        $start = $history->sequences[0];
+        $saved = $history->checkpoint;
         $store->append([self::event('restored', ['course' => 'c1'], ['name' => 'later'])]);
 
         $first = $store->load($query, batchSize: 2);
         $second = $store->load($query, from: $first->checkpoint, batchSize: 2);
         static::assertSame(['first', 'second'], array_column(array_column($first->events, 'payload'), 'name'));
         static::assertSame(['third', 'fourth'], array_column(array_column($second->events, 'payload'), 'name'));
-        static::assertSame([1, 3], $first->sequences);
-        static::assertSame([4, 5], $second->sequences);
+        static::assertSame([$start, $start + 2], $first->sequences);
+        static::assertSame([$start + 3, $start + 4], $second->sequences);
         static::assertTrue($first->hasMore);
         static::assertTrue($second->hasMore);
-        static::assertFalse($first->checkpoint->contains(new Sequence(4)));
+        static::assertFalse($first->checkpoint->contains(new Sequence($start + 3)));
         $last = $store->load($query, from: $second->checkpoint, batchSize: 2);
         static::assertSame(['later'], array_column(array_column($last->events, 'payload'), 'name'));
-        static::assertSame([7], $last->sequences);
+        static::assertSame([$start + 6], $last->sequences);
         static::assertFalse($last->hasMore);
         if ('memory' === $backend) {
-            static::assertEquals(Checkpoint::at(new Sequence(7)), $last->checkpoint);
+            static::assertEquals(Checkpoint::at(new Sequence($start + 6)), $last->checkpoint);
         }
         $caughtUp = $store->load($query, from: $last->checkpoint);
         static::assertSame([], $caughtUp->events);
@@ -335,10 +338,10 @@ final class CheckpointReplayTest extends StorageTestCase
         static::assertSame(['first', 'second'], array_column(array_column($replayFirst->events, 'payload'), 'name'));
         static::assertTrue($replayFirst->hasMore);
         static::assertTrue($replayFirst->checkpoint->contains(
-            new Sequence(3),
+            new Sequence($start + 2),
             $replayFirst->transactionIds[1] ?? null,
         ));
-        static::assertFalse($replayFirst->checkpoint->contains(new Sequence(4)));
+        static::assertFalse($replayFirst->checkpoint->contains(new Sequence($start + 3)));
         static::assertSame(['third', 'fourth'], array_column(array_column($replayLast->events, 'payload'), 'name'));
         static::assertSame($first->sequences, $replayFirst->sequences);
         static::assertSame($second->sequences, $replayLast->sequences);
@@ -372,11 +375,12 @@ final class CheckpointReplayTest extends StorageTestCase
             self::event('updated', ['course' => 'c1']),
             self::event('archived', ['course' => 'c1']),
         ]);
-        $checkpoint = Checkpoint::deserialize(Checkpoint::at(new Sequence(2))->serialize());
-        static::assertSame([3], $store->load($query, from: $checkpoint)->sequences);
-        static::assertSame([1, 2], $store->load($query, to: $checkpoint)->sequences);
+        [$first, $second, $third] = $store->load($query)->sequences;
+        $checkpoint = Checkpoint::deserialize(Checkpoint::at(new Sequence($second))->serialize());
+        static::assertSame([$third], $store->load($query, from: $checkpoint)->sequences);
+        static::assertSame([$first, $second], $store->load($query, to: $checkpoint)->sequences);
         $caughtUp = $store->load($query, $checkpoint)->checkpoint;
         static::assertSame([], $store->load($query, $caughtUp)->sequences);
-        static::assertSame([1, 2, 3], $store->load($query, to: $caughtUp)->sequences);
+        static::assertSame([$first, $second, $third], $store->load($query, to: $caughtUp)->sequences);
     }
 }

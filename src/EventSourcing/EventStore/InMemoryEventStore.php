@@ -12,12 +12,14 @@ final class InMemoryEventStore implements EventStore
 {
     use LoadsStreamsIndividually;
 
-    /** @var InMemoryArray<list<Event>> */
+    private static int $lastSequence = 0;
+
+    /** @var InMemoryArray<array<int, Event>> */
     private readonly InMemoryArray $events;
 
     public function __construct(?InMemoryStorage $storage = null, string $name = 'default')
     {
-        /** @var list<Event> $events */
+        /** @var array<int, Event> $events */
         $events = [];
         $this->events = $storage?->array(self::class . ':' . $name, $events) ?? new InMemoryArray($events);
     }
@@ -48,7 +50,7 @@ final class InMemoryEventStore implements EventStore
         }
 
         foreach ($events as $event) {
-            $this->events->values[] = $event;
+            $this->events->values[++self::$lastSequence] = $event;
         }
     }
 
@@ -57,8 +59,8 @@ final class InMemoryEventStore implements EventStore
         $rows = [];
         $limit = $batchSize + 1;
 
-        foreach ($this->events->values as $index => $event) {
-            $sequence = new Sequence($index + 1);
+        foreach ($this->events->values as $number => $event) {
+            $sequence = new Sequence($number);
             if (
                 !$query->matches($event)
                 || $this->wasAlreadySeen($sequence, $from)

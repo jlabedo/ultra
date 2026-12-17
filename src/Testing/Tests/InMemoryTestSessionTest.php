@@ -140,7 +140,8 @@ final class InMemoryTestSessionTest extends TestCase
         $this->reboot();
         self::assertNotSame($firstContainer, $this->kernel->getContainer());
         self::assertSame($firstContainer::class, $this->kernel->getContainer()::class);
-        self::assertCount(1, $this->service(EventStore::class)->load(StreamQuery::all())->events);
+        $previous = $this->service(EventStore::class)->load(StreamQuery::all());
+        self::assertCount(1, $previous->events);
         self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['first'], $this->projection()->applied);
         $this->reboot();
@@ -154,6 +155,13 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
         self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
+
+        $next = new Event('testing.session.event', ['name' => 'second'], ['course' => 'ddd']);
+        $this->service(UnitOfWork::class)->run(function () use ($next): void {
+            $this->service(EventStore::class)->append([$next]);
+        });
+        $current = $this->service(EventStore::class)->load(StreamQuery::all(), from: $previous->checkpoint);
+        self::assertSame([$next], $current->events);
     }
 
     #[TestWith([false], 'bundle default')]

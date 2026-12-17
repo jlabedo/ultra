@@ -39,7 +39,7 @@ final class BufferedEventsTest extends StorageTestCase
             array_column(array_column($visible->events, 'payload'), 'name'),
         );
         static::assertFalse($visible->hasMore);
-        static::assertSame([1, null, null], $visible->sequences);
+        static::assertSame([$persisted->sequences[0], null, null], $visible->sequences);
         static::assertSame(['persisted'], array_column(array_column($store->load($query)->events, 'payload'), 'name'));
         static::assertEquals($persisted->checkpoint, $visible->checkpoint);
         static::assertEquals($persisted->appendCondition(), $visible->appendCondition());
@@ -49,7 +49,7 @@ final class BufferedEventsTest extends StorageTestCase
         );
         $replay = $uow->load($query, to: $persisted->checkpoint);
         static::assertSame(['persisted'], array_column(array_column($replay->events, 'payload'), 'name'));
-        static::assertSame([1], $replay->sequences);
+        static::assertSame($persisted->sequences, $replay->sequences);
         static::assertFalse($replay->hasMore);
         static::assertSame([], $uow->load(StreamQuery::none())->events);
     }
@@ -63,6 +63,7 @@ final class BufferedEventsTest extends StorageTestCase
             self::event('B', ['course' => '2']),
             self::event('A', ['course' => '1']),
         ]);
+        $history = $store->load(StreamQuery::all());
         $buffer = new EventStoreUnitOfWork($store);
         $buffer->append([self::event('A', ['course' => '1']), self::event('B', ['course' => '2'])]);
         $pages = $buffer->loadMany([
@@ -70,12 +71,12 @@ final class BufferedEventsTest extends StorageTestCase
             'b' => new StreamRead(StreamQuery::all()->ofTypes('B')),
         ], batchSize: 1);
         static::assertTrue($pages['a']->hasMore);
-        static::assertSame([1], $pages['a']->sequences);
+        static::assertSame([$history->sequences[0]], $pages['a']->sequences);
         static::assertFalse($pages['b']->hasMore);
-        static::assertSame([2, null], $pages['b']->sequences);
+        static::assertSame([$history->sequences[1], null], $pages['b']->sequences);
         $finished = $pages['b'];
         $replay = $store->load($finished->baseQuery, to: $finished->checkpoint);
-        static::assertSame([2], $replay->sequences);
+        static::assertSame([$history->sequences[1]], $replay->sequences);
         static::assertSame([], $store->load($finished->baseQuery, from: $finished->checkpoint)->events);
         if ('memory' !== $backend) {
             static::assertSame([$replay->transactionIds[0], null], $finished->transactionIds);

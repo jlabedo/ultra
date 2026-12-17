@@ -21,6 +21,9 @@ Direct construction defaults to the current time. Buffered reads, append and rep
 that instant with microsecond precision. Stream ordering uses `sequence`.
 
 Install `ultra/in-memory-storage` to use the standalone in-memory adapter.
+All `InMemoryEventStore` instances in a PHP process share one increasing sequence counter.
+Starting a new test session clears the event history but keeps the counter advancing.
+Rolling back an append leaves its sequence numbers unused.
 
 To keep erasable values out of immutable payloads, identifiers and metadata, see
 [personal data references](../personal-data/README.md).
