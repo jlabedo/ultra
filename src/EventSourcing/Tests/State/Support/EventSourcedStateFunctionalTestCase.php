@@ -14,6 +14,7 @@ use Ultra\EventSourcedState\EventSourcedStateExtension;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Mapper_Bundle\MapperExtension;
+use Ultra\Messages\MessageTypeMap;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainerFactoryInterface;
 
@@ -45,7 +46,7 @@ abstract class EventSourcedStateFunctionalTestCase extends TestCase
             ->withAlias(EventStore::class, InMemoryEventStore::class)
             ->withService(
                 new CompiledEventRegistry(
-                    self::eventClassMap($eventClasses),
+                    new MessageTypeMap(self::eventClassMap($eventClasses)),
                     self::eventDomainIdentifierMap($eventClasses),
                 ),
                 EventRegistryInterface::class,

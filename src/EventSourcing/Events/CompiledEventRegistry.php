@@ -4,53 +4,30 @@ declare(strict_types=1);
 
 namespace Ultra\Events;
 
-/**
- * @param array<array-key, class-string> $events event name => event class
- */
+use Ultra\Messages\MessageTypeMap;
+
 final readonly class CompiledEventRegistry implements EventRegistryInterface
 {
-    /** @var array<class-string, string> */
-    private array $namesByClass;
-
     /**
-     * @param array<array-key, class-string>                $events
      * @param array<class-string, array<string, string>> $domainIdentifiers
      * @param array<class-string, bool>                  $domainIdentifierRequiresScope
      * @param array<class-string, array{property: string, scope: class-string|null}> $occurrenceTimes
-     * @param array<class-string, string>|null $namesByClass
      */
     public function __construct(
-        private array $events,
+        private MessageTypeMap $events,
         private array $domainIdentifiers = [],
         private array $domainIdentifierRequiresScope = [],
-        ?array $namesByClass = null,
         private array $occurrenceTimes = [],
-    ) {
-        $this->namesByClass = $namesByClass ?? self::indexNamesByClass($events);
-    }
-
-    /**
-     * @param array<array-key, class-string> $events
-     * @return array<class-string, string>
-     */
-    public static function indexNamesByClass(array $events): array
-    {
-        $names = [];
-        foreach ($events as $name => $class) {
-            $names[$class] ??= (string) $name;
-        }
-
-        return $names;
-    }
+    ) {}
 
     public function getClass(string $eventName): ?string
     {
-        return $this->events[$eventName] ?? null;
+        return $this->events->getClass($eventName);
     }
 
     public function getName(string $eventClass): ?string
     {
-        return $this->namesByClass[$eventClass] ?? null;
+        return $this->events->getName($eventClass);
     }
 
     public function getOccurredAt(object $event): ?\DateTimeImmutable
@@ -121,6 +98,6 @@ final readonly class CompiledEventRegistry implements EventRegistryInterface
 
     public function all(): array
     {
-        return $this->events;
+        return $this->events->classes;
     }
 }

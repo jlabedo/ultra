@@ -13,6 +13,7 @@ use Ultra\MessageHandling_PostgresQueue\AsyncEnvelopeCodecInterface;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
+use Ultra\Messages\MessageTypeMap;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\StatickClock;
 
@@ -55,7 +56,10 @@ final readonly class QueueFixture
     ): PostgresAsyncQueue {
         return new PostgresAsyncQueue(
             $connection,
-            $codec ?? new MapperAsyncEnvelopeCodec(new UltraNormalizer()),
+            $codec ?? new MapperAsyncEnvelopeCodec(
+                new UltraNormalizer(),
+                new MessageTypeMap(['test.message' => QueueMessage::class]),
+            ),
             queueName: $queueName,
             tablePrefix: $this->tablePrefix,
             clock: $this->clock,

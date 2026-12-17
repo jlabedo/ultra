@@ -22,6 +22,47 @@ first failure. Continue polling after reporting the failure to process ready mes
 Postgres reservations use leases and `SKIP LOCKED`. Workers can renew a lease through the receiver while
 processing long-running work.
 
+## Persistent message types
+
+The PostgreSQL codec stores the concrete message type in `ultra.message.type`.
+The type tells the codec which class to reconstruct. The route tells the worker which
+handler to invoke. Several handlers can receive the same type.
+
+Declare a stable name on each command sent through the PostgreSQL queue.
+The `ultra/messages` package requires only PHP.
+
+```php
+use Ultra\Messages\Attribute\MessageType;
+
+#[MessageType('shipment.expiration-check')]
+final readonly class ExpireReservation
+{
+    public function __construct(public string $orderId) {}
+}
+```
+
+For events, [`#[Event]`](decisions.md#attributes) already supplies the name. An
+interface subscription uses the name on each concrete event. With `PostgresQueueStorage`,
+the router compiler checks that every concrete asynchronous message declares exactly
+one non-blank name and that each name identifies one class. Synchronous messages and
+in-memory queues require no type declaration. [Mapper configuration](../mapping/README.md)
+controls normalizer generation independently.
+
+When constructing the codec directly, provide the same mapping explicitly.
+
+```php
+use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
+use Ultra\Messages\MessageTypeMap;
+
+$codec = new MapperAsyncEnvelopeCodec($normalizer, new MessageTypeMap([
+    'shipment.expiration-check' => ExpireReservation::class,
+]));
+```
+
+An unregistered class fails before insertion. An unknown type follows the
+[decode failure policy](#retries-and-dead-letters). The codec only resolves
+names in its map.
+
 ## Schedule a command
 
 Pass [`AsyncDispatch`](../../src/MessageHandling/Runtime/Async/AsyncDispatch.php) as a local
@@ -176,10 +217,10 @@ ultra:
 Apply the generated migration before starting workers on an existing queue. The worker uses the generated `enqueue_position` for reservation order and the stored
 `max_attempts` and `retry_delay_us` for retries. Replaying a dead letter gives it a new enqueue position.
 
-Keep the route when renaming a class or method, changing advice or rebuilding in another
-directory. Keep the payload decodable and the original queue served while delayed messages,
+Keep the type name when renaming a message class and the route when renaming a handler,
+changing advice or rebuilding in another directory. Keep the payload decodable and the original queue served while delayed messages,
 retries or replayable dead letters remain. Never reuse a route for unrelated work.
-Deploy workers that recognize a new route before producers start sending it.
+Deploy workers that recognize a new type or route before producers start sending it.
 Applications must still handle duplicate delivery.
 
 See [QueueWorker](../../src/MessageHandling/Runtime/Async/QueueWorker.php) and [PostgresAsyncQueue](../../src/MessageHandling/PostgresQueue/PostgresAsyncQueue.php).
@@ -198,7 +239,9 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Relative/absolute scheduling, release delay and invalid options | [QueueSchedulingTest](../../src/MessageHandling/Tests/QueueSchedulingTest.php) |
 | Queue-name isolation for replacement, reservation and acknowledgement | [QueueIsolationTest](../../src/MessageHandling/Tests/QueueIsolationTest.php) |
 | Replacing a pending message by key | [QueueReplacementTest](../../src/MessageHandling/Tests/QueueReplacementTest.php) |
-| Persistent envelope bodies, headers and propagated attributes | [EnvelopeRepresentationTest](../../src/MessageHandling/Tests/EnvelopeRepresentationTest.php) |
+| Standalone type names and reverse lookup | [MessageTypeMapTest](../../src/MessageHandling/Tests/MessageTypeMapTest.php) |
+| Missing and conflicting message types at compilation | [CompilationContractTest](../../src/MessageHandling/Tests/CompilationContractTest.php) |
+| Stable message types across builds, persistent bodies, headers and propagated attributes | [EnvelopeRepresentationTest](../../src/MessageHandling/Tests/EnvelopeRepresentationTest.php) |
 | Buffered enqueues/acknowledgements, transaction visibility and assembly with the unit of work | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
 
 Lease, scheduling and replacement cases run against memory and Postgres through providers. Persistence cases use independent connections to observe transaction visibility and competing reservations. Transaction ordering and EventStore behavior remain owned by their respective contexts; these suites verify queue participation in that composition.

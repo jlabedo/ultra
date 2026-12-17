@@ -22,6 +22,8 @@ use Ultra\UnitOfWork\UnitOfWork;
 
 final class QueueExtension implements ContainerExtension, CompilerPassInterface
 {
+    public const string MESSAGE_TYPES = 'ultra.async.message_types';
+
     public function build(ContainerBuilder $container): void
     {
         if (class_exists(Command::class)) {

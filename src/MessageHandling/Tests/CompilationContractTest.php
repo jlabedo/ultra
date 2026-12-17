@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Events\Attribute\Event;
 use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Before;
@@ -19,6 +21,8 @@ use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\RecordedEvent;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
+use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
+use Ultra\Messages\Attribute\MessageType;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_Compiler')]
@@ -144,6 +148,40 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
             ->boot();
     }
 
+    /** @return iterable<string, array{list<class-string>, string}> */
+    public static function invalidMessageTypes(): iterable
+    {
+        $required = 'Async route "greeting.log" requires exactly one non-empty #[MessageType]';
+        yield 'missing' => [[UnnamedGreeting::class], $required];
+        yield 'blank' => [[BlankGreeting::class], $required];
+        yield 'conflicting declarations' => [[AmbiguousGreeting::class], $required];
+        yield 'same name on different classes' => [
+            [GreetingSent::class, GreetingCancelled::class],
+            'Duplicate async message type "greeting"',
+        ];
+    }
+
+    /** @param list<class-string> $classes */
+    #[DataProvider('invalidMessageTypes')]
+    public function test_persistent_routes_require_unambiguous_concrete_message_types(
+        array $classes,
+        string $reason,
+    ): void {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage($reason);
+
+        $this
+            ->ultraLight()
+            ->withBundle(new PostgresQueueStorage())
+            ->withEventClass(...$classes)
+            ->withService(new class {
+                #[EventHandler]
+                #[Asynchronous('greeting.log')]
+                public function log(GreetingEvent $event): void {}
+            })
+            ->boot();
+    }
+
     public function test_missing_async_sender_channel_fails_during_compilation(): void
     {
         $this->expectException(\LogicException::class);
@@ -237,3 +275,20 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
         static::assertSame(['Second:second'], $secondHandler->events);
     }
 }
+
+interface GreetingEvent {}
+
+final class UnnamedGreeting implements GreetingEvent {}
+
+#[MessageType(' ')]
+final class BlankGreeting implements GreetingEvent {}
+
+#[Event('greeting')]
+#[MessageType('other')]
+final class AmbiguousGreeting implements GreetingEvent {}
+
+#[Event('greeting')]
+final class GreetingSent implements GreetingEvent {}
+
+#[MessageType('greeting')]
+final class GreetingCancelled implements GreetingEvent {}

@@ -9,18 +9,25 @@ use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaderNames;
 use Ultra\MessageHandling\Async\AsyncHeaders;
 use Ultra\MessageHandling\MessageContext;
+use Ultra\Messages\MessageTypeMap;
 
 final readonly class MapperAsyncEnvelopeCodec implements AsyncEnvelopeCodecInterface
 {
     public function __construct(
         private UltraNormalizer $normalizer,
+        private MessageTypeMap $types,
     ) {}
 
     public function encode(AsyncEnvelope $envelope): EncodedAsyncEnvelope
     {
+        $class = $envelope->message::class;
+        $type = $this->types->getName($class) ?? throw new \LogicException(sprintf(
+            'Unregistered async message class "%s".',
+            $class,
+        ));
         $headers = $envelope->headers->with(AsyncHeaderNames::CONTENT_TYPE, 'application/json')->with(
             AsyncHeaderNames::MESSAGE_TYPE,
-            $envelope->message::class,
+            $type,
         );
 
         return new EncodedAsyncEnvelope(
@@ -40,12 +47,13 @@ final readonly class MapperAsyncEnvelopeCodec implements AsyncEnvelopeCodecInter
             ));
         }
 
-        if (!class_exists($messageType)) {
-            throw new \RuntimeException(sprintf('Encoded async message type "%s" does not exist.', $messageType));
-        }
+        $class = $this->types->getClass($messageType) ?? throw new \RuntimeException(sprintf(
+            'Unknown async message type "%s".',
+            $messageType,
+        ));
 
         return new AsyncEnvelope(
-            $this->normalizer->fromScalar($this->decodeJson($body, 'async message body'), $messageType),
+            $this->normalizer->fromScalar($this->decodeJson($body, 'async message body'), $class),
             MessageContext::fromArray($attributes),
             $headers,
         );

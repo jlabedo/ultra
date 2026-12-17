@@ -27,6 +27,7 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
+use Ultra\Messages\MessageTypeMap;
 use Ultra\PersonalData\CopyTable;
 use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
@@ -389,7 +390,7 @@ final class PersonalDataTest extends TestCase
         [$data, $work] = $this->fixture('memory', mapper: $mapper);
         $subject = new Subject('student', '1');
         $name = $work->run(fn() => $data->record($subject, 'identity', new Name('Ada')));
-        $codec = new MapperAsyncEnvelopeCodec($mapper);
+        $codec = new MapperAsyncEnvelopeCodec($mapper, new MessageTypeMap(['enrollment' => Enrollment::class]));
         $encoded = $codec->encode(new AsyncEnvelope(new Enrollment($name), MessageContext::fromArray([])));
         self::assertSame(['identity' => $name->id], json_decode($encoded->body, true, flags: JSON_THROW_ON_ERROR));
 

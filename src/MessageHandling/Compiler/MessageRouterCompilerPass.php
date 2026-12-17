@@ -31,6 +31,7 @@ use Ultra\MessageHandling_Compiler\Handler\HandlerDescriptorFactory;
 use Ultra\MessageHandling_Compiler\Routing\ContextualRouterDependencyResolver;
 use Ultra\MessageHandling_Compiler\Routing\MessageRouterGenerator;
 use Ultra\MessageHandling_Compiler\Routing\RouterDescriptor;
+use Ultra\Messages\Attribute\MessageType;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\SystemClock;
 
@@ -134,6 +135,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
 
         // A handler shared by several routers has a single execution route.
         $generatedHandlers = [];
+        $asyncMessages = [];
         foreach ($routers as $serviceId => [
             'descriptor' => $descriptor,
             'baseName' => $baseName,
@@ -163,6 +165,10 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             foreach ($routes as $messageClass => $handlers) {
                 $handlerServiceIds = [];
                 foreach ($handlers as $handler) {
+                    if (null !== $handler->async) {
+                        $asyncMessages[$messageClass] = $handler->async->route;
+                    }
+
                     // For self-handlers, include the message class in the key
                     // since multiple commands can share serviceId='@self' + same method name.
                     $handlerKey = HandlerDescriptor::SELF_SERVICE_ID === $handler->serviceId
@@ -201,6 +207,42 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $routerDef->setFile($filePath)->setPublic(true);
             $container->setDefinition($serviceId, $routerDef);
         }
+
+        if ($container->hasDefinition(QueueExtension::MESSAGE_TYPES)) {
+            $this->compileMessageTypes($container, $asyncMessages);
+        }
+    }
+
+    /** @param array<class-string, string> $routes One representative route per concrete message. */
+    private function compileMessageTypes(ContainerBuilder $container, array $routes): void
+    {
+        $classes = [];
+        $names = [];
+        foreach ($routes as $class => $route) {
+            $reflection = $container->getReflectionClass($class);
+            assert(null !== $reflection, 'Routed messages must be reflectable.');
+            $attributes = $reflection->getAttributes(MessageType::class, \ReflectionAttribute::IS_INSTANCEOF);
+            $name = 1 === count($attributes) ? $attributes[0]->newInstance()->name : '';
+            if ('' === trim($name)) {
+                throw new \LogicException(sprintf(
+                    'Async route "%s" requires exactly one non-empty #[MessageType] on "%s".',
+                    $route,
+                    $class,
+                ));
+            }
+            if (isset($classes[$name])) {
+                throw new \LogicException(sprintf(
+                    'Duplicate async message type "%s": "%s" and "%s".',
+                    $name,
+                    $classes[$name],
+                    $class,
+                ));
+            }
+            $classes[$name] = $class;
+            $names[$class] = $name;
+        }
+
+        $container->getDefinition(QueueExtension::MESSAGE_TYPES)->setArguments([$classes, $names]);
     }
 
     /**

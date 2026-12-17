@@ -11,7 +11,9 @@ use Ultra\Container\ContainerExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\TagNames;
+use Ultra\Messages\MessageTypeMap;
 
 final readonly class PostgresQueueStorage implements ContainerExtension
 {
@@ -26,7 +28,13 @@ final readonly class PostgresQueueStorage implements ContainerExtension
             ->register(PostgresAsyncQueueSchema::class)
             ->setArguments([$this->tablePrefix])
             ->addTag('ultra.schema.fragment', ['method' => 'definition']);
-        $container->register(MapperAsyncEnvelopeCodec::class)->setArguments([new Reference(UltraNormalizer::class)]);
+        $container->register(QueueExtension::MESSAGE_TYPES, MessageTypeMap::class)->setArguments([[]]);
+        $container
+            ->register(MapperAsyncEnvelopeCodec::class)
+            ->setArguments([
+                new Reference(UltraNormalizer::class),
+                new Reference(QueueExtension::MESSAGE_TYPES),
+            ]);
         $container
             ->register(PostgresAsyncQueue::class)
             ->setArguments([

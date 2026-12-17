@@ -145,7 +145,8 @@ reservation ID so an old check cannot expire the new reservation.
    The progress table holds the entire decision state. This example needs no event store.
 2. Register [`ShipOrder`](../../src/MessageHandling/Tests/Stateful/Example/Shipment/ShipOrder.php)
    and its asynchronous handler, plus [`ExpireReservation`](../../src/MessageHandling/Tests/Stateful/Example/Shipment/ExpireReservation.php).
-   The saga handles the latter itself. Both commands are `#[Normalizable]` so
+   The saga handles the latter itself. Both commands declare a [stable message type](async.md#persistent-message-types)
+   and use `#[Normalizable]` so
    [Mapper](../mapping/README.md) can precompile the normalizers used by the PostgreSQL queue.
 3. Configure the [transactional outbox](async.md#outbox-and-external-effects) on the same
    connection and unit of work as the progress update so both commit together. A completed

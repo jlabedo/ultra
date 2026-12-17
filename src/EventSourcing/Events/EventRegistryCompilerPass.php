@@ -9,12 +9,14 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Ultra\Events\Attribute\DomainIdentifier;
 use Ultra\Events\Attribute\OccurredAt;
+use Ultra\Messages\MessageTypeMap;
 
 class EventRegistryCompilerPass implements CompilerPassInterface
 {
     public function process(ContainerBuilder $container): void
     {
         $eventMap = [];
+        $names = [];
         $occurrenceTimes = [];
         $domainIdentifierMap = [];
         $domainIdentifierRequiresScope = [];
@@ -37,6 +39,7 @@ class EventRegistryCompilerPass implements CompilerPassInterface
                     ));
                 }
                 $eventMap[$name] = $class;
+                $names[$class] ??= $name;
             }
 
             $occurrenceTime = $this->compileOccurrenceTime($class);
@@ -52,10 +55,9 @@ class EventRegistryCompilerPass implements CompilerPassInterface
         }
 
         $container->setDefinition(EventRegistryInterface::class, new Definition(CompiledEventRegistry::class, [
-            $eventMap,
+            new Definition(MessageTypeMap::class, [$eventMap, $names]),
             $domainIdentifierMap,
             $domainIdentifierRequiresScope,
-            CompiledEventRegistry::indexNamesByClass($eventMap),
             $occurrenceTimes,
         ]));
     }

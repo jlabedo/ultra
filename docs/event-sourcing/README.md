@@ -12,6 +12,10 @@ during container compilation with `LogicException`; names default to the event c
 Registry lookups preserve every string event name, including empty strings and numeric strings.
 PHP converts numeric string keys in the registry's `all()` map to integers; reverse lookup returns the string name.
 
+The name in `#[Event]` also serves as the [persistent message type](../message-handling/async.md#persistent-message-types)
+for asynchronous subscriptions. The event registry contains only events. If resource tags
+give an event several names, all resolve to its class and reverse lookup returns the first.
+
 ## Test ownership
 
 The context's suites live in `src/EventSourcing/Tests`, including its compiler and Postgres guarantees.

@@ -23,6 +23,7 @@ use Ultra\MessageHandling\Tests\Support\QueueMessage;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
+use Ultra\Messages\MessageTypeMap;
 use Ultra\Schema\IndexDefinition;
 use Ultra\Schema\Migration\MigrationGenerator;
 use Ultra\Schema\SchemaDefinition;
@@ -49,7 +50,10 @@ final class PostgresInfrastructureMigrationTest extends TestCase
 
             $this->applyMigration($connection, $creation);
 
-            $codec = new MapperAsyncEnvelopeCodec(new UltraNormalizer());
+            $codec = new MapperAsyncEnvelopeCodec(
+                new UltraNormalizer(),
+                new MessageTypeMap(['test.message' => QueueMessage::class]),
+            );
             $queue = new PostgresAsyncQueue($connection, $codec);
             $queue->enqueue(new AsyncEnvelope(new QueueMessage('pending'), MessageContext::empty()));
             $second = [
@@ -120,7 +124,10 @@ final class PostgresInfrastructureMigrationTest extends TestCase
             self::assertIsString($creation);
             $this->applyMigration($connection, $creation);
 
-            $codec = new MapperAsyncEnvelopeCodec(new UltraNormalizer());
+            $codec = new MapperAsyncEnvelopeCodec(
+                new UltraNormalizer(),
+                new MessageTypeMap(['test.message' => QueueMessage::class]),
+            );
             $message = new QueueMessage('pending');
             $id = new AsyncMessageId('existing-message');
             $encoded = $codec->encode(new AsyncEnvelope($message, MessageContext::empty()));
