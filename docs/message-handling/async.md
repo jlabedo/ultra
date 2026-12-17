@@ -1,6 +1,20 @@
 # Asynchronous delivery
 
-An asynchronous handler is queued instead of executed inline. AsyncHandlerProxy records the original handler route in the envelope; QueueWorker resolves that route directly rather than sending the message through the mediator again.
+Give each asynchronous handler a stable route that describes the work it performs.
+For example, use `#[Asynchronous('shipment.expire-reservation')]` for the default queue
+or `#[Asynchronous('orders.email-receipt', channel: 'emails')]` for a named queue.
+
+The channel selects the sender. The route identifies one handler across all channels
+served by the worker. Use a distinct route for each subscription to the same event.
+Routes are case-sensitive. The `Asynchronous` attribute accepts names matching `[a-zA-Z0-9][a-zA-Z0-9._-]*`.
+The worker's container rejects duplicate routes at compilation.
+
+`AsyncHandlerProxy` writes the route to the `ultra.async.route` header.
+`QueueWorker` looks it up directly in the compiled handler registry, so a queued
+event reaches only the original subscription even if other subscribers have changed.
+For standalone delivery without a router, tag each `MessageHandlerInterface` service
+with `ultra.message_async_handler` and set the tag's `route` attribute.
+Public service IDs alone do not register routes.
 
 The worker reserves a delivery, executes the handler and acknowledges it. Routing, handler lookup, execution
 and acknowledgement failures are reported to the queue and propagate to the caller. `drain()` stops at the
@@ -25,7 +39,7 @@ $mediator->send(
 ```
 
 The schedule leaves routing unchanged. A synchronous handler runs immediately, even
-when the context contains a delay. Mark the handler `#[Asynchronous]` to defer delivery.
+when the context contains a delay. Mark the handler with `Asynchronous` to defer delivery.
 Its proxy passes the schedule to the configured sender. Only propagated context entries
 reach the worker.
 
@@ -129,7 +143,7 @@ The message becomes eligible for redelivery once the clock passes that instant.
 
 ## Outbox and external effects
 
-MessageHandling provides `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` for enqueues and `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` for acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `#[Asynchronous]` alone does not establish this configuration.
+MessageHandling provides `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` for enqueues and `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` for acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `Asynchronous` alone does not establish this configuration.
 `QueueWorker` requires the same `UnitOfWork` as the compiled handlers. It runs each
 handler and its acknowledgement in a single `run()` call, including with an in-memory queue.
 A failed handler or flush releases the delivery for retry. If the handler catches a nested
@@ -162,8 +176,11 @@ ultra:
 Apply the generated migration before starting workers on an existing queue. The worker uses the generated `enqueue_position` for reservation order and the stored
 `max_attempts` and `retry_delay_us` for retries. Replaying a dead letter gives it a new enqueue position.
 
-Applications must handle duplicate delivery and preserve compatibility with handler routes and encoded
-envelopes referenced by queued messages and dead letters during deployments.
+Keep the route when renaming a class or method, changing advice or rebuilding in another
+directory. Keep the payload decodable and the original queue served while delayed messages,
+retries or replayable dead letters remain. Never reuse a route for unrelated work.
+Deploy workers that recognize a new route before producers start sending it.
+Applications must still handle duplicate delivery.
 
 See [QueueWorker](../../src/MessageHandling/Runtime/Async/QueueWorker.php) and [PostgresAsyncQueue](../../src/MessageHandling/PostgresQueue/PostgresAsyncQueue.php).
 
@@ -173,7 +190,7 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 
 | Guarantee | Suite |
 | --- | --- |
-| Deferred single dispatch, mixed event subscriptions, original routes and sender channels | [AsyncRoutingTest](../../src/MessageHandling/Tests/AsyncRoutingTest.php) |
+| Deferred single dispatch, mixed event subscriptions, stable routes across builds and sender channels | [AsyncRoutingTest](../../src/MessageHandling/Tests/AsyncRoutingTest.php) |
 | Dispatch versus execution advice for inline and queued handlers | [AdvicePhasesTest](../../src/MessageHandling/Tests/AdvicePhasesTest.php) |
 | Release and exception propagation; drain stops on lookup, execution or acknowledgement failure | [DeliveryOutcomeTest](../../src/MessageHandling/Tests/DeliveryOutcomeTest.php) |
 | Bounded retries, quarantine and replay | [DeadLetterQueueTest](../../src/MessageHandling/Tests/DeadLetterQueueTest.php) |

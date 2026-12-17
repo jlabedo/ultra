@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_Compiler\Handler;
 
+use Ultra\MessageHandling\Attribute\Asynchronous;
+
 /**
  * Immutable description of a message handler for code generation.
  */
@@ -25,8 +27,7 @@ final readonly class HandlerDescriptor
         public string $className = '',
         public bool $returnsVoid = false,
         public string $messageClass = '',
-        public bool $isAsync = false,
-        public string $asyncChannel = 'default',
+        public ?Asynchronous $async = null,
     ) {}
 
     /** @param list<AdviceDescriptor> $advices */

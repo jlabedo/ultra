@@ -132,6 +132,8 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         // Generate shared contextual wrapper classes file
         $wrappersFilePath = $this->generateWrappersFile($routerGenerator, $interfaceDescriptors);
 
+        // A handler shared by several routers has a single execution route.
+        $generatedHandlers = [];
         foreach ($routers as $serviceId => [
             'descriptor' => $descriptor,
             'baseName' => $baseName,
@@ -158,9 +160,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             /** @var array<string, Reference> $routerLocatorRefs handler service IDs for router's locator */
             $routerLocatorRefs = [];
 
-            /** @var array<string, string> $generatedHandlers dedup key => handler service ID */
-            $generatedHandlers = [];
-
             foreach ($routes as $messageClass => $handlers) {
                 $handlerServiceIds = [];
                 foreach ($handlers as $handler) {
@@ -170,29 +169,22 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
                         ? $messageClass . '::@self::' . $handler->method->getName()
                         : $handler->serviceId . '::' . $handler->method->getName();
 
-                    if (!isset($generatedHandlers[$handlerKey])) {
-                        $handlerServiceId = $this->generateHandlerService(
-                            $handler,
-                            $handlerClassGenerator,
-                            $adviceCollector,
-                            $expressionResolvers,
-                            $handlerOutputDir,
-                            $wrappersFilePath,
-                            $container,
-                            $asyncSenderChannels,
-                        );
-                        $generatedHandlers[$handlerKey] = $handlerServiceId;
-                    }
-
-                    $handlerServiceIds[] = $generatedHandlers[$handlerKey];
+                    $generatedHandlers[$handlerKey] ??= $this->generateHandlerService(
+                        $handler,
+                        $handlerClassGenerator,
+                        $adviceCollector,
+                        $expressionResolvers,
+                        $handlerOutputDir,
+                        $wrappersFilePath,
+                        $container,
+                        $asyncSenderChannels,
+                    );
+                    $id = $generatedHandlers[$handlerKey];
+                    $handlerServiceIds[] = $id;
+                    $routerLocatorRefs[$id] ??= new Reference($id);
                 }
 
                 $routeMap[$messageClass] = $descriptor->isSingleDispatch ? $handlerServiceIds[0] : $handlerServiceIds;
-            }
-
-            // Collect all handler service IDs into the router's locator
-            foreach ($generatedHandlers as $handlerServiceId) {
-                $routerLocatorRefs[$handlerServiceId] = new Reference($handlerServiceId);
             }
 
             ['className' => $generatedClass, 'filePath' => $filePath] = $routerGenerator->generate(
@@ -259,11 +251,9 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
     /**
      * Generate a handler service class and register it in the container.
      *
-     * @return string The handler service ID
-     */
-    /**
      * @param list<HandlerDependencyExpressionResolverInterface> $expressionResolvers
      * @param array<string, string> $asyncSenderChannels
+     * @return string The handler service ID
      */
     private function generateHandlerService(
         HandlerDescriptor $handler,
@@ -299,20 +289,19 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         ]);
         $handlerDef->setFile($filePath)->setPublic(false);
 
-        if ($handler->isAsync) {
-            // Register the real handler (execute-phase advices) under a ".original" ID
-            $originalServiceId = $handlerServiceId . '.original';
-            $handlerDef->setPublic(true); // QueueWorker needs to fetch it
-            $container->setDefinition($originalServiceId, $handlerDef);
+        if (null !== $handler->async) {
+            // Self handlers can share generated code but need distinct enqueue proxies.
+            if (HandlerDescriptor::SELF_SERVICE_ID === $handler->serviceId) {
+                $handlerServiceId .= '.' . hash('xxh128', $handler->messageClass);
+            }
 
-            // Register the proxy under a ".proxy" ID
-            $proxyServiceId = $handlerServiceId . '.proxy';
+            $handlerDef->addTag(TagNames::ASYNC_HANDLER, ['route' => $handler->async->route]);
+            $container->setDefinition($handlerServiceId . '.original', $handlerDef);
+
             $proxyDef = new Definition(AsyncHandlerProxy::class, [
-                new Reference($this->asyncSenderServiceId($handler->asyncChannel, $asyncSenderChannels)),
-                $originalServiceId,
+                new Reference($this->asyncSenderServiceId($handler->async->channel, $asyncSenderChannels)),
+                $handler->async->route,
             ]);
-            $proxyDef->setPublic(false);
-            $container->setDefinition($proxyServiceId, $proxyDef);
 
             // Collect dispatch-phase advices for this handler
             assert('' !== $handler->messageClass, 'Matched handlers must declare a message class.');
@@ -326,7 +315,9 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $dispatchAdvices = $adviceCollector->collect($dispatchContext);
 
             if ([] !== $dispatchAdvices) {
-                // Generate an advised dispatch handler wrapping the proxy.
+                $proxyServiceId = $handlerServiceId . '.proxy';
+                $container->setDefinition($proxyServiceId, $proxyDef);
+
                 // The proxy's __invoke(object $message, MessageContext $context)
                 // takes the context as a dep — resolved to $c by MessageContextDependencyResolver.
                 $proxyMethod = new \ReflectionMethod(AsyncHandlerProxy::class, '__invoke');
@@ -338,8 +329,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
                     className: AsyncHandlerProxy::class,
                     returnsVoid: true,
                     messageClass: $handler->messageClass,
-                    isAsync: false,
-                    asyncChannel: $handler->asyncChannel,
                 );
 
                 $dispatchBaseName = $baseName . '_dispatch';

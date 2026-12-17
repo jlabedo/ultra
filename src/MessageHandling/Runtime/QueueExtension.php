@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling;
 
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\DependencyInjection\Argument\ServiceLocatorArgument;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -30,7 +31,8 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
                 ->addTag('console.command');
         }
 
-        $container->addCompilerPass($this, PassConfig::TYPE_BEFORE_OPTIMIZATION, 25);
+        // Collect execution handlers after the router compiler has registered them.
+        $container->addCompilerPass($this, PassConfig::TYPE_BEFORE_OPTIMIZATION, -1);
     }
 
     public function process(ContainerBuilder $container): void
@@ -41,7 +43,10 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
                 ->register(QueueWorker::class, QueueWorker::class)
                 ->setArguments([
                     new Reference(AsyncMessageReceiver::class),
-                    new Reference('service_container'),
+                    new ServiceLocatorArgument(array_map(
+                        static fn(string $id) => new Reference($id),
+                        self::indexedServices($container, TagNames::ASYNC_HANDLER, 'route'),
+                    )),
                     new Reference(UnitOfWork::class),
                     array_map(strval(...), array_keys(self::senderChannels($container))),
                 ])
@@ -81,33 +86,42 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
      */
     public static function senderChannels(ContainerBuilder $container): array
     {
-        $channels = [];
+        return (
+            self::indexedServices($container, TagNames::ASYNC_SENDER, 'channel')
+            + ['default' => AsyncMessageSender::class]
+        );
+    }
 
-        foreach ($container->findTaggedServiceIds(TagNames::ASYNC_SENDER) as $serviceId => $tags) {
+    /** @return array<string, string> */
+    private static function indexedServices(ContainerBuilder $container, string $tagName, string $attribute): array
+    {
+        $services = [];
+        foreach ($container->findTaggedServiceIds($tagName) as $serviceId => $tags) {
             foreach ($tags as $tag) {
-                $channel = $tag['channel'] ?? null;
-                if (!is_string($channel) || '' === $channel) {
+                $key = $tag[$attribute] ?? null;
+                if (!is_string($key) || '' === trim($key)) {
                     throw new \LogicException(sprintf(
-                        'Async sender service "%s" must declare a non-empty "channel" tag attribute.',
+                        'Service "%s" tagged "%s" must declare a non-empty "%s".',
+                        $serviceId,
+                        $tagName,
+                        $attribute,
+                    ));
+                }
+
+                if (isset($services[$key]) && $services[$key] !== $serviceId) {
+                    throw new \LogicException(sprintf(
+                        'Async %s "%s" is registered by both "%s" and "%s".',
+                        $attribute,
+                        $key,
+                        $services[$key],
                         $serviceId,
                     ));
                 }
 
-                if (isset($channels[$channel]) && $channels[$channel] !== $serviceId) {
-                    throw new \LogicException(sprintf(
-                        'Async sender channel "%s" is registered by both "%s" and "%s".',
-                        $channel,
-                        $channels[$channel],
-                        $serviceId,
-                    ));
-                }
-
-                $channels[$channel] = $serviceId;
+                $services[$key] = $serviceId;
             }
         }
 
-        $channels['default'] ??= AsyncMessageSender::class;
-
-        return $channels;
+        return $services;
     }
 }

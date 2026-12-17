@@ -109,6 +109,41 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
         static::assertSame('Second hello, Bob!', $secondMediator->send(new GreetingMessage('Bob')));
     }
 
+    public function test_an_async_route_cannot_be_shared_by_a_command_and_an_event_subscription(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Async route "greeting.send" is registered by both');
+
+        $this
+            ->ultraLight()
+            ->withEventClass(RecordedEvent::class)
+            ->withService(new class {
+                #[Handles]
+                #[Asynchronous('greeting.send')]
+                public function send(GreetingMessage $message): void {}
+
+                #[EventHandler]
+                #[Asynchronous('greeting.send')]
+                public function record(RecordedEvent $event): void {}
+            })
+            ->boot();
+    }
+
+    public function test_an_async_route_cannot_be_blank(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid async route');
+
+        $this
+            ->ultraLight()
+            ->withService(new class {
+                #[Handles]
+                #[Asynchronous(' ')]
+                public function handle(GreetingMessage $message): void {}
+            })
+            ->boot();
+    }
+
     public function test_missing_async_sender_channel_fails_during_compilation(): void
     {
         $this->expectException(\LogicException::class);
@@ -118,7 +153,7 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
             ->ultraLight()
             ->withService(new class {
                 #[Handles]
-                #[Asynchronous('missing')]
+                #[Asynchronous('greeting.send', channel: 'missing')]
                 public function handle(GreetingMessage $message): void {}
             })
             ->boot();

@@ -85,8 +85,7 @@ final class HandlerDescriptorFactory
     ): HandlerDescriptor {
         $depServiceIds = $this->resolveDepServiceIds($method, $skipFirstParameter);
         $asyncAttrs = $method->getAttributes(Asynchronous::class);
-        $isAsync = [] !== $asyncAttrs;
-        $asyncChannel = $isAsync ? $asyncAttrs[0]->newInstance()->channel : 'default';
+        $async = [] === $asyncAttrs ? null : $asyncAttrs[0]->newInstance();
         $isSelfHandler = HandlerDescriptor::SELF_SERVICE_ID === $serviceId;
 
         // For sync handlers, Execute is the only phase (dispatch = execute).
@@ -95,7 +94,7 @@ final class HandlerDescriptorFactory
         $context = new CompileTimeHandlerMatchContext(
             $method,
             $messageClass,
-            $isAsync,
+            null !== $async,
             $isSelfHandler,
             AdvicePhase::Execute,
         );
@@ -109,8 +108,7 @@ final class HandlerDescriptorFactory
             className: $className,
             returnsVoid: $this->returnsVoid($method),
             messageClass: $messageClass,
-            isAsync: $isAsync,
-            asyncChannel: $asyncChannel,
+            async: $async,
         );
     }
 

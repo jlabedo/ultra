@@ -236,7 +236,7 @@ final class SessionNotifier
     public array $recipients = [];
 
     #[Handles]
-    #[Asynchronous('notifications')]
+    #[Asynchronous('session.notify', channel: 'notifications')]
     public function handle(SessionNotification $message): void
     {
         $this->recipients[] = $message->recipient;

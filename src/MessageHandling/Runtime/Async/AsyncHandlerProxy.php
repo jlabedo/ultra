@@ -7,13 +7,7 @@ namespace Ultra\MessageHandling\Async;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
 use Ultra\MessageHandling\MessageContext;
 
-/**
- * A handler proxy that enqueues messages instead of executing the handler.
- *
- * Registered by the compiler pass in place of the original handler service
- * when the handler method is marked with #[Asynchronous]. The router calls
- * this proxy's __invoke() like any handler — it transparently enqueues.
- */
+/** Enqueues the declared route in place of executing the handler inline. */
 final readonly class AsyncHandlerProxy implements MessageHandlerInterface
 {
     public function __construct(

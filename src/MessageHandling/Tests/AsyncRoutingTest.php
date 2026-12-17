@@ -12,11 +12,13 @@ use Ultra\Container\ContainerExtension;
 use Ultra\MessageHandling\Async\AsyncDispatch;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
+use Ultra\MessageHandling\Async\AsyncHeaderNames;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
@@ -57,6 +59,64 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
         static::assertSame(0, $container->queueWorker()->drain());
     }
 
+    public function test_a_new_build_delivers_pending_events_to_the_renamed_subscription_only(): void
+    {
+        $producer = $this
+            ->ultraLight()
+            ->withEventClass(RecordedEvent::class)
+            ->withService(new SecondQueuedListener(new EventDeliveryLog()))
+            ->boot();
+        $producer->eventBus()->publish(new RecordedEvent('pending'));
+
+        $log = new EventDeliveryLog();
+        $consumer = $this
+            ->ultraLight()
+            ->withBuildDir(dirname(__DIR__, 3) . '/var/message_handling_compiler_tests/next')
+            ->withService($producer->asyncQueue())
+            ->withEventClass(RecordedEvent::class)
+            ->withService(new FirstQueuedListener($log))
+            ->withService(new class($log) {
+                public function __construct(
+                    private EventDeliveryLog $log,
+                ) {}
+
+                #[EventHandler]
+                #[Asynchronous('events.second')]
+                public function record(RecordedEvent $event): void
+                {
+                    $this->log->entries[] = 'renamed:' . $event->payload;
+                }
+            })
+            ->boot();
+
+        self::assertSame(1, $consumer->queueWorker()->drain());
+        self::assertSame(['renamed:pending'], $log->entries);
+    }
+
+    public function test_self_handlers_with_identical_methods_enqueue_distinct_routes(): void
+    {
+        $first = new class {
+            #[SelfHandler]
+            #[Asynchronous('first.run')]
+            public function run(): void {}
+        };
+        $second = new class {
+            #[SelfHandler]
+            #[Asynchronous('second.run')]
+            public function run(): void {}
+        };
+        $app = $this->ultraLight()->withClass($first::class, $second::class)->boot();
+        $app->mediator()->send($first);
+        $app->mediator()->send($second);
+
+        $routes = [];
+        foreach ($app->asyncQueue()->pendingEnvelopes() as $envelope) {
+            $routes[] = $envelope->headers->getString(AsyncHeaderNames::ROUTE);
+        }
+        self::assertSame(['first.run', 'second.run'], $routes);
+        self::assertSame(2, $app->queueWorker()->drain());
+    }
+
     public function test_console_drains_the_default_queue_without_a_cache_or_postgres(): void
     {
         $log = new EventDeliveryLog();
@@ -88,7 +148,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
             public int $calls = 0;
 
             #[Handles]
-            #[Asynchronous]
+            #[Asynchronous('empty.handle')]
             public function handle(EmptyMessage $message): void
             {
                 if (1 === ++$this->calls) {
@@ -145,7 +205,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
                 }
 
                 #[Handles]
-                #[Asynchronous]
+                #[Asynchronous('greeting.farewell')]
                 public function farewell(FarewellMessage $message): string
                 {
                     return 'Goodbye, ' . $message->name . '!';
@@ -180,7 +240,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
                 }
 
                 #[Handles]
-                #[Asynchronous]
+                #[Asynchronous('empty.handle')]
                 public function handle(EmptyMessage $message): void
                 {
                     $this->executed = true;
@@ -223,7 +283,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
                 }
 
                 #[Handles]
-                #[Asynchronous('emails')]
+                #[Asynchronous('greeting.email', channel: 'emails')]
                 public function handle(GreetingMessage $message): void
                 {
                     $this->executed = true;
@@ -242,6 +302,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
 
         static::assertFalse($executed);
         static::assertCount(1, $sender->envelopes);
+        self::assertSame('greeting.email', $sender->envelopes[0]->headers->getString(AsyncHeaderNames::ROUTE));
         static::assertInstanceOf(GreetingMessage::class, $sender->envelopes[0]->message);
         static::assertSame($schedule->availableAt, $sender->options?->availableAt);
         $context = $sender->envelopes[0]->messageContext;
@@ -277,7 +338,7 @@ final readonly class FirstQueuedListener
     ) {}
 
     #[EventHandler(priority: 20)]
-    #[Asynchronous]
+    #[Asynchronous('events.first')]
     public function handle(RecordedEvent $event): void
     {
         $this->log->entries[] = 'first:' . $event->payload;
@@ -291,7 +352,7 @@ final readonly class SecondQueuedListener
     ) {}
 
     #[EventHandler(priority: 10)]
-    #[Asynchronous]
+    #[Asynchronous('events.second')]
     public function handle(RecordedEvent $event): void
     {
         $this->log->entries[] = 'second:' . $event->payload;

@@ -106,7 +106,7 @@ final class InlinePhaseHandler
 final class QueuedPhaseHandler
 {
     #[Handles]
-    #[Asynchronous]
+    #[Asynchronous('greeting.handle')]
     public function handle(GreetingMessage $message): string
     {
         return 'handled: ' . $message->name;

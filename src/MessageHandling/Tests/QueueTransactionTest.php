@@ -187,7 +187,7 @@ final class QueueTransactionTest extends QueueTestCase
                 }
 
                 #[Handles]
-                #[Asynchronous]
+                #[Asynchronous('work.handle')]
                 public function handle(UnitOfWorkAsyncMessage $message): void
                 {
                     $this->executed = true;

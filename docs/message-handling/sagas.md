@@ -99,7 +99,7 @@ final class ShipmentSaga
     }
 
     #[Handles]
-    #[Asynchronous]
+    #[Asynchronous('shipment.expire-reservation')]
     #[DecisionHandler]
     public function expire(ExpireReservation $command, ShipmentProgress $progress): ?ShipmentProgress
     {

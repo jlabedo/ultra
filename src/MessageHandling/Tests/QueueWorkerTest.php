@@ -14,6 +14,7 @@ use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Handler\MessageHandlerInterface;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling\Tests\Support\QueueMessage;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\Time\Duration;
@@ -30,8 +31,16 @@ final class QueueWorkerTest extends QueueTestCase
         new QueueExtension()->build($container);
         $container->getDefinition(UnitOfWork::class)->setPublic(true);
         $container->setAlias('test.sender', AsyncMessageSender::class)->setPublic(true);
+        $container
+            ->register('handler', MessageHandlerInterface::class)
+            ->addTag(TagNames::ASYNC_HANDLER, ['route' => 'test.route'])
+            ->setSynthetic(true)
+            ->setPublic(true);
         $container->register('test.route', MessageHandlerInterface::class)->setSynthetic(true)->setPublic(true);
         $container->compile();
+        $unrelated = $this->createMock(MessageHandlerInterface::class);
+        $unrelated->expects(self::never())->method('__invoke');
+        $container->set('test.route', $unrelated);
         $handler = $this->createMock(MessageHandlerInterface::class);
         $unit = $container->get(UnitOfWork::class);
         $handler
@@ -40,7 +49,7 @@ final class QueueWorkerTest extends QueueTestCase
             ->willReturnCallback(static function () use ($unit): void {
                 self::assertTrue($unit->isActive());
             });
-        $container->set('test.route', $handler);
+        $container->set('handler', $handler);
         $unit->run(fn() => $container->get('test.sender')->enqueue($this->envelope('standalone')));
         self::assertSame(1, $container->get(QueueWorker::class)->drain('default'));
         self::assertFalse($unit->isActive());

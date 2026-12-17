@@ -231,7 +231,7 @@ final class ShipOrderHandler
     public array $orderIds = [];
 
     #[Handles]
-    #[Asynchronous]
+    #[Asynchronous('order.ship')]
     public function ship(ShipOrder $command): void
     {
         $this->orderIds[] = $command->orderId;

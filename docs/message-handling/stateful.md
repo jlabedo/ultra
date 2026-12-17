@@ -59,7 +59,7 @@ the parent's correlation ID and gets the current time as its occurrence time. Lo
 entries supplied on the effect are available during that command's dispatch.
 
 The command follows its usual route. A synchronous handler joins the active
-[unit of work](../transactions/README.md#unitofwork). An `#[Asynchronous]` handler queues
+[unit of work](../transactions/README.md#unitofwork). An asynchronous handler queues
 the command using the [configured sender](async.md#outbox-and-external-effects).
 Sending requires a mediator. A decision without state dependencies can return `Send` without
 an event registry, event bus or store.
@@ -77,7 +77,7 @@ return new Send(
 );
 ```
 
-The queue applies the delay for an `#[Asynchronous]` handler. A synchronous handler
+The queue applies the delay for an asynchronous handler. A synchronous handler
 still runs immediately.
 
 ## Personal data effects

@@ -273,7 +273,7 @@ final class DecisionEffectsTest extends DecisionTestCase
             public array $deliveries = [];
 
             #[Handles]
-            #[Asynchronous]
+            #[Asynchronous('order.ship')]
             public function ship(ShipOrder $command, MessageContext $context): void
             {
                 $this->deliveries[$command->orderId] = $context;

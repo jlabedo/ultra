@@ -298,7 +298,7 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
             })
             ->withService(new class {
                 #[Handles]
-                #[Asynchronous]
+                #[Asynchronous('greeting.handle')]
                 public function handle(GreetingMessage $message): string
                 {
                     return 'handled';

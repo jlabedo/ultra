@@ -143,7 +143,7 @@ final readonly class WorkHandlers
     }
 
     #[Handles]
-    #[Asynchronous]
+    #[Asynchronous('async.write')]
     public function asyncWrite(AsyncCommand $command, MessageContext $context): void
     {
         $this->record('async_write', $context, writes: true);
