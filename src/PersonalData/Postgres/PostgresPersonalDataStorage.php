@@ -66,7 +66,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                     new ColumnDefinition('subject', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('category', type: ColumnType::Text, nullable: true),
                     new ColumnDefinition('value_type', type: ColumnType::Text, nullable: true),
-                    new ColumnDefinition('payload', type: ColumnType::Text, nullable: true),
+                    new ColumnDefinition('payload', type: ColumnType::Jsonb, nullable: true),
                 ],
                 indexes: [
                     new IndexDefinition(
@@ -158,7 +158,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                     RETURNING subject, erased
                 ), incoming AS (
                     SELECT key::uuid AS id, value->>'subject' AS subject, value->>'category' AS category,
-                           value->>'type' AS value_type, value->>'value' AS payload
+                           value->>'type' AS value_type, (value->>'value')::jsonb AS payload
                     FROM jsonb_each(?)
                 )
                 INSERT INTO {$this->tablePrefix}records (id, subject, category, value_type, payload)

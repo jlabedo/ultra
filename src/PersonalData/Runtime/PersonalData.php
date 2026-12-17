@@ -86,11 +86,16 @@ final class PersonalData implements UnitOfWorkParticipant
             $type = $this->aliases[$value::class];
             $value = $this->mapper->toScalar($value);
         }
+        $json = json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        // Ignore escaped backslashes so a literal "\u0000" stays valid in keys and values.
+        if (str_contains(str_replace('\\\\', '', $json), '\u0000')) {
+            throw new \InvalidArgumentException('Personal data keys and strings cannot contain NUL.');
+        }
         $this->records[$reference->id] = [
             'subject' => $key,
             'category' => $category,
             'type' => $type,
-            'value' => json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            'value' => $json,
         ];
     }
 

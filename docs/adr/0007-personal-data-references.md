@@ -29,6 +29,14 @@ index with a category condition costs space for null entries. In the [directory 
 it let PostgreSQL estimate a selective lookup after `ANALYZE` and use both indexes. A partial index
 on the category used the personal data index but scanned the directory to complete the join.
 
+PostgreSQL stores the captured document as `jsonb` so joins and aggregates can extract
+fields without parsing the document on each read. Conversion happens in the existing batch
+insert. The runtime keeps its serialized snapshot and rejects NUL in keys and values before
+buffering, giving both stores the same input rule. SQL readers depend on the normalized
+shape and must choose between current references and historical versions. The
+[write and read measurements](../../examples/personal-data/README.md#compare-document-storage)
+show the extra write and storage cost for nested values. Indexes remain explicit.
+
 ## Typed values
 
 `Reference<T>` tells static analyzers which value a caller expects. After replay PHP has only

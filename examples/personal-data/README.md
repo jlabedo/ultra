@@ -16,7 +16,7 @@ write leaves the state unchanged. The erased category stays closed for that cust
 
 ## PostgreSQL setup
 
-The two workloads below create and drop their own tables in a test database. Use synthetic data
+The workloads below create and drop their own tables in a test database. Use synthetic data
 because plans and traces can include personal values.
 
 ```sh
@@ -36,20 +36,23 @@ The script drives replay directly so it can discard the projection and start ove
 the current pair in one batch and checks both object types alongside the indexed searches.
 
 ```sh
-php examples/personal-data/directory.php 10001
-php examples/personal-data/directory.php 10001 --scan
+php -d opcache.enable_cli=1 examples/personal-data/directory.php 10001
+php -d opcache.enable_cli=1 examples/personal-data/directory.php 10001 --scan
 php examples/personal-data/directory.php 50001
 ```
 
-The first customer moves from Street 1 to New Street. The script checks the following results
-against the database. The other customers keep their postal code `01234` throughout.
+The first customer moves from Street 1 in the East zone to New Street in the West zone.
+The other customers keep their postal code `01234` in East. The `current_addresses` view
+uses two [left joins](../../docs/personal-data/README.md#join-personal-fields-in-postgresql)
+to read the street and postal code. The example compares these fields with typed resolution
+and checks that a join to `postal_zones` counts only current references.
 
-| Step | Search for Street 1 | Search for NEW STREET | Customers in 44000 |
-| --- | --- | --- | --- |
-| Project both moves | None | Customer 1 | 1 |
-| Erase customer 1's address category | None | None | 1 |
-| Rebuild from the same journal | None | None | 1 |
-| Erase the entire subject | None | None | 0 |
+| Step | Customer 1 in the view | Search for NEW STREET | East | West |
+| --- | --- | --- | ---: | ---: |
+| Project both moves | New Street, 44000 | Customer 1 | 10,000 | 1 |
+| Erase customer 1's address category | NULL, 44000 | None | 10,000 | 1 |
+| Rebuild from the same journal | NULL, 44000 | None | 10,000 | 1 |
+| Erase the entire subject | NULL, NULL | None | 10,000 | 0 |
 
 Compare append time and the printed `EXPLAIN (ANALYZE, BUFFERS)` for the same selective lookup.
 `--scan` omits both personal field indexes. Both runs index the directory reference columns.
@@ -57,16 +60,58 @@ Check the estimated and actual rows, buffers and access paths on both sides. Exe
 excludes planning and client transport. Plans depend on data distribution and table statistics.
 See [indexed search](../../docs/personal-data/README.md#search-a-postgresql-projection) for the contract.
 
-These are local medians from seven runs per configuration with 10,001 customers on PostgreSQL
-18.6 and PHP 8.6 with CLI OPcache enabled. The lookup matched one row. The append includes PHP
-work and the journal write.
+## Count topics across survey submissions
 
-| Personal field indexes | Append 10,002 moves | SQL planning | SQL execution |
-| --- | ---: | ---: | ---: |
-| None | 562.1 ms | 0.345 ms | 5.548 ms |
-| Street and postal code | 601.2 ms | 0.421 ms | 0.021 ms |
+```sh
+php -d opcache.enable_cli=1 examples/personal-data/survey.php 10000
+```
 
-The common postal code matches almost the entire directory. Expect a different plan for that count.
+[survey.php](survey.php) records two feedback forms per respondent as nested arrays.
+It writes batches of 500 respondents directly through PersonalData without Mapper, an
+event journal or a field index. Each form contains contact details and two selected topics.
+The whole test database belongs to the report's scope. A lateral join expands
+`answers.topics` into one row per selection, then SQL groups by topic.
+
+The script checks that erasing one respondent's feedback removes both contributions
+to delivery and one each to packaging and support. This report intentionally counts
+all live versions. Using this approach for current addresses would count past moves too.
+
+## Compare document storage
+
+These are local medians from nine interleaved runs per configuration after one warmup
+each. PHP 8.6 with CLI OPcache and PDO connected to PostgreSQL 18.6 through Docker's
+published port. Each run used fresh tables and one writer. The baseline used the
+adapter at `c0ca4855` with `payload::json` and the corresponding JSON operators in
+the same example queries. The commands above run the current `jsonb` implementation.
+
+The directory appends 10,002 moves for 10,001 customers in batches of 500 moves.
+Append includes PHP, the journal and 20,004 private values. The SQL lookup finds
+one customer. The zone report covers the directory immediately after projection.
+
+| Payload | Personal field indexes | Append | Street lookup | Zone report |
+| --- | --- | ---: | ---: | ---: |
+| text | None | 577.6 ms | 5.288 ms | 12.29 ms |
+| jsonb | None | 581.4 ms | 3.336 ms | 7.95 ms |
+| text | Street and postal code | 612.5 ms | 0.020 ms | 12.56 ms |
+| jsonb | Street and postal code | 614.8 ms | 0.020 ms | 8.16 ms |
+
+The append differences were smaller than the variation between runs. Both indexed
+lookups used the personal field index and the directory's UUID index. The common postal
+code matches almost the entire directory. Expect a different plan for that count.
+
+The survey isolates the cost of 20,000 nested documents. Both the zone and topic
+reports include client transport and planning. The script measures sizes outside
+the timed operations before erasure. The records table size from `pg_relation_size`
+includes the payloads and excludes indexes.
+
+| Payload | Write | Topic report | Records table | Payloads only |
+| --- | ---: | ---: | ---: | ---: |
+| text | 268.1 ms | 32.13 ms | 5,120,000 bytes | 3,413,340 bytes |
+| jsonb | 291.4 ms | 13.30 ms | 5,857,280 bytes | 4,175,480 bytes |
+
+For these forms, `jsonb` increased write time by 8.7% and table size by 14.4%.
+Counting the 40,000 topic selections took 59% less time. Results depend on document
+shape, batch size, indexes and the number of fields inspected per query.
 
 ## Replay peer reviews after erasure
 
@@ -101,8 +146,10 @@ php -d opcache.enable_cli=1 examples/personal-data/replay.php 10001 500 query-st
 php -d opcache.enable_cli=1 examples/personal-data/replay.php 10001 500 query-streams --objects --base64url
 ```
 
-These are local medians from seven interleaved runs per configuration on PostgreSQL 18.6
-and PHP 8.6 with CLI OPcache enabled. Each run wrote 10,001 reviews and 20,002 name versions
+These measurements predate the change to `jsonb` for private documents. The event
+payloads already used `jsonb`. These are local medians from seven interleaved runs per
+configuration on PostgreSQL 18.6 and PHP 8.6 with CLI OPcache enabled. Each run wrote
+10,001 reviews and 20,002 name versions
 in pages of 500 reviews. Every run used zero personal data queries for facts alone and 21
 per enriched replay, including after erasure. Timing variation exceeded the differences in medians.
 

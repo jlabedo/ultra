@@ -20,7 +20,7 @@ final readonly class TextIndex
             }
         }
 
-        $text = "payload::json ->> '{$field}'";
+        $text = "payload ->> '{$field}'";
         $value = $ignoreCase ? "lower({$text})" : $text;
         // A full expression index gives ANALYZE statistics for the join and skips JSON extraction in other categories.
         $this->expression = "(CASE WHEN category = '{$category}' THEN {$value} END)";

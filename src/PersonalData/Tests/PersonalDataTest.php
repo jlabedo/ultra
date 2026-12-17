@@ -92,7 +92,7 @@ final class PersonalDataTest extends TestCase
         [$data, $work] = $this->fixture($backend);
         $subject = new Subject('student:1', '0');
         $other = new Subject('student', '1:0');
-        $value = ['name' => "Zoë\0", 'optional' => null, 'nested' => [1.0, false, 42]];
+        $value = ['profile' => ['Zoë', null, [1.0, false, 42], '\u0000']];
         $previous = $work->run(fn() => $data->record($subject, 'identity', $value));
         $now = $data->record($subject, 'identity', []);
         $different = $data->record($other, 'identity', ['name' => 'B']);
@@ -117,6 +117,23 @@ final class PersonalDataTest extends TestCase
             ['b' => ['name' => 'B'], 0 => null, 5 => null, 'again' => null, 'last' => null],
             $data->resolveMany($references + ['last' => $last]),
         );
+    }
+
+    #[DataProvider('stores')]
+    public function test_nul_in_keys_and_values_is_rejected_before_buffering_on_both_stores(string $backend): void
+    {
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Strings');
+        [$data] = $this->fixture($backend, mapper: $mapper);
+        $subject = new Subject('student', '1');
+        foreach ([["a\0" => 1], ['nested' => ["\\\0"]], new Name("Zoë\0")] as $value) {
+            try {
+                $data->record($subject, 'identity', $value);
+                self::fail('A NUL character cannot be represented in a personal document.');
+            } catch (\InvalidArgumentException $exception) {
+                self::assertStringContainsString('NUL', $exception->getMessage());
+                self::assertFalse($data->hasPendingChanges());
+            }
+        }
     }
 
     #[DataProvider('stores')]
@@ -415,6 +432,31 @@ final class PersonalDataTest extends TestCase
         );
     }
 
+    public function test_sql_joins_read_normalized_documents_and_keep_the_owner_after_category_erasure(): void
+    {
+        $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Joins');
+        [$data, $work] = $this->fixture('postgres', mapper: $mapper);
+        $customer = new Subject('customer', '1');
+        $identity = $data->record($customer, 'identity', new Identity(new Name('Ada')));
+        $area = $data->record($customer, 'geography', ['codes' => ['01234']]);
+        $work->flush();
+
+        $db = $this->connection;
+        $db->executeStatement('CREATE TEMP TABLE owners (person uuid, area uuid)');
+        $db->executeStatement('INSERT INTO owners VALUES (?, ?)', [$identity->id, $area->id]);
+        $read = fn() => $db->fetchAllNumeric(<<<SQL
+            SELECT i.payload ->> 'lastName', g.payload #>> '{codes,0}', jsonb_typeof(g.payload)
+            FROM owners o
+            LEFT JOIN {$this->prefix}records i ON i.id = o.person AND i.value_type = 'person.identity'
+            LEFT JOIN {$this->prefix}records g ON g.id = o.area AND g.category = 'geography'
+            SQL);
+        self::assertSame([['Ada', '01234', 'object']], $read());
+        $work->run(fn() => $data->erase($customer, 'identity'));
+        self::assertSame([[null, '01234', 'object']], $read());
+        $work->run(fn() => $data->erase($customer));
+        self::assertSame([[null, null, null]], $read());
+    }
+
     public function test_text_search_matches_current_projection_references_across_changes_and_erasures(): void
     {
         $name = new TextIndex('identity', 'lastName', ignoreCase: true);
@@ -427,7 +469,8 @@ final class PersonalDataTest extends TestCase
         $old = $data->record($customer, 'identity', new Identity(new Name("O'Neil")));
         $new = $data->record($customer, 'identity', new Identity(new Name('King')));
         $address = $data->record($customer, 'address', ['street' => 'King', 'lastName' => "O'Neil"]);
-        $data->record($customer, 'notes', ['body' => "Unindexed\0text"]);
+        // A field outside the indexed category can exceed the B-tree key limit.
+        $data->record($customer, 'notes', ['lastName' => bin2hex(random_bytes(4096))]);
         $work->flush();
 
         // Verify that the query expression can use its index even on this tiny fixture.

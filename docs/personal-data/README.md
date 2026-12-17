@@ -154,9 +154,13 @@ $names = $data->resolveMany(['author' => $author, 'reviewer' => $reviewer]);
 $work->run(fn() => $data->erase($student));
 ```
 
-- A live reference resolves to its mapped object or its original JSON array. For arrays,
+- A live reference resolves to its mapped object or a decoded PHP array. For arrays,
   `new PersonalData($storage)` works without Mapper. Supply only UTF-8 strings, finite numbers,
   booleans, nulls and nested arrays. Pass a root object to map nested value objects.
+- Keys and strings must be free of NUL characters. Both stores reject them with
+  `InvalidArgumentException` when capturing a value, including when applying a decision effect.
+  Lists preserve order. Treat JSON object keys as unordered. PostgreSQL can reorder keys
+  and change numeric notation. Use strings for codes with leading zeroes or exact decimal text.
 - An erased reference returns `null`. An unknown ID throws `UnexpectedValueException`.
   Malformed documents and storage failures propagate. An old checkpoint cannot restore erased values.
 - `resolveMany()` preserves input keys and order. Duplicate references share one lookup and decoding.
@@ -259,13 +263,40 @@ $ids = $connection->fetchFirstColumn(
   Equality compares PostgreSQL's JSON text extraction. Missing fields and JSON null do not match.
   Use the field name in the normalized document. A scalar root has no top-level fields.
   Keep the field type consistent because a number and its text representation can match the same
-  search. `ignoreCase` uses PostgreSQL `lower()`. Indexed documents must support PostgreSQL JSON
-  extraction and B-tree key limits. Avoid NUL characters and unbounded values.
+  search. `ignoreCase` uses PostgreSQL `lower()`. Bound the indexed field to fit B-tree key limits.
 - Each optional index adds storage and write cost, including null entries for other categories.
   Run `ANALYZE` after bulk imports. The [example](../../examples/personal-data/README.md#search-a-customer-directory)
   compares plans with and without the indexes. Without a declaration in the installed schema the
   lookup still works and may scan all records. This is equality search only. In-memory storage
   supports the same erasure rules without SQL search.
+
+## Join personal fields in PostgreSQL
+
+The adapter exposes `personal_data_records` for SQL reads. Replace `personal_data_` with
+the configured table prefix. Each row represents one version. Join its `id` (`uuid`) to
+the current reference in an authorized projection. Read `payload` (`jsonb`) using the
+normalized field names. Constrain the category and, for mapped objects, the `value_type`
+alias when the field depends on a particular representation. Array records have a SQL
+`NULL` alias. SQL readers must handle each shape they consume, including older aliases.
+
+```sql
+SELECT d.customer_id, i.payload ->> 'lastName' AS last_name
+FROM directory d
+LEFT JOIN personal_data_records i ON i.id = d.identity_ref
+    AND i.category = 'identity' AND i.value_type = 'identity.v1'
+WHERE d.tenant_id = ? AND d.customer_id = ?
+```
+
+Keep the personal predicates in `ON` to retain the customer after erasure. An erased row
+has a SQL `NULL` payload. A missing field or an unmatched join can also yield a null field.
+Use `resolveMany()` when the distinction between an unknown reference and erasure matters.
+SQL observes the database snapshot and cannot see buffered changes before flush.
+
+The [directory](../../examples/personal-data/README.md#search-a-customer-directory) joins
+current postal codes to delivery zones in a regular view. The
+[survey](../../examples/personal-data/README.md#count-topics-across-survey-submissions)
+counts every live submission, including earlier ones by the same person. Query the records
+directly only when the reader is authorized for that history. A field index is optional.
 
 ## Copies and projections
 
@@ -288,6 +319,7 @@ $ids = $connection->fetchFirstColumn(
 ## Verification
 
 [PersonalDataTest](../../src/PersonalData/Tests/PersonalDataTest.php) exercises the two storage adapters,
-three event stores, queue representation, rollback, batching, indexed lookup and concurrent erasure.
+three event stores, queue representation, rollback, batching, indexed lookup, SQL joins and concurrent erasure.
 Run `bin/phpunit --all src/PersonalData/Tests` with the [test DSN](../development.md#tests).
-The [review workload](../../examples/personal-data/README.md) checks two subjects per event at scale.
+The [review workload](../../examples/personal-data/README.md#replay-peer-reviews-after-erasure)
+checks two subjects per event at scale.
