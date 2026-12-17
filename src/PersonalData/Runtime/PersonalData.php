@@ -137,9 +137,45 @@ final class PersonalData implements UnitOfWorkParticipant
      */
     public function resolveMany(array $references): array
     {
-        $ids = array_column($references, 'id');
-        $missing = array_diff_key(array_fill_keys($ids, true), $this->records);
-        $loaded = [] === $missing ? [] : $this->storage->load(array_keys($missing));
+        return $this->resolveBatch($references, forCopy: false);
+    }
+
+    /**
+     * @template T of array|object
+     * @param Reference<T> $reference
+     * @return T|null
+     */
+    public function resolveForCopy(Reference $reference): array|object|null
+    {
+        return $this->resolveManyForCopy([$reference])[0];
+    }
+
+    /**
+     * Write the copies in the same transaction, before releasing the source locks.
+     * @template K of array-key
+     * @template T of array|object
+     * @param array<K, Reference<T>> $references
+     * @return array<K, T|null>
+     */
+    public function resolveManyForCopy(array $references): array
+    {
+        return $this->resolveBatch($references, forCopy: true);
+    }
+
+    /**
+     * @template K of array-key
+     * @template T of array|object
+     * @param array<K, Reference<T>> $references
+     * @return array<K, T|null>
+     */
+    private function resolveBatch(array $references, bool $forCopy): array
+    {
+        $ids = array_fill_keys(array_column($references, 'id'), true);
+        $missing = [] === $this->records ? $ids : array_diff_key($ids, $this->records);
+        if ($forCopy && count($ids) !== count($missing)) {
+            throw new \LogicException('Flush new personal data before copying it.');
+        }
+        $loaded = [] === $missing ? [] : $this->storage->load(array_keys($missing), $forCopy);
         $values = [];
         $result = [];
         foreach ($references as $key => $reference) {

@@ -37,6 +37,22 @@ shape and must choose between current references and historical versions. The
 [write and read measurements](../../examples/personal-data/README.md#compare-document-storage)
 show the extra write and storage cost for nested values. Indexes remain explicit.
 
+## Transactional copies
+
+Some search documents combine fields from several private versions. A
+[copy table](../personal-data/README.md#copies-and-projections) declares which reference
+columns identify a dependency and which fields can be cleared independently. This gives
+direct erasure and decision effects the same cleanup path without discovering handlers
+or loading projection classes. It makes the application responsible for registering the
+same rules everywhere and storing the contributing UUIDs.
+
+An exclusive lock taken only by the eraser still permits an ordinary reader to see
+the old version and publish it later. Copy readers take shared locks before writing.
+An eraser can wait for a reader that inserts a copy after the erasure statement starts.
+Under PostgreSQL `READ COMMITTED`, a delete in the same statement would miss that copy.
+The adapter passes the affected UUIDs to subsequent statements in the same transaction
+so cleanup sees the committed writes. No lock or invalidation is added to display reads.
+
 ## Typed values
 
 `Reference<T>` tells static analyzers which value a caller expects. After replay PHP has only

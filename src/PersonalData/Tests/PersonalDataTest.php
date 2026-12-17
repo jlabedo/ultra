@@ -6,6 +6,7 @@ namespace Ultra\PersonalData\Tests;
 
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\NotNullConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -26,6 +27,7 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
+use Ultra\PersonalData\CopyTable;
 use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
 use Ultra\PersonalData\PersonalData;
@@ -37,6 +39,7 @@ use Ultra\PersonalData\SubjectErased;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 use Ultra\PersonalData_Postgres\TextIndex;
 use Ultra\Testing\Concurrent\Cluster;
+use Ultra\Testing\Concurrent\Worker;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
@@ -51,6 +54,7 @@ final class PersonalDataTest extends TestCase
     private const array TYPES = ['person.name' => Name::class, 'person.identity' => Identity::class];
 
     private ?Connection $connection = null;
+    private InMemoryStorage $memory;
     private string $prefix;
     private array $cleanup = [];
 
@@ -515,6 +519,114 @@ final class PersonalDataTest extends TestCase
         self::assertSame([], $search($street, 'King'));
     }
 
+    #[DataProvider('stores')]
+    public function test_persistent_copies_require_a_transaction_a_flushed_source_and_a_cleanup_rule(string $backend): void
+    {
+        [$data, $work] = $this->fixture($backend, copies: [new CopyTable('search', ['ref'])]);
+        $ref = $data->record(new Subject('customer', '1'), 'identity', ['name' => 'Ada']);
+        try {
+            $work->run(function () use ($data, $ref, $work): void {
+                $work->ensureTransaction();
+                $data->resolveForCopy($ref);
+            });
+            self::fail('An unflushed value cannot be locked.');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('Flush', $e->getMessage());
+        }
+        $stored = $work->run(fn() => $data->record(new Subject('customer', '2'), 'identity', ['name' => 'Grace']));
+        try {
+            $data->resolveForCopy($stored);
+            self::fail('A transaction must cover the copy write.');
+        } catch (\LogicException) {
+            self::assertSame(['name' => 'Grace'], $data->resolve($stored));
+        }
+        $unconfigured = new PersonalData(
+            null === $this->connection
+                ? new InMemoryPersonalDataStorage($this->memory)
+                : new PostgresPersonalDataStorage($this->connection, $this->prefix),
+        );
+        $this->expectException(\LogicException::class);
+        $work->run(function () use ($unconfigured, $stored, $work): void {
+            $work->ensureTransaction();
+            $unconfigured->resolveForCopy($stored);
+        });
+    }
+
+    #[DataProvider('stores')]
+    public function test_erasure_deletes_dependent_documents_and_clears_only_declared_fields_atomically(string $backend): void
+    {
+        $trace = new SqlTrace();
+        [$data, $work] = $this->fixture(
+            $backend,
+            trace: $trace,
+            mapper: new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Copy'),
+            copies: [
+                new CopyTable('search', ['author', 'reviewer']),
+                new CopyTable('directory', ['ref'], clear: ['name', 'initial']),
+            ],
+        );
+        $subject = new Subject('student', '1');
+        $first = $data->record($subject, 'identity', new Name('Ada'));
+        $last = $data->record($subject, 'identity', new Name('Augusta'));
+        $other = $data->record($subject, 'publication', new Name('Writer'));
+        $work->flush();
+        $db = $this->connection;
+        if (null !== $db) {
+            $db->executeStatement('CREATE TEMP TABLE search (author uuid, reviewer uuid, document text)');
+            $db->executeStatement('CREATE TEMP TABLE directory (ref uuid, name text, initial text, city text)');
+        }
+        $write = function (string $table, array $row) use ($db): void {
+            if (null !== $db) {
+                $db->insert($table, $row);
+            } else {
+                $this->memory->array($table, [])->values[] = $row;
+            }
+        };
+        $rows = fn(string $table) => null !== $db
+            ? $db->fetchAllAssociative("SELECT * FROM {$table}")
+            : array_values($this->memory->array($table, [])->values);
+        $work->run(function () use ($work, $data, $first, $last, $other, $trace, $db, $write): void {
+            $work->ensureTransaction();
+            $trace->clear();
+            $names = $data->resolveManyForCopy(['last' => $last, 3 => $first, 7 => $other, 8 => $first]);
+            self::assertSame(['last', 3, 7, 8], array_keys($names));
+            self::assertSame($names[3], $names[8]);
+            if (null !== $db) {
+                self::assertCount(1, $trace->entries());
+            }
+            $write('search', ['author' => $first->id, 'reviewer' => $other->id, 'document' => $names[3]->value]);
+            $write('search', ['author' => $other->id, 'reviewer' => $last->id, 'document' => $names['last']->value]);
+            $write('search', ['author' => $other->id, 'reviewer' => null, 'document' => $names[7]->value]);
+            $write('directory', [
+                'ref' => $last->id,
+                'name' => $names['last']->value,
+                'initial' => 'A',
+                'city' => 'Paris',
+            ]);
+        });
+        $erase = function () use ($work, $data, $subject, $rows, $last): void {
+            $data->apply(new Erase($subject, 'identity'));
+            $work->flush();
+            self::assertNull($data->resolveForCopy($last));
+            self::assertSame(['Writer'], array_column($rows('search'), 'document'));
+            self::assertSame(
+                [['ref' => $last->id, 'name' => null, 'initial' => null, 'city' => 'Paris']],
+                $rows('directory'),
+            );
+        };
+        $work->run(function () use ($work, $erase): void {
+            $erase();
+            $work->markRollbackOnly();
+        });
+        self::assertCount(3, $rows('search'));
+        self::assertSame('Augusta', $rows('directory')[0]['name']);
+        self::assertSame('Ada', $data->resolve($first)->value);
+        $work->run($erase);
+        $work->run($erase);
+        $work->run(fn() => $data->erase($subject));
+        self::assertSame([], $rows('search'));
+    }
+
     public static function invalidNames(): iterable
     {
         yield 'empty' => [''];
@@ -533,6 +645,9 @@ final class PersonalDataTest extends TestCase
             fn() => $data->erase($customer, $invalid),
             fn() => new TextIndex($invalid, 'name'),
             fn() => new TextIndex('identity', $invalid),
+            fn() => new CopyTable($invalid, ['ref']),
+            fn() => new CopyTable('search', [$invalid]),
+            fn() => new CopyTable('search', ['ref'], clear: [$invalid]),
         ] as $call) {
             try {
                 $call();
@@ -540,6 +655,132 @@ final class PersonalDataTest extends TestCase
             } catch (\InvalidArgumentException) {
                 self::assertFalse($data->hasPendingChanges());
             }
+        }
+    }
+
+    public function test_a_failed_cleanup_rolls_back_the_source_and_earlier_copy_deletes(): void
+    {
+        [$data, $work] = $this->fixture('postgres', copies: [
+            new CopyTable('search', ['ref']),
+            new CopyTable('directory', ['ref'], clear: ['name']),
+        ]);
+        $db = $this->connection;
+        $subject = new Subject('student', '1');
+        $ref = $work->run(fn() => $data->record($subject, 'identity', ['name' => 'Ada']));
+        $db->executeStatement('CREATE TEMP TABLE search (ref uuid)');
+        $db->executeStatement('CREATE TEMP TABLE directory (ref uuid, name text NOT NULL)');
+        $db->insert('search', ['ref' => $ref->id]);
+        $db->insert('directory', ['ref' => $ref->id, 'name' => 'Ada']);
+        try {
+            $work->run(fn() => $data->erase($subject));
+            self::fail('The name column refuses NULL.');
+        } catch (NotNullConstraintViolationException) {
+            self::assertSame($ref->id, $db->fetchOne('SELECT ref FROM search'));
+            self::assertSame(['name' => 'Ada'], $data->resolve($ref));
+        }
+        $db->executeStatement('ALTER TABLE directory ALTER name DROP NOT NULL');
+        $work->run(fn() => $data->erase($subject));
+        self::assertNull($data->resolve($ref));
+        self::assertNull($db->fetchOne('SELECT name FROM directory'));
+    }
+
+    public function test_cleanup_refuses_a_snapshot_that_could_miss_a_committed_copy(): void
+    {
+        [$data, $work] = $this->fixture('postgres', copies: [new CopyTable('search', ['ref'])]);
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('READ COMMITTED');
+        $this->connection->transactional(function (Connection $db) use ($data, $work): void {
+            $db->executeStatement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $work->run(fn() => $data->erase(new Subject('customer', '1')));
+        });
+    }
+
+    #[Group('slow')]
+    public function test_copiers_share_locks_and_ordinary_reads_do_not_wait_for_erasure(): void
+    {
+        $copies = [new CopyTable('search', ['ref'])];
+        [$data, $work] = $this->fixture('postgres', copies: $copies);
+        $this->connection->executeStatement('CREATE TEMP TABLE search (ref uuid)');
+        $subject = new Subject('student', '1');
+        $identity = $data->record($subject, 'identity', ['name' => 'Ada']);
+        $address = $data->record($subject, 'address', ['city' => 'London']);
+        $work->flush();
+        $this->connection->beginTransaction();
+        $data->resolveForCopy($identity);
+        $data->erase($subject, 'address');
+        $work->flush();
+
+        $second = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
+        try {
+            $reader = new PersonalData(new PostgresPersonalDataStorage($second, $this->prefix, $copies));
+            $second->transactional(function (Connection $db) use ($reader, $identity, $address): void {
+                $db->executeStatement("SET LOCAL lock_timeout = '500ms'");
+                self::assertSame(['name' => 'Ada'], $reader->resolveForCopy($identity));
+                self::assertSame(['city' => 'London'], $reader->resolve($address));
+            });
+            $this->connection->commit();
+            self::assertNull($reader->resolve($address));
+        } finally {
+            $second->close();
+        }
+    }
+
+    public static function concurrentCopies(): iterable
+    {
+        yield 'copy commits during the erasure statement' => [false, true];
+        yield 'erasure commits during copy resolution' => [true, true];
+        yield 'rolled back erasure allows the copy' => [true, false];
+    }
+
+    #[Group('slow')]
+    #[DataProvider('concurrentCopies')]
+    public function test_concurrent_rebuild_cannot_restore_an_erased_copy(bool $eraseFirst, bool $commit): void
+    {
+        $table = PostgresTestSupport::uniquePrefix() . 'search';
+        [$data, $work] = $this->fixture('postgres', copies: [new CopyTable($table, ['ref'])]);
+        $holder = $this->connection;
+        $holder->executeStatement("CREATE TABLE {$table} (ref uuid PRIMARY KEY, name text)");
+        $this->cleanup[] = "DROP TABLE {$table}";
+        $subject = new Subject('student', '1');
+        $ref = $work->run(fn() => $data->record($subject, 'identity', ['name' => 'Ada']));
+        $holder->beginTransaction();
+        if ($eraseFirst) {
+            $data->erase($subject, 'identity');
+            $work->flush();
+        } else {
+            $value = $data->resolveForCopy($ref);
+        }
+        $prefix = $this->prefix;
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        $cluster = new Cluster(timeout: 5.0);
+        $worker = $cluster->spawn(static function () use ($dsn, $prefix, $table, $subject, $ref, $eraseFirst): void {
+            $db = PostgresConnectionSupport::connection($dsn);
+            $reader = new PersonalData(new PostgresPersonalDataStorage($db, $prefix, [new CopyTable($table, ['ref'])]));
+            $db->beginTransaction();
+            checkpoint('attempt', (int) $db->fetchOne('SELECT pg_backend_pid()'));
+            if ($eraseFirst) {
+                $copy = $reader->resolveManyForCopy([$ref])[0];
+                if (null !== $copy) {
+                    $db->insert($table, ['ref' => $ref->id, 'name' => $copy['name']]);
+                }
+            } else {
+                $reader->erase($subject);
+                $reader->flush();
+            }
+            $db->commit();
+        });
+        try {
+            $this->awaitLock($worker);
+            if (!$eraseFirst) {
+                $holder->insert($table, ['ref' => $ref->id, 'name' => $value['name']]);
+            }
+            $commit ? $holder->commit() : $holder->rollBack();
+            $outcome = $worker->join();
+            self::assertTrue($outcome->isSuccess(), $outcome->exceptionMessage());
+            self::assertSame($commit ? null : ['name' => 'Ada'], $data->resolve($ref));
+            self::assertSame($commit ? [] : ['Ada'], $holder->fetchFirstColumn("SELECT name FROM {$table}"));
+        } finally {
+            $worker->stop();
         }
     }
 
@@ -581,17 +822,7 @@ final class PersonalDataTest extends TestCase
             $db->transactional($competitor->flush(...));
         });
         try {
-            $pid = $worker->awaitCheckpoint('attempt')->payload;
-            $worker->release('attempt');
-            $deadline = microtime(true) + 5.0;
-            do {
-                $blocked = (int) $holder->fetchOne('SELECT (pg_backend_pid() = ANY(pg_blocking_pids(?)))::int', [$pid]);
-                if ($blocked || null !== $worker->outcome()) {
-                    break;
-                }
-                usleep(1000);
-            } while (microtime(true) < $deadline);
-            self::assertSame(1, $blocked, 'The subject lock must exclude the competitor.');
+            $this->awaitLock($worker);
             $holder->commit();
             $outcome = $worker->join();
             if ('address' === $category) {
@@ -607,6 +838,23 @@ final class PersonalDataTest extends TestCase
         }
     }
 
+    private function awaitLock(Worker $worker): void
+    {
+        $pid = $worker->awaitCheckpoint('attempt')->payload;
+        $worker->release('attempt');
+        $deadline = microtime(true) + 5.0;
+        do {
+            $blocked = (int) $this->connection->fetchOne('SELECT (pg_backend_pid() = ANY(pg_blocking_pids(?)))::int', [
+                $pid,
+            ]);
+            if ($blocked || null !== $worker->outcome()) {
+                break;
+            }
+            usleep(1000);
+        } while (microtime(true) < $deadline);
+        self::assertSame(1, $blocked, 'The current transaction must exclude the competitor.');
+    }
+
     /** @return array{PersonalData, UnitOfWork, ?EventStoreUnitOfWork, PersonalDataStorage} */
     private function fixture(
         string $backend,
@@ -614,11 +862,12 @@ final class PersonalDataTest extends TestCase
         ?SqlTrace $trace = null,
         array $indexes = [],
         ?UltraNormalizer $mapper = null,
+        array $copies = [],
     ): array {
         if ('memory' === $backend) {
-            $memory = new InMemoryStorage();
+            $memory = $this->memory = new InMemoryStorage();
             $transactions = new InMemoryTransactionManager($memory);
-            $storage = new InMemoryPersonalDataStorage($memory);
+            $storage = new InMemoryPersonalDataStorage($memory, $copies);
             $store = $journal ? new InMemoryEventStore($memory) : null;
         } else {
             $dsn = getenv('ULTRA_TEST_POSTGRES_DSN') ?: self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN.');
@@ -629,7 +878,7 @@ final class PersonalDataTest extends TestCase
             $db = $this->connection = PostgresConnectionSupport::connection($dsn, $configuration);
             $prefix = $this->prefix = PostgresTestSupport::uniquePrefix();
             $transactions = new DbalTransactionManager($db);
-            $storage = new PostgresPersonalDataStorage($db, $prefix);
+            $storage = new PostgresPersonalDataStorage($db, $prefix, $copies);
             $this->cleanup = ["DROP TABLE IF EXISTS {$prefix}subjects, {$prefix}records"];
             foreach ($storage::createStatements($prefix, $indexes) as $sql) {
                 $db->executeStatement($sql);

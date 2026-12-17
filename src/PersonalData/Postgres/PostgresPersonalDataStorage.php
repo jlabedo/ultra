@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\PersonalData_Postgres;
 
 use Doctrine\DBAL\Connection;
+use Ultra\PersonalData\CopyTable;
 use Ultra\PersonalData\PersonalDataStorage;
 use Ultra\PersonalData\SubjectErased;
 use Ultra\Schema\ColumnDefinition;
@@ -14,13 +15,16 @@ use Ultra\Schema\PostgresSqlGenerator;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 
+/** @phpstan-import-type Erasures from PersonalDataStorage */
 final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
 {
     private const string DEFAULT_PREFIX = 'personal_data_';
 
+    /** @param list<CopyTable> $copies */
     public function __construct(
         private Connection $connection,
         private string $tablePrefix = self::DEFAULT_PREFIX,
+        private array $copies = [],
     ) {
         self::validatePrefix($tablePrefix);
     }
@@ -110,10 +114,14 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
         return "SELECT id FROM {$this->tablePrefix}records WHERE {$index->expression} = {$index->parameter}";
     }
 
-    public function load(array $ids): array
+    public function load(array $ids, bool $forCopy = false): array
     {
+        if ($forCopy && ([] === $this->copies || !$this->connection->isTransactionActive())) {
+            throw new \LogicException('Copying personal data requires declared copies and an active transaction.');
+        }
+        $lock = $forCopy ? ' ORDER BY id FOR SHARE' : '';
         $rows = $this->connection->iterateNumeric(
-            "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?)::uuid)",
+            "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?)::uuid){$lock}",
             [json_encode($ids, JSON_THROW_ON_ERROR)],
         );
         $records = [];
@@ -137,6 +145,13 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
     {
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Flush personal data inside the application transaction.');
+        }
+        if (
+            [] !== $erasures
+            && [] !== $this->copies
+            && 'read committed' !== $this->connection->fetchOne('SHOW transaction_isolation')
+        ) {
+            throw new \LogicException('Erasing copies requires READ COMMITTED.');
         }
 
         // Acquire every subject in one order, including previously unseen subjects.
@@ -176,14 +191,46 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
             throw new SubjectErased('Cannot record personal data after erasure.');
         }
 
-        // A separate READ COMMITTED statement sees records committed while waiting above.
         if ([] !== $erasures) {
+            $this->erase($erasures);
+        }
+    }
+
+    /** @param Erasures $erasures */
+    private function erase(array $erasures): void
+    {
+        // A fresh snapshot sees records committed while waiting for the subject locks.
+        $table = $this->tablePrefix . 'records';
+        $update = "UPDATE {$table} SET subject = NULL, category = NULL, value_type = NULL, payload = NULL";
+        $filter = "WHERE subject = key AND jsonb_exists_any(value, ARRAY['*', category])";
+        $params = [json_encode($erasures, JSON_THROW_ON_ERROR)];
+        if ([] === $this->copies) {
+            $this->connection->executeStatement("{$update} FROM jsonb_each(?) {$filter}", $params);
+            return;
+        }
+        // Lock versions in the same order as copy readers. Return a single UUID array.
+        $batch = $this->connection->fetchOne(<<<SQL
+            WITH targets AS (
+                SELECT id FROM {$table}, jsonb_each(?) {$filter} ORDER BY id FOR UPDATE OF {$table}
+            ), erased AS (
+                {$update} WHERE id IN (SELECT id FROM targets) RETURNING id
+            )
+            SELECT array_agg(id) FROM erased
+            SQL, $params);
+        if (null === $batch) {
+            return;
+        }
+
+        // The UPDATE may have waited for a copier. Only a later statement sees its writes.
+        foreach ($this->copies as $copy) {
+            $action = [] === $copy->clear
+                ? "DELETE FROM \"{$copy->table}\""
+                : "UPDATE \"{$copy->table}\" SET "
+                . implode(', ', array_map(static fn($c) => "\"{$c}\" = NULL", $copy->clear));
+            $matches = array_map(static fn($c) => "\"{$c}\" = ANY(?::uuid[])", $copy->references);
             $this->connection->executeStatement(
-                <<<SQL
-                    UPDATE {$this->tablePrefix}records SET subject = NULL, category = NULL, value_type = NULL, payload = NULL
-                    FROM jsonb_each(?) WHERE subject = key AND jsonb_exists_any(value, ARRAY['*', category])
-                    SQL,
-                [json_encode($erasures, JSON_THROW_ON_ERROR)],
+                $action . ' WHERE ' . implode(' OR ', $matches),
+                array_fill(0, count($matches), $batch),
             );
         }
     }

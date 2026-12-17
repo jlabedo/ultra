@@ -122,6 +122,10 @@ A worker starts a fresh scope in its existing transaction. Run it outside applic
 with clean buffers. The unit of work flushes before the checkpoint commits and clears the shared
 participants on success or failure.
 
+When a projection persists a copy of personal data, follow the
+[copy and erasure rules](../personal-data/README.md#copies-and-projections) on every write
+path, including rebuilds. A worker can resolve a whole page for copying at projection flush.
+
 In standalone code, pass `unitOfWork: $unitOfWork` to `ProjectionRuntime`
 to enroll buffered writes. Include the projection itself as a participant if it buffers
 its own changes. Without a unit of work, the runtime only invokes handlers and the optional hook.

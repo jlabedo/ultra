@@ -300,15 +300,89 @@ directly only when the reader is authorized for that history. A field index is o
 
 ## Copies and projections
 
+Keep references in the read model when a [join](#join-personal-fields-in-postgresql)
+can serve the query. A full-text document combining multiple private values may need a
+local copy. Store each contributing reference beside the copy. Declare the cleanup
+rules on the storage adapter used by **every** writer and eraser, including commands,
+workers and rebuilds. Use one shared configuration. These rules run in the adapter.
+An eraser started without a rule cannot discover or remove those copies later by
+repeating the erasure. Install each rule on all erasers before populating its table.
+During a projection replacement, cover both tables until the old one is dropped.
+
+```php
+use Ultra\PersonalData\CopyTable;
+use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
+
+$copies = [
+    new CopyTable('parcel_search', ['recipient_ref', 'street_ref']),
+    new CopyTable('parcels', ['recipient_ref'], clear: ['recipient']),
+];
+$storage = new PostgresPersonalDataStorage($connection, copies: $copies);
+```
+
+- A match on **any** listed reference deletes the row. Supply `clear` to set just
+  those columns to SQL `NULL` and keep the row. Declare independent rules for fields
+  with different lifetimes. Keep the references needed by other rules intact.
+- [CopyTable](../../src/PersonalData/Runtime/CopyTable.php) names existing tables and
+  columns. Use unqualified lowercase identifiers, indexed `uuid` reference columns and
+  nullable columns for `clear`. Projection tables use their own names regardless of the
+  personal data prefix. The eraser must be able to modify every affected row, including
+  rows subject to access policies.
+- For in-memory tests, pass the same declarations to `new InMemoryPersonalDataStorage($memory, $copies)`.
+  Store rows as associative arrays in `$memory->array($tableName, [])->values`, with UUID
+  strings or null in the declared reference fields. Use the same
+  [shared storage](../transactions/README.md#shared-in-memory-storage) for rollback.
+
+### Write a copy
+
+Resolve and write inside one active transaction on the same connection. For example,
+given an existing parcel row, a standalone update can use the application unit of work.
+
+```php
+$work->run(function () use ($work, $data, $connection, $reference, $parcel): void {
+    $work->ensureTransaction();
+    $recipient = $data->resolveForCopy($reference);
+    $connection->update('parcels', [
+        'recipient_ref' => $reference->id,
+        'recipient' => $recipient?->text,
+    ], ['parcel' => $parcel]);
+});
+```
+
+In a [projection worker](../projections/README.md#projection-persistence) the transaction
+is already open. Buffer references and call `resolveManyForCopy($references)` once per
+page at flush. It preserves keys, order, duplicate handling, types and erasure semantics
+like `resolveMany()`. A nonempty copy read requires declared copies, an active transaction
+and already flushed references. Flush new records first in the same transaction.
+
+PostgreSQL takes shared locks in UUID order in the single batch read. Ordinary reads
+remain unlocked. Erasure waits for outstanding copies, clears the private versions,
+then executes a separate statement per rule for the entire set of newly erased IDs.
+An erasure that wins the race makes the waiting copy reader see `null` after commit.
+Cleanup requires `READ COMMITTED`. The adapter checks the transaction isolation on
+erasure and passes the affected IDs as one UUID array. Budget for the number of
+versions erased in one flush. A failure rolls back the erasure and earlier cleanup with
+the transaction. Concurrent writers can still deadlock on other resources. Keep batches
+bounded and retry the entire transaction on a deadlock.
+
+Every write path, including a rebuild, must use the copy reads for every contributing
+value. Write immediately, before any subsequent erasure in the same transaction.
+Discard derived values after the transaction. On a null result clear or omit the copy,
+including any previous version left by an upsert. A later refresh must not restore a
+cached value. Avoid single-writer optimizations on tables also modified by cleanup.
+The [parcel example](../../examples/personal-data/README.md#erase-copies-in-a-search-projection)
+checks both cleanup modes and replay.
+
+### Limits
+
 - A reference confers no authorization. Resolve only after checking the caller's access to the owning resource.
   Use opaque subject keys. Keep identifying values out of event names, [domain identifiers](../event-sourcing/event-store.md#domain-identifier-values),
   metadata and tags. Identifiers are indexed separately from payloads. Low-level writes receive no automatic inspection.
 - [Faculty](../../examples/faculty/src/Faculty/Read/FacultyReadModelProjection.php) stores references and resolves
   them at query time. Erasure leaves the journal and projection checkpoints unchanged.
-  A read model that copies a name needs explicit cleanup. In the erasing transaction, remove the copy
-  or emit a [typed invalidation](../cache-refresh/README.md#typed-invalidations) for a family that recomputes
-  it. Coordinate every writer, including rebuild workers, to prevent a stale read restoring the copy.
-  An asynchronous cleanup leaves a window where the old value can still be displayed.
+- The rules cover only declared rows in the same transactional store. External indexes,
+  cached responses and exports need their own cleanup. An asynchronous invalidation
+  leaves a window where the old value can still be displayed.
 - [Coworking](../../examples/coworking/README.md#email-claims) checks uniqueness in a separate mutable table.
   The application owns release of the claim. It cannot be rebuilt from the journal.
 - Values are stored in clear in the dedicated store. Application code controls access, logging, traces,

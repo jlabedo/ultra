@@ -11,14 +11,16 @@ namespace Ultra\PersonalData;
 interface PersonalDataStorage
 {
     /**
-     * Omit unknown IDs. Only confirmed erasure returns null.
+     * Omit unknown IDs. Only confirmed erasure returns null. Copy reads require
+     * an active transaction and exclude erasure until the transaction ends.
      * @param list<string> $ids
      * @return array<string, StoredRecord|null>
      */
-    public function load(array $ids): array;
+    public function load(array $ids, bool $forCopy = false): array;
 
     /**
-     * Apply in the caller's transaction. Serialize competing changes per subject.
+     * Apply in the caller's transaction. Serialize competing changes per subject
+     * and clean up declared copies of newly erased versions before returning.
      * @param array<string, StoredRecord|null> $records Indexed by reference ID. Null creates an already erased reference.
      * @param Erasures $erasures Categories by subject key. '*' covers every category.
      * @throws SubjectErased

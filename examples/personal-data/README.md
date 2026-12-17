@@ -60,6 +60,43 @@ Check the estimated and actual rows, buffers and access paths on both sides. Exe
 excludes planning and client transport. Plans depend on data distribution and table statistics.
 See [indexed search](../../docs/personal-data/README.md#search-a-postgresql-projection) for the contract.
 
+## Erase copies in a search projection
+
+```sh
+php -d opcache.enable_cli=1 examples/personal-data/copies.php 10001
+```
+
+[copies.php](copies.php) builds a full-text search document from a recipient and a street.
+The [copy rules](../../docs/personal-data/README.md#copies-and-projections) delete that document
+when either value disappears. A separate parcel row keeps the tracking number and clears
+only the recipient's name when the identity disappears. All reference columns have UUID indexes.
+
+The script writes one registration per parcel. Every fifth parcel shares a customer and
+the same name reference, with a different address version each time. The projection buffers
+references and calls `resolveManyForCopy()` once per page of up to 500 registrations. Its
+transaction covers the locked read and a bulk write to both tables. An erased value never
+contributes to a new search document. The script drives replay directly so it can truncate
+the two read models and rebuild them from the unchanged journal.
+
+| Step | Matches for Ada Cedar | Copies of Ada's name in parcels | Parcel rows |
+| --- | ---: | ---: | ---: |
+| Build from the journal | 2,001 | 2,001 | 10,001 |
+| Erase addresses | 0 | 2,001 | 10,001 |
+| Replay from the start | 0 | 2,001 | 10,001 |
+| Erase the customer | 0 | 0 | 10,001 |
+| Replay again | 0 | 0 | 10,001 |
+
+Local medians over seven interleaved runs after one warmup per configuration, using PHP
+8.6 with CLI OPcache and PDO over Docker's published port to PostgreSQL 18.6, were
+905 ms for the initial build, 36 ms for erasing 2,001 addresses and their search documents,
+and 11 ms for erasing the remaining identity and clearing 2,001 names. Each build included
+journal reads, typed resolution, both projection writes and index maintenance.
+
+An isolated comparison using ordinary `resolveMany()` took 804 ms for the same build.
+The ranges overlapped (817–970 ms with locks, 660–870 ms without). This measures the cost
+without competing transactions. The ordinary read can race with erasure and is unsafe
+for persistent copies.
+
 ## Count topics across survey submissions
 
 ```sh
