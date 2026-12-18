@@ -19,6 +19,7 @@ use Ultra\EventSourcedState\Tests\Example\State\CourseRosterState;
 use Ultra\EventSourcedState\Tests\Example\State\CourseStudentActivityState;
 use Ultra\EventSourcedState\Tests\Support\EventSourcedStateFunctionalTestCase;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\CompilerAliasedRoomDayState;
 use Ultra\EventStore\Tests\Support\CompilerRoomDayBookedEvent;
@@ -79,6 +80,24 @@ final class StateTagBindingTest extends EventSourcedStateFunctionalTestCase
             [new DomainIdentifier('previousCourse', 'c1')],
             UnexpectedTagValueException::class,
         ];
+    }
+
+    public function test_scope_and_tag_with_similar_names_stay_distinct_in_every_branch(): void
+    {
+        $query = $this
+            ->eventSourcedStateUltraLight([Support\CompilerTenantMovedEvent::class])
+            ->withClass(Support\CompilerScopedTenantState::class)
+            ->boot()
+            ->eventSourcedStateStore()
+            ->loader(Support\CompilerScopedTenantState::class)
+            ->query(new DomainIdentifier('tenant-id', 'org'), new DomainIdentifier('tenant_id', 'tenant'));
+
+        foreach (['tenant_id', 'previousTenant'] as $tag) {
+            $match = new Event('compiler.tenant_moved', [], ['tenant-id' => 'org', $tag => 'tenant']);
+            $foreign = new Event('compiler.tenant_moved', [], ['tenant-id' => 'other', $tag => 'tenant']);
+            static::assertTrue($query->matches($match));
+            static::assertFalse($query->matches($foreign));
+        }
     }
 
     public function test_aliases_reuse_their_tag_value_in_independent_or_combined_match_groups(): void

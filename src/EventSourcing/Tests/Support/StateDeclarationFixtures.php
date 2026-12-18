@@ -174,3 +174,25 @@ final class OverlappingEventScope
     #[EventSourcingHandler]
     public function onEvent(CompilerSingleTagEvent $event): void {}
 }
+
+#[Event('compiler.tenant_moved')]
+final readonly class CompilerTenantMovedEvent
+{
+    public function __construct(
+        #[DomainIdentifier('tenant-id')]
+        public string $organization,
+        #[DomainIdentifier('tenant_id')]
+        public string $tenant,
+        #[DomainIdentifier('previousTenant')]
+        public string $previousTenant,
+    ) {}
+}
+
+#[EventSourcedEntity(tags: ['tenant_id'], aliases: ['previousTenant' => 'tenant_id'], scope: ['tenant-id'])]
+final class CompilerScopedTenantState
+{
+    #[EventSourcingHandler]
+    #[MatchTag('tenant_id')]
+    #[MatchTag('previousTenant')]
+    public function onMoved(CompilerTenantMovedEvent $event): void {}
+}

@@ -23,7 +23,6 @@ final class EventSourcedEntityLoaderGenerator
         $entityClassName = PhpCode::fqcn($definition->entityClass);
         $entityClassLiteral = PhpCode::classLiteral($definition->entityClass);
         $expectedTagsCode = PhpCode::exportStringList($definition->tags);
-        $tagExtractionCode = $this->buildTagExtractionCode($definition);
         $queryCode = $this->buildQueryCode($definition);
         $dispatchCode = $this->buildDispatchCode($definition);
 
@@ -45,8 +44,6 @@ final class EventSourcedEntityLoaderGenerator
                         {$expectedTagsCode},
                         ...\$identifiers,
                     );
-
-            {$tagExtractionCode}
 
                     return {$queryCode};
                 }
@@ -71,19 +68,6 @@ final class EventSourcedEntityLoaderGenerator
             PHP;
     }
 
-    private function buildTagExtractionCode(EventSourcedEntityDefinition $definition): string
-    {
-        $lines = [];
-
-        foreach ($definition->tags as $tag) {
-            $variableName = PhpCode::identifier($tag, 'tag');
-            $tagLiteral = PhpCode::exportString($tag);
-            $lines[] = sprintf('        $%s = $tagValues[%s];', $variableName, $tagLiteral);
-        }
-
-        return implode("\n", $lines);
-    }
-
     private function buildQueryCode(EventSourcedEntityDefinition $definition): string
     {
         if ([] === $definition->criteriaGroups) {
@@ -94,11 +78,11 @@ final class EventSourcedEntityLoaderGenerator
         foreach ($definition->criteriaGroups as $group) {
             $identifiers = array_map(static fn(string $tag): string => isset($definition->aliases[$tag])
                 ? sprintf(
-                    'new \Ultra\EventStore\DomainIdentifier(%s, $%s->value)',
+                    'new \Ultra\EventStore\DomainIdentifier(%s, $tagValues[%s]->value)',
                     PhpCode::exportString($tag),
-                    PhpCode::identifier($definition->aliases[$tag], 'tag'),
+                    PhpCode::exportString($definition->aliases[$tag]),
                 )
-                : '$' . PhpCode::identifier($tag, 'tag'), $group->tags);
+                : sprintf('$tagValues[%s]', PhpCode::exportString($tag)), $group->tags);
             $branch = sprintf(
                 '\Ultra\EventStore\StreamQuery::forStream(%s)->ofTypes(%s)',
                 implode(', ', $identifiers),
