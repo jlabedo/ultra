@@ -9,6 +9,7 @@ use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -215,11 +216,13 @@ final class PersistenceLockingTest extends RowSetTestCase
     }
 
     #[Group('slow')]
-    public function test_owner_membership_reads_inserts_committed_while_waiting_for_its_lock(): void
+    #[TestWith([false], 'DBAL')]
+    #[TestWith([true], 'pipeline')]
+    public function test_owner_membership_reads_inserts_committed_while_waiting_for_its_lock(bool $pipeline): void
     {
         [$fixture, $rows] = $this->ownedRows('postgres');
         $holder = $fixture->connection();
-        $dsn = (string) getenv('ULTRA_TEST_POSTGRES_DSN');
+        $dsn = self::postgresDsn($pipeline ? 'ultra-pgsql' : null);
         $table = $fixture->tableName;
         $lockedOwner = ['tenant' => 'locked', 'owner' => 'order'];
         $rows->expectSameRowKeysForOwner($lockedOwner, []);
@@ -230,10 +233,10 @@ final class PersistenceLockingTest extends RowSetTestCase
             $fixture->unit($rows)->flush();
             $fixture->seed([...$lockedOwner, 'id' => 'new']);
             $cluster = new Cluster(timeout: 5.0);
-            $worker = $cluster->spawn(static function () use ($dsn, $table, $lockedOwner): void {
+            $worker = $cluster->spawn(static function () use ($dsn, $table, $lockedOwner, $pipeline): void {
                 $connection = PostgresConnectionSupport::connection($dsn);
                 try {
-                    $adapter = new PostgresMappedTableAdapter($connection);
+                    $adapter = new PostgresMappedTableAdapter($connection, pipeline: $pipeline);
                     $rows = $adapter->compileRowSet(
                         new TableDefinition(
                             $table,

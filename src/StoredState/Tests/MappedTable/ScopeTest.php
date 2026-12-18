@@ -18,7 +18,7 @@ final class ScopeTest extends RowSetTestCase
     private const array A = ['tenant' => 'a'];
     private const array B = ['tenant' => 'b'];
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_visibility_and_absence_are_scoped_before_and_after_flush(string $backend): void
     {
         $fixture = $this->fixture(

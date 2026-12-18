@@ -10,6 +10,7 @@ use Doctrine\DBAL\ParameterType;
 use Ultra\Postgres\Connection;
 use Ultra\Postgres\Internal\Startup;
 use Ultra\Postgres_DBAL\Driver;
+use Ultra\Postgres_DBAL\Pipeline;
 use Ultra\Testing\PostgresConnectionSupport;
 
 final class DbalTest extends PostgresTestCase
@@ -34,6 +35,33 @@ final class DbalTest extends PostgresTestCase
         }
         $dbal->rollBack();
         self::assertSame([], $dbal->fetchAllAssociative('TABLE transfer'));
+    }
+
+    public function test_pipeline_translates_immediate_and_deferred_errors_with_the_failing_query_when_known(): void
+    {
+        $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
+        $pipeline = new Pipeline($dbal);
+        $dbal->executeStatement('CREATE TEMP TABLE pending (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)');
+        $insert = 'INSERT INTO pending VALUES (?)';
+        try {
+            $pipeline->execute([[$insert, [1]], [$insert, [1]]]);
+            self::fail('The deferred constraint must fail at Sync.');
+        } catch (UniqueConstraintViolationException $error) {
+            self::assertNull($error->getQuery());
+        }
+
+        $dbal->beginTransaction();
+        try {
+            $dbal->executeStatement('SET CONSTRAINTS ALL IMMEDIATE');
+            $pipeline->execute([[$insert, [2]], [$insert, [2]]]);
+            self::fail('The immediate constraint must fail on the second insert.');
+        } catch (UniqueConstraintViolationException $error) {
+            self::assertSame($insert, $error->getQuery()->getSQL());
+            self::assertSame([2], $error->getQuery()->getParams());
+        } finally {
+            $dbal->rollBack();
+        }
+        self::assertSame(0, $pipeline->execute([['SELECT count(*) FROM pending', []]])[0]->fetchColumn());
     }
 
     public function test_identical_sql_keeps_separate_bindings_and_converts_each_value_at_execution(): void

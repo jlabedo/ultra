@@ -135,6 +135,19 @@ call `$dbal->getNativeConnection()->prepare($sql)`.
 The native client shares DBAL's session. Let DBAL manage transaction boundaries and nesting.
 Native calls bypass DBAL middleware, value conversion and exception translation.
 
+Use `Ultra\Postgres_DBAL\Pipeline` to translate server errors to the same DBAL exceptions as
+ordinary queries. It resolves the current native connection at execution time. Each command
+is a pair of SQL and positional values. Parameters and results use the native driver and
+the calls bypass DBAL middleware. When PostgreSQL identifies the failed command, the exception's
+`getQuery()` includes its SQL and parameters. A failure at Sync has no associated query.
+
+```php
+$pipeline = new Ultra\Postgres_DBAL\Pipeline($dbal);
+[$first, $second] = $pipeline->execute([['SELECT ?::int', [1]], ['SELECT ?::int', [2]]]);
+```
+
+[Mapped Table](../stored-state/mapped-table.md#pipelined-flushes) can use this mode during flush.
+
 ## Persistent connections for test suites
 
 Enable persistence to reuse an authenticated PostgreSQL session across successive DBAL connections

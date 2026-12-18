@@ -35,7 +35,7 @@ use Ultra\UnitOfWork\UnitOfWork;
 #[CoversNamespace('Ultra\MappedTable')]
 final class FlushCoordinationTest extends RowSetTestCase
 {
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_one_flush_orders_explicit_removals_and_creations_for_composite_owner_keys(string $backend): void
     {
         [$parent, $child, $orders, $lines, $flush] = $this->tables($backend);
@@ -70,7 +70,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         static::assertFalse($flush->hasPendingChanges());
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_runner_rolls_back_earlier_cleanup_when_a_later_conditional_delete_fails(string $backend): void
     {
         [$parent, $child, $orders, $lines, $flush] = $this->tables($backend);

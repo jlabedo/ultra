@@ -29,7 +29,7 @@ require dirname(__DIR__) . '/bootstrap.php';
 const OWNER_WORKLOADS = ['reconcile-owners', 'owner-memberships'];
 
 /** @return array{MappedRowSet, MappedTableUnitOfWork} */
-function create_fixture(Connection $connection, bool $owned): array
+function create_fixture(Connection $connection, bool $owned, bool $pipeline = false): array
 {
     $connection->executeStatement('SET search_path TO pg_temp');
     $table = $owned ? 'mapped_flush_owned_bench' : 'mapped_flush_bench';
@@ -38,7 +38,7 @@ function create_fixture(Connection $connection, bool $owned): array
             ? 'CREATE TEMP TABLE mapped_flush_owned_bench (owner TEXT, id TEXT, status TEXT, note TEXT, PRIMARY KEY (owner, id))'
             : 'CREATE TEMP TABLE mapped_flush_bench (id TEXT PRIMARY KEY, status TEXT, note TEXT)',
     );
-    $adapter = new PostgresMappedTableAdapter($connection);
+    $adapter = new PostgresMappedTableAdapter($connection, pipeline: $pipeline);
     $rows = $adapter->compileRowSet(new TableDefinition(
         $table,
         columns: [
@@ -116,6 +116,7 @@ function sample_flush(
         $update = $rows->withKey($key);
         match ($workload) {
             'update' => $update->expectColumnValue('status', 'pending')->setColumn('status', 'paid'),
+            'update-optional' => $update->updateIfPresent()->setColumn(0 === ($row % 2) ? 'status' : 'note', 'paid'),
             'update-alternating' => $update->expectColumnValue('status', 'pending')->setColumn(
                 0 === ($row % 2) ? 'status' : 'note',
                 'paid',
@@ -138,7 +139,17 @@ function sample_flush(
         $start = hrtime(true);
         $unitOfWork->flush();
 
-        return (hrtime(true) - $start) / 1_000_000;
+        $elapsed = (hrtime(true) - $start) / 1_000_000;
+        if ('update-optional' === $workload && null === $trace) {
+            $updated = $connection->fetchOne(
+                "SELECT count(*) FROM mapped_flush_bench WHERE CASE WHEN id::integer % 2 = 0 THEN status ELSE note END = 'paid'",
+            );
+            if ((int) $updated !== $size) {
+                throw new RuntimeException('Missing alternating optional updates.');
+            }
+        }
+
+        return $elapsed;
     } finally {
         $connection->rollBack();
     }
@@ -147,6 +158,7 @@ function sample_flush(
 $workloads = [
     'update',
     'update-alternating',
+    'update-optional',
     'delete',
     'delete-mixed',
     'checks',
@@ -167,6 +179,7 @@ new SingleCommandApplication()
         'Comma-separated flush sizes in rows, owners or locks',
         '1,10,100,1000',
     )
+    ->addOption('pipeline', null, InputOption::VALUE_NONE, 'Time pipelined flushes with the Ultra PostgreSQL driver')
     ->addOption('samples', null, InputOption::VALUE_REQUIRED, 'Timed flushes after five warm-ups', '21')
     ->setCode(static function (InputInterface $input, OutputInterface $output) use ($workloads): int {
         $dsn = $input->getOption('dsn') ?? getenv('ULTRA_TEST_POSTGRES_DSN');
@@ -187,6 +200,7 @@ new SingleCommandApplication()
             throw new InvalidArgumentException('The --rows and --samples values must contain positive integers.');
         }
 
+        $pipeline = (bool) $input->getOption('pipeline');
         $trace = new SqlTrace();
         $configuration = new Configuration();
         $configuration->setMiddlewares([new SqlTraceMiddleware($trace)]);
@@ -203,11 +217,14 @@ new SingleCommandApplication()
                 PostgresConnectionSupport::driverName($timed),
                 $samples,
             ));
+            if ($pipeline) {
+                $output->writeln('Pipeline enabled for timing. SQL counts come from a separate sequential flush.');
+            }
             $output->writeln('workload            size    SQL    median ms         ops/s');
             foreach ($selection as $workload) {
                 $owned = in_array($workload, OWNER_WORKLOADS, true);
                 $fixture = $owned ? 'owned' : 'rows';
-                $timedFixtures[$fixture] ??= create_fixture($timed, $owned);
+                $timedFixtures[$fixture] ??= create_fixture($timed, $owned, $pipeline);
                 $countedFixtures[$fixture] ??= create_fixture($counted, $owned);
                 [$timedRows, $timedUnitOfWork] = $timedFixtures[$fixture];
                 [$countedRows, $countedUnitOfWork] = $countedFixtures[$fixture];

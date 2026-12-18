@@ -22,6 +22,24 @@ php "$benchmark" --rows=1,10,100,1000 --samples=21
 
 Select individual workloads by passing their names, for example `php "$benchmark" update delete --rows=100,1000`.
 
+### Compare pipelined flushes
+
+Use the same Ultra DBAL connection settings for both runs. The `--pipeline` option enables
+[pipelining](mapped-table.md#pipelined-flushes) on the timed adapter. The SQL column always
+comes from a separate sequential flush because native groups bypass the DBAL trace.
+
+```bash
+export ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test'
+benchmark=examples/mapped-table-sql/bin/benchmark-flush.php
+php "$benchmark" update-optional update-alternating owner-memberships --rows=100,1000
+php "$benchmark" update-optional update-alternating owner-memberships --rows=100,1000 --pipeline
+```
+
+Both update workloads alternate columns to keep consecutive statements separate.
+`update-optional` uses `updateIfPresent()` and checks the resulting values outside the timer.
+`update-alternating` requires a matching status on each row, so each statement needs a result
+before the next one can execute. In `owner-memberships`, each lock and key read can share a pipeline.
+
 ### Compare revisions
 
 Run the [driver script](../../examples/mapped-table-sql/bin/benchmark-flush.php) against the same database

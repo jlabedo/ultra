@@ -29,6 +29,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     /** @param list<string> $keyColumns Validated and ordered by the mapping. */
     public function __construct(
         private Connection $connection,
+        private PostgresFlush $execution,
         private string $tableName,
         private array $keyColumns,
         private PostgresRowSetSql $sql,
@@ -67,7 +68,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             )),
         };
 
-        $rows = $this->connection->fetchAllAssociative(
+        $rows = $this->execution->fetchAllAssociative(
             sprintf(
                 'SELECT %s FROM %s%s%s',
                 $projection,
@@ -315,9 +316,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             return;
         }
 
-        $this->connection->executeStatement(
+        $this->execution->statement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
             $params,
+            requireCount: false,
         );
     }
 
@@ -547,9 +549,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $branches[] = '(' . implode(' AND ', $where) . ')';
             array_push($params, ...$values);
         }
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
             $params,
+            requireCount: !$updates[0]->allowMissing,
         );
         if (!$updates[0]->allowMissing && $affected !== count($updates)) {
             throw new ConcurrencyException(sprintf(
@@ -603,7 +606,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $tuples[] = '(' . implode(', ', $placeholders) . ')';
         }
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) DO NOTHING',
                 $this->sql->table,
@@ -657,7 +660,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $action .= ' WHERE ' . $this->sql->scopePredicate;
         }
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) %s',
                 $this->sql->table . ([] === $first->increments && !$scoped ? '' : ' AS mapped_target'),
@@ -667,6 +670,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $action,
             ),
             $params,
+            requireCount: $scoped,
         );
         if ($scoped && count($updates) !== $affected) {
             throw new ConcurrencyException(sprintf('Scoped upsert failed for table "%s".', $this->tableName));
@@ -750,7 +754,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$expressions[$index]->values);
             }
         }
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf(
                 'UPDATE %s AS mapped_target SET %s FROM (VALUES %s) AS incoming (%s) WHERE %s',
                 $this->sql->table,
@@ -760,6 +764,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 implode(' AND ', $where),
             ),
             $params,
+            requireCount: !$first->allowMissing,
         );
         if (!$first->allowMissing && (int) $affected !== count($updates)) {
             throw new ConcurrencyException(sprintf(
@@ -799,7 +804,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         if ([] === $locks) {
             return;
         }
-        $this->connection->executeQuery(
+        $this->execution->lock(
             <<<'SQL'
                 SELECT count(CASE WHEN for_write
                     THEN pg_advisory_xact_lock(hashtext(?), key_hash)
@@ -840,7 +845,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $branches[] = '(' . implode(' AND ', $where) . ')';
                 array_push($params, ...$whereParams);
             }
-            $matched = $this->connection->fetchAllAssociative(
+            $matched = $this->execution->fetchAllAssociative(
                 sprintf(
                     'SELECT 1 FROM %s WHERE %s%s',
                     $this->sql->table,
@@ -868,7 +873,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             foreach ($absent as $check) {
                 array_push($params, ...$this->encodedKeyValues($check->key));
             }
-            $existing = (int) $this->connection->fetchOne(
+            $existing = (int) $this->execution->fetchOne(
                 sprintf(
                     'SELECT count(*) FROM %s WHERE %s',
                     $this->sql->table,
@@ -918,7 +923,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function assertExpectedRowKeys(RowMembershipPlan $membership): void
     {
         if (!$this->mapping->singleWriter) {
-            $this->connection->executeStatement('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
+            $this->execution->lock('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
                 $this->tableName,
                 $this->membershipLockKey($membership),
             ]);
@@ -957,7 +962,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column),
             $this->keyColumns,
         ));
-        $stored = $this->connection->fetchAllNumeric(
+        $stored = $this->execution->fetchAllNumeric(
             sprintf(
                 'SELECT requested.position, %s FROM (VALUES %s) AS requested (%s) JOIN %s AS mapped_target ON %s',
                 $projection,
@@ -984,7 +989,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function lockExpectedOwners(array $batch): void
     {
         // Lock in plan order. A separate read takes its snapshot after any lock wait under READ COMMITTED.
-        $this->connection->executeQuery(
+        $this->execution->lock(
             <<<'SQL'
                 SELECT count(pg_advisory_xact_lock(hashtext(?), hashtext(lock_key)))
                 FROM (
@@ -1016,9 +1021,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function flushDelete(RowUpdatePlan $update): void
     {
         [$where, $params] = $this->conditionalWhere($update);
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' AND ', $where)),
             $params,
+            requireCount: !$update->allowMissing,
         );
 
         if (!$update->allowMissing && 1 !== $affected) {
@@ -1029,7 +1035,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function flushInsert(RowUpdatePlan $update): void
     {
         [$columns, $params] = $this->insertValues($update);
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING',
                 $this->sql->table,
@@ -1070,9 +1076,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         [$where, $whereParams] = $this->conditionalWhere($update);
         array_push($params, ...$whereParams);
 
-        $affected = $this->connection->executeStatement(
+        $affected = $this->execution->statement(
             sprintf('UPDATE %s SET %s WHERE %s', $this->sql->table, implode(', ', $set), implode(' AND ', $where)),
             $params,
+            requireCount: !$update->allowMissing,
         );
 
         if (!$update->allowMissing && 1 !== $affected) {

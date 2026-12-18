@@ -18,6 +18,19 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class ColumnValueRoundTripTest extends RowSetTestCase
 {
+    public function test_pipelined_writes_keep_the_same_float_binding_as_a_checked_dbal_write(): void
+    {
+        $fixture = $this->fixture('pipeline', columnTypes: ['amount' => 'numeric']);
+        $value = 1.2345678901234567;
+        $rows = $fixture->rows;
+        $rows->withKey('a')->insert()->setColumn('amount', $value);
+        $rows->withKey('b')->upsert()->setColumn('amount', $value);
+        $rows->withKey('c')->upsert()->setColumn('note', 'end');
+        $fixture->flush();
+
+        static::assertSame($fixture->stored('a', ['amount']), $fixture->stored('b', ['amount']));
+    }
+
     /** @return iterable<string, array{string, string, mixed, mixed}> */
     public static function values(): iterable
     {

@@ -559,7 +559,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertFalse($fixture->stored('cancelled'));
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_optional_writes_apply_to_rows_present_at_flush(string $backend): void
     {
         $fixture = $this->stock($backend);
@@ -598,7 +598,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertFalse($fixture->stored('delete-new'));
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_optional_writes_compose_with_local_insertions_and_deletions(string $backend): void
     {
         $fixture = $this->fixture($backend);

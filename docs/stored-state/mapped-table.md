@@ -601,6 +601,37 @@ configured for UTF-8. These settings are the application's responsibility. A tab
 different key collation can use a UUID primary key for Mapped Table.
 For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL default.
 
+### Pipelined flushes
+
+Install `ultra/postgres-dbal` and configure the [Ultra DBAL driver](../postgres/README.md#doctrine-dbal).
+Enable pipelining on the shared adapter when assembling the row sets.
+
+```php
+$adapter = new PostgresMappedTableAdapter($connection, pipeline: true);
+```
+
+The default is sequential DBAL execution. With pipelining enabled, a non-empty flush checks the
+native connection before acquiring guards. An incompatible driver raises `LogicException`.
+DBAL continues to own the transaction, including nesting and rollback. No database function or
+schema change is required.
+
+Pipelining preserves [SQL batching](#statement-batching) and execution order. It sends consecutive
+commands together when PHP can proceed without inspecting an intermediate result. Examples include
+unscoped upserts, optional updates and deletes without expectations, and reconciliation cleanup.
+A lock and its dependent read remain separate SQL statements and can travel together.
+The adapter bounds each group to 64 commands and targets 1 MiB of SQL and parameter data.
+An oversized statement travels alone.
+
+A read or write whose result determines whether the flush can continue ends the group.
+For example, a conditional update that matches no rows raises `ConcurrencyException` before any
+later statement is sent. Check-only expectations complete before writes. Query guard acquisition
+and replay remain synchronous. After a failure, roll back and clear as for a sequential flush.
+
+Native groups bypass DBAL middleware, including [SQL inspection](#sql-inspection).
+The [DBAL pipeline](../postgres/README.md#doctrine-dbal) translates PostgreSQL errors to DBAL exceptions.
+Use the [flush benchmark](mapped-table-postgres-benchmark.md#compare-pipelined-flushes) to measure the
+effect on different workloads.
+
 ### Concurrent membership checks
 
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.

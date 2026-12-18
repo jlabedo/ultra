@@ -5,17 +5,22 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RecordingRowSetStorage;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Postgres\PostgresException;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
+use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -67,6 +72,93 @@ final class FlushLifecycleTest extends RowSetTestCase
         static::assertFalse($connection->isConnected());
     }
 
+    public function test_pipeline_rejects_an_incompatible_driver_before_applying_changes(): void
+    {
+        $connection = PostgresConnectionSupport::connection(self::postgresDsn('pdo-pgsql'));
+        $adapter = new PostgresMappedTableAdapter($connection, pipeline: true);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition('documents', columns: [new ColumnDefinition('id', type: 'text')], primaryKey: ['id']),
+        )();
+        $rows->withKey('doc')->insert();
+        $unit = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
+        static::assertFalse($connection->isConnected());
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Ultra PostgreSQL DBAL driver');
+        $connection->transactional($unit->flush(...));
+    }
+
+    #[TestWith([0, 0], 'first pipeline')]
+    #[TestWith([64, 1], 'after a full pipeline')]
+    #[TestWith([1, 1_048_576], 'after an oversized statement')]
+    public function test_pipeline_sql_failure_identifies_the_command_and_does_not_replay_pending_work(
+        int $prefix,
+        int $bytes,
+    ): void {
+        $fixture = $this->fixture('pipeline');
+        $db = $fixture->connection();
+        $db->executeStatement('ALTER TABLE ' . $fixture->tableName . ' ADD UNIQUE (status)');
+        $fixture->seed(['id' => 'existing', 'status' => 'busy']);
+        $rows = $fixture->rows;
+        for ($i = 0; $i < $prefix; ++$i) {
+            // Alternating columns force separate statements in key order.
+            $rows
+                ->withKey(sprintf('0-%02d', $i))
+                ->upsert()
+                ->setColumn(0 === ($i % 2) ? 'version_a' : 'version_b', str_repeat('x', $bytes));
+        }
+        $rows->withKey('a')->upsert()->setColumn('note', 'first');
+        $rows->withKey('b')->upsert()->setColumn('status', 'busy');
+        $rows->withKey('c')->upsert()->setColumn('note', 'last');
+
+        try {
+            $fixture->flush();
+            static::fail('The second upsert must violate the unique constraint.');
+        } catch (UniqueConstraintViolationException $error) {
+            static::assertSame(['b', 'busy'], $error->getQuery()->getParams());
+            $native = $error->getPrevious()->getPrevious();
+            static::assertInstanceOf(PostgresException::class, $native);
+            static::assertSame(1, $native->pipelineIndex);
+            static::assertTrue($rows->hasPendingChanges());
+        }
+
+        $fixture->unit()->clear();
+        $rows->withKey('d')->upsert()->setColumn('status', 'free');
+        $fixture->flush();
+        static::assertSame(
+            ['d', 'existing'],
+            $db->fetchFirstColumn('SELECT id FROM ' . $fixture->tableName . ' ORDER BY id'),
+        );
+    }
+
+    public function test_failed_local_validation_discards_queued_locks_before_the_next_flush(): void
+    {
+        $first = $this->fixture('pipeline', protectAbsentKeys: true);
+        $second = $this->fixture('pipeline', storage: $first->storage, adapter: $first->adapter);
+        $unit = new MappedTableUnitOfWork(['a' => $first->rows, 'b' => $second->rows], $first->adapter);
+        $first->rows->withKey('create')->insert();
+        $second->rows->withKey('missing')->expectAbsent();
+        try {
+            $first->flush($unit);
+            static::fail('The second table requires absence protection.');
+        } catch (\LogicException $error) {
+            static::assertStringContainsString('protectAbsentKeys', $error->getMessage());
+        }
+
+        $unit->clear();
+        $second->rows->withKey('ok')->upsert();
+        $db = $first->connection();
+        $db->transactional(static function () use ($unit, $db): void {
+            $unit->flush();
+            static::assertSame(
+                0,
+                (int) $db->fetchOne(
+                    "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'",
+                ),
+            );
+        });
+    }
+
     public function test_key_only_observation_reads_once_and_flushes_an_absence_check(): void
     {
         $adapter = new RecordingRowSetStorage();
@@ -112,7 +204,7 @@ final class FlushLifecycleTest extends RowSetTestCase
         static::assertSame(['status' => 'stored'], $fixture->rows->withKey('row')->get(['status']));
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_successive_flushes_consume_writes_membership_and_expectations(string $backend): void
     {
         $fixture = $this->fixture($backend);

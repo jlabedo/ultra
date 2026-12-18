@@ -18,6 +18,31 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
+    public function test_pipeline_stops_at_the_first_optimistic_conflict_before_a_later_sql_failure(): void
+    {
+        $fixture = $this->fixture('pipeline');
+        $db = $fixture->connection();
+        $db->executeStatement('ALTER TABLE ' . $fixture->tableName . ' ADD UNIQUE (status)');
+        $fixture->seed(['id' => 'b', 'status' => 'current']);
+        $fixture->rows->withKey('a')->upsert()->setColumn('status', 'first');
+        $fixture->rows->withKey('b')->expectColumnValue('status', 'stale')->setColumn('status', 'changed');
+        $fixture->rows->withKey('c')->upsert()->setColumn('status', 'current');
+
+        $db->beginTransaction();
+        try {
+            $fixture->unit()->flush();
+            static::fail('A zero-row update must stop the flush.');
+        } catch (ConcurrencyException) {
+            static::assertSame(['status' => 'first'], $fixture->stored('a', ['status']));
+            static::assertSame(['status' => 'current'], $fixture->stored('b', ['status']));
+            static::assertFalse($fixture->stored('c'));
+            static::assertTrue($fixture->unit()->hasPendingChanges());
+        } finally {
+            $db->rollBack();
+        }
+        static::assertFalse($fixture->stored('a'));
+    }
+
     #[DataProvider('backends')]
     public function test_json_updates_accumulate_across_units_and_preserve_unrelated_keys(string $backend): void
     {
@@ -820,7 +845,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $rows->expectSameRowKeys(['row', 'row']);
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_membership_observation_keeps_the_absence_check_of_a_cancelled_insert(string $backend): void
     {
         [$fixture, $rows] = $this->ownedRows($backend, protectAbsentKeys: true);

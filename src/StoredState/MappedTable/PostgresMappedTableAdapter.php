@@ -5,21 +5,44 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Doctrine\DBAL\Connection;
+use Ultra\MappedTable\Storage\PostgresFlush;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Storage\PostgresRowSetStorage;
+use Ultra\Postgres_DBAL\Pipeline;
 
 final class PostgresMappedTableAdapter extends MappedTableAdapter
 {
     private const int MAX_GUARD_LOCK_BATCH_SIZE = 1000;
 
+    private readonly ?Pipeline $pipeline;
+    private readonly PostgresFlush $execution;
+
     public function __construct(
         private readonly Connection $connection,
-    ) {}
+        bool $pipeline = false,
+    ) {
+        if ($pipeline && !class_exists(Pipeline::class)) {
+            throw new \LogicException('Install ultra/postgres-dbal to enable pipelining.');
+        }
+        $this->pipeline = $pipeline ? new Pipeline($connection) : null;
+        $this->execution = new PostgresFlush($connection, $this->pipeline);
+    }
 
     public function assertActiveTransaction(): void
     {
         if (!$this->connection->isTransactionActive()) {
             throw new \LogicException('Mapped table flush requires an active transaction.');
+        }
+        $this->pipeline?->client();
+    }
+
+    public function flush(array $plans): void
+    {
+        try {
+            parent::flush($plans);
+            $this->execution->synchronize();
+        } finally {
+            $this->execution->discard();
         }
     }
 
@@ -79,7 +102,14 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
 
         return $this->bind(
             $mapping,
-            new PostgresRowSetStorage($this->connection, $mapping->table, $mapping->keyColumns, $sql, $mapping),
+            new PostgresRowSetStorage(
+                $this->connection,
+                $this->execution,
+                $mapping->table,
+                $mapping->keyColumns,
+                $sql,
+                $mapping,
+            ),
             sortPlans: !$mapping->singleWriter,
         );
     }

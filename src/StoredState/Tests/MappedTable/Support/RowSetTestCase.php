@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -29,6 +30,23 @@ abstract class RowSetTestCase extends TestCase
         yield 'Postgres' => ['postgres'];
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function flushBackends(): iterable
+    {
+        yield from self::backends();
+        yield 'Postgres pipeline' => ['pipeline'];
+    }
+
+    protected static function postgresDsn(?string $scheme): string
+    {
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        if (false === $dsn || '' === $dsn) {
+            self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run the Postgres guarantee cases.');
+        }
+
+        return null === $scheme ? $dsn : $scheme . substr($dsn, strpos($dsn, ':'));
+    }
+
     /** @param list<string> $keyColumns @param array<string, ColumnDefinition|ColumnType|SqlType|string> $columnTypes */
     protected function fixture(
         string $backend = 'memory',
@@ -38,12 +56,12 @@ abstract class RowSetTestCase extends TestCase
         Connection|InMemoryRowDatabase|null $storage = null,
         ?MappedTableAdapter $adapter = null,
     ): RowSetFixture {
-        if (null === $storage && 'postgres' === $backend) {
-            $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
-            if (false === $dsn || '' === $dsn) {
-                self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run the Postgres guarantee cases.');
+        if (null === $storage && in_array($backend, ['postgres', 'pipeline'], true)) {
+            $pipeline = 'pipeline' === $backend;
+            $storage = PostgresConnectionSupport::sharedConnection(self::postgresDsn($pipeline ? 'ultra-pgsql' : null));
+            if ($pipeline) {
+                $adapter ??= new PostgresMappedTableAdapter($storage, pipeline: true);
             }
-            $storage = PostgresConnectionSupport::sharedConnection($dsn);
         }
         $storage ??= new InMemoryRowDatabase();
         $fixture = new RowSetFixture(

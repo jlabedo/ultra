@@ -53,7 +53,9 @@ the driver detects an error at that stage. These observations are diagnostic mea
 or an explanation of the PostgreSQL execution plan.
 
 Use the [flush benchmark](../../docs/stored-state/mapped-table-postgres-benchmark.md) to compare statement
-counts and throughput across revisions.
+counts and throughput across revisions. To [compare pipelined flushes](../../docs/stored-state/mapped-table-postgres-benchmark.md#compare-pipelined-flushes),
+use an `ultra-pgsql://` URL and pass `--pipeline` to `bin/benchmark-flush.php`. The inspector
+keeps sequential execution so its DBAL trace includes all statements.
 
 ## Write a scenario
 
