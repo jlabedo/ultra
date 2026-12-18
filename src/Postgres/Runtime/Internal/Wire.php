@@ -9,6 +9,7 @@ use Ultra\Postgres\PostgresException;
 
 use function is_resource;
 use function rtrim;
+use function str_starts_with;
 use function strlen;
 use function substr;
 use function unpack;
@@ -16,9 +17,13 @@ use function unpack;
 /** @internal Buffered PostgreSQL v3 message transport. */
 final class Wire
 {
+    public const string PARSE_BIND_COMPLETE = "1\0\0\0\x04" . self::BIND_COMPLETE;
+
     private const string BIND_COMPLETE = "2\0\0\0\x04";
-    private const string PARSE_BIND_COMPLETE = "1\0\0\0\x04" . self::BIND_COMPLETE;
     private const string READY_HEADER = "Z\0\0\0\x05";
+
+    /** Type of the message returned by read(). */
+    public private(set) string $type;
 
     private string $buffer = '';
     private int $offset = 0;
@@ -197,45 +202,69 @@ final class Wire
      * message the session must handle, including notices between rows.
      * Consume an adjacent BindComplete with ParseComplete and fold a final
      * CommandComplete into the result when ReadyForQuery is already buffered.
+     * Return the payload and keep its type on the wire to avoid allocating a pair.
      *
-     * @return array{string, string}
+     * @param array<string, array{string, Columns}>|null $headers Cached anonymous responses, keyed by description.
      */
-    public function read(?RowSet $result = null): array
+    public function read(?RowSet &$result = null, ?array $headers = null): string
     {
+        $buffer = $this->buffer;
         $offset = $this->offset;
+        if ('' === $buffer) {
+            $buffer = fread($this->socket, 8192);
+            if (false === $buffer || '' === $buffer) {
+                $this->fail('PostgreSQL connection lost or read timed out.');
+            }
+        }
+
+        // The entire anonymous response header must match, including type and table OIDs.
+        // Partial headers and interleaved notices fall through to normal frame processing.
+        if (null !== $headers && 0 === $offset && '1' === $buffer[0]) {
+            foreach ($headers as [$header, $columns]) {
+                if (!str_starts_with($buffer, $header)) {
+                    continue;
+                }
+                $result = new RowSet($columns);
+                $offset = strlen($header);
+
+                break;
+            }
+        }
+
         while (true) {
-            if (($offset + 5) > strlen($this->buffer)) {
-                $this->offset = $offset;
-                $this->fill(5);
+            if (($offset + 5) > strlen($buffer)) {
+                $buffer = $this->fill($buffer, $offset, 5);
                 $offset = 0;
             }
-            $type = $this->buffer[$offset];
+            $type = $buffer[$offset];
             // Skip BindComplete if the next header and the statement description are available.
             if (
                 '2' === $type
                 && null !== $result
-                && ($offset + 10) <= strlen($this->buffer)
-                && self::BIND_COMPLETE === substr($this->buffer, $offset, 5)
+                && ($offset + 10) <= strlen($buffer)
+                && self::BIND_COMPLETE === substr($buffer, $offset, 5)
             ) {
                 $offset += 5;
-                $type = $this->buffer[$offset];
-            } elseif ('1' === $type && self::PARSE_BIND_COMPLETE === substr($this->buffer, $offset, 10)) {
+                $type = $buffer[$offset];
+            } elseif ('1' === $type && self::PARSE_BIND_COMPLETE === substr($buffer, $offset, 10)) {
                 $offset += 10;
+                if (null !== $headers) {
+                    continue;
+                }
                 $payload = '';
 
                 break;
             }
-            $length = unpack('N', $this->buffer, $offset + 1)[1] - 4;
+            $length = unpack('N', $buffer, $offset + 1)[1] - 4;
             if ($length < 0 || $length > 1_073_741_823) {
                 $this->fail('Invalid PostgreSQL frame length.');
             }
             $offset += 5;
-            if (($offset + $length) > strlen($this->buffer)) {
-                $this->offset = $offset;
-                $this->fill($length);
+            if (($offset + $length) > strlen($buffer)) {
+                $buffer = $this->fill($buffer, $offset, $length);
                 $offset = 0;
             }
-            $payload = substr($this->buffer, $offset, $length);
+            $payload = substr($buffer, $offset, $length);
             $offset += $length;
             if (null === $result || 'D' !== $type) {
                 break;
@@ -246,35 +275,37 @@ final class Wire
         if (
             'C' === $type
             && null !== $result
-            && ($offset + 6) === strlen($this->buffer)
-            && self::READY_HEADER === substr($this->buffer, $offset, 5)
+            && ($offset + 6) === strlen($buffer)
+            && self::READY_HEADER === substr($buffer, $offset, 5)
         ) {
             $result->command = rtrim($payload, "\0");
             $type = 'Z';
-            $payload = $this->buffer[$offset + 5];
+            $payload = $buffer[$offset + 5];
             $offset += 6;
         }
-        if ($offset === strlen($this->buffer)) {
+        if ($offset === strlen($buffer)) {
             $this->buffer = '';
-            $offset = 0;
+            $this->offset = 0;
+        } else {
+            $this->buffer = $buffer;
+            $this->offset = $offset;
         }
-        $this->offset = $offset;
+        $this->type = $type;
 
-        return [$type, $payload];
+        return $payload;
     }
 
-    private function fill(int $minimum): void
+    private function fill(string $buffer, int $offset, int $minimum): string
     {
-        if (0 !== $this->offset) {
-            $this->buffer = substr($this->buffer, $this->offset);
-            $this->offset = 0;
-        }
+        $buffer = $offset === strlen($buffer) ? '' : substr($buffer, $offset);
         do {
             $chunk = fread($this->socket, 8192);
             if (false === $chunk || '' === $chunk) {
                 $this->fail('PostgreSQL connection lost or read timed out.');
             }
-            $this->buffer .= $chunk;
-        } while (strlen($this->buffer) < $minimum);
+            $buffer .= $chunk;
+        } while (strlen($buffer) < $minimum);
+
+        return $buffer;
     }
 }

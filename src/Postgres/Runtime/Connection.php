@@ -10,9 +10,15 @@ use LogicException;
 use Ultra\Postgres\Internal\Parameters;
 use Ultra\Postgres\Internal\PersistentSessions;
 use Ultra\Postgres\Internal\Preparation;
+use Ultra\Postgres\Internal\RowSet;
 use Ultra\Postgres\Internal\Session;
 use Ultra\Postgres\Internal\Startup;
 use Ultra\Postgres\Internal\Wire;
+
+use function count;
+use function is_int;
+use function str_contains;
+use function strlen;
 
 final class Connection
 {
@@ -140,28 +146,33 @@ final class Connection
     {
         if (is_int($params)) {
             Result::checkMode($params);
-        }
-        $request = is_array($params) && [] !== $params
-            ? $this->extended($sql, $params) . Session::SYNC
-            : self::simple($sql);
-        $sets = $this->session->run($request);
-        $count = count($sets);
-        for ($i = 1; $i < $count; ++$i) {
-            $sets[$i - 1]->next = $sets[$i];
+
+            return new Result($this->queryRows($sql), $params);
         }
 
-        return new Result($sets[0], is_int($params) ? $params : $this->fetchMode);
+        return new Result($this->queryRows($sql, $params), $this->fetchMode);
+    }
+
+    /**
+     * @internal Used directly by the DBAL driver.
+     * @param array<array-key, mixed> $params
+     */
+    public function queryRows(string $sql, array $params = []): RowSet
+    {
+        $request = [] === $params ? self::simple($sql) : $this->parameters($sql)->anonymous($params);
+
+        return $this->session->run($request);
     }
 
     /** @param array<array-key, mixed> $params */
     public function exec(string $sql, array $params = []): int
     {
-        $result = $this->query($sql, $params);
-        do {
-            $count = $result->rowCount();
-        } while ($result->nextRowset());
+        $result = $this->queryRows($sql, $params);
+        while (null !== $result->next) {
+            $result = $result->next;
+        }
 
-        return $count;
+        return $result->rowCount();
     }
 
     /**
@@ -232,18 +243,16 @@ final class Connection
      * @param array<int, mixed> $values
      * @param array<int, int> $types
      */
-    public function executeBound(Parameters $parameters, array $values, array $types): Result
+    public function executeBound(Parameters $parameters, array $values, array $types): RowSet
     {
-        $request = $parameters->anonymous($values, $types) . Session::SYNC;
-
-        return new Result($this->session->run($request)[0], $this->fetchMode);
+        return $this->session->run($parameters->anonymous($values, $types));
     }
 
     /** @param array<array-key, mixed> $values */
     private function extended(string $sql, array $values): string
     {
         if ([] !== $values) {
-            return $this->parameters($sql)->anonymous($values);
+            return $this->parameters($sql)->anonymous($values, pipeline: true);
         }
 
         Parameters::rejectCopy($sql);
@@ -385,7 +394,7 @@ final class Connection
     {
         $result = $this->session->run(self::simple($sql), input: $chunks);
 
-        return new Result($result[0])->rowCount();
+        return $result->rowCount();
     }
 
     /** @param callable(string): void $consume */
@@ -393,6 +402,6 @@ final class Connection
     {
         $result = $this->session->run(self::simple($sql), output: $consume);
 
-        return new Result($result[0])->rowCount();
+        return $result->rowCount();
     }
 }

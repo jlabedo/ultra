@@ -83,13 +83,15 @@ final class Startup
         }
         $wire->write(pack('N', strlen($body) + 5) . $body . "\0");
 
-        [$type, $payload] = $wire->read();
+        $payload = $wire->read();
+        $type = $wire->type;
         if ('R' === $type && 10 === unpack('N', $payload)[1]) {
             if (!in_array('SCRAM-SHA-256', explode("\0", substr($payload, 4)), true)) {
                 $wire->fail('Server does not offer SCRAM-SHA-256.');
             }
             self::scram($wire, $password);
-            [$type, $payload] = $wire->read();
+            $payload = $wire->read();
+            $type = $wire->type;
         } elseif ('R' === $type && "\0\0\0\0" !== $payload) {
             $response = match (unpack('N', $payload)[1]) {
                 3 => $password,
@@ -97,7 +99,8 @@ final class Startup
                 default => $wire->fail('Unsupported PostgreSQL authentication method.'),
             };
             $wire->write(Wire::frame('p', $response . "\0"));
-            [$type, $payload] = $wire->read();
+            $payload = $wire->read();
+            $type = $wire->type;
         }
 
         if ('E' === $type) {
@@ -145,7 +148,8 @@ final class Startup
 
     private static function sasl(Wire $wire, int $step): string
     {
-        [$type, $payload] = $wire->read();
+        $payload = $wire->read();
+        $type = $wire->type;
         if ('E' === $type) {
             throw PostgresException::server($payload);
         }

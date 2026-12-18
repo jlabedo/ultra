@@ -9,55 +9,41 @@ use Doctrine\DBAL\Exception\InvalidColumnIndex;
 use Ultra\Postgres\Result as Rows;
 
 /** @internal */
-final readonly class Result implements DriverResult
+final class Result extends Rows implements DriverResult
 {
-    public function __construct(
-        private Rows $rows,
-    ) {}
-
     public function fetchNumeric(): array|false
     {
-        return $this->rows->fetch(Rows::FETCH_NUM);
+        return $this->fetch(Rows::FETCH_NUM);
     }
 
     public function fetchAssociative(): array|false
     {
-        return $this->rows->fetch(Rows::FETCH_ASSOC);
+        return $this->fetch(Rows::FETCH_ASSOC);
     }
 
     public function fetchOne(): mixed
     {
-        return $this->rows->fetchColumn();
+        return $this->fetchColumn();
     }
 
     public function fetchAllNumeric(): array
     {
-        return $this->rows->fetchAll(Rows::FETCH_NUM);
+        return $this->fetchAll(Rows::FETCH_NUM);
     }
 
     public function fetchAllAssociative(): array
     {
-        return $this->rows->fetchAll(Rows::FETCH_ASSOC);
+        return $this->fetchAll(Rows::FETCH_ASSOC);
     }
 
     public function fetchFirstColumn(): array
     {
-        return $this->rows->fetchAll(Rows::FETCH_COLUMN);
-    }
-
-    public function rowCount(): int
-    {
-        return $this->rows->rowCount();
-    }
-
-    public function columnCount(): int
-    {
-        return $this->rows->columnCount();
+        return $this->fetchAll(Rows::FETCH_COLUMN);
     }
 
     public function getColumnName(int $index): string
     {
-        $meta = $this->rows->getColumnMeta($index);
+        $meta = $this->getColumnMeta($index);
         if (false === $meta) {
             throw InvalidColumnIndex::new($index);
         }
@@ -67,6 +53,6 @@ final readonly class Result implements DriverResult
 
     public function free(): void
     {
-        $this->rows->closeCursor();
+        $this->closeCursor();
     }
 }

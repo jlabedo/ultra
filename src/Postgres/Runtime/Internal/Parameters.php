@@ -142,7 +142,7 @@ final readonly class Parameters
      * @param array<array-key, mixed> $values
      * @param array<int, int|null>|null $types
      */
-    public function anonymous(array $values, ?array $types = null): string
+    public function anonymous(array $values, ?array $types = null, bool $pipeline = false): string
     {
         $this->anonymousParse ??= Wire::frame('P', "\0" . $this->sql . "\0\0\0");
         $this->anonymousBind ??= $this->bindHeader('');
@@ -150,8 +150,7 @@ final readonly class Parameters
         return (
             $this->anonymousParse
             . $this->bind($this->anonymousBind, $values, $types)
-            . Session::DESCRIBE
-            . Session::EXECUTE
+            . ($pipeline ? Session::DESCRIBE . Session::EXECUTE : Session::DESCRIBE . Session::EXECUTE . Session::SYNC)
         );
     }
 

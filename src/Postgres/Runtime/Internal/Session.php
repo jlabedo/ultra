@@ -37,7 +37,7 @@ final class Session
     private string $closing = '';
     private ?Wire $wire;
 
-    /** @var array<string, Columns> */
+    /** @var array<string, array{string, Columns}> */
     private array $descriptions = [];
 
     /** @param array<string, string> $parameters */
@@ -56,7 +56,8 @@ final class Session
         }
 
         while (true) {
-            [$type, $body] = $wire->read();
+            $body = $wire->read();
+            $type = $wire->type;
             if ('Z' === $type) {
                 $this->transaction = $body;
 
@@ -176,7 +177,8 @@ final class Session
             if (!$wire->readable($timeout)) {
                 return false;
             }
-            [$type, $body] = $wire->read();
+            $body = $wire->read();
+            $type = $wire->type;
             $this->event($type, $body);
             $timeout = max(0, (int) ceil(($deadline - hrtime(true)) / 1_000_000));
         }
@@ -186,10 +188,8 @@ final class Session
 
     private function columns(string $description): Columns
     {
-        // Match the entire RowDescription, including type and table OIDs. Even identical SQL
-        // can produce different columns on successive anonymous executions.
         if (isset($this->descriptions[$description])) {
-            return $this->descriptions[$description];
+            return $this->descriptions[$description][1];
         }
 
         $columns = new Columns($description);
@@ -197,7 +197,9 @@ final class Session
             if (count($this->descriptions) >= 8) {
                 unset($this->descriptions[array_key_first($this->descriptions)]);
             }
-            $this->descriptions[$description] = $columns;
+            // NoData has an empty body. Even a zero-column RowDescription includes a field count.
+            $header = Wire::PARSE_BIND_COMPLETE . Wire::frame('' === $description ? 'n' : 'T', $description);
+            $this->descriptions[$description] = [$header, $columns];
         }
 
         return $columns;
@@ -223,18 +225,18 @@ final class Session
     }
 
     /**
-     * @param list<Preparation|null> $pipeline Statements in execution order for a pipeline.
+     * @param list<Preparation|null>|null $pipeline Statements in execution order for a pipeline.
      * @param iterable<string>|null $input
      * @param (callable(string): void)|null $output
-     * @return list<RowSet>
+     * @return ($pipeline is null ? RowSet : list<RowSet>)
      */
     public function run(
         string $request,
         ?Preparation $preparation = null,
-        array $pipeline = [],
+        ?array $pipeline = null,
         ?iterable $input = null,
         ?callable $output = null,
-    ): array {
+    ): RowSet|array {
         if ($this->busy) {
             throw new LogicException('Connection is busy.');
         }
@@ -250,7 +252,8 @@ final class Session
             $wire->write('' === $this->closing ? $request : $this->closing . $request);
             $this->closing = '';
             while (true) {
-                [$type, $body] = $wire->read($current);
+                $body = $wire->read($current, null === $preparation ? $this->descriptions : null);
+                $type = $wire->type;
                 switch ($type) {
                     case '2':
                     case '3':
@@ -262,13 +265,6 @@ final class Session
 
                         break;
                     case 'n':
-                        static $noColumns = new Columns();
-                        $current = new RowSet($noColumns);
-                        if (null !== $preparation) {
-                            $preparation->columns = $noColumns;
-                        }
-
-                        break;
                     case 'T':
                         $columns = $this->columns($body);
                         $current = new RowSet($columns);
@@ -292,7 +288,7 @@ final class Session
 
                         break;
                     case 'E':
-                        $index = count($results) < count($pipeline) ? count($results) : null;
+                        $index = null !== $pipeline && count($results) < count($pipeline) ? count($results) : null;
                         $this->error ??= PostgresException::server($body, $index);
                         if (in_array($this->error->fields['V'] ?? '', ['FATAL', 'PANIC'], true)) {
                             throw $this->error;
@@ -301,11 +297,6 @@ final class Session
                         break;
                     case 'Z':
                         $this->transaction = $body;
-                        if (null !== $current) {
-                            // A completed result or a standalone statement description.
-                            $results[] = $current;
-                        }
-
                         break 2;
                     case 'N':
                         try {
@@ -362,6 +353,23 @@ final class Session
             throw $this->error;
         }
 
-        return $results;
+        // The wire normally consumes CommandComplete and ReadyForQuery together.
+        // Return that result directly, also covering a standalone Describe.
+        if (null === $pipeline && [] === $results) {
+            return $current ?? throw new PostgresException('Missing PostgreSQL result.');
+        }
+        if (null !== $current) {
+            $results[] = $current;
+        }
+        if (null !== $pipeline) {
+            return $results;
+        }
+
+        // Only simple queries expose successive commands through nextRowset().
+        for ($i = 1; isset($results[$i]); ++$i) {
+            $results[$i - 1]->next = $results[$i];
+        }
+
+        return $results[0];
     }
 }

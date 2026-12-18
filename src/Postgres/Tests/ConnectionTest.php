@@ -243,6 +243,19 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame(2, $this->db->exec('DELETE FROM items'));
     }
 
+    public function test_repeated_commands_keep_their_own_counts_and_only_simple_queries_chain_results(): void
+    {
+        $this->db->exec('CREATE TEMP TABLE counts (id integer)');
+        $sql = 'INSERT INTO counts SELECT generate_series(1, ?::integer)';
+        $first = $this->db->query($sql, [3]);
+        self::assertSame(0, $this->db->exec($sql, [0]));
+        self::assertSame(1, $this->db->exec($sql, [1]));
+        self::assertSame(3, $first->rowCount());
+        self::assertSame(0, $first->columnCount());
+        self::assertFalse($first->nextRowset());
+        self::assertSame(3, $this->db->exec('DELETE FROM counts WHERE id = 3; DELETE FROM counts'));
+    }
+
     public function test_notifications_at_commit_preserve_the_command_count_and_transaction_status(): void
     {
         $channel = 'done_' . $this->db->getPid();

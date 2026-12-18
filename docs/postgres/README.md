@@ -202,7 +202,8 @@ serial reuse of a named statement with Ultra and PDO, and pipelined reuse with U
 The two `Rows` subjects fetch 32 integers per execution with `fetchAll(FETCH_COLUMN)`.
 The two `SelectedColumn` subjects return five columns per row and use `setFetchMode(FETCH_COLUMN, 1)`
 to read the second column across 32 rows with `fetchAll()`.
-The other subjects fetch one integer per query.
+The DBAL `Alternating` subjects switch between an integer and a text column on successive queries.
+The remaining subjects fetch one integer per query.
 Use a `pdo-pgsql` URL and the PDO PostgreSQL extension for the full comparison.
 Connection setup, warmup and result validation run outside timed revolutions.
 Network latency and query cost determine how much pipelining helps.

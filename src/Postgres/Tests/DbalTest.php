@@ -57,6 +57,25 @@ final class DbalTest extends PostgresTestCase
         self::assertSame(10, $first->executeQuery()->fetchOne());
     }
 
+    public function test_alternating_column_types_and_freeing_a_cursor_preserve_unread_results(): void
+    {
+        $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
+        $integers = 'SELECT generate_series(1, ?::integer) AS value';
+        $text = 'SELECT ?::text AS value';
+        $first = $dbal->executeQuery($integers, [3]);
+        self::assertSame(1, $first->fetchOne());
+        self::assertSame('2', $dbal->fetchOne($text, [2]));
+
+        $second = $dbal->executeQuery($integers, [5]);
+        self::assertSame(5, $second->rowCount());
+        self::assertSame(['value' => 1], $second->fetchAssociative());
+        $second->free();
+        self::assertFalse($second->fetchOne());
+        self::assertSame('4', $dbal->fetchOne($text, [4]));
+        self::assertSame([2, 3], $first->fetchFirstColumn());
+        self::assertSame([], $dbal->fetchFirstColumn($integers, [0]));
+    }
+
     public function test_reexecuting_a_prepared_statement_preserves_earlier_results(): void
     {
         $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);

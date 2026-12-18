@@ -33,6 +33,22 @@ final class PipelineTest extends PostgresTestCase
         self::assertFalse($this->db->inTransaction());
     }
 
+    public function test_repeated_descriptions_keep_pipeline_cursors_and_prepared_names_independent(): void
+    {
+        $sql = 'SELECT ?::integer AS value';
+        $previous = $this->db->query($sql, [1]);
+        $statement = $this->db->prepare($sql);
+        [$one, $two, $three] = $this->db->pipeline([[$sql, [2]], [$statement, [3]], [$sql, [4]]]);
+
+        self::assertSame(5, $statement->executeQuery([5])->fetchColumn());
+        self::assertSame(4, $three->fetchColumn());
+        self::assertSame(3, $two->fetchColumn());
+        self::assertFalse($two->nextRowset());
+        self::assertSame(2, $one->fetchColumn());
+        self::assertFalse($one->nextRowset());
+        self::assertSame(1, $previous->fetchColumn());
+    }
+
     public function test_error_rolls_back_implicit_work_skips_the_tail_and_resynchronizes(): void
     {
         $this->db->exec('CREATE TEMP TABLE numbers (n integer UNIQUE); CREATE TEMP SEQUENCE seen');

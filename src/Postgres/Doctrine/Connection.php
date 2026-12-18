@@ -43,7 +43,7 @@ final readonly class Connection implements DriverConnection
     public function query(string $sql): Result
     {
         try {
-            return new Result($this->client->query($sql));
+            return new Result($this->client->queryRows($sql));
         } catch (PostgresException $error) {
             throw new Exception($error);
         }

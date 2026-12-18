@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\Postgres\Internal;
 
+use function count;
+use function strrpos;
+use function substr;
+
 /** @internal Retain wire rows until requested, without allocating PHP values for unread results. */
 final class RowSet
 {
@@ -15,4 +19,14 @@ final class RowSet
     public function __construct(
         public readonly Columns $columns = new Columns(),
     ) {}
+
+    public function rowCount(): int
+    {
+        if ([] !== $this->rows) {
+            return count($this->rows);
+        }
+        $space = strrpos($this->command, ' ');
+
+        return false === $space ? 0 : (int) substr($this->command, $space + 1);
+    }
 }

@@ -64,13 +64,7 @@ final class Statement extends Result
                 . Wire::frame('D', "S{$preparation->name}\0")
                 . Session::SYNC;
             try {
-                $results = $this->session->run($request, $preparation);
-
-                if ([] === $results) {
-                    throw new PostgresException('Missing PostgreSQL statement description.');
-                }
-
-                return $results[0]->columns;
+                return $this->session->run($request, $preparation)->columns;
             } catch (PostgresException $exception) {
                 $this->error = $exception;
 
@@ -129,7 +123,7 @@ final class Statement extends Result
         try {
             $request = $this->request($this->session, $params);
 
-            return $this->session->run($request, $this->preparation)[0];
+            return $this->session->run($request, $this->preparation);
         } catch (PostgresException $exception) {
             $this->closeCursor();
             $this->error = $exception;

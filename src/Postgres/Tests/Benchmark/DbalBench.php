@@ -15,6 +15,7 @@ final class DbalBench
 {
     private Connection $db;
     private array $values = [];
+    private array $expected = [];
 
     public function connectUltra(): void
     {
@@ -31,6 +32,7 @@ final class DbalBench
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         $this->db = PostgresConnectionSupport::connection($driver . substr($dsn, strpos($dsn, '://')));
         $this->db->getNativeConnection();
+        $this->expected = range(1, 100);
     }
 
     #[Bench\BeforeMethods('connectUltra')]
@@ -53,10 +55,38 @@ final class DbalBench
         }
     }
 
+    public function prepareAlternating(): void
+    {
+        for ($i = 1; $i <= 100; ++$i) {
+            $this->expected[$i - 1] = 0 === ($i % 2) ? (string) $i : $i;
+        }
+    }
+
+    #[Bench\BeforeMethods(['connectUltra', 'prepareAlternating'])]
+    public function benchUltraAlternating(): void
+    {
+        $this->alternating();
+    }
+
+    #[Bench\BeforeMethods(['connectPdo', 'prepareAlternating'])]
+    public function benchPdoAlternating(): void
+    {
+        $this->alternating();
+    }
+
+    private function alternating(): void
+    {
+        $this->values = [];
+        for ($i = 1; $i <= 100; ++$i) {
+            $sql = 0 === ($i % 2) ? 'SELECT ?::text AS b' : 'SELECT ?::integer AS a';
+            $this->values[] = $this->db->fetchOne($sql, [$i]);
+        }
+    }
+
     public function verify(): void
     {
-        if (range(1, 100) !== $this->values) {
-            throw new RuntimeException('Expected exactly 100 ordered integer results.');
+        if ($this->expected !== $this->values) {
+            throw new RuntimeException('Unexpected DBAL result order, value or type.');
         }
     }
 }

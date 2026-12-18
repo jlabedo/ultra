@@ -11,8 +11,6 @@ use Traversable;
 use Ultra\Postgres\Internal\RowSet;
 
 use function count;
-use function strrpos;
-use function substr;
 
 /** @implements IteratorAggregate<int, mixed> */
 class Result implements IteratorAggregate
@@ -45,12 +43,7 @@ class Result implements IteratorAggregate
 
     public function rowCount(): int
     {
-        if ([] !== $this->set->rows) {
-            return count($this->set->rows);
-        }
-        $space = strrpos($this->set->command, ' ');
-
-        return false === $space ? 0 : (int) substr($this->set->command, $space + 1);
+        return $this->set->rowCount();
     }
 
     public function columnCount(): int
@@ -186,7 +179,8 @@ class Result implements IteratorAggregate
 
     public function closeCursor(): bool
     {
-        $this->resetRows(new RowSet());
+        static $empty = new RowSet();
+        $this->resetRows($empty);
 
         return true;
     }
