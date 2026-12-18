@@ -899,6 +899,14 @@ final class SqlInspectionTest extends TestCase
         $unit = new MappedTableUnitOfWork(['observed_uuids' => $rows], $adapter);
         $this->trace->clear();
 
+        static::assertSame(
+            [['status' => 'first'], ['status' => 'first']],
+            $rows->getMany([$first, strtolower($first)], ['status']),
+        );
+        static::assertCount(1, $this->trace->entries());
+        static::assertStringNotContainsString('JOIN', $this->trace->entries()[0]->sql);
+        $this->trace->clear();
+
         static::assertSame([], $rows->getMany([]));
         static::assertSame([], $this->trace->entries());
         static::assertSame(
@@ -908,6 +916,16 @@ final class SqlInspectionTest extends TestCase
         $entries = $this->trace->entries();
         static::assertCount(1, $entries);
         static::assertCount(2, $entries[0]->parameters);
+        static::assertStringNotContainsString('JOIN', $entries[0]->sql);
+        $this->trace->clear();
+
+        $missing = 'cccc0000-0000-0000-0000-000000000003';
+        static::assertSame(
+            [['status' => 'second'], null, ['status' => 'first']],
+            $rows->getMany([$second, $missing, $first], ['status']),
+        );
+        static::assertCount(1, $this->trace->entries());
+        static::assertStringContainsString('JOIN (VALUES', $this->trace->entries()[0]->sql);
         $this->trace->clear();
 
         static::assertSame(
