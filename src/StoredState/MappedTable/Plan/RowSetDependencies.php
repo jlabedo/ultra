@@ -28,6 +28,9 @@ final class RowSetDependencies
                 ));
             }
             $tables[$mapping->table] = true;
+            foreach ($mapping->foreignKeyTargets as $target) {
+                $referenced[$target] = true;
+            }
             if (null !== $mapping->owner) {
                 $referenced[$mapping->owner->definition] = true;
             }
@@ -58,7 +61,7 @@ final class RowSetDependencies
             return;
         }
         if (isset($visiting[$definition])) {
-            throw new \LogicException(sprintf('Cyclic mapped row set ownership involving "%s".', $definition));
+            throw new \LogicException(sprintf('Cyclic mapped row set dependency involving "%s".', $definition));
         }
 
         $visiting[$definition] = true;
@@ -72,6 +75,12 @@ final class RowSetDependencies
             ));
             self::visit($owner->definition, $mappings, $visiting, $order);
             self::assertOwnerMapping($mapping, $owner, $parent);
+        }
+        foreach ($mapping->foreignKeyTargets as $target) {
+            if (!isset($mappings[$target])) {
+                continue;
+            }
+            self::visit($target, $mappings, $visiting, $order);
         }
         unset($visiting[$definition]);
         $order[$definition] = true;

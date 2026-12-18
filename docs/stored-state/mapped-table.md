@@ -101,7 +101,7 @@ for recognized SQL types and uses raw scalar values for other types. Override th
 Use `new RowMapping(owner: 'order_fk')` to select a named foreign key referencing the
 complete parent key. Symfony activates the parent and its ancestors in the same coordinator.
 The foreign key must use immutable child key columns and leave at least one item key column.
-For a collection with no mapped persistence dependency, use `ownerColumns:` with the stable
+For a collection without a declared owner, use `ownerColumns:` with the stable
 IDs of its child key columns.
 
 For manual assembly, call `$adapter->compileRowSet($table)` with the merged `TableDefinition`.
@@ -191,7 +191,13 @@ See [StateStore scope](README.md#scoped-states) for object access.
 
 ## Coordinated flush
 
-An owner dependency maps the complete parent key to immutable child key columns of the same PHP
+The coordinator orders row sets by foreign keys declared in Ultra Schema between distinct tables
+in the same coordinator. For example, if `deliveries.notification_id` references `notifications.id`,
+notifications are inserted first even when the delivery key is just `id`. Both tables must be enrolled.
+An ordinary foreign key neither activates another row set nor defines a collection. Initially deferred
+constraints add no ordering requirement. Assembly rejects cycles in the resulting dependency graph.
+
+An explicit owner dependency always applies, even for an initially deferred constraint. It maps the complete parent key to immutable child key columns of the same PHP
 representation. Symfony validates that the parent row sets exist, then emits the dependency order and the
 set of referenced definitions in the container. Manual assembly validates the same dependencies and computes
 the order when creating the unit of work.
@@ -211,11 +217,12 @@ child-before-parent order, followed by other writes in parent-before-child order
 explicit deletes precede cleanup so they can validate their conditional predicates. An empty reconciliation
 requests cleanup even when no child row is buffered.
 
-An owner dependency determines order. Applications request child cleanup explicitly. For existing children
-outside the plan, an immediate foreign key can reject the parent deletion. The coordinator rejects a write
-or retention of a child whose parent the plan leaves absent. It also rejects physical replacement of a row in
-a referenced definition, since replacement deletes the row before recreating it. Owner moves and dependencies
-on mutable columns are outside this model.
+Applications request child cleanup explicitly. For existing children
+outside the plan, an immediate foreign key can reject the parent deletion. For declared owners, the coordinator rejects a
+write or retention of a child whose parent the plan leaves absent. For ordinary foreign keys, the database
+checks the values. Moving a reference away from a parent being deleted can require a separate flush
+because deletes run before updates. The coordinator rejects physical replacement of a row in any table
+referenced by an ordering dependency, since replacement deletes the row before recreating it.
 
 A successful flush consumes all applied plans together and clears any cancelled insertions from the local view,
 including when no storage work was needed. A later rollback undoes durable changes. If the flush fails partway,

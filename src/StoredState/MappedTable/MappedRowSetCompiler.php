@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Ultra\Schema\ColumnCodec;
+use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 
@@ -79,6 +80,19 @@ final class MappedRowSetCompiler
             $owner = new MappedRowSetOwner($parent->id, $reference->physicalColumns($table, $parent));
         }
 
+        $targets = [];
+        foreach ($table->foreignKeys as $foreignKey) {
+            if (
+                $foreignKey->table === $table->id
+                || $foreignKey === $reference
+                || ForeignKeyTiming::InitiallyDeferred === $foreignKey->timing
+            ) {
+                continue;
+            }
+            $targets[$foreignKey->table] = true;
+        }
+        ksort($targets, SORT_STRING);
+
         return new MappedRowSetMapping(
             $table->name,
             $columns,
@@ -87,6 +101,7 @@ final class MappedRowSetCompiler
             $owner,
             $mapping->singleWriter,
             $mapping->scope,
+            array_keys($targets),
         );
     }
 }

@@ -10,6 +10,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
     /**
      * @param array<array-key, mixed> $columns
      * @param list<string> $scope
+     * @param list<string> $foreignKeyTargets Other tables referenced by immediate foreign keys.
      * @param list<string> $keyColumns
      * @param list<string> $ownerColumns Owner columns for collections without a declared persistence dependency.
      */
@@ -21,6 +22,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         ?MappedRowSetOwner $owner = null,
         bool $singleWriter = false,
         array $scope = [],
+        array $foreignKeyTargets = [],
     ) {
         if ('' === $table) {
             throw new \InvalidArgumentException('A mapped table name cannot be empty.');
@@ -96,6 +98,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             array_fill_keys($ownerColumns, true),
             $singleWriter,
             $scope,
+            $foreignKeyTargets,
         );
     }
 }

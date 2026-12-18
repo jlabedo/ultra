@@ -21,6 +21,7 @@ readonly class MappedRowSetMetadata
     /**
      * @param array<string, MappedColumn> $columns
      * @param list<string> $scopeColumns
+     * @param list<string> $foreignKeyTargets Other tables referenced by immediate foreign keys.
      * @param list<string> $keyColumns Primary key and immutable scope columns in canonical order.
      * @param list<string> $ownerColumns Canonical column order.
      * @param list<string> $columnNames
@@ -40,6 +41,7 @@ readonly class MappedRowSetMetadata
         public array $ownerColumnSet,
         public bool $singleWriter,
         public array $scopeColumns = [],
+        public array $foreignKeyTargets = [],
     ) {
         $this->scopeColumnSet = array_fill_keys($scopeColumns, true);
         $this->primaryKey = [] === $scopeColumns ? $keyColumns : array_values(array_diff($keyColumns, $scopeColumns));

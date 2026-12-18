@@ -23,6 +23,7 @@ use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
+use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Transaction\DbalTransactionManager;
@@ -100,6 +101,53 @@ final class FlushCoordinationTest extends RowSetTestCase
         static::assertFalse($parent->stored($order));
         static::assertFalse($child->stored($line));
         static::assertFalse($flush->hasPendingChanges());
+    }
+
+    public function test_foreign_key_outside_the_child_key_orders_inserts_and_deletes(): void
+    {
+        $parent = $this->fixture('postgres');
+        $child = $this->fixture(
+            'postgres',
+            columnTypes: ['notification_id' => ColumnType::Text],
+            storage: $parent->storage,
+            adapter: $parent->adapter,
+        );
+        static::assertInstanceOf(Connection::class, $parent->storage);
+        $quote = $parent->storage->quoteSingleIdentifier(...);
+        $parent->storage->executeStatement(sprintf(
+            'ALTER TABLE %s ADD FOREIGN KEY (notification_id) REFERENCES %s (id)',
+            $quote($child->tableName),
+            $quote($parent->tableName),
+        ));
+        $id = new ColumnDefinition('id', type: ColumnType::Text);
+        $notifications = $parent->adapter->compileRowSet(
+            new TableDefinition('notifications', $parent->tableName, [$id], primaryKey: ['id']),
+        )();
+        $deliveries = $child->adapter->compileRowSet(
+            new TableDefinition(
+                'deliveries',
+                $child->tableName,
+                [$id, new ColumnDefinition('notification_id', type: ColumnType::Text, nullable: true)],
+                primaryKey: ['id'],
+                foreignKeys: ['notification' => new ForeignKeyDefinition('notifications', ['notification_id' => 'id'])],
+            ),
+        )();
+        $flush = new MappedTableUnitOfWork([
+            'deliveries' => $deliveries,
+            'notifications' => $notifications,
+        ], $parent->adapter);
+
+        $deliveries->withKey('d')->insert()->setColumn('notification_id', 'n');
+        $notifications->withKey('n')->insert();
+        $parent->flush($flush);
+        $delivery = new MappedKey(['id' => 'd']);
+        static::assertSame(['notification_id' => 'n'], $child->stored($delivery, ['notification_id']));
+
+        $notifications->withKey('n')->delete();
+        $deliveries->withKey('d')->delete();
+        $parent->flush($flush);
+        static::assertFalse($child->stored($delivery));
+        static::assertFalse($parent->stored(new MappedKey(['id' => 'n'])));
     }
 
     public function test_foreign_keys_reject_parent_deletion_without_an_explicit_child_cleanup(): void
@@ -247,6 +295,49 @@ final class FlushCoordinationTest extends RowSetTestCase
         ], $parent->adapter);
     }
 
+    /** @return iterable<string, array{ForeignKeyTiming}> */
+    public static function referenceTimings(): iterable
+    {
+        yield 'deferred' => [ForeignKeyTiming::InitiallyDeferred];
+        yield 'immediate' => [ForeignKeyTiming::InitiallyImmediate];
+    }
+
+    #[DataProvider('referenceTimings')]
+    public function test_only_immediate_references_between_enrolled_tables_form_a_cycle(ForeignKeyTiming $timing): void
+    {
+        $adapter = $this->fixture()->adapter;
+        $columns = [
+            new ColumnDefinition('id', type: ColumnType::Text),
+            new ColumnDefinition('ref', type: ColumnType::Text),
+        ];
+        $first = $adapter->compileRowSet(
+            new TableDefinition(
+                'first',
+                columns: $columns,
+                primaryKey: ['id'],
+                foreignKeys: [
+                    'second_ref' => new ForeignKeyDefinition('second', ['ref' => 'id']),
+                    'self_ref' => new ForeignKeyDefinition('first', ['ref' => 'id']),
+                    'external_ref' => new ForeignKeyDefinition('external', ['ref' => 'id']),
+                ],
+            ),
+        )();
+        $second = $adapter->compileRowSet(
+            new TableDefinition(
+                'second',
+                columns: $columns,
+                primaryKey: ['id'],
+                foreignKeys: ['first_ref' => new ForeignKeyDefinition('first', ['ref' => 'id'], $timing)],
+            ),
+        )();
+
+        if (ForeignKeyTiming::InitiallyImmediate === $timing) {
+            $this->expectExceptionMessage('Cyclic mapped row set dependency');
+        }
+        $flush = new MappedTableUnitOfWork(['first' => $first, 'second' => $second], $adapter);
+        static::assertFalse($flush->hasPendingChanges());
+    }
+
     public function test_cyclic_owner_dependencies_are_rejected_during_assembly(): void
     {
         $parent = $this->fixture('memory', ['owner', 'id']);
@@ -267,7 +358,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         ));
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Cyclic mapped row set ownership');
+        $this->expectExceptionMessage('Cyclic mapped row set dependency');
         new MappedTableUnitOfWork([
             FlushSchema::ORDERS => $orders,
             FlushSchema::LINES => $lines,
