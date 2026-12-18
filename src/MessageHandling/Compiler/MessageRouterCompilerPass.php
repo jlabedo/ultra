@@ -421,15 +421,21 @@ final class MessageRouterCompilerPass implements CompilerPassInterface
                     $adviceType = AdviceType::fromAttribute($advice);
                     $returnsContextPatch = $this->assertValidAdviceMethod($class, $methodRef, $adviceType);
                     $matcher = $advice->matcher;
-                    $parameter = $tags[0]['matcherConfig'] ?? null;
-                    if (is_string($parameter) && $container->hasParameter($parameter)) {
-                        $config = $container->getParameter($parameter);
+                    $configId = $tags[0]['matcherConfig'] ?? null;
+                    $config = null;
+                    if (is_string($configId) && $container->hasParameter($configId)) {
+                        $config = $container->getParameter($configId);
                         if (!is_array($config)) {
                             throw new \LogicException(sprintf(
                                 'Matcher configuration "%s" must be an array.',
-                                $parameter,
+                                $configId,
                             ));
                         }
+                    } elseif (is_string($configId) && $container->initialized($configId)) {
+                        // Only share objects already supplied at build time.
+                        $config = [$configId => $container->get($configId)];
+                    }
+                    if (null !== $config) {
                         $matcher = static fn(HandlerMatchContext $context): ?MatchResult => ($advice->matcher)(
                             $context,
                             $config,

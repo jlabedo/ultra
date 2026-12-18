@@ -24,8 +24,8 @@ namespace Ultra\MessageHandling\Attribute;
 abstract class Advice
 {
     /**
-     * An aspect tagged with matcherConfig can receive the named container parameter
-     * as an optional second argument during compilation.
+     * An aspect tagged with matcherConfig receives an optional configuration array.
+     * This is the named array parameter or a compiler object keyed by its service ID.
      *
      * @param \Closure(HandlerMatchContext, array=): ?MatchResult $matcher
      */

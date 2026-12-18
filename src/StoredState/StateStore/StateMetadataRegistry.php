@@ -9,9 +9,6 @@ use Ultra\StateStore\Exception\UnknownStateException;
 /** @phpstan-import-type StateMetadataDefinition from StateMetadata */
 final readonly class StateMetadataRegistry
 {
-    /** @internal Compile-time property names used by state injection. */
-    public const string SCOPE_PROPERTIES = 'ultra.state_store.scope_properties';
-
     /** @var array<class-string, StateMetadata> */
     private array $metadata;
 

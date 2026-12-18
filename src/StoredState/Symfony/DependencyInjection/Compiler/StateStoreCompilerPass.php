@@ -17,8 +17,7 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\TagNames as MapperTagNames;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
-use Ultra\StateStore\Attribute\StateCollection;
-use Ultra\StateStore\Attribute\StateId;
+use Ultra\StateStore\StateDeclarations;
 use Ultra\StateStore\StateMetadataFactory;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateRowSets;
@@ -35,14 +34,17 @@ final class StateStoreCompilerPass implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $stateClasses = $this->collectStateClasses($container);
+        $declarations = $container->initialized(StateDeclarations::class)
+            ? $container->get(StateDeclarations::class)
+            : new StateDeclarations();
         $normalizers = $this->collectRuntimeNormalizers($container);
         /** @var array<class-string, bool> $asValue */
         $asValue = $container->hasParameter(MapperCompilerPass::AS_VALUE_PARAMETER)
             ? $container->getParameter(MapperCompilerPass::AS_VALUE_PARAMETER)
             : [];
         $shapeAnalyzer = new NormalizationShapeAnalyzer($normalizers, $asValue);
-        $identityShapes = $this->identityShapes($stateClasses, $shapeAnalyzer);
-        $metadataFactory = $this->metadataFactory ?? new StateMetadataFactory($identityShapes);
+        $identityShapes = $this->identityShapes($stateClasses, $shapeAnalyzer, $declarations);
+        $metadataFactory = $this->metadataFactory ?? new StateMetadataFactory($identityShapes, $declarations);
         $allMetadata = [];
         if ([] !== $stateClasses && !$container->has(UltraNormalizer::class)) {
             throw new \LogicException(sprintf(
@@ -82,16 +84,12 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             $mappings = $container->getParameter(MappedRowSetCompilerPass::MAPPINGS);
             $rowSets = new StateRowSetBindings($mappings, $identityShapes, $normalizers, $asValue);
             $bindings = $rowSets->compile($rootMetadata);
-            $scopes = [];
             foreach ($rootMetadata as $class => $metadata) {
                 $mapping = $mappings[$bindings[$metadata->tableName]];
-                if ([] !== $mapping->scopeColumns) {
-                    $rootMetadata[$class] = $metadata->withScope($mapping->scopeColumns);
-                    $scopes[$class] = array_keys($rootMetadata[$class]->scopePropertyColumns);
+                $scope = $declarations->scopeFor($class, $mapping->scopeColumns);
+                if ([] !== $scope) {
+                    $rootMetadata[$class] = $metadata->withScopeProperties($scope);
                 }
-            }
-            if ([] !== $scopes) {
-                $container->setParameter(StateMetadataRegistry::SCOPE_PROPERTIES, $scopes);
             }
         }
         $container->setDefinition(StateMetadataRegistry::class, new Definition(StateMetadataRegistry::class, [
@@ -118,8 +116,11 @@ final class StateStoreCompilerPass implements CompilerPassInterface
      * @param list<string> $classes
      * @return array<class-string, Shape>
      */
-    private function identityShapes(array $classes, NormalizationShapeAnalyzer $analyzer): array
-    {
+    private function identityShapes(
+        array $classes,
+        NormalizationShapeAnalyzer $analyzer,
+        StateDeclarations $declarations,
+    ): array {
         $seen = [];
         $shapes = [];
         while (null !== ($class = array_pop($classes))) {
@@ -131,20 +132,18 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             if ($reflection->isAbstract()) {
                 continue;
             }
-            foreach ($reflection->getProperties() as $property) {
-                if ([] !== $property->getAttributes(StateId::class)) {
-                    if (!$property->isPublic() || $property->isVirtual() || $property->isStatic()) {
-                        throw new \LogicException(sprintf(
-                            'State id %s::$%s must be stored and public.',
-                            $class,
-                            $property->getName(),
-                        ));
-                    }
-                    $shapes[$class] = $analyzer->forProperty($property);
-                }
-                foreach ($property->getAttributes(StateCollection::class) as $attribute) {
-                    $classes[] = $attribute->newInstance()->itemClass;
-                }
+            $state = $declarations->get($class);
+            $property = $state->idProperty;
+            if (!$property->isPublic() || $property->isVirtual()) {
+                throw new \LogicException(sprintf(
+                    'State id %s::$%s must be stored and public.',
+                    $class,
+                    $property->getName(),
+                ));
+            }
+            $shapes[$class] = $analyzer->forProperty($property);
+            foreach ($state->collections as $collection) {
+                $classes[] = $collection->itemClass;
             }
         }
 

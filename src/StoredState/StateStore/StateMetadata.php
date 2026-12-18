@@ -151,15 +151,19 @@ final readonly class StateMetadata
     /** @param list<string> $columns */
     public function withScope(array $columns): self
     {
-        $scope = array_intersect($this->propertyColumns, $columns);
-        if (count($scope) !== count($columns)) {
-            throw new Exception\InvalidStateConfigurationException(sprintf(
-                'State "%s" must map every scope column [%s] as a property.',
-                $this->stateClass,
-                implode(', ', $columns),
-            ));
-        }
+        return $this->withScopeProperties(StateDeclaration::resolveScope(
+            $this->stateClass,
+            $this->propertyColumns,
+            $columns,
+        ));
+    }
 
+    /**
+     * @internal Bind properties already resolved from the state declaration.
+     * @param array<string, string> $scope
+     */
+    public function withScopeProperties(array $scope): self
+    {
         return clone($this, [
             'scopePropertyColumns' => $scope,
             'writablePropertyColumns' => array_diff_key($this->propertyColumns, $scope),

@@ -5,17 +5,26 @@ declare(strict_types=1);
 namespace Ultra\StatefulMessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\Uid\Uuid;
+use Ultra\Container\ContainerExtension;
 use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\MutableDomainId;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MappedTable\Symfony\MappedRowSetCompilerPass;
 use Ultra\MessageHandling\EventBusInterface;
+use Ultra\MessageHandling_Compiler\DefaultMessageDeclarations;
+use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
 use Ultra\StatefulMessageHandling\Tests\Example\Command\CreateCourseCommand;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StateStore\Exception\StateNotFoundException;
+use Ultra\StateStore\StateDeclarations;
+use Ultra\Testing\UltraLight;
+use Ultra\Testing\UltraLightContainer;
 
 final class StateInjectionTest extends DecisionTestCase
 {
@@ -344,13 +353,43 @@ final class StateInjectionTest extends DecisionTestCase
         static::assertFalse($container->get('test.state_tables')->hasPendingChanges());
     }
 
-    public function test_decisions_and_readers_bind_the_mapped_scope_and_share_pending_changes(): void
+    public static function compilationOrders(): iterable
     {
-        $container = $this->storedApplication(
-            ScopedProduct::class,
-            RenameScopedProduct::class,
-            ReadScopedProduct::class,
-        )->boot();
+        yield 'routing before storage' => [false];
+        yield 'routing after storage' => [true];
+    }
+
+    /** @return UltraLight<UltraLightContainer> */
+    private function scopedApplication(bool $routeAfterStorage, string ...$handlers): UltraLight
+    {
+        $app = $this->storedApplication(ScopedProduct::class, ...$handlers);
+        if (!$routeAfterStorage) {
+            return $app;
+        }
+
+        return $app->withExtension(new class implements ContainerExtension {
+            public function build(ContainerBuilder $container): void
+            {
+                $config = $container->getCompilerPassConfig();
+                $passes = [];
+                $routing = [];
+                foreach ($config->getBeforeOptimizationPasses() as $pass) {
+                    if ($pass instanceof MessageRouterCompilerPass || $pass instanceof DefaultMessageDeclarations) {
+                        $routing[] = $pass;
+                        continue;
+                    }
+                    $passes[] = $pass;
+                }
+                $config->setBeforeOptimizationPasses([...$passes, ...$routing]);
+            }
+        });
+    }
+
+    #[DataProvider('compilationOrders')]
+    public function test_decisions_and_readers_bind_the_mapped_scope_and_share_pending_changes(bool $late): void
+    {
+        $container = $this->scopedApplication($late, RenameScopedProduct::class, ReadScopedProduct::class)->boot();
+        static::assertFalse($container->has(StateDeclarations::class));
         $store = $container->get('test.state_store');
         $mediator = $container->get('test.mediator');
         $store->save(new ScopedProduct('p', 'one', 'before'));
@@ -375,11 +414,42 @@ final class StateInjectionTest extends DecisionTestCase
         static::assertNull($mediator->send(new ReadProductByReference('p', 'two')));
     }
 
-    public function test_missing_scope_fails_when_compiling_decisions(): void
+    #[DataProvider('compilationOrders')]
+    public function test_missing_scope_fails_when_compiling_decisions(bool $late): void
     {
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('organizationId');
-        $this->storedApplication(ScopedProduct::class, MissingProductScope::class)->boot();
+        $this->scopedApplication($late, MissingProductScope::class)->boot();
+    }
+
+    public function test_changing_a_table_scope_after_binding_the_handler_fails_compilation(): void
+    {
+        $app = $this->scopedApplication(false, ReadScopedProduct::class)->withExtension(new class implements
+            ContainerExtension,
+            CompilerPassInterface {
+            public function build(ContainerBuilder $container): void
+            {
+                $container->addCompilerPass($this, priority: -2);
+            }
+
+            public function process(ContainerBuilder $container): void
+            {
+                $tag = MappedRowSetCompilerPass::TABLE_TAG;
+                foreach ($container->findTaggedServiceIds($tag) as $id => $tables) {
+                    $definition = $container->getDefinition($id)->clearTag($tag);
+                    foreach ($tables as $table) {
+                        if ('decision_products' === $table['table']) {
+                            $table['scope'] = [];
+                        }
+                        $definition->addTag($tag, $table);
+                    }
+                }
+            }
+        });
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Scope of table "decision_products" changed during compilation.');
+        $app->boot();
     }
 
     public function test_stored_states_bind_by_state_id_without_considering_the_bare_property(): void

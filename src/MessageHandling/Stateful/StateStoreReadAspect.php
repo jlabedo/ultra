@@ -22,12 +22,12 @@ final readonly class StateStoreReadAspect
      * @param Plan $config
      * @param callable(...): \Ultra\MessageHandling\ProceedResult $proceed
      */
-    #[Around(static function (HandlerMatchContext $ctx, array $scopes = []): ?MatchResult {
+    #[Around(static function (HandlerMatchContext $ctx, array $config = []): ?MatchResult {
         if ([] === $ctx->method()->getAttributes(StateReader::class)) {
             return null;
         }
 
-        $plan = StoredStates::bindings($ctx, $scopes);
+        $plan = StoredStates::bindings($ctx, $config);
 
         return null === $plan ? null : MatchResult::apply($plan, array_column($plan['bindings'], 'index'));
     })]

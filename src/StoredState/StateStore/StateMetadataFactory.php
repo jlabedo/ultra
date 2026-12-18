@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore;
 
-use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateCollection;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateEmbedded;
@@ -21,6 +20,7 @@ final readonly class StateMetadataFactory
      */
     public function __construct(
         private array $identityShapes,
+        private StateDeclarations $declarations = new StateDeclarations(),
     ) {}
 
     /** @param class-string $stateClass */
@@ -32,38 +32,15 @@ final readonly class StateMetadataFactory
     /** @param class-string $stateClass */
     private function createMetadata(string $stateClass, bool $collectionItem): StateMetadata
     {
-        if (!class_exists($stateClass)) {
+        $declaration = $this->declarations->get($stateClass);
+        if ($collectionItem && ([] !== $declaration->collections || [] !== $declaration->embedded)) {
             throw new InvalidStateConfigurationException(sprintf(
-                'Cannot map state "%s" because the class does not exist.',
+                'State collection item class "%s" cannot declare collections or embedded properties.',
                 $stateClass,
             ));
         }
 
-        $reflection = new \ReflectionClass($stateClass);
-        $attributes = $reflection->getAttributes(State::class);
-        if (1 !== count($attributes)) {
-            throw new InvalidStateConfigurationException(sprintf(
-                'State "%s" must declare exactly one #[%s].',
-                $stateClass,
-                State::class,
-            ));
-        }
-        $state = $attributes[0]->newInstance();
-        $properties = $this->instanceProperties($reflection);
-
-        $idProperties = array_values(array_filter(
-            $properties,
-            static fn(\ReflectionProperty $property): bool => [] !== $property->getAttributes(StateId::class),
-        ));
-        if (1 !== count($idProperties)) {
-            throw new InvalidStateConfigurationException(sprintf(
-                'State "%s" must declare exactly one #[%s] property.',
-                $stateClass,
-                StateId::class,
-            ));
-        }
-
-        $idProperty = $idProperties[0];
+        $idProperty = $declaration->idProperty;
         $idType = $this->requireIdType($stateClass, $idProperty);
         $shape = $this->identityShapes[$stateClass] ?? null;
         if (!is_array($shape)) {
@@ -74,81 +51,32 @@ final readonly class StateMetadataFactory
         }
         [$idScalar, $idPropertyColumns] = $this->idMapping($stateClass, $idProperty, $shape);
 
-        $propertyColumns = [];
-        $optimisticPropertyColumns = [];
-        $embedded = [];
-        $collections = [];
         $mappedColumns = array_fill_keys(array_values($idPropertyColumns), $idProperty->getName());
-
-        foreach ($properties as $property) {
-            if ($property === $idProperty) {
-                continue;
+        foreach ($declaration->propertyColumns as $property => $column) {
+            $this->assertColumnAvailable($stateClass, $property, $column, $mappedColumns);
+        }
+        $embedded = [];
+        foreach ($declaration->embedded as $name => [$property, $attribute]) {
+            $part = $this->createEmbeddedMetadata($stateClass, $property, $attribute);
+            foreach ($part->propertyColumns as $field => $column) {
+                $this->assertColumnAvailable($stateClass, $name . '.' . $field, $column, $mappedColumns);
             }
-
-            $columnAttributes = $property->getAttributes(StateColumn::class);
-            $collectionAttributes = $property->getAttributes(StateCollection::class);
-            $embeddedAttributes = $property->getAttributes(StateEmbedded::class);
-            if ($collectionItem && ([] !== $collectionAttributes || [] !== $embeddedAttributes)) {
-                throw new InvalidStateConfigurationException(sprintf(
-                    'State collection item class "%s" cannot declare collections or embedded properties.',
-                    $stateClass,
-                ));
-            }
-            if (1 < count(array_filter([$columnAttributes, $collectionAttributes, $embeddedAttributes]))) {
-                throw new InvalidStateConfigurationException(sprintf(
-                    'State "%s" property "%s" cannot declare more than one state mapping attribute.',
-                    $stateClass,
-                    $property->getName(),
-                ));
-            }
-
-            if ([] !== $collectionAttributes) {
-                $collection = $collectionAttributes[0]->newInstance();
-                $collections[$property->getName()] = $this->createCollectionMetadata(
-                    $property,
-                    $collection,
-                    $idScalar,
-                    $idPropertyColumns,
-                );
-                continue;
-            }
-
-            if ([] !== $embeddedAttributes) {
-                $embeddedMetadata = $this->createEmbeddedMetadata(
-                    $stateClass,
-                    $property,
-                    $embeddedAttributes[0]->newInstance(),
-                );
-                foreach ($embeddedMetadata->propertyColumns as $embeddedProperty => $columnName) {
-                    $this->assertColumnAvailable(
-                        $stateClass,
-                        $property->getName() . '.' . $embeddedProperty,
-                        $columnName,
-                        $mappedColumns,
-                    );
-                }
-                $embedded[$property->getName()] = $embeddedMetadata;
-                continue;
-            }
-
-            $column = [] === $columnAttributes ? new StateColumn() : $columnAttributes[0]->newInstance();
-            $columnName = $column->name ?? self::columnName($property->getName());
-            $this->assertColumnAvailable($stateClass, $property->getName(), $columnName, $mappedColumns);
-            $propertyColumns[$property->getName()] = $columnName;
-            if ($column->optimistic) {
-                $optimisticPropertyColumns[$property->getName()] = $columnName;
-            }
+            $embedded[$name] = $part;
+        }
+        $collections = [];
+        foreach ($declaration->collections as $name => $collection) {
+            $collections[$name] = $this->createCollectionMetadata($name, $collection, $idScalar, $idPropertyColumns);
         }
 
         return new StateMetadata(
             stateClass: $stateClass,
-            tableName: $state->table,
+            tableName: $declaration->table,
             idProperty: $idProperty->getName(),
             idType: $idType,
             idScalar: $idScalar,
             idPropertyColumns: $idPropertyColumns,
-            propertyColumns: $propertyColumns,
-            optimisticPropertyColumns: $optimisticPropertyColumns,
+            propertyColumns: $declaration->propertyColumns,
+            optimisticPropertyColumns: $declaration->optimisticPropertyColumns,
             embedded: $embedded,
             collections: $collections,
         );
@@ -173,7 +101,7 @@ final readonly class StateMetadataFactory
                 ));
             }
 
-            $column = $attribute->column ?? self::columnName($property->getName());
+            $column = $attribute->column ?? StateDeclaration::columnName($property->getName());
             if ('' === $column) {
                 throw new InvalidStateConfigurationException(sprintf(
                     'State id %s::$%s maps an empty column name.',
@@ -209,7 +137,7 @@ final readonly class StateMetadataFactory
                 ));
             }
             $this->assertScalarShape($stateClass, $property->getName() . '.' . $field, $fieldShape);
-            $mapping[$field] = $attribute->columns[$field] ?? self::columnName($field);
+            $mapping[$field] = $attribute->columns[$field] ?? StateDeclaration::columnName($field);
             if ('' === $mapping[$field]) {
                 throw new InvalidStateConfigurationException(sprintf(
                     'State id %s::$%s component "%s" maps an empty column name.',
@@ -262,7 +190,7 @@ final readonly class StateMetadataFactory
      * @param array<string, string> $ownerPropertyColumns
      */
     private function createCollectionMetadata(
-        \ReflectionProperty $property,
+        string $property,
         StateCollection $collection,
         bool $ownerScalar,
         array $ownerPropertyColumns,
@@ -273,7 +201,7 @@ final readonly class StateMetadataFactory
             if (!array_key_exists($component, $ownerPropertyColumns)) {
                 throw new InvalidStateConfigurationException(sprintf(
                     'State collection "%s" maps unknown owner id component "%s".',
-                    $property->getName(),
+                    $property,
                     $component,
                 ));
             }
@@ -284,7 +212,7 @@ final readonly class StateMetadataFactory
             if ('' === $resolvedOwnerColumns[$component]) {
                 throw new InvalidStateConfigurationException(sprintf(
                     'State collection "%s" owner component "%s" maps an empty column name.',
-                    $property->getName(),
+                    $property,
                     $component,
                 ));
             }
@@ -294,18 +222,18 @@ final readonly class StateMetadataFactory
         if (count($keyColumns) !== count(array_unique($keyColumns))) {
             throw new InvalidStateConfigurationException(sprintf(
                 'State collection "%s" owner and item keys map overlapping columns.',
-                $property->getName(),
+                $property,
             ));
         }
         if ([] !== array_intersect(array_values($resolvedOwnerColumns), $itemMetadata->selectedColumns())) {
             throw new InvalidStateConfigurationException(sprintf(
                 'State collection "%s" owner key overlaps an item data column.',
-                $property->getName(),
+                $property,
             ));
         }
 
         return new StateCollectionMetadata(
-            property: $property->getName(),
+            property: $property,
             tableName: $itemMetadata->tableName,
             ownerScalar: $ownerScalar,
             ownerPropertyColumns: $resolvedOwnerColumns,
@@ -362,24 +290,6 @@ final readonly class StateMetadataFactory
         return $idType;
     }
 
-    /** @return list<\ReflectionProperty> */
-    private function instanceProperties(\ReflectionClass $reflection): array
-    {
-        $properties = array_values(array_filter(
-            $reflection->getProperties(),
-            static fn(\ReflectionProperty $property): bool => !$property->isStatic(),
-        ));
-        usort(
-            $properties,
-            static fn(
-                \ReflectionProperty $left,
-                \ReflectionProperty $right,
-            ): int => $left->getName() <=> $right->getName(),
-        );
-
-        return $properties;
-    }
-
     private function createEmbeddedMetadata(
         string $stateClass,
         \ReflectionProperty $property,
@@ -399,7 +309,7 @@ final readonly class StateMetadataFactory
         $reflection = new \ReflectionClass($embeddedClass);
         $propertyColumns = [];
         $optimisticPropertyColumns = [];
-        foreach ($this->instanceProperties($reflection) as $embeddedProperty) {
+        foreach (StateDeclaration::instanceProperties($reflection) as $embeddedProperty) {
             if (
                 [] !== $embeddedProperty->getAttributes(StateId::class)
                 || [] !== $embeddedProperty->getAttributes(StateCollection::class)
@@ -413,7 +323,8 @@ final readonly class StateMetadataFactory
             }
             $columnAttributes = $embeddedProperty->getAttributes(StateColumn::class);
             $column = [] === $columnAttributes ? new StateColumn() : $columnAttributes[0]->newInstance();
-            $columnName = $embedded->prefix . ($column->name ?? self::columnName($embeddedProperty->getName()));
+            $columnName =
+                $embedded->prefix . ($column->name ?? StateDeclaration::columnName($embeddedProperty->getName()));
             $propertyColumns[$embeddedProperty->getName()] = $columnName;
             if ($embedded->optimistic && $column->optimistic) {
                 $optimisticPropertyColumns[$embeddedProperty->getName()] = $columnName;
@@ -426,15 +337,5 @@ final readonly class StateMetadataFactory
             $propertyColumns,
             $optimisticPropertyColumns,
         );
-    }
-
-    private static function columnName(string $property): string
-    {
-        $words = preg_replace('/([A-Z]+)([A-Z][a-z])/', '$1_$2', $property);
-        assert(null !== $words, 'The column naming expression is valid.');
-        $words = preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', $words);
-        assert(null !== $words, 'The column naming expression is valid.');
-
-        return strtolower($words);
     }
 }

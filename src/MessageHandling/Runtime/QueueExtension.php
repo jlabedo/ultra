@@ -34,7 +34,7 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
         }
 
         // Collect execution handlers after the router compiler has registered them.
-        $container->addCompilerPass($this, PassConfig::TYPE_BEFORE_OPTIMIZATION, -12);
+        $container->addCompilerPass($this, PassConfig::TYPE_BEFORE_OPTIMIZATION, -1);
     }
 
     public function process(ContainerBuilder $container): void

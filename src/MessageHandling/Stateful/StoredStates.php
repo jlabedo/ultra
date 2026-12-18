@@ -6,8 +6,8 @@ namespace Ultra\StatefulMessageHandling;
 
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\StateStore\Attribute\State;
-use Ultra\StateStore\Attribute\StateId;
 use Ultra\StateStore\Exception\StateNotFoundException;
+use Ultra\StateStore\StateDeclarations;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
 
@@ -20,17 +20,24 @@ final readonly class StoredStates
     ) {}
 
     /**
-     * @param array<array-key, mixed> $scopes
+     * @param array<array-key, mixed> $config
      * @return Plan|null
      */
-    public static function bindings(HandlerMatchContext $ctx, array $scopes = []): ?array
+    public static function bindings(HandlerMatchContext $ctx, array $config = []): ?array
     {
-        /** @var array<class-string, list<string>> $scopes Compiled by StateStoreCompilerPass. */
+        /** @var StateDeclarations|null $declarations */
+        $declarations = $config[StateDeclarations::class] ?? null;
+
         return StateBindings::analyze(
             $ctx,
             self::isStateClass(...),
             /** @param class-string $class */
-            static fn(string $class): array => self::getStateIdProperties($class, $scopes[$class] ?? []),
+            static function (string $class) use ($declarations): array {
+                $states = $declarations ?? new StateDeclarations();
+                $scope = array_keys($states->scopeFor($class));
+
+                return ['' => $states->get($class)->idProperty->getName()] + array_combine($scope, $scope);
+            },
             nullableStates: true,
         );
     }
@@ -100,22 +107,5 @@ final readonly class StoredStates
         }
 
         return [] !== new \ReflectionClass($class)->getAttributes(State::class);
-    }
-
-    /**
-     * @param class-string $stateClass
-     * @param list<string> $scope
-     * @return array<string, string>
-     */
-    private static function getStateIdProperties(string $stateClass, array $scope): array
-    {
-        $reflection = new \ReflectionClass($stateClass);
-        foreach ($reflection->getProperties() as $property) {
-            if ([] !== $property->getAttributes(StateId::class)) {
-                return ['' => $property->getName()] + array_combine($scope, $scope);
-            }
-        }
-
-        throw new \LogicException(sprintf('State class %s has no property marked with #[StateId].', $stateClass));
     }
 }

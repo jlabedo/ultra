@@ -63,9 +63,8 @@ final class MessageHandlingExtension implements ContainerExtension
         $buildDir = $container->getParameter('kernel.build_dir');
         assert(is_string($buildDir), 'The kernel build directory must be a string.');
         $routing = new MessageRouterCompilerPass($buildDir . '/message_handling');
-        // Match advice after state bindings have been compiled and before message declarations.
-        $container->addCompilerPass($routing, priority: -11);
-        $container->addCompilerPass(new DefaultMessageDeclarations($routing), priority: -12);
+        $container->addCompilerPass($routing);
+        $container->addCompilerPass(new DefaultMessageDeclarations($routing), priority: -1);
     }
 
     /**

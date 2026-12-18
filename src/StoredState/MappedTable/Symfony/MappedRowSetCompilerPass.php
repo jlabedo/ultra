@@ -34,13 +34,20 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
     public const string MAPPINGS = 'ultra.mapped_table.compiling.mappings';
     public const string TABLE_TAG = 'ultra.mapped_table.table';
 
-    public function process(ContainerBuilder $container): void
+    /** @return list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> */
+    public static function configured(ContainerBuilder $container): array
     {
         $configured = [];
         foreach ($container->findTaggedServiceIds(self::TABLE_TAG, throwOnAbstract: true) as $tags) {
             /** @var list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> $tags */
             array_push($configured, ...$tags);
         }
+        return $configured;
+    }
+
+    public function process(ContainerBuilder $container): void
+    {
+        $configured = self::configured($container);
         if ([] === $configured) {
             $container->setParameter(self::MAPPINGS, []);
 

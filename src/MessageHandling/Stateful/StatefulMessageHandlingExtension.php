@@ -18,6 +18,7 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\TagNames as MessageHandlingTagNames;
 use Ultra\PersonalData\PersonalData;
+use Ultra\StateStore\StateDeclarations;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
 
@@ -41,7 +42,7 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                 $stored = null;
                 $matcher = [];
                 if ($container->has(StateStore::class)) {
-                    $matcher = ['matcherConfig' => StateMetadataRegistry::SCOPE_PROPERTIES];
+                    $matcher = ['matcherConfig' => StateDeclarations::class];
                     $stored = new Reference(StoredStates::class);
                     $container->setDefinition(StoredStates::class, new Definition(StoredStates::class, [
                         new Reference(StateStore::class),

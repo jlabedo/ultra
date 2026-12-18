@@ -50,7 +50,7 @@ final readonly class DecisionAspect
      * @param array{eventSourced: ?Plan, stored: ?Plan} $config
      * @param callable(mixed ...): ProceedResult $proceed
      */
-    #[Around(static function (HandlerMatchContext $ctx, array $scopes = []): ?MatchResult {
+    #[Around(static function (HandlerMatchContext $ctx, array $config = []): ?MatchResult {
         if ([] === $ctx->method()->getAttributes(Decision::class)) {
             return null;
         }
@@ -60,7 +60,7 @@ final readonly class DecisionAspect
         }
 
         $eventSourced = EventSourcedDecisionStates::bindings($ctx);
-        $stored = StoredStates::bindings($ctx, $scopes);
+        $stored = StoredStates::bindings($ctx, $config);
 
         return MatchResult::apply(config: ['eventSourced' => $eventSourced, 'stored' => $stored], provides: [
             ...array_column($eventSourced['bindings'] ?? [], 'index'),
