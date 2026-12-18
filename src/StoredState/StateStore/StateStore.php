@@ -180,6 +180,13 @@ final readonly class StateStore
         }
     }
 
+    /** Delete by mapped identity, preserving any expectations registered at read time. */
+    public function deleteState(object $state): void
+    {
+        [$metadata, $normalizedState] = $this->normalizeState($state);
+        $this->rowSets->delete($metadata, $normalizedState[$metadata->idProperty]);
+    }
+
     /**
      * Buffer deletion of the root row and the collections declared by this state class.
      * Existing optimistic expectations are retained; no state or collection is read here.

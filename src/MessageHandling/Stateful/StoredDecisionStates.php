@@ -62,8 +62,13 @@ final readonly class StoredDecisionStates
         });
     }
 
-    public function saveIfMapped(object $effect): void
+    public function apply(object $effect): void
     {
+        if ($effect instanceof Delete) {
+            $this->stateStore->deleteState($effect->state);
+            return;
+        }
+
         if ($this->metadataRegistry->has($effect::class)) {
             $this->stateStore->save($effect);
         }

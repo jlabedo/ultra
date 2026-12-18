@@ -87,6 +87,14 @@ final readonly class DecisionAspect
                 continue;
             }
 
+            if ($effect instanceof Delete) {
+                if (null === $this->storedStates) {
+                    throw new \LogicException('Deleting returned states requires a state store.');
+                }
+                $returnedObjects[] = $effect;
+                continue;
+            }
+
             if ($effect instanceof Send) {
                 if (null === $this->mediator) {
                     throw new \LogicException('Sending returned commands requires a mediator.');
@@ -133,7 +141,7 @@ final readonly class DecisionAspect
             ))->apply($effect);
         }
         foreach ($returnedObjects as $effect) {
-            $this->storedStates?->saveIfMapped($effect);
+            $this->storedStates?->apply($effect);
         }
         if ([] !== $storedEvents) {
             $this->eventStore->append($storedEvents, ...$appendConditions);

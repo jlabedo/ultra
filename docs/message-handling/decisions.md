@@ -34,6 +34,7 @@ Other value types fail with `LogicException` identifying the state parameter and
 
 ## Core types
 
+- **Delete** wraps a [stored state to delete](stateful.md#deleting-stored-states).
 - **Send** wraps a command and optional context for [dispatch as a decision effect](stateful.md#commands-as-decision-effects).
 - **Violation** – `code` + `message` for invariant failures.
 - **InvariantViolation** – Exception carrying `list<Violation>`, thrown by decision handlers when a rule is broken.

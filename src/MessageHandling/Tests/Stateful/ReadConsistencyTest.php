@@ -10,6 +10,7 @@ use Ultra\EventStore\Exception\ConcurrencyException as EventConcurrencyException
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\StatefulMessageHandling\Delete;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
@@ -142,14 +143,14 @@ final class ReadConsistencyTest extends DecisionTestCase
     }
 
     #[DataProvider('readObservations')]
-    public function test_stored_reads_are_expected_without_returned_saves(bool $exists): void
+    public function test_stored_reads_are_expected_through_flush(bool $exists, ?Delete $effect = null): void
     {
         $container = $this->inspectedApplication('stored')->boot();
         $database = $container->get(InMemoryRowDatabase::class);
         if ($exists) {
             $database->seedRow('decision_orders', 'order_id', ['order_id' => 'order', 'status' => 'paid']);
         }
-        $container->get('test.mediator')->send(new InspectDecisionOrder('order', null));
+        $container->get('test.mediator')->send(new InspectDecisionOrder('order', $effect));
         $database->seedRow('decision_orders', 'order_id', ['order_id' => 'order', 'status' => 'concurrent']);
         $this->expectException(ConcurrencyException::class);
         $this->flush($container);
@@ -158,6 +159,7 @@ final class ReadConsistencyTest extends DecisionTestCase
     public static function readObservations(): iterable
     {
         yield 'loaded' => [true];
+        yield 'deleted' => [true, new Delete(new DecisionOrderState('order', 'paid'))];
         yield 'missing' => [false];
     }
 

@@ -26,6 +26,32 @@ remain check-only in the flush plan.
 
 This is only part of a decision's consistency boundary. The caller is responsible for additional dependencies, including reads performed by services and queries that need explicit expectations or query guards. Use [row observations](../stored-state/README.md#reads-and-observations) or [query guards](../stored-state/query-guards.md) for those dependencies.
 
+## Deleting stored states
+
+Return [`Delete`](../../src/MessageHandling/Stateful/Delete.php) alone or in a flat array with other effects.
+
+```php
+use Ultra\StatefulMessageHandling\Delete;
+
+#[SelfHandler]
+#[DecisionHandler]
+public function decide(ReservationState $reservation): array
+{
+    $reservation->ensureCanBeCancelled();
+
+    return [new Delete($reservation), new ReservationCancelled($this->reservationId)];
+}
+```
+
+The aspect buffers saves and deletions in return order. A deletion supersedes an earlier save.
+Saving the same row after deletion raises `ConcurrencyException` until flush or clear.
+Synchronous handlers already see the row as absent. The caller receives the original result.
+
+The injected state keeps its optimistic read protection. Wrapping another instance adds no
+read expectations. Its mapped identity and declared collections determine
+[what gets deleted](../stored-state/README.md#deletion). An unmapped target raises
+`UnknownStateException`. For event-sourced state, return a domain event describing the change.
+
 ## Commands as decision effects
 
 Return [`Send`](../../src/MessageHandling/Stateful/Send.php) from a `#[DecisionHandler]` to
@@ -123,7 +149,7 @@ to the event store and published on the bus. Events without any are published on
 An invalid declared identifier value fails the decision before append or publication. See the
 [domain identifier contract](../event-sourcing/event-store.md#domain-identifier-values).
 
-The aspect prepares all returned effects before dispatch. It buffers personal data and mapped states, then
+The aspect prepares all returned effects before dispatch. It buffers personal data, then state saves and deletions, then
 appends events with domain identifiers in a single batch in return order. Finally it publishes
 registered events and sends commands in their combined return order. For example, given
 `[new Send($command), $event, $state]`, a synchronous command handler runs before the
@@ -131,7 +157,7 @@ event's subscribers and can already read the entire appended batch and buffered 
 For an asynchronous handler this ordering applies to the enqueue. The worker executes
 the handler separately.
 
-If a returned effect requires a missing mediator, event bus, event store, normalizer or PersonalData participant, the
+If a returned effect requires a missing state store, mediator, event bus, event store, normalizer or PersonalData participant, the
 aspect throws a `LogicException` before applying the effects. A routing or handler failure
 propagates and stops subsequent dispatches. Use a shared [transaction](../transactions/README.md)
 to roll back participating writes and enqueues. Synchronous external calls cannot be undone.

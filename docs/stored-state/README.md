@@ -91,6 +91,9 @@ if (null !== $stateStore->observe(OrderWithLinesState::class, 'order-123')) {
 }
 ```
 
+When you have a mapped instance, `deleteState($state)` uses its normalized identifier for the same
+operation. A [decision can return `new Delete($state)`](../message-handling/stateful.md#deleting-stored-states).
+
 Deletion retains all previously registered expectations, including those registered through another state view
 of the same mapped row. Use `observe()`, or `load()` followed by `expect()`, before deletion to protect root values
 and collection membership. Without these expectations, deletion only requires the root to exist at flush; changed

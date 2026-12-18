@@ -33,6 +33,7 @@ use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData\Record;
 use Ultra\PersonalData\Subject;
 use Ultra\PersonalData\SubjectErased;
+use Ultra\StatefulMessageHandling\Delete;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -46,6 +47,35 @@ use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class DecisionEffectsTest extends DecisionTestCase
 {
+    public function test_a_single_delete_preserves_the_result_and_removes_the_order_at_flush(): void
+    {
+        $container = $this->inspectedApplication('stored')->boot();
+        $order = new DecisionOrderState('order', 'paid');
+        $states = $container->get('test.state_store');
+        $states->save($order);
+        $this->flush($container);
+
+        $delete = new Delete($order);
+        static::assertSame($delete, $container->get('test.mediator')->send(new InspectDecisionOrder('order', $delete)));
+        $this->flush($container);
+        static::assertNull($states->load(DecisionOrderState::class, 'order'));
+    }
+
+    public function test_delete_requires_a_state_store_even_without_injected_states(): void
+    {
+        $mediator = $this->application([InspectDecisionWithoutState::class])->boot()->get('test.mediator');
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('state store');
+        $mediator->send(new InspectDecisionWithoutState(new Delete(new DecisionOrderState('order', 'paid'))));
+    }
+
+    public function test_delete_rejects_an_unmapped_target(): void
+    {
+        $mediator = $this->storedApplication(InspectDecisionWithoutState::class)->boot()->get('test.mediator');
+        $this->expectException(\Ultra\StateStore\Exception\UnknownStateException::class);
+        $mediator->send(new InspectDecisionWithoutState(new Delete(new ShipOrder('order'))));
+    }
+
     public function test_only_returned_personal_effects_are_applied_in_order_without_a_journal_or_state_store(): void
     {
         $storage = new InMemoryPersonalDataStorage();
@@ -433,7 +463,18 @@ final class DecisionEffectsTest extends DecisionTestCase
         $first = new ShipOrder('order');
         $second = new ShipOrder('other');
         $other = new DecisionOrderState('other', 'paid');
-        $effects = [new Send($first), $notification, $event, new Send($second), $record, $state, $other];
+        $container->get('test.state_store')->save($other);
+        $this->flush($container);
+        $effects = [
+            new Send($first),
+            $notification,
+            $event,
+            new Send($second),
+            $record,
+            $state,
+            $other,
+            new Delete($other),
+        ];
         $command = new InspectDecisionWithoutState($effects);
         $mediator = $container->get('test.mediator');
 
@@ -452,7 +493,7 @@ final class DecisionEffectsTest extends DecisionTestCase
         static::assertEquals(
             [
                 [$first, $state, 2, []],
-                [$second, $other, 2, [$notification, $event]],
+                [$second, null, 2, [$notification, $event]],
             ],
             $handler->observations,
         );

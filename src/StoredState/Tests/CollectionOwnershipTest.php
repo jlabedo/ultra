@@ -223,7 +223,8 @@ final class CollectionOwnershipTest extends StateStoreTestCase
     {
         foreach (self::backends() as $name => [$backend]) {
             foreach (['string', 'integer', 'composite'] as $idType) {
-                yield $name . ' ' . $idType => [$backend, $idType];
+                yield $name . ' ' . $idType => [$backend, $idType, false];
+                yield $name . ' ' . $idType . ' by state' => [$backend, $idType, true];
             }
         }
     }
@@ -232,6 +233,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
     public function test_deletion_removes_only_the_owner_and_its_declared_collections(
         string $backend,
         string $idType,
+        bool $byState,
     ): void {
         $fixture = $this->stateFixture($backend, [
             OrderWithLinesState::class,
@@ -266,8 +268,12 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         $fixture->unitOfWork->clear();
         [$committed] = $fixture->newStore([$state::class]);
 
-        $store->delete($state::class, $id);
-        $store->delete($state::class, $id);
+        if ($byState) {
+            $store->deleteState($state);
+        } else {
+            $store->delete($state::class, $id);
+            $store->delete($state::class, $id);
+        }
         static::assertNull($store->load($state::class, $id));
         static::assertNull($store->observe($state::class, $id));
         static::assertFalse($store->observeExists($state::class, $id));
