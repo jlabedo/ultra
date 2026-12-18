@@ -188,17 +188,20 @@ final class Wire
         if (($this->offset + 5) > strlen($this->buffer)) {
             $this->fill(5);
         }
-        $type = $this->buffer[$this->offset];
-        $length = unpack('N', $this->buffer, $this->offset + 1)[1] - 4;
-        $this->offset += 5;
+        $offset = $this->offset;
+        $type = $this->buffer[$offset];
+        $length = unpack('N', $this->buffer, $offset + 1)[1] - 4;
         if ($length < 0 || $length > 1_073_741_823) {
             $this->fail('Invalid PostgreSQL frame length.');
         }
-        if (($this->offset + $length) > strlen($this->buffer)) {
+        $offset += 5;
+        if (($offset + $length) > strlen($this->buffer)) {
+            $this->offset = $offset;
             $this->fill($length);
+            $offset = 0;
         }
-        $payload = substr($this->buffer, $this->offset, $length);
-        $this->offset += $length;
+        $payload = substr($this->buffer, $offset, $length);
+        $this->offset = $offset + $length;
         if ($this->offset === strlen($this->buffer)) {
             $this->buffer = '';
             $this->offset = 0;
@@ -209,10 +212,12 @@ final class Wire
 
     private function fill(int $minimum): void
     {
-        $this->buffer = substr($this->buffer, $this->offset);
-        $this->offset = 0;
+        if (0 !== $this->offset) {
+            $this->buffer = substr($this->buffer, $this->offset);
+            $this->offset = 0;
+        }
         do {
-            $chunk = fread($this->socket, 65_536);
+            $chunk = fread($this->socket, 8192);
             if (false === $chunk || '' === $chunk) {
                 $this->fail('PostgreSQL connection lost or read timed out.');
             }

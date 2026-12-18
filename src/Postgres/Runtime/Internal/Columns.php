@@ -62,20 +62,41 @@ final class Columns
 
             $text = substr($row, $offset, $length);
             $offset += $length;
-            $values[] = match ($oid) {
-                16 => 't' === $text,
-                20, 21, 23, 26 => (int) $text,
-                700, 701 => match ($text) {
-                    'Infinity' => INF,
-                    '-Infinity' => -INF,
-                    'NaN' => NAN,
-                    default => floatval($text),
-                },
-                17 => str_starts_with($text, '\\x') ? hex2bin(substr($text, 2)) : stripcslashes($text),
-                default => $text,
-            };
+            $values[] = self::value($oid, $text);
         }
 
         return $values;
+    }
+
+    /** Read a single field without materializing the other columns. */
+    public function decodeColumn(string $row, int $column): bool|int|float|string|null
+    {
+        if (!isset($this->types[$column])) {
+            return null;
+        }
+        $offset = 2;
+        for ($i = 0; $i < $column; ++$i) {
+            $length = unpack('N', $row, $offset)[1];
+            $offset += 4 + (0xffff_ffff === $length ? 0 : $length);
+        }
+        $length = unpack('N', $row, $offset)[1];
+
+        return 0xffff_ffff === $length ? null : self::value($this->types[$column], substr($row, $offset + 4, $length));
+    }
+
+    private static function value(int $oid, string $text): bool|int|float|string
+    {
+        return match ($oid) {
+            16 => 't' === $text,
+            20, 21, 23, 26 => (int) $text,
+            700, 701 => match ($text) {
+                'Infinity' => INF,
+                '-Infinity' => -INF,
+                'NaN' => NAN,
+                default => floatval($text),
+            },
+            17 => str_starts_with($text, '\\x') ? hex2bin(substr($text, 2)) : stripcslashes($text),
+            default => $text,
+        };
     }
 }

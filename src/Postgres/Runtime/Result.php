@@ -111,9 +111,16 @@ class Result implements IteratorAggregate
 
     public function fetchColumn(int $column = 0): mixed
     {
-        $row = $this->fetch(self::FETCH_NUM);
+        if ([] !== $this->bindings) {
+            $row = $this->fetch(self::FETCH_NUM);
 
-        return false === $row ? false : $row[$column] ?? null;
+            return false === $row ? false : $row[$column] ?? null;
+        }
+        if (!isset($this->set->rows[$this->position])) {
+            return false;
+        }
+
+        return $this->set->columns->decodeColumn($this->set->rows[$this->position++], $column);
     }
 
     public function fetchObject(): stdClass|false

@@ -36,6 +36,27 @@ final class DbalTest extends PostgresTestCase
         self::assertSame([], $dbal->fetchAllAssociative('TABLE transfer'));
     }
 
+    public function test_identical_sql_keeps_separate_bindings_and_converts_each_value_at_execution(): void
+    {
+        $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
+        $sql = 'SELECT :n::int + :n, :flag::bool, :payload::bytea, :label::text';
+        $first = $dbal->prepare($sql);
+        $second = $dbal->prepare($sql);
+        $first->bindValue('label', 'ignored', ParameterType::NULL);
+        $first->bindValue('flag', false, ParameterType::BOOLEAN);
+        $first->bindValue('payload', "\0\xff", ParameterType::BINARY);
+        $first->bindValue('n', '12', ParameterType::INTEGER);
+        $second->bindValue('n', 3);
+        $second->bindValue('payload', null, ParameterType::LARGE_OBJECT);
+        $second->bindValue('label', 'other');
+        $second->bindValue('flag', true, ParameterType::BOOLEAN);
+
+        self::assertSame([6, true, null, 'other'], $second->executeQuery()->fetchNumeric());
+        self::assertSame([24, false, "\0\xff", null], $first->executeQuery()->fetchNumeric());
+        $first->bindValue('n', 5);
+        self::assertSame(10, $first->executeQuery()->fetchOne());
+    }
+
     public function test_reexecuting_a_prepared_statement_preserves_earlier_results(): void
     {
         $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);

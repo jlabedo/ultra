@@ -157,6 +157,39 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame([false, true, null], iterator_to_array($bools));
     }
 
+    public function test_fetch_column_skips_other_fields_and_still_updates_bindings(): void
+    {
+        $rows = $this->db->query(<<<'SQL'
+            SELECT * FROM (VALUES
+                (1, NULL::text, false, decode('00ff', 'hex')),
+                (2, '', true, NULL),
+                (3, 'a', false, NULL),
+                (4, 'b', true, NULL)
+            ) AS items(id, label, active, payload) ORDER BY id
+            SQL);
+        self::assertSame("\0\xff", $rows->fetchColumn(3));
+        self::assertTrue($rows->fetchColumn(2));
+        self::assertNull($rows->fetchColumn(3));
+        $rows->bindColumn('label', $label);
+        self::assertSame(4, $rows->fetchColumn());
+        self::assertSame('b', $label);
+        self::assertFalse($rows->fetchColumn());
+    }
+
+    public function test_repeated_sql_uses_the_current_column_types_and_preserves_earlier_results(): void
+    {
+        $this->db->exec('CREATE TEMP TABLE changing (value integer); INSERT INTO changing VALUES (42)');
+        $sql = 'SELECT value FROM changing WHERE value::text = ?';
+        $first = $this->db->query($sql, ['42']);
+        self::assertSame(42, $this->db->query($sql, ['42'])->fetchColumn());
+        $this->db->exec('ALTER TABLE changing ALTER COLUMN value TYPE text USING value::text');
+        $second = $this->db->query($sql, ['42']);
+        self::assertSame(25, $second->getColumnMeta(0)['pgsql:oid']);
+        self::assertSame('42', $second->fetchColumn());
+        self::assertSame(23, $first->getColumnMeta(0)['pgsql:oid']);
+        self::assertSame(42, $first->fetchColumn());
+    }
+
     public function test_command_counts_sequence_values_and_error_details_survive_statement_reuse(): void
     {
         $this->db->exec('CREATE TEMP TABLE items (id serial, label text UNIQUE)');

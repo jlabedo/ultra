@@ -33,6 +33,9 @@ final class Session
     private string $closing = '';
     private ?Wire $wire;
 
+    /** @var array<string, Columns> */
+    private array $descriptions = [];
+
     /** @param array<string, string> $parameters */
     public function __construct(
         Wire $wire,
@@ -148,8 +151,6 @@ final class Session
                 }
 
                 break;
-            case '2':
-            case '3':
             case 't':
             case 'c':
                 break;
@@ -177,6 +178,25 @@ final class Session
         }
 
         return array_shift($this->notifications);
+    }
+
+    private function columns(string $description): Columns
+    {
+        // Match the entire RowDescription, including type and table OIDs. Even identical SQL
+        // can produce different columns on successive anonymous executions.
+        if (isset($this->descriptions[$description])) {
+            return $this->descriptions[$description];
+        }
+
+        $columns = new Columns($description);
+        if (strlen($description) <= 4096) {
+            if (count($this->descriptions) >= 8) {
+                unset($this->descriptions[array_key_first($this->descriptions)]);
+            }
+            $this->descriptions[$description] = $columns;
+        }
+
+        return $columns;
     }
 
     /** @param iterable<string> $input */
@@ -228,6 +248,9 @@ final class Session
             while (true) {
                 [$type, $body] = $wire->read();
                 switch ($type) {
+                    case '2':
+                    case '3':
+                        break;
                     case '1':
                         if (null !== $preparation) {
                             $preparation->parsed = true;
@@ -241,9 +264,10 @@ final class Session
 
                         break;
                     case 'T':
-                        $current = new RowSet(new Columns($body));
+                        $columns = $this->columns($body);
+                        $current = new RowSet($columns);
                         if (null !== $preparation) {
-                            $preparation->columns = $current->columns;
+                            $preparation->columns = $columns;
                         }
 
                         break;

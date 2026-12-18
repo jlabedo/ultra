@@ -154,7 +154,7 @@ final class Statement extends Result
         $preparation = $this->preparation;
         $name = $preparation->name;
         $bind = null === $params
-            ? $this->parameters->bind($name, $this->boundValues(), true)
+            ? $this->parameters->bind($name, $this->values, $this->types)
             : $this->parameters->bind($name, $params);
 
         if ('' !== $name) {
@@ -167,28 +167,5 @@ final class Statement extends Result
         }
 
         return $preparation->parse($this->parameters->sql) . $bind . Session::DESCRIBE . Session::EXECUTE;
-    }
-
-    /** @return array<int, mixed> */
-    private function boundValues(): array
-    {
-        $values = [];
-        foreach ($this->values as $index => $value) {
-            if (null === $value) {
-                $values[$index] = null;
-                continue;
-            }
-            $values[$index] = match ($this->types[$index]) {
-                null => $value,
-                self::PARAM_NULL => null,
-                self::PARAM_INT => (int) $value,
-                self::PARAM_STR => (string) $value,
-                self::PARAM_LOB => Parameters::binary($value),
-                self::PARAM_BOOL => boolval($value),
-                default => throw new InvalidArgumentException('Unsupported parameter type.'),
-            };
-        }
-
-        return $values;
     }
 }

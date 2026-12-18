@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Ultra\Postgres\Internal;
 
 use InvalidArgumentException;
+use Ultra\Postgres\Statement;
 
 /** @internal Compile PDO markers once. Bind always sends values separately from SQL text. */
 final readonly class Parameters
 {
+    private string $anonymousParse;
+
     /** @param array<string, int> $names */
     private function __construct(
         public string $sql,
@@ -16,12 +19,26 @@ final readonly class Parameters
         public int $count,
     ) {}
 
+    /** COPY FROM switches the server to a different protocol before it reads the next Bind. */
+    public static function rejectCopy(string $sql): void
+    {
+        if (false === stripos($sql, 'copy')) {
+            return;
+        }
+
+        $comments = '/\A(?:[\s;]++|--[^\r\n]*+|(?<block>\/\*(?:[^*\/]++|\/(?!\*)|\*(?!\/)|(?&block))*\*\/))*COPY\b/i';
+        if (0 !== preg_match($comments, $sql)) {
+            throw new InvalidArgumentException('Use copyFrom() or copyTo() outside a pipeline.');
+        }
+    }
+
     public static function parse(string $sql): self
     {
         if (str_contains($sql, "\0")) {
             throw new InvalidArgumentException('SQL contains a zero byte.');
         }
 
+        self::rejectCopy($sql);
         $names = [];
         $count = 0;
         $native = 0;
@@ -30,6 +47,11 @@ final readonly class Parameters
         $start = 0;
         $length = strlen($sql);
         for ($i = 0; $i < $length; ++$i) {
+            // Skip ordinary SQL in C. Only these characters can start a marker or a quoted/commented region.
+            $i += strcspn($sql, "-/'\":?$", $i);
+            if ($i === $length) {
+                break;
+            }
             $char = $sql[$i];
             $next = $sql[$i + 1] ?? '';
             if ('-' === $char && '-' === $next) {
@@ -105,13 +127,27 @@ final readonly class Parameters
         throw new InvalidArgumentException("Unknown PostgreSQL parameter {$key}.");
     }
 
-    /** @param array<array-key, mixed> $values */
-    public function bind(string $name, array $values, bool $indexed = false): string
+    /**
+     * @param array<array-key, mixed> $values
+     * @param array<int, int|null>|null $types
+     */
+    public function anonymous(array $values, ?array $types = null): string
+    {
+        $this->anonymousParse ??= Wire::frame('P', "\0" . $this->sql . "\0\0\0");
+
+        return $this->anonymousParse . $this->bind('', $values, $types) . Session::DESCRIBE . Session::EXECUTE;
+    }
+
+    /**
+     * @param array<array-key, mixed> $values
+     * @param array<int, int|null>|null $types Bound values and their types are already indexed by position.
+     */
+    public function bind(string $name, array $values, ?array $types = null): string
     {
         if (count($values) !== $this->count) {
             throw new InvalidArgumentException("Expected {$this->count} parameters.");
         }
-        if (!$indexed && [] !== $this->names) {
+        if (null === $types && [] !== $this->names) {
             $ordered = [];
             foreach ($values as $key => $value) {
                 $ordered[$this->index($key)] = $value;
@@ -126,22 +162,30 @@ final readonly class Parameters
         }
 
         $payload = "\0" . $name . "\0\0\0" . pack('n', $this->count);
-        foreach ($values as $value) {
-            if (null === $value) {
+        foreach ($values as $index => $value) {
+            $type = $types[$index] ?? null;
+            if (null === $value || Statement::PARAM_NULL === $type) {
                 $payload .= "\xff\xff\xff\xff";
                 continue;
             }
 
-            $text = match (true) {
-                is_bool($value) => $value ? 't' : 'f',
-                is_string($value), is_int($value) => (string) $value,
-                is_float($value) => match (true) {
-                    is_nan($value) => 'NaN',
-                    is_infinite($value) => $value > 0 ? 'Infinity' : '-Infinity',
-                    default => json_encode($value, JSON_THROW_ON_ERROR),
+            $text = match ($type) {
+                Statement::PARAM_INT => (string) (int) $value,
+                Statement::PARAM_STR => (string) $value,
+                Statement::PARAM_LOB => self::binary($value),
+                Statement::PARAM_BOOL => $value ? 't' : 'f',
+                null => match (true) {
+                    is_bool($value) => $value ? 't' : 'f',
+                    is_string($value), is_int($value) => (string) $value,
+                    is_float($value) => match (true) {
+                        is_nan($value) => 'NaN',
+                        is_infinite($value) => $value > 0 ? 'Infinity' : '-Infinity',
+                        default => json_encode($value, JSON_THROW_ON_ERROR),
+                    },
+                    is_resource($value) => self::binary($value),
+                    default => throw new InvalidArgumentException('Expected a scalar, stream or null.'),
                 },
-                is_resource($value) => self::binary($value),
-                default => throw new InvalidArgumentException('Expected a scalar, stream or null.'),
+                default => throw new InvalidArgumentException('Unsupported parameter type.'),
             };
             if (str_contains($text, "\0")) {
                 throw new InvalidArgumentException('Use PARAM_LOB for binary data.');

@@ -31,6 +31,9 @@ final class Connection
     private int $fetchMode = Result::FETCH_ASSOC;
     private int $sequence = 0;
 
+    /** @var array<array-key, Parameters> Local marker layouts only. No bound values or server state. */
+    private array $parameters = [];
+
     /**
      * @param string|array<string, string> $dsn
      * @param array<int, mixed> $options
@@ -121,12 +124,12 @@ final class Connection
 
     public function prepare(string $sql, bool $named = true): Statement
     {
-        self::rejectCopy($sql);
+        $parameters = $this->parameters($sql);
 
         return new Statement(
             $this->session,
             new Preparation($named ? 'ultra_' . ++$this->sequence : ''),
-            Parameters::parse($sql),
+            $parameters,
             $sql,
             $this->fetchMode,
         );
@@ -139,7 +142,7 @@ final class Connection
             Result::checkMode($params);
         }
         $request = is_array($params) && [] !== $params
-            ? self::extended($sql, $params) . Session::SYNC
+            ? $this->extended($sql, $params) . Session::SYNC
             : self::simple($sql);
         $sets = $this->session->run($request);
         $count = count($sets);
@@ -182,7 +185,7 @@ final class Connection
                 $request .= $query->request($this->session, $params, $pending);
                 $preparations[] = $query->preparation;
             } else {
-                $request .= self::extended($query, $params ?? []);
+                $request .= $this->extended($query, $params ?? []);
                 $preparations[] = null;
             }
         }
@@ -203,33 +206,49 @@ final class Connection
         return Wire::frame('Q', $sql . "\0");
     }
 
-    /** COPY FROM switches the server to a different protocol before it reads the next Bind. */
-    private static function rejectCopy(string $sql): void
+    /** @internal Compile marker positions for the DBAL adapter without creating a native cursor. */
+    public function parameters(string $sql): Parameters
     {
-        if (false === stripos($sql, 'copy')) {
-            return;
+        if (isset($this->parameters[$sql])) {
+            return $this->parameters[$sql];
         }
 
-        $comments = '/\A(?:[\s;]++|--[^\r\n]*+|(?<block>\/\*(?:[^*\/]++|\/(?!\*)|\*(?!\/)|(?&block))*\*\/))*COPY\b/i';
-        if (0 !== preg_match($comments, $sql)) {
-            throw new InvalidArgumentException('Use copyFrom() or copyTo() outside a pipeline.');
+        $parameters = Parameters::parse($sql);
+        // Keep a bounded set of common templates. Large generated batches are rarely repeated.
+        if (strlen($sql) <= 8192 && $parameters->count <= 256) {
+            if (count($this->parameters) >= 64) {
+                unset($this->parameters[array_key_first($this->parameters)]);
+            }
+            $this->parameters[$sql] = $parameters;
         }
+
+        return $parameters;
+    }
+
+    /**
+     * @internal Execute an anonymous statement with values indexed by bind position.
+     * @param array<int, mixed> $values
+     * @param array<int, int> $types
+     */
+    public function executeBound(Parameters $parameters, array $values, array $types): Result
+    {
+        $request = $parameters->anonymous($values, $types) . Session::SYNC;
+
+        return new Result($this->session->run($request)[0], $this->fetchMode);
     }
 
     /** @param array<array-key, mixed> $values */
-    private static function extended(string $sql, array $values): string
+    private function extended(string $sql, array $values): string
     {
-        self::rejectCopy($sql);
-        if ([] === $values) {
-            if (str_contains($sql, "\0")) {
-                throw new InvalidArgumentException('SQL contains a zero byte.');
-            }
-            $bind = "B\0\0\0\x0c\0\0\0\0\0\0\0\0";
-        } else {
-            $parameters = Parameters::parse($sql);
-            $sql = $parameters->sql;
-            $bind = $parameters->bind('', $values);
+        if ([] !== $values) {
+            return $this->parameters($sql)->anonymous($values);
         }
+
+        Parameters::rejectCopy($sql);
+        if (str_contains($sql, "\0")) {
+            throw new InvalidArgumentException('SQL contains a zero byte.');
+        }
+        $bind = "B\0\0\0\x0c\0\0\0\0\0\0\0\0";
 
         return Wire::frame('P', "\0" . $sql . "\0\0\0") . $bind . Session::DESCRIBE . Session::EXECUTE;
     }
