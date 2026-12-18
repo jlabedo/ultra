@@ -226,6 +226,33 @@ targeted writes directly in its source transaction can use `scheduleTraversals()
 to record untracked traversal requests. This producer operation can run alongside
 the worker and always records the signal.
 
+## Reading after a completed traversal
+
+Inject [CacheRefresh](../../src/CacheRefresh/Runtime/CacheRefresh.php) and pass the work ID
+to either check. Both backends require a registered work with a non-null traversal cursor.
+An empty string counts as a cursor. Both checks return false for targeted-only families
+and handlers that clear the cursor on completion.
+
+- `isUpToDate()` requires **no outstanding request** for this work. Tagged corrections,
+  new traversals, continuations and requests deferred for retry all block it.
+- `hasCompletedTraversal()` only checks for outstanding continuations once a cursor
+  exists. Use it when the last completed result is acceptable despite queued changes.
+
+```php
+if (!$cache->isUpToDate('daily')) {
+    return null;
+}
+
+return $dailyTotals->count();
+```
+
+Check after the source unit of work has flushed and committed. The result covers
+only invalidations recorded and visible for this work. It cannot detect unflushed
+tags, changes that never triggered an invalidation or pending upstream work.
+PostgreSQL runs each check in one query without locking the work. Another transaction
+can commit between the check and the application read.
+To wait for specific writes, use a [receipt](#waiting-for-your-own-writes).
+
 ## Waiting for your own writes
 
 Use `$cache->tracking()` to capture invalidations produced by a synchronous operation.

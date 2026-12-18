@@ -507,6 +507,57 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertSame(1, $this->aliceCount());
     }
 
+    public function test_completed_traversal_requires_a_retained_cursor_without_a_continuation_for_its_work(): void
+    {
+        $handler = $this->createStub(Traversal::class);
+        $handler->method('traverse')->willReturn(
+            new TraversalResult('page', true),
+            new TraversalResult('', false),
+            new TraversalResult('other page', true),
+        );
+        $worker = $this->cache->worker(['scan' => $handler]);
+        self::assertFalse($this->producer->hasCompletedTraversal('scan'));
+        self::assertFalse($this->producer->isUpToDate('scan'));
+        $this->cache->activate('scan', 'scan', 'all', schedule: false);
+        self::assertFalse($this->producer->isUpToDate('scan'));
+        $this->cache->invalidate([['work' => 'scan']]);
+        self::assertFalse($this->producer->hasCompletedTraversal('scan'));
+        self::assertFalse($this->producer->isUpToDate('scan'));
+        self::assertTrue($worker->processOne());
+        self::assertFalse($this->producer->hasCompletedTraversal('scan'));
+        self::assertFalse($this->producer->isUpToDate('scan'));
+        self::assertTrue($worker->processOne());
+        self::assertTrue($this->producer->hasCompletedTraversal('scan'));
+
+        $this->cache->activate('other', 'scan', 'other');
+        self::assertTrue($worker->processOne());
+        self::assertTrue($this->producer->isUpToDate('scan'));
+        $this->cache->invalidate([['work' => 'scan']]);
+        self::assertFalse($this->producer->isUpToDate('scan'));
+        self::assertTrue($this->producer->hasCompletedTraversal('scan'));
+        self::assertFalse($this->producer->hasCompletedTraversal('other'));
+    }
+
+    public function test_a_deferred_correction_keeps_the_work_stale_until_retry_succeeds(): void
+    {
+        $handler = $this->createStub(RefreshWork::class);
+        $handler->method('traverse')->willReturn(new TraversalResult('', false));
+        $handler->method('refreshScopes')->willThrowException(new \RuntimeException('Retry later'));
+        $worker = $this->cache->worker(['scan' => $handler]);
+        $this->cache->activate('scan', 'scan', 'all');
+        self::assertTrue($worker->processOne());
+        self::assertTrue($this->producer->isUpToDate('scan'));
+        $this->cache->invalidate([['work' => 'scan', 'tag' => 'Alice']]);
+        self::assertTrue($worker->processOne());
+        self::assertFalse($this->producer->isUpToDate('scan'));
+
+        $this->db->executeStatement('UPDATE cache_refresh_request SET retry_at = now()');
+        $retry = $this->createStub(TargetedRefresh::class);
+        $retry->method('refreshScopes')->willReturn(new ScopeResult());
+        self::assertTrue($this->cache->worker(['scan' => $retry])->processOne());
+        self::assertTrue($this->producer->isUpToDate('scan'));
+    }
+
     public function test_a_whole_work_invalidation_during_a_pass_starts_another_pass_at_the_retained_cursor(): void
     {
         $handler = new class implements Traversal {
@@ -670,11 +721,15 @@ final class PostgresCacheRefreshTest extends TestCase
             'tag' => '7',
         ]]), expect: ['incremental'])->receipt;
         self::assertNotNull($receipt);
+        self::assertTrue($this->producer->hasCompletedTraversal('incremental'));
+        self::assertFalse($this->producer->isUpToDate('incremental'));
         self::assertTrue($worker->processOne());
         self::assertSame([7 => "\xFF"], $this->producer->tagCursors('incremental', ['7']));
         self::assertSame(["\0start", [7 => "\xFF"]], $this->producer->loadCursors('incremental', ['7', '07']));
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+        self::assertFalse($this->producer->isUpToDate('incremental'));
         self::assertTrue($worker->processOne());
+        self::assertTrue($this->producer->isUpToDate('incremental'));
         self::assertSame('end', $this->producer->loadCursor('incremental'));
         self::assertSame([], $this->producer->tagCursors('incremental', ['7']));
     }

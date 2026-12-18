@@ -103,6 +103,24 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return true;
     }
 
+    public function isUpToDate(string $id): bool
+    {
+        return isset($this->works->values[$id]['cursor']) && [] === ($this->requests->values[$id] ?? []);
+    }
+
+    public function hasCompletedTraversal(string $id): bool
+    {
+        return isset($this->works->values[$id]['cursor']) && !$this->hasContinuation($id);
+    }
+
+    private function hasContinuation(string $id): bool
+    {
+        return array_any(
+            $this->requests->values[$id] ?? [],
+            static fn(array $request): bool => $request['continuation'],
+        );
+    }
+
     public function loadCursor(string $id): ?string
     {
         $work = $this->works->values[$id] ?? throw new \LogicException('The refresh work is not registered: ' . $id);
@@ -235,7 +253,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                     $families[$work['family']],
                 );
                 $pending = $this->requests->values[$id];
-                $continuing = in_array(true, array_column($pending, 'continuation'), true);
+                $continuing = $this->hasContinuation((string) $id);
                 $first = array_find(
                     $pending,
                     static fn(array $r): bool => !$continuing || $r['continuation'] || null !== $r['tag'],

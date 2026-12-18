@@ -13,6 +13,12 @@ interface CacheRefresh
     /** Register a work and optionally record its initial refresh request. */
     public function activate(string $id, string $family, string $key, bool $schedule = true): bool;
 
+    /** A retained traversal cursor and no recorded request for this work at the time of the check. */
+    public function isUpToDate(string $id): bool;
+
+    /** A retained traversal cursor with no pending continuation. New invalidations may still be queued. */
+    public function hasCompletedTraversal(string $id): bool;
+
     public function loadCursor(string $id): ?string;
 
     /** Read global and local progress together after acquiring the scope locks.

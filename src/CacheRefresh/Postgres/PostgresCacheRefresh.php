@@ -45,6 +45,26 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         return $this->tracking;
     }
 
+    public function isUpToDate(string $id): bool
+    {
+        return false !== $this->connection->fetchOne(<<<'SQL'
+            SELECT 1 FROM cache_refresh_work w
+            WHERE w.id = ? AND w.cursor IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM cache_refresh_request r WHERE r.work = w.id)
+            SQL, [$id]);
+    }
+
+    public function hasCompletedTraversal(string $id): bool
+    {
+        return false !== $this->connection->fetchOne(<<<'SQL'
+            SELECT 1 FROM cache_refresh_work w
+            WHERE w.id = ? AND w.cursor IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM cache_refresh_request r WHERE r.work = w.id AND r.continuation
+              )
+            SQL, [$id]);
+    }
+
     /** Read the traversal cursor without taking a worker lock. */
     public function loadCursor(string $id): ?string
     {
