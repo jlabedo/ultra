@@ -60,8 +60,10 @@ use Ultra\Time\SystemClock;
  */
 final readonly class MessageRouterCompilerPass implements CompilerPassInterface
 {
+    /** @param null|\Closure(ContainerBuilder, list<HandlerDescriptor>, array<string, string>): void $afterRouting */
     public function __construct(
         private string $outputDir,
+        private ?\Closure $afterRouting = null,
     ) {}
 
     public function process(ContainerBuilder $container): void
@@ -123,7 +125,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
 
         // ── Steps 3 + 5: Match handlers, generate per-handler services + router ──
         $adviceCollector = new AdviceCollector($this->collectAdviceDefinitions($container));
-        $descriptorFactory = new HandlerDescriptorFactory($adviceCollector, $container);
+        $descriptorFactory = new HandlerDescriptorFactory($adviceCollector);
         $handlerPool = $this->buildHandlerPool($container, $descriptorFactory);
         $expressionResolvers = [$resolver, new Handler\MessageContextDependencyResolver()];
         $handlerClassGenerator = new HandlerClassGenerator(renderer: new DispatchPlanRenderer($expressionResolvers));
@@ -202,7 +204,9 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $container->setDefinition($serviceId, $routerDef);
         }
 
-        $descriptorFactory->validateRoutes($generatedHandlers);
+        if (null !== $this->afterRouting) {
+            ($this->afterRouting)($container, $handlerPool, $generatedHandlers);
+        }
 
         if ($container->hasDefinition(QueueExtension::MESSAGE_TYPES)) {
             $this->compileMessageTypes($container, $asyncMessages);
@@ -280,7 +284,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             }
         }
 
-        $container->setParameter(TagNames::MESSAGE_KINDS, $descriptorFactory->messageKinds);
         return $handlerPool;
     }
 

@@ -80,6 +80,15 @@ Use `#[Handles]` for discovery, or tag a service with `TagNames::HANDLER` and
 `['method' => 'track']` to use your own method attributes. See the
 [custom routing example](../../src/MessageHandling/Tests/RoutingTest.php) for both forms.
 
+To run a router independently of Ultra’s default conventions, register
+[`MessageRouterCompilerPass`](../../src/MessageHandling/Compiler/MessageRouterCompilerPass.php)
+with a build directory and tag the router and handlers yourself.
+Tag a message resource with `TagNames::SELF_HANDLER` and `['method' => 'fetch']`
+to invoke that method on the message itself. The standalone compiler uses the tags
+and matcher without requiring `#[Command]`, `#[Query]` or an event registration.
+`MessageHandlingExtension` adds the default declaration checks and the command and
+query index used by decisions.
+
 ## Message context
 
 [MessageContext](../../src/MessageHandling/Runtime/MessageContext.php) is immutable.

@@ -9,6 +9,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
 use Ultra\MessageHandling\Attribute\Advice;
 use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\MessageHandling_Compiler\DefaultMessageDeclarations;
 use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
 use Ultra\Messages\Attribute\Command;
 use Ultra\Messages\Attribute\Query;
@@ -41,6 +42,13 @@ final class MessageHandlingExtension implements ContainerExtension
             \ReflectionMethod $reflector,
         ): void {
             $class = $reflector->getDeclaringClass();
+            if (count($reflector->getAttributes(Handles::class, \ReflectionAttribute::IS_INSTANCEOF)) > 1) {
+                throw new \LogicException(sprintf(
+                    '%s::%s declares multiple handler attributes.',
+                    $class->name,
+                    $reflector->name,
+                ));
+            }
             $tag = ['method' => $reflector->getName()];
             if ([] !== $class->getAttributes(Command::class) || [] !== $class->getAttributes(Query::class)) {
                 $definition->addResourceTag(TagNames::SELF_HANDLER, $tag);
@@ -56,7 +64,9 @@ final class MessageHandlingExtension implements ContainerExtension
         assert(is_string($buildDir), 'The kernel build directory must be a string.');
         $outputDir = $buildDir . '/message_handling';
 
-        $container->addCompilerPass(new MessageRouterCompilerPass($outputDir));
+        $container->addCompilerPass(
+            new MessageRouterCompilerPass($outputDir, DefaultMessageDeclarations::compile(...)),
+        );
     }
 
     /**

@@ -14,17 +14,34 @@ use Ultra\MessageHandling\Attribute\SingleDispatch;
 use Ultra\MessageHandling\Exception\NoHandlerFound;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\TagNames;
+use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\SelfGreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
+use Ultra\Testing\UltraLight;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_Compiler')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
 final class RoutingTest extends MessageHandlingCompilerTestCase
 {
+    public function test_a_standalone_router_can_define_its_own_self_handling_messages(): void
+    {
+        $app = new UltraLight()->withBundle(new class implements ContainerExtension {
+            public function build(ContainerBuilder $container): void
+            {
+                $container->register(DocumentLookup::class)->addTag(TagNames::ROUTER)->setAbstract(true);
+                $container->register(Excerpt::class)->addResourceTag(TagNames::SELF_HANDLER, ['method' => 'fetch']);
+                $buildDir = $container->getParameter('kernel.build_dir');
+                $container->addCompilerPass(new MessageRouterCompilerPass($buildDir));
+            }
+        })->boot();
+
+        static::assertSame('intro', $app->get(DocumentLookup::class)->fetch(new Excerpt('intro')));
+    }
+
     public function test_custom_routers_match_method_and_concrete_message_attributes_independently(): void
     {
         $handler = new class {
@@ -207,6 +224,19 @@ interface Document {}
 final class Report implements Document {}
 
 final class Draft implements Document {}
+
+final readonly class Excerpt implements Document
+{
+    public function __construct(
+        private string $text,
+    ) {}
+
+    #[Handles]
+    public function fetch(): string
+    {
+        return $this->text;
+    }
+}
 
 interface DocumentLookup
 {

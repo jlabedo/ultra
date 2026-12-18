@@ -4,105 +4,27 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_Compiler\Handler;
 
-use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\MessageHandling\Attribute\AdvicePhase;
 use Ultra\MessageHandling\Attribute\Asynchronous;
-use Ultra\MessageHandling\Attribute\Handles;
-use Ultra\MessageHandling\TagNames;
-use Ultra\Messages\Attribute\Command;
-use Ultra\Messages\Attribute\Query;
 
-final class HandlerDescriptorFactory
+final readonly class HandlerDescriptorFactory
 {
-    /** @var array<class-string, Command::class|Query::class> */
-    public private(set) array $messageKinds = [];
-
-    /** @var array<string, true> Concrete events and their subscription types. */
-    private array $events = [];
-
-    /** @var array<string, HandlerDescriptor> Handlers that need a custom router to identify their message. */
-    private array $unresolved = [];
-
     public function __construct(
-        private readonly AdviceCollector $adviceCollector,
-        private readonly ContainerBuilder $container,
-    ) {
-        foreach ($container->findTaggedResourceIds(TagNames::EVENT) as $id => $_) {
-            $class = $container->getDefinition($id)->getClass() ?? $id;
-            $event = $container->getReflectionClass($class);
-            assert(null !== $event, 'Registered events must be reflectable.');
-            $this->events += array_fill_keys($event->getInterfaceNames(), true);
-            do {
-                $this->events[$event->name] = true;
-            } while (false !== ($event = $event->getParentClass()));
-        }
-
-        foreach ($container->findTaggedResourceIds(TagNames::MESSAGE) as $id => $_) {
-            $class = $container->getDefinition($id)->getClass() ?? $id;
-            assert(class_exists($class), 'Registered messages must be concrete classes.');
-            $this->registerMessage($class);
-        }
-    }
-
-    /** @param class-string $class */
-    private function registerMessage(string $class): bool
-    {
-        if (isset($this->messageKinds[$class])) {
-            return true;
-        }
-
-        $reflection = $this->container->getReflectionClass($class);
-        if (null === $reflection) {
-            return false;
-        }
-        foreach ([Command::class, Query::class] as $kind) {
-            if ([] === $reflection->getAttributes($kind)) {
-                continue;
-            }
-            if (isset($this->messageKinds[$class]) || isset($this->events[$class])) {
-                throw new \LogicException(sprintf('"%s" declares conflicting message kinds.', $class));
-            }
-            $this->messageKinds[$class] = $kind;
-        }
-
-        return isset($this->messageKinds[$class]) || isset($this->events[$class]);
-    }
+        private AdviceCollector $adviceCollector,
+    ) {}
 
     /** @param class-string $className */
     public function create(string $serviceId, string $className, \ReflectionMethod $method): HandlerDescriptor
     {
-        $attributes = $method->getAttributes(Handles::class, \ReflectionAttribute::IS_INSTANCEOF);
-        if (count($attributes) > 1) {
+        $isSelfHandler = HandlerDescriptor::SELF_SERVICE_ID === $serviceId;
+        $parameters = $this->parameterTypes($method);
+        $messageClass = $isSelfHandler ? $className : array_shift($parameters);
+        if (null === $messageClass) {
             throw new \LogicException(sprintf(
-                '%s::%s declares multiple handler attributes.',
+                '%s::%s requires a message as its first parameter.',
                 $className,
                 $method->name,
             ));
-        }
-        $isSelfHandler = HandlerDescriptor::SELF_SERVICE_ID === $serviceId;
-        $parameters = $this->parameterTypes($method);
-        $first = $parameters[0] ?? null;
-        $hasMessage = null !== $first && $this->registerMessage($first);
-        if ($isSelfHandler) {
-            $this->registerMessage($className);
-            if ([] !== $attributes && ($hasMessage || !isset($this->messageKinds[$className]))) {
-                throw new \LogicException(sprintf(
-                    '%s::%s requires a single message source.',
-                    $className,
-                    $method->name,
-                ));
-            }
-            $messageClass = $className;
-        } else {
-            if (null === $first) {
-                throw new \LogicException(sprintf(
-                    '%s::%s requires a message as its first parameter.',
-                    $className,
-                    $method->name,
-                ));
-            }
-            $messageClass = $first;
-            array_shift($parameters);
         }
 
         $asyncAttrs = $method->getAttributes(Asynchronous::class);
@@ -120,7 +42,7 @@ final class HandlerDescriptorFactory
         );
         $advices = $this->adviceCollector->collect($context);
 
-        $handler = new HandlerDescriptor(
+        return new HandlerDescriptor(
             serviceId: $serviceId,
             method: $method,
             depServiceIds: $parameters,
@@ -130,24 +52,6 @@ final class HandlerDescriptorFactory
             messageClass: $messageClass,
             async: $async,
         );
-        if (!$isSelfHandler && !$hasMessage && [] !== $attributes) {
-            $this->unresolved[$handler->key()] = $handler;
-        }
-
-        return $handler;
-    }
-
-    /** @param array<string, string> $generatedHandlers */
-    public function validateRoutes(array $generatedHandlers): void
-    {
-        foreach (array_diff_key($this->unresolved, $generatedHandlers) as $handler) {
-            throw new \LogicException(sprintf(
-                'No router matches %s::%s for "%s".',
-                $handler->className,
-                $handler->method->name,
-                $handler->messageClass,
-            ));
-        }
     }
 
     /**
