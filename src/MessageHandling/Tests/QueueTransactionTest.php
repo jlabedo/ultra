@@ -22,6 +22,7 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
+use Ultra\Messages\Attribute\Command;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
@@ -63,6 +64,7 @@ final class NoopEventStore implements EventStore
     public function append(array $events, AppendCondition ...$appendConditions): void {}
 }
 
+#[Command]
 final readonly class UnitOfWorkAsyncMessage {}
 
 #[CoversNamespace('Ultra\\MessageHandling')]

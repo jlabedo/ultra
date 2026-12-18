@@ -25,6 +25,8 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
 {
     public function build(ContainerBuilder $container): void
     {
+        // Stateful bindings also compile in applications without a router compiler.
+        $container->setParameter(MessageHandlingTagNames::MESSAGE_KINDS, []);
         $container->addCompilerPass(new class implements CompilerPassInterface {
             public function process(ContainerBuilder $container): void
             {
@@ -63,6 +65,7 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                         new Reference(UltraNormalizer::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(MediatorInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
                         new Reference(PersonalData::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                        '%' . MessageHandlingTagNames::MESSAGE_KINDS . '%',
                     ])->addTag(MessageHandlingTagNames::ASPECT),
                 );
             }

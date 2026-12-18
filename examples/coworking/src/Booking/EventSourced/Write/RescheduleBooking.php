@@ -14,8 +14,8 @@ use App\Booking\EventSourced\State\CompanyMonthUsageState;
 use App\Booking\EventSourced\State\CompanyState;
 use App\Booking\EventSourced\State\RoomDayScheduleState;
 use App\Booking\EventSourced\State\RoomState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\Time\ClockInterface;
 
@@ -25,6 +25,7 @@ use Ultra\Time\ClockInterface;
  * Only the target boundaries are loaded: releasing the previous slot has no invariant to protect.
  * The company and the target company-month depend on the company the booking was charged to.
  */
+#[Command]
 final readonly class RescheduleBooking
 {
     public function __construct(
@@ -49,8 +50,7 @@ final readonly class RescheduleBooking
         return BookingIds::companyMonth($booking->companyId, $this->slot->month());
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         BookingState $booking,
         RoomState $room,

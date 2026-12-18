@@ -8,9 +8,10 @@ use App\Faculty\Event\AllCoursesFullyBookedNotificationSent;
 use App\Faculty\State\FacultyAdminNotificationState;
 use App\Faculty\State\FacultyCourseAvailabilityState;
 use App\Faculty\Support\FacultyIds;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class SendAllCoursesFullyBookedNotificationCommand
 {
     public function __construct(
@@ -20,8 +21,7 @@ final readonly class SendAllCoursesFullyBookedNotificationCommand
     /**
      * @return list<AllCoursesFullyBookedNotificationSent>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(FacultyCourseAvailabilityState $faculty, FacultyAdminNotificationState $notifications): array
     {
         if (

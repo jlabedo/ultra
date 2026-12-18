@@ -19,9 +19,9 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperExtension;
-use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageHandlingExtension;
+use Ultra\Messages\Attribute\Command;
 use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
 use Ultra\PersonalData\PersonalData;
@@ -35,7 +35,7 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\StatefulMessageHandlingExtension;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateId;
@@ -80,6 +80,7 @@ final readonly class DeliveryState
     ) {}
 }
 
+#[Command]
 final readonly class ChangeDestination
 {
     public function __construct(
@@ -88,8 +89,7 @@ final readonly class ChangeDestination
     ) {}
 
     /** @return array{Record<Address>, DeliveryState, DestinationChanged} */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(?DeliveryState $current): array
     {
         // Loading the current delivery guards the replacement against concurrent changes.
@@ -104,6 +104,7 @@ final readonly class ChangeDestination
     }
 }
 
+#[Command]
 final readonly class SetDoorCode
 {
     public function __construct(
@@ -112,8 +113,7 @@ final readonly class SetDoorCode
     ) {}
 
     /** @return array{Record<array{code: string}>, DeliveryState} */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(DeliveryState $current): array
     {
         $access = new Record(new Subject('customer', $this->customerId), 'access', ['code' => $this->code]);
@@ -122,14 +122,14 @@ final readonly class SetDoorCode
     }
 }
 
+#[Command]
 final readonly class EraseDoorCodes
 {
     public function __construct(
         public string $customerId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(): Erase
     {
         return new Erase(new Subject('customer', $this->customerId), 'access');

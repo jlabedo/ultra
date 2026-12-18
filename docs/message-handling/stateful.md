@@ -4,8 +4,8 @@ Read this contract when changing decision effects or state injection. See [bindi
 
 ## Two persistence approaches
 
-Use `#[DecisionHandler]` on a self-handling message (`#[SelfHandler]`), a separate mediator
-handler (`#[Handles]`) or an event subscriber (`#[EventHandler]`). See [sagas](sagas.md)
+Use `#[Decision]` alone on a command method, a separate command handler or an event subscriber.
+See [handler declarations](README.md#declaring-handlers) for routing and [sagas](sagas.md)
 for a decision that resumes from persisted progress each time a related event arrives.
 
 Event-sourced state and stored state are peer approaches. Neither requires a state to represent a complete domain entity or an aggregate root. See the [glossary](../../GLOSSARY.md) and the [architectural rationale](../adr/0001-decision-specific-states.md).
@@ -17,7 +17,7 @@ The signature can declare event-sourced states, stored states, or neither. An ev
 
 ## Consistency responsibilities
 
-For `#[DecisionHandler]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. The event batch, when there is one to append, is guarded by the append conditions from all event-sourced loading rounds. Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
+For `#[Decision]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. The event batch, when there is one to append, is guarded by the append conditions from all event-sourced loading rounds. Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
 
 Enable [absence observations](../stored-state/mapped-table.md#table-policy) on tables whose missing states can
 remain check-only in the flush plan.
@@ -33,8 +33,7 @@ Return [`Delete`](../../src/MessageHandling/Stateful/Delete.php) alone or in a f
 ```php
 use Ultra\StatefulMessageHandling\Delete;
 
-#[SelfHandler]
-#[DecisionHandler]
+#[Decision]
 public function decide(ReservationState $reservation): array
 {
     $reservation->ensureCanBeCancelled();
@@ -54,19 +53,21 @@ read expectations. Its mapped identity and declared collections determine
 
 ## Commands as decision effects
 
-Return [`Send`](../../src/MessageHandling/Stateful/Send.php) from a `#[DecisionHandler]` to
-dispatch a command through `MediatorInterface::send()`. Return it on its own or mix it with
-states, events and other sends in a flat array.
+Return a `#[Command]` object to dispatch it through `MediatorInterface::send()`.
+Return it alone or in a flat array with states, events and other commands.
 
 ```php
-use Ultra\StatefulMessageHandling\Send;
-
-return [$progress, new Send(new ShipOrder($progress->orderId))];
+return [$progress, new ShipOrder($progress->orderId)];
 ```
 
-The aspect sends the wrapped command for each occurrence of `Send` it reaches. Returning a
-bare command leaves it undispatched. The caller receives the original decision result,
-including the `Send` objects. A child decision applies its own effects. Its return value
+The compiler discovers commands and queries from registered classes and handler signatures.
+Register the message class explicitly if it has no local handler. An unregistered object
+has no command effect. A registered command without a route fails at dispatch.
+Returning a registered query, even inside [`Send`](../../src/MessageHandling/Stateful/Send.php),
+raises `LogicException` before dispatch.
+
+Each occurrence triggers one send. The caller receives the original decision result.
+A child decision applies its own effects. Its return value
 does not replace the parent's result.
 
 Each command gets a [child context](README.md#handler-metadata) from the final decision context,
@@ -75,6 +76,8 @@ override values for one command, pass an array or a `MessageContext` as you woul
 mediator. Other effects keep their own contexts.
 
 ```php
+use Ultra\StatefulMessageHandling\Send;
+
 return new Send(new ShipOrder($orderId), context: ['locale' => 'fr']);
 ```
 
@@ -87,7 +90,7 @@ entries supplied on the effect are available during that command's dispatch.
 The command follows its usual route. A synchronous handler joins the active
 [unit of work](../transactions/README.md#unitofwork). An asynchronous handler queues
 the command using the [configured sender](async.md#outbox-and-external-effects).
-Sending requires a mediator. A decision without state dependencies can return `Send` without
+Sending requires a mediator. A decision without state dependencies can return a command without
 an event registry, event bus or store.
 
 The [shipment saga](sagas.md#check-the-reservation-at-delivery) uses the same argument
@@ -129,7 +132,7 @@ return [
 The aspect buffers personal effects in their relative return order before saving states,
 appending events or dispatching commands. Recording then erasing the same category leaves
 an erased reference. Reversing the order raises `SubjectErased`. A synchronous handler can
-resolve the buffered data even if its `Send` comes first. Personal effects stay local to the
+resolve the buffered data even if its command comes first. Personal effects stay local to the
 decision. Only the returned events and commands go to their respective buses.
 
 ## Event publication and commit
@@ -152,7 +155,7 @@ An invalid declared identifier value fails the decision before append or publica
 The aspect prepares all returned effects before dispatch. It buffers personal data, then state saves and deletions, then
 appends events with domain identifiers in a single batch in return order. Finally it publishes
 registered events and sends commands in their combined return order. For example, given
-`[new Send($command), $event, $state]`, a synchronous command handler runs before the
+`[$command, $event, $state]`, a synchronous command handler runs before the
 event's subscribers and can already read the entire appended batch and buffered states.
 For an asynchronous handler this ordering applies to the enqueue. The worker executes
 the handler separately.
@@ -175,7 +178,7 @@ before flush and commit.
 
 Append requires an event store and a normalizer. Publication requires an event bus.
 Without event-sourced state reads, the batch is appended without automatic append conditions.
-Those conditions are checked only when there is a batch to append. Returning just a `Send`
+Those conditions are checked only when there is a batch to append. Returning just a command
 does not check append conditions from the parent decision's event-sourced reads.
 
 For handlers producing external effects, follow the [asynchronous delivery and outbox contract](async.md#outbox-and-external-effects).

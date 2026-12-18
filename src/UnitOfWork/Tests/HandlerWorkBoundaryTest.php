@@ -9,13 +9,14 @@ use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\AfterReturning;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Before;
-use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\Messages\Attribute\Command;
+use Ultra\Messages\Attribute\Query;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\Tests\Support\CallLog;
 use Ultra\UnitOfWork\Tests\Support\ContainerTestCase;
@@ -136,7 +137,7 @@ final readonly class WorkHandlers
         return 'answer';
     }
 
-    #[EventHandler]
+    #[Handles]
     public function event(BoundaryEvent $event, MessageContext $context): void
     {
         $this->record('event', $context);
@@ -182,6 +183,7 @@ final class WorkHooks
     }
 }
 
+#[Command]
 final readonly class WriteCommand
 {
     public function __construct(
@@ -189,8 +191,10 @@ final readonly class WriteCommand
     ) {}
 }
 
+#[Query]
 final readonly class ReadQuery {}
 
+#[Command]
 final readonly class AsyncCommand {}
 
 final readonly class BoundaryEvent {}

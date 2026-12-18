@@ -9,7 +9,6 @@ use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Attribute\MatchResult;
-use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\MessageHandling\Tests\Support\ConfiguredLeftEntity;
@@ -28,6 +27,7 @@ use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\ProcessEntityMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\ProcessPairMessage;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
+use Ultra\Messages\Attribute\Query;
 
 require_once __DIR__ . '/Support/HandlerFixtures.php';
 
@@ -307,17 +307,19 @@ final class HandlerDependenciesTest extends MessageHandlingCompilerTestCase
 
     public function test_it_injects_services_into_self_handling_methods(): void
     {
-        $message = new readonly class('Bob') {
-            public function __construct(
-                public string $name,
-            ) {}
+        $message = new
+            #[Query]
+            readonly class('Bob') {
+                public function __construct(
+                    public string $name,
+                ) {}
 
-            #[SelfHandler]
-            public function greet(SelfHandlerGreeter $greeter): string
-            {
-                return $greeter->greet($this->name);
-            }
-        };
+                #[Handles]
+                public function greet(SelfHandlerGreeter $greeter): string
+                {
+                    return $greeter->greet($this->name);
+                }
+            };
         $mediator = $this->ultraLight()->withClass($message::class, SelfHandlerGreeter::class)->boot()->mediator();
 
         static::assertSame('Hello, Bob!', $mediator->send($message));

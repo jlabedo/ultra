@@ -41,7 +41,7 @@ Pour déployer une nouvelle version, suivre le [remplacement d’une projection]
 
 ## Parcours et responsabilités
 
-[Orders](src/Orders.php) déclare deux handlers `#[DecisionHandler]` : création
+[Orders](src/Orders.php) déclare deux handlers `#[Decision]` : création
 et expédition. Leur paramètre [OrderState](src/State/OrderState.php) est un état
 `#[EventSourcedEntity(tags: ['order'])]`, reconstruit par les loaders compilés
 d'EventSourcedState. L'identifiant est lié à `orderId` sur chaque commande.

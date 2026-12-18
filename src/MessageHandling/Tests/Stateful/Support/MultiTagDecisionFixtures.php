@@ -12,10 +12,9 @@ use Ultra\EventSourcedState\Tests\Example\Event\StudentTransferred;
 use Ultra\EventSourcedState\Tests\Example\State\CourseStudentActivityState;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
-use Ultra\MessageHandling\Attribute\Handles;
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\Messages\Attribute\Command;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
 #[EventSourcedEntity(tags: ['course', 'student'], aliases: ['previousCourse' => 'course'])]
 final class CourseStudentPairState
@@ -38,6 +37,7 @@ final class CourseStudentPairState
     }
 }
 
+#[Command]
 final readonly class InspectMultiTagActivity
 {
     public function __construct(
@@ -45,8 +45,7 @@ final readonly class InspectMultiTagActivity
         public mixed $studentId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentActivityState $activity, CourseStudentPairState $pair): array
     {
         return [
@@ -59,6 +58,7 @@ final readonly class InspectMultiTagActivity
     }
 }
 
+#[Command]
 final readonly class InspectBoundMultiTagActivity
 {
     public function __construct(
@@ -71,8 +71,7 @@ final readonly class InspectBoundMultiTagActivity
         return $member->companyId;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('reference.courseId', tag: 'course')]
         #[BindTo(
             method: 'selectedStudent',
@@ -83,6 +82,7 @@ final readonly class InspectBoundMultiTagActivity
     }
 }
 
+#[Command]
 final readonly class InspectPartiallyBoundMultiTagActivity
 {
     public function __construct(
@@ -95,14 +95,14 @@ final readonly class InspectPartiallyBoundMultiTagActivity
         return $this->selectedStudent;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('reference.courseId', tag: 'course')] CourseStudentPairState $pair): int
     {
         return $pair->subscriptions;
     }
 }
 
+#[Command]
 final readonly class InspectDependentMultiTagActivity
 {
     public function __construct(
@@ -115,14 +115,14 @@ final readonly class InspectDependentMultiTagActivity
         return $member->companyId;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentPairState $pair, DependentMemberState $member): int
     {
         return $pair->subscriptions;
     }
 }
 
+#[Command]
 final readonly class SubscribeWhileMultiTagHistoryChanges
 {
     public function __construct(
@@ -131,8 +131,7 @@ final readonly class SubscribeWhileMultiTagHistoryChanges
         public Event $concurrent,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         CourseStudentActivityState $activity,
         CourseStudentPairState $pair,
@@ -144,44 +143,45 @@ final readonly class SubscribeWhileMultiTagHistoryChanges
     }
 }
 
+#[Command]
 final class MultiTagBindingWithoutTag
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('courseId')] CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 final class MultiTagBindingUnknownTag
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('courseId', tag: 'faculty')] CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 final class MultiTagBindingAliasTag
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('courseId', tag: 'previousCourse')] CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 final class MultiTagBindingDuplicateTag
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('courseId', tag: 'course')]
         #[BindTo(method: 'otherCourse', tag: 'course')] CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 final class MultiTagBindingMissingValue
 {
     public string $courseId = 'course';
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 final class MultiTagBindingCycle
 {
     public string $courseId = 'course';
@@ -196,21 +196,21 @@ final class MultiTagBindingCycle
         return 'member';
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentPairState $pair, DependentMemberState $member): void {}
 }
 
 #[EventSourcedEntity(tags: [])]
 final class UntaggedDecisionState {}
 
+#[Command]
 final class InspectUntaggedDecisionState
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(UntaggedDecisionState $state): void {}
 }
 
+#[Command]
 final readonly class InspectSeparateMultiTagActivity
 {
     public function __construct(
@@ -221,8 +221,7 @@ final readonly class InspectSeparateMultiTagActivity
 
 final class InspectSeparateMultiTagActivityHandler
 {
-    #[Handles]
-    #[DecisionHandler]
+    #[Decision]
     public function handle(
         InspectSeparateMultiTagActivity $command,
         CourseStudentActivityState $activity,
@@ -238,6 +237,7 @@ final class InspectSeparateMultiTagActivityHandler
     }
 }
 
+#[Command]
 final readonly class SubscribeDependentPairWhileMemberMoves
 {
     public function __construct(
@@ -250,8 +250,7 @@ final readonly class SubscribeDependentPairWhileMemberMoves
         return $member->companyId;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         CourseStudentPairState $pair,
         DependentMemberState $member,
@@ -267,6 +266,7 @@ final readonly class SubscribeDependentPairWhileMemberMoves
     }
 }
 
+#[Command]
 final readonly class InspectBareTagActivity
 {
     public function __construct(
@@ -274,8 +274,7 @@ final readonly class InspectBareTagActivity
         public string $student,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentActivityState $activity, CourseStudentPairState $pair): array
     {
         return [
@@ -288,17 +287,18 @@ final readonly class InspectBareTagActivity
     }
 }
 
+#[Command]
 class ClashingTagProperties
 {
     public string $course = 'same';
     public string $courseId = 'same';
     public string $studentId = 'ada';
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 final class ClashingTagPropertyAndMethod
 {
     public string $course = 'same';
@@ -309,11 +309,11 @@ final class ClashingTagPropertyAndMethod
         return 'same';
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentPairState $pair): void {}
 }
 
+#[Command]
 class ClashingTagCandidates
 {
     public string $course = 'bare';
@@ -325,38 +325,37 @@ class ClashingTagCandidates
         return 'method';
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseStudentPairState $pair): int
     {
         return $pair->subscriptions;
     }
 }
 
+#[Command]
 final class BindBareTagProperty extends ClashingTagCandidates
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('course', tag: 'course')] CourseStudentPairState $pair): int
     {
         return $pair->subscriptions;
     }
 }
 
+#[Command]
 final class BindSuffixedTagProperty extends ClashingTagCandidates
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('courseId', tag: 'course')] CourseStudentPairState $pair): int
     {
         return $pair->subscriptions;
     }
 }
 
+#[Command]
 final class BindTagMethod extends ClashingTagCandidates
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo(method: 'courseId', tag: 'course')] CourseStudentPairState $pair): int
     {
         return $pair->subscriptions;

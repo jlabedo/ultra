@@ -6,9 +6,10 @@ namespace Ultra\StatefulMessageHandling\Tests\Example\Command;
 
 use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
 use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 readonly class CreateCourseCommand
 {
     public function __construct(
@@ -20,8 +21,7 @@ readonly class CreateCourseCommand
     /**
      * @return list<CourseCreated>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseCapacityState $course): array
     {
         if ($course->exists()) {

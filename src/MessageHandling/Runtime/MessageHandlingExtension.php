@@ -8,10 +8,10 @@ use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
 use Ultra\MessageHandling\Attribute\Advice;
-use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
-use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
+use Ultra\Messages\Attribute\Command;
+use Ultra\Messages\Attribute\Query;
 
 final class MessageHandlingExtension implements ContainerExtension
 {
@@ -25,28 +25,28 @@ final class MessageHandlingExtension implements ContainerExtension
             $definition->addTag(TagNames::ASPECT);
         });
 
-        $container->registerAttributeForAutoconfiguration(EventHandler::class, static function (
-            ChildDefinition $definition,
-            EventHandler $attribute,
-            \ReflectionMethod $reflector,
-        ): void {
-            $definition->addTag(TagNames::HANDLER, ['method' => $reflector->getName()]);
-        });
+        foreach ([Command::class, Query::class] as $kind) {
+            $container->registerAttributeForAutoconfiguration($kind, static function (
+                ChildDefinition $definition,
+                Command|Query $attribute,
+                \ReflectionClass $class,
+            ): void {
+                $definition->addResourceTag(TagNames::MESSAGE);
+            });
+        }
 
         $container->registerAttributeForAutoconfiguration(Handles::class, static function (
             ChildDefinition $definition,
             Handles $attribute,
             \ReflectionMethod $reflector,
         ): void {
-            $definition->addTag(TagNames::HANDLER, ['method' => $reflector->getName()]);
-        });
-
-        $container->registerAttributeForAutoconfiguration(SelfHandler::class, static function (
-            ChildDefinition $definition,
-            SelfHandler $attribute,
-            \ReflectionMethod $reflector,
-        ): void {
-            $definition->addResourceTag(TagNames::SELF_HANDLER, ['method' => $reflector->getName()]);
+            $class = $reflector->getDeclaringClass();
+            $tag = ['method' => $reflector->getName()];
+            if ([] !== $class->getAttributes(Command::class) || [] !== $class->getAttributes(Query::class)) {
+                $definition->addResourceTag(TagNames::SELF_HANDLER, $tag);
+            } else {
+                $definition->addTag(TagNames::HANDLER, $tag);
+            }
         });
 
         $this->ensureRouterDefinition($container, MediatorInterface::class);

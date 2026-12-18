@@ -11,9 +11,10 @@ use App\Booking\StateStore\State\BookingState;
 use App\Booking\StateStore\State\CompanyState;
 use App\Booking\StateStore\State\MemberState;
 use App\Booking\StateStore\State\RoomState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class BookWeekly
 {
     public function __construct(
@@ -30,8 +31,7 @@ final readonly class BookWeekly
     }
 
     /** @return list<BookingState> */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         ?RoomState $room,
         ?MemberState $member,

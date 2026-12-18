@@ -8,11 +8,12 @@ use App\Booking\Domain\BookingPolicy;
 use App\Booking\Domain\Violations;
 use App\Booking\EventSourced\Event\BookingCancelled;
 use App\Booking\EventSourced\State\BookingState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\Time\ClockInterface;
 
+#[Command]
 final readonly class CancelBooking
 {
     public function __construct(
@@ -20,8 +21,7 @@ final readonly class CancelBooking
         public string $memberId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(BookingState $booking, ClockInterface $clock): BookingCancelled
     {
         Violations::throwIfAny([

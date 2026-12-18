@@ -9,11 +9,12 @@ use App\Faculty\State\CourseState;
 use App\Faculty\State\StudentState;
 use App\Faculty\Support\FacultyIds;
 use App\Faculty\Support\SubscriptionPolicy;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StatefulMessageHandling\Violation;
 
+#[Command]
 final readonly class SubscribeStudentToCourseCommand
 {
     public function __construct(
@@ -50,8 +51,7 @@ final readonly class SubscribeStudentToCourseCommand
     /**
      * @return list<StudentSubscribedToCourse>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseState $course, StudentState $student): array
     {
         $violations = $this->check($course, $student);

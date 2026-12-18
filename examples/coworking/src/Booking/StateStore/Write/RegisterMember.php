@@ -9,11 +9,12 @@ use App\Booking\Domain\Violations;
 use App\Booking\StateStore\State\CompanyState;
 use App\Booking\StateStore\State\EmailClaimState;
 use App\Booking\StateStore\State\MemberState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\Messages\Attribute\Command;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 
+#[Command]
 final readonly class RegisterMember
 {
     public function __construct(
@@ -30,8 +31,7 @@ final readonly class RegisterMember
     /**
      * @return list<object>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         ?MemberState $member,
         ?CompanyState $company,

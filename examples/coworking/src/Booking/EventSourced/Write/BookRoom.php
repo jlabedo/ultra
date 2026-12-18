@@ -15,8 +15,8 @@ use App\Booking\EventSourced\State\CompanyState;
 use App\Booking\EventSourced\State\MemberState;
 use App\Booking\EventSourced\State\RoomDayScheduleState;
 use App\Booking\EventSourced\State\RoomState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\Time\ClockInterface;
 
@@ -24,6 +24,7 @@ use Ultra\Time\ClockInterface;
  * The company and its month quota are identified by the member's company: they are loaded in a second round,
  * once the member is.
  */
+#[Command]
 final readonly class BookRoom
 {
     public function __construct(
@@ -48,8 +49,7 @@ final readonly class BookRoom
         return BookingIds::companyMonth($member->companyId, $this->slot->month());
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         BookingState $booking,
         RoomState $room,

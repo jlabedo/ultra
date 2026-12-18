@@ -10,7 +10,7 @@ as the event-sourced example. It persists current values through [StateStore](..
 - `TermsOfUse` is an embedded value object, flattened to relational columns by
   `#[StateEmbedded]`.
 - `DefineTermsOfUse` and `AcceptCurrentTermsOfUse` receive domain states and
-  return their next state. The `#[DecisionHandler]` aspect owns loading, saving,
+  return their next state. The `#[Decision]` aspect owns loading, saving,
   and optimistic expectations.
 
 `currentTermsOfUseStateId` always selects the row named `current`.

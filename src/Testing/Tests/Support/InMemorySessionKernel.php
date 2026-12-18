@@ -28,6 +28,7 @@ use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\TagNames;
+use Ultra\Messages\Attribute\Command;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\SymfonyBundle\UltraBundle;
@@ -223,6 +224,7 @@ final readonly class SessionTransactionalProjection
     }
 }
 
+#[Command]
 final readonly class SessionNotification
 {
     public function __construct(

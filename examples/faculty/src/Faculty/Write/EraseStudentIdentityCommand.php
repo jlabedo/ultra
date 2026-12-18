@@ -4,19 +4,19 @@ declare(strict_types=1);
 
 namespace App\Faculty\Write;
 
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\Messages\Attribute\Command;
 use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\Subject;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class EraseStudentIdentityCommand
 {
     public function __construct(
         public string $studentId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(): Erase
     {
         return new Erase(new Subject('student', $this->studentId), 'identity');

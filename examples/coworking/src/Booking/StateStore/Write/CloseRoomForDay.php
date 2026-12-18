@@ -7,10 +7,11 @@ namespace App\Booking\StateStore\Write;
 use App\Booking\StateStore\Repository\BookingRepository;
 use App\Booking\StateStore\State\BookingState;
 use App\Booking\StateStore\State\RoomState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\Time\PlainDate;
 
+#[Command]
 final readonly class CloseRoomForDay
 {
     public function __construct(
@@ -19,8 +20,7 @@ final readonly class CloseRoomForDay
     ) {}
 
     /** @return list<BookingState> */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(?RoomState $room, BookingRepository $bookings): array
     {
         if (null === $room) {

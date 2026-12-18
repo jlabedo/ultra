@@ -8,11 +8,12 @@ use App\Faculty\Event\StudentEnrolledInFaculty;
 use App\Faculty\State\StudentState;
 use App\Faculty\StudentIdentity;
 use App\Faculty\Support\FacultyIds;
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\Messages\Attribute\Command;
 use Ultra\PersonalData\Record;
 use Ultra\PersonalData\Subject;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class EnrollStudentInFacultyCommand
 {
     public function __construct(
@@ -24,8 +25,7 @@ final readonly class EnrollStudentInFacultyCommand
     /**
      * @return array{Record<StudentIdentity>, StudentEnrolledInFaculty}
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(StudentState $student): array
     {
         if ($student->isEnrolled()) {

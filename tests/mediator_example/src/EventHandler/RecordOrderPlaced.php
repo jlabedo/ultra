@@ -6,7 +6,7 @@ namespace Ultra\Mediator_Example\OrderProcessing\EventHandler;
 
 use Ultra\Mediator_Example\OrderProcessing\Domain\OrderPlaced;
 use Ultra\Mediator_Example\OrderProcessing\Infrastructure\PublishedEvents;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 
 final class RecordOrderPlaced
 {
@@ -14,7 +14,7 @@ final class RecordOrderPlaced
         private readonly PublishedEvents $publishedEvents,
     ) {}
 
-    #[EventHandler]
+    #[Handles]
     public function record(OrderPlaced $event): void
     {
         $this->publishedEvents->record($event);

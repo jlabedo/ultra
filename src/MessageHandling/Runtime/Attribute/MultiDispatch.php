@@ -8,8 +8,8 @@ namespace Ultra\MessageHandling\Attribute;
 final readonly class MultiDispatch
 {
     /**
-     * @param \Closure(\ReflectionMethod): ?RouteMatch $matcher
-     * @param string                                   $messageTag Resource tag used to discover known message classes via is_a() routing
+     * @param \Closure(\ReflectionMethod, \ReflectionClass): ?RouteMatch $matcher Receives the handler method and the concrete tagged message.
+     * @param string $messageTag Resource tag for concrete messages accepted by this router.
      */
     public function __construct(
         public \Closure $matcher,

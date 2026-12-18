@@ -7,14 +7,15 @@ namespace App\Booking\EventSourced\Write;
 use App\Booking\Domain\BookingIds;
 use App\Booking\EventSourced\Event\BookingCancelled;
 use App\Booking\EventSourced\State\RoomDayScheduleState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\Time\PlainDate;
 
 /**
  * Cancels and refunds every booking of a room on one day. Refunds need no loading: company usage is derived
  * from the cancellation events, which are routed to each company-month by their tags.
  */
+#[Command]
 final readonly class CloseRoomForDay
 {
     public function __construct(
@@ -30,8 +31,7 @@ final readonly class CloseRoomForDay
     /**
      * @return list<BookingCancelled>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(RoomDayScheduleState $schedule): array
     {
         $events = [];

@@ -9,7 +9,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Before;
-use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MediatorInterface;
@@ -222,7 +221,7 @@ final class ContextPropagationTest extends MessageHandlingCompilerTestCase
             ->withEventClass(RecordedEvent::class)
             ->withService($contexts)
             ->withService(new class {
-                #[EventHandler]
+                #[Handles]
                 public function handle(RecordedEvent $event, EventBusInterface $eventBus): void
                 {
                     if ('root' === $event->payload || 'child' === $event->payload) {

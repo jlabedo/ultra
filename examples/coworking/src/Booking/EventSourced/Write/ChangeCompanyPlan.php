@@ -7,10 +7,11 @@ namespace App\Booking\EventSourced\Write;
 use App\Booking\Domain\Violations;
 use App\Booking\EventSourced\Event\CompanyPlanChanged;
 use App\Booking\EventSourced\State\CompanyState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 
+#[Command]
 final readonly class ChangeCompanyPlan
 {
     public function __construct(
@@ -18,8 +19,7 @@ final readonly class ChangeCompanyPlan
         public int $monthlyMinutes,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CompanyState $company): CompanyPlanChanged
     {
         Violations::throwIfAny([

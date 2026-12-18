@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
 use Ultra\Mapper\Attribute\Normalizable;
-use Ultra\Messages\Attribute\MessageType;
+use Ultra\Messages\Attribute\Command;
 
-#[MessageType('shipment.ship-order')]
+#[Command('shipment.ship-order')]
 #[Normalizable]
 final readonly class ShipOrder
 {

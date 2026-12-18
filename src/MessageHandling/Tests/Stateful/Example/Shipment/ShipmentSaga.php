@@ -6,18 +6,15 @@ namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
 use Ultra\MessageHandling\Async\AsyncDispatch;
 use Ultra\MessageHandling\Attribute\Asynchronous;
-use Ultra\MessageHandling\Attribute\EventHandler;
-use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\Time\Duration;
 
 final class ShipmentSaga
 {
-    /** @return list<ShipmentProgress|Send<ShipOrder>> */
-    #[EventHandler]
-    #[DecisionHandler]
+    /** @return list<ShipmentProgress|ShipOrder> */
+    #[Decision]
     public function onPaymentReceived(
         PaymentReceived $event,
         #[BindTo('orderReference')]
@@ -33,12 +30,11 @@ final class ShipmentSaga
             stockReserved: $progress?->stockReserved ?? false,
         );
 
-        return $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
+        return $next->stockReserved ? [$next, new ShipOrder($next->orderId)] : [$next];
     }
 
-    /** @return list<ShipmentProgress|Send<ShipOrder>|Send<ExpireReservation>> */
-    #[EventHandler]
-    #[DecisionHandler]
+    /** @return list<ShipmentProgress|ShipOrder|Send<ExpireReservation>> */
+    #[Decision]
     public function onStockReserved(StockReserved $event, ?ShipmentProgress $progress): array
     {
         if ($progress?->stockReserved || $progress?->expired) {
@@ -50,7 +46,7 @@ final class ShipmentSaga
         return [
             $next,
             $next->paid
-                ? new Send(new ShipOrder($next->orderId))
+                ? new ShipOrder($next->orderId)
                 : new Send(
                     new ExpireReservation($next->orderId),
                     AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
@@ -58,9 +54,8 @@ final class ShipmentSaga
         ];
     }
 
-    #[Handles]
     #[Asynchronous('shipment.expire-reservation')]
-    #[DecisionHandler]
+    #[Decision]
     public function expire(ExpireReservation $command, ShipmentProgress $progress): ?ShipmentProgress
     {
         if ($progress->paid || !$progress->stockReserved) {

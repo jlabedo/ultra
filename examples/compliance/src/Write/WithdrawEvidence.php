@@ -7,9 +7,10 @@ namespace ComplianceExample\Write;
 use ComplianceExample\Event\EvidenceWithdrawn;
 use ComplianceExample\State\EvidenceState;
 use ComplianceExample\State\EvidenceStatus;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class WithdrawEvidence
 {
     public function __construct(
@@ -20,8 +21,7 @@ final readonly class WithdrawEvidence
         CommandInput::requireValues($account, $subject, $evidence);
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(EvidenceState $state): EvidenceWithdrawn
     {
         if (EvidenceStatus::Active !== $state->status) {

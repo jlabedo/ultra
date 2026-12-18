@@ -9,13 +9,11 @@ use App\Command\ShipOrder;
 use App\Event\OrderPlaced;
 use App\Event\OrderShipped;
 use App\State\OrderState;
-use Ultra\MessageHandling\Attribute\Handles;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
 final class Orders
 {
-    #[Handles]
-    #[DecisionHandler]
+    #[Decision]
     public function place(PlaceOrder $command, OrderState $order): OrderPlaced
     {
         if ('' === trim($command->orderId) || '' === trim($command->customer)) {
@@ -28,8 +26,7 @@ final class Orders
         return new OrderPlaced($command->orderId, $command->customer);
     }
 
-    #[Handles]
-    #[DecisionHandler]
+    #[Decision]
     public function ship(ShipOrder $command, OrderState $order): OrderShipped
     {
         if (!$order->placed || $order->shipped) {

@@ -10,11 +10,12 @@ use App\Booking\EventSourced\Event\MemberRegistered;
 use App\Booking\EventSourced\State\CompanyState;
 use App\Booking\EventSourced\State\EmailRegistrationState;
 use App\Booking\EventSourced\State\MemberState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\Messages\Attribute\Command;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 
+#[Command]
 final readonly class RegisterMember
 {
     public function __construct(
@@ -29,8 +30,7 @@ final readonly class RegisterMember
     }
 
     /** @return array{EmailRegistrationState, MemberRegistered} */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         MemberState $member,
         CompanyState $company,

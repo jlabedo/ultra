@@ -7,9 +7,10 @@ namespace ComplianceExample\Write;
 use ComplianceExample\Event\QualificationDefined;
 use ComplianceExample\Requirements;
 use ComplianceExample\State\QualificationState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class DefineQualification
 {
     public function __construct(
@@ -20,8 +21,7 @@ final readonly class DefineQualification
         CommandInput::requireValues($account, $qualification);
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(QualificationState $state): QualificationDefined
     {
         if ($state->defined) {

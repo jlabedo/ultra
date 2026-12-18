@@ -4,11 +4,11 @@ An order can ship once payment has cleared and stock is reserved. Either event c
 first. A [saga](../../GLOSSARY.md) remembers the first fact. If stock arrives first, it also
 requests a check in 30 minutes to expire an unpaid reservation.
 
-Put `#[EventHandler]` and `#[DecisionHandler]` on the same method. The first subscribes it to
-the event bus. The second loads the decision state and applies the returned effects, even
-though `EventBusInterface::publish()` returns `void`. Once both facts are known the saga
-returns the completed progress and a [`Send` effect](stateful.md#commands-as-decision-effects)
-to request shipment.
+Put `#[Decision]` on each subscription. The event parameter selects the event bus.
+The aspect loads the decision state and applies returned effects even though
+`EventBusInterface::publish()` returns `void`. Once both facts are known the saga
+returns the completed progress and a [`ShipOrder` command](stateful.md#commands-as-decision-effects).
+Use `Send` for the expiration check because it needs a delay.
 
 ## Identify one shipment
 
@@ -48,17 +48,15 @@ has already recorded and preserves the other fact when updating progress.
 ```php
 use Ultra\MessageHandling\Async\AsyncDispatch;
 use Ultra\MessageHandling\Attribute\Asynchronous;
-use Ultra\MessageHandling\Attribute\EventHandler;
-use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\Time\Duration;
 
 final class ShipmentSaga
 {
-    #[EventHandler]
-    #[DecisionHandler]
+    /** @return list<ShipmentProgress|ShipOrder> */
+    #[Decision]
     public function onPaymentReceived(
         PaymentReceived $event,
         #[BindTo('orderReference')]
@@ -74,11 +72,11 @@ final class ShipmentSaga
             stockReserved: $progress?->stockReserved ?? false,
         );
 
-        return $next->stockReserved ? [$next, new Send(new ShipOrder($next->orderId))] : [$next];
+        return $next->stockReserved ? [$next, new ShipOrder($next->orderId)] : [$next];
     }
 
-    #[EventHandler]
-    #[DecisionHandler]
+    /** @return list<ShipmentProgress|ShipOrder|Send<ExpireReservation>> */
+    #[Decision]
     public function onStockReserved(StockReserved $event, ?ShipmentProgress $progress): array
     {
         if ($progress?->stockReserved || $progress?->expired) {
@@ -90,7 +88,7 @@ final class ShipmentSaga
         return [
             $next,
             $next->paid
-                ? new Send(new ShipOrder($next->orderId))
+                ? new ShipOrder($next->orderId)
                 : new Send(
                     new ExpireReservation($next->orderId),
                     AsyncDispatch::delayedBy(Duration::minutes(30))->asContext(),
@@ -98,9 +96,8 @@ final class ShipmentSaga
         ];
     }
 
-    #[Handles]
     #[Asynchronous('shipment.expire-reservation')]
-    #[DecisionHandler]
+    #[Decision]
     public function expire(ExpireReservation $command, ShipmentProgress $progress): ?ShipmentProgress
     {
         if ($progress->paid || !$progress->stockReserved) {

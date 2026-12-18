@@ -11,11 +11,12 @@ use App\Booking\StateStore\Repository\BookingRepository;
 use App\Booking\StateStore\State\BookingState;
 use App\Booking\StateStore\State\CompanyState;
 use App\Booking\StateStore\State\RoomState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Violation;
 use Ultra\Time\ClockInterface;
 
+#[Command]
 final readonly class RescheduleBooking
 {
     public function __construct(
@@ -33,8 +34,7 @@ final readonly class RescheduleBooking
     /**
      * @return list<object>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         ?BookingState $booking,
         ?RoomState $room,

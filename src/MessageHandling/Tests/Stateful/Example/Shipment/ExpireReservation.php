@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
 use Ultra\Mapper\Attribute\Normalizable;
-use Ultra\Messages\Attribute\MessageType;
+use Ultra\Messages\Attribute\Command;
 
-#[MessageType('shipment.expiration-check')]
+#[Command('shipment.expiration-check')]
 #[Normalizable]
 final readonly class ExpireReservation
 {

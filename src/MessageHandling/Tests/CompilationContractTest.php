@@ -10,7 +10,6 @@ use Ultra\Events\Attribute\Event;
 use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Before;
-use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Exception\NoHandlerFound;
 use Ultra\MessageHandling\Exception\UnknownEvent;
@@ -22,13 +21,51 @@ use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\RecordedEvent;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
 use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
+use Ultra\Messages\Attribute\Command;
 use Ultra\Messages\Attribute\MessageType;
+use Ultra\Messages\Attribute\Query;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_Compiler')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
 final class CompilationContractTest extends MessageHandlingCompilerTestCase
 {
+    public function test_a_service_dependency_cannot_be_mistaken_for_a_message(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('No router matches');
+        $this
+            ->ultraLight()
+            ->withService(new class {
+                #[Handles]
+                public function handle(\stdClass $dependency): void {}
+            })
+            ->boot();
+    }
+
+    public function test_a_message_cannot_also_take_a_message_as_its_first_argument(): void
+    {
+        $message = new
+            #[Command]
+            class {
+                #[Handles]
+                public function handle(GreetingMessage $other): void {}
+            };
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('requires a single message source');
+        $this->ultraLight()->withClass($message::class)->boot();
+    }
+
+    public function test_a_message_cannot_be_both_a_query_and_a_command(): void
+    {
+        $message = new
+            #[Command, Query]
+            class {};
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('conflicting message kinds');
+        $this->ultraLight()->withClass($message::class)->boot();
+    }
+
     public function test_it_requires_around_advices_to_return_proceed_result_or_mixed(): void
     {
         $this->expectException(\LogicException::class);
@@ -126,7 +163,7 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
                 #[Asynchronous('greeting.send')]
                 public function send(GreetingMessage $message): void {}
 
-                #[EventHandler]
+                #[Handles]
                 #[Asynchronous('greeting.send')]
                 public function record(RecordedEvent $event): void {}
             })
@@ -151,7 +188,7 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
     /** @return iterable<string, array{list<class-string>, string}> */
     public static function invalidMessageTypes(): iterable
     {
-        $required = 'Async route "greeting.log" requires exactly one non-empty #[MessageType]';
+        $required = 'Async route "greeting.log" requires exactly one non-empty persistent message name';
         yield 'missing' => [[UnnamedGreeting::class], $required];
         yield 'blank' => [[BlankGreeting::class], $required];
         yield 'conflicting declarations' => [[AmbiguousGreeting::class], $required];
@@ -175,9 +212,24 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
             ->withBundle(new PostgresQueueStorage())
             ->withEventClass(...$classes)
             ->withService(new class {
-                #[EventHandler]
+                #[Handles]
                 #[Asynchronous('greeting.log')]
                 public function log(GreetingEvent $event): void {}
+            })
+            ->boot();
+    }
+
+    public function test_a_command_needs_a_stable_name_for_persistent_delivery(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('requires exactly one non-empty persistent message name');
+        $this
+            ->ultraLight()
+            ->withBundle(new PostgresQueueStorage())
+            ->withService(new class {
+                #[Handles]
+                #[Asynchronous('greeting.send')]
+                public function handle(GreetingMessage $command): void {}
             })
             ->boot();
     }
@@ -247,7 +299,7 @@ final class CompilationContractTest extends MessageHandlingCompilerTestCase
                 return $mediator->send(new GreetingMessage($message->name));
             }
 
-            #[EventHandler]
+            #[Handles]
             public function record(RecordedEvent $event): void
             {
                 $this->events[] = $this->prefix . ':' . $event->payload;

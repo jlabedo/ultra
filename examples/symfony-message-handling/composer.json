@@ -20,6 +20,7 @@
         "symfony/framework-bundle": "^8.0",
         "symfony/runtime": "^8.0",
         "symfony/yaml": "^8.0",
+        "ultra/in-memory-storage": "*",
         "ultra/message-handling": "*",
         "ultra/events": "*",
         "ultra/symfony-bundle": "*"

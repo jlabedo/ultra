@@ -30,9 +30,9 @@ Declare a stable name on each command sent through the PostgreSQL queue.
 The `ultra/messages` package requires only PHP.
 
 ```php
-use Ultra\Messages\Attribute\MessageType;
+use Ultra\Messages\Attribute\Command;
 
-#[MessageType('shipment.expiration-check')]
+#[Command('shipment.expiration-check')]
 final readonly class ExpireReservation
 {
     public function __construct(public string $orderId) {}
@@ -43,7 +43,7 @@ For events, [`#[Event]`](decisions.md#attributes) already supplies the name. An
 interface subscription uses the name on each concrete event. With `PostgresQueueStorage`,
 the router compiler checks that every concrete asynchronous message declares exactly
 one non-blank name and that each name identifies one class. Synchronous messages and
-in-memory queues require no type declaration. [Mapper configuration](../mapping/README.md)
+in-memory queues require no persistent name. Use `#[Command]` for an unnamed command. [Mapper configuration](../mapping/README.md)
 controls normalizer generation independently.
 
 When constructing the codec directly, provide the same mapping explicitly.

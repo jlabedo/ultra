@@ -5,9 +5,15 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\Container\ContainerExtension;
 use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\MessageHandling\Attribute\MultiDispatch;
+use Ultra\MessageHandling\Attribute\RouteMatch;
+use Ultra\MessageHandling\Attribute\SingleDispatch;
 use Ultra\MessageHandling\Exception\NoHandlerFound;
+use Ultra\MessageHandling\MessageContext;
+use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
@@ -19,6 +25,51 @@ use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
 final class RoutingTest extends MessageHandlingCompilerTestCase
 {
+    public function test_custom_routers_match_method_and_concrete_message_attributes_independently(): void
+    {
+        $handler = new class {
+            public array $received = [];
+
+            #[Handles]
+            public function fetch(Report $report): string
+            {
+                return 'report';
+            }
+
+            #[Track]
+            public function track(Document $document): void
+            {
+                $this->received[] = $document;
+            }
+        };
+        $app = $this
+            ->ultraLight()
+            ->withService($handler, 'documents')
+            ->withBundle(new class implements ContainerExtension {
+                public function build(ContainerBuilder $container): void
+                {
+                    foreach ([DocumentLookup::class, DocumentFeed::class] as $router) {
+                        $container->register($router)->addTag(TagNames::ROUTER)->setAbstract(true);
+                    }
+                    foreach ([Report::class, Draft::class] as $message) {
+                        $container->register($message)->addResourceTag('document');
+                    }
+                    $container->getDefinition('documents')->addTag(TagNames::HANDLER, ['method' => 'track']);
+                }
+            })
+            ->boot();
+
+        $report = new Report();
+        static::assertSame('report', $app->get(DocumentLookup::class)->fetch($report));
+        $feed = $app->get(DocumentFeed::class);
+        $feed->push(new Draft());
+        $feed->push($report);
+        static::assertSame([$report], $handler->received);
+
+        $this->expectException(NoHandlerFound::class);
+        $app->mediator()->send($report);
+    }
+
     public function test_it_dispatches_registered_messages_and_returns_handler_results(): void
     {
         $mediator = $this
@@ -87,19 +138,19 @@ final class RoutingTest extends MessageHandlingCompilerTestCase
             /** @var list<string> */
             public array $entries = [];
 
-            #[EventHandler(priority: 10)]
+            #[Handles(priority: 10)]
             public function zConcrete(PriorityEvent $event): void
             {
                 $this->entries[] = 'zConcrete:' . $event->payload;
             }
 
-            #[EventHandler(priority: 10)]
+            #[Handles(priority: 10)]
             public function aConcrete(PriorityEvent $event): void
             {
                 $this->entries[] = 'aConcrete:' . $event->payload;
             }
 
-            #[EventHandler(priority: 20)]
+            #[Handles(priority: 20)]
             public function generic(RoutedEvent $event): void
             {
                 $this->entries[] = 'interface:' . $event->payload;
@@ -107,14 +158,14 @@ final class RoutingTest extends MessageHandlingCompilerTestCase
         };
         $bus = $this
             ->ultraLight()
-            ->withEventClass(PriorityEvent::class, EmptyMessage::class)
+            ->withEventClass(PriorityEvent::class, UnobservedEvent::class)
             ->withService($listener, 'z-listener')
             ->withService(new class($listener) {
                 public function __construct(
                     private object $listener,
                 ) {}
 
-                #[EventHandler(priority: 10)]
+                #[Handles(priority: 10)]
                 public function external(PriorityEvent $event): void
                 {
                     $this->listener->entries[] = 'external:' . $event->payload;
@@ -123,7 +174,7 @@ final class RoutingTest extends MessageHandlingCompilerTestCase
             ->boot()
             ->eventBus();
         $bus->publish(new PriorityEvent('stored'));
-        $bus->publish(new EmptyMessage());
+        $bus->publish(new UnobservedEvent());
         static::assertSame(
             ['interface:stored', 'external:stored', 'aConcrete:stored', 'zConcrete:stored'],
             $listener->entries,
@@ -133,6 +184,8 @@ final class RoutingTest extends MessageHandlingCompilerTestCase
     }
 }
 
+final class UnobservedEvent {}
+
 interface RoutedEvent {}
 
 final readonly class PriorityEvent implements RoutedEvent
@@ -140,4 +193,35 @@ final readonly class PriorityEvent implements RoutedEvent
     public function __construct(
         public string $payload,
     ) {}
+}
+
+#[\Attribute(\Attribute::TARGET_METHOD)]
+final class Track {}
+
+#[\Attribute(\Attribute::TARGET_CLASS)]
+final class Published {}
+
+interface Document {}
+
+#[Published]
+final class Report implements Document {}
+
+final class Draft implements Document {}
+
+interface DocumentLookup
+{
+    #[SingleDispatch(matcher: static function (\ReflectionMethod $method, \ReflectionClass $message): ?RouteMatch {
+        return 'fetch' === $method->name && $message->implementsInterface(Document::class) ? RouteMatch::for() : null;
+    })]
+    public function fetch(object $document, array|MessageContext $context = []): mixed;
+}
+
+interface DocumentFeed
+{
+    #[MultiDispatch(matcher: static function (\ReflectionMethod $method, \ReflectionClass $message): ?RouteMatch {
+        return [] !== $method->getAttributes(Track::class) && [] !== $message->getAttributes(Published::class)
+            ? RouteMatch::for()
+            : null;
+    }, messageTag: 'document')]
+    public function push(object $document, array|MessageContext $context = []): void;
 }

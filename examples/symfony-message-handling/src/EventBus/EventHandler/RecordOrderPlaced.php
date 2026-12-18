@@ -6,11 +6,11 @@ namespace App\EventBus\EventHandler;
 
 use App\EventBus\Event\OrderPlaced;
 use App\EventBus\Infrastructure\OrderProjection;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 
 final class RecordOrderPlaced
 {
-    #[EventHandler]
+    #[Handles]
     public function __invoke(OrderPlaced $event, OrderProjection $orders): void
     {
         $orders->record($event->orderId);

@@ -1,6 +1,6 @@
 # Decision bindings and examples
 
-Use `#[DecisionHandler]` on a self-handling command, a separate `#[Handles]` method or an event subscriber.
+Use `#[Decision]` alone on a [command method, separate handler or event subscriber](README.md#declaring-handlers).
 The [shipment saga](sagas.md) returns stored state and a [command to send](stateful.md#commands-as-decision-effects) together.
 For each state parameter, identify the [message property or method](#multi-tag-states)
 that supplies its ID. If that method needs another state, check the [loading rounds](#dependent-states).
@@ -21,9 +21,9 @@ Other value types fail with `LogicException` identifying the state parameter and
 
 | Attribute | Target | Purpose |
 |-----------|--------|---------|
-| `#[DecisionHandler]` | Method | Marks a method as a decision handler for the aspect. |
-| `#[EventHandler]` | Method | Subscribes a method to events on the event bus. |
-| `#[SelfHandler]` | Method | Mediator self-handler marker for commands that handle themselves. |
+| `#[Decision]` | Method | Routes the message and applies decision effects. |
+| `#[Command]` | Class | Identifies a command for the mediator and for returned effects. |
+| `#[Query]` | Class | Identifies a query for a regular `#[Handles]` method. |
 | `#[EventSourcedEntity(tags: ['course', 'student'])]` | Class | Marks a decision state and declares its identity tags. Decision handlers require at least one tag and bind one value per tag. Aliases reuse their target tag’s value; see [state matching and aliases](../event-sourcing/states.md). |
 | `#[EventSourcingHandler]` | Method | Marks a public event replay handler on a state / entity. |
 | `#[Event('type.name')]` | Class | Registers an event type by name. |
@@ -67,8 +67,7 @@ that tag. Stored states continue to use their `#[StateId]` property name as thei
 Use a tag-specific override when the message exposes a different property path or method:
 
 ```php
-#[SelfHandler]
-#[DecisionHandler]
+#[Decision]
 public function decide(
     #[BindTo('reference.courseId', tag: 'course')]
     #[BindTo(method: 'selectedStudent', tag: 'student')]
@@ -97,6 +96,7 @@ named with `#[BindTo(method: 'name')]` (add `tag` for a multi-tag state). A stat
 all dependencies from all of its tag bindings are available; a cycle through any tag fails compilation.
 
 ```php
+#[Command]
 final readonly class BookRoom
 {
     public function __construct(public string $memberId, public Slot $slot) {}
@@ -106,8 +106,7 @@ final readonly class BookRoom
         return $member->companyId.'@'.$this->slot->month();
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         MemberState $member,
         CompanyMonthUsageState $usage, // companyMonth tag: bound to companyMonthId() by convention
@@ -119,7 +118,7 @@ final readonly class BookRoom
 - Dependencies are resolved when the container is compiled into loading rounds: first the states bound to
   properties or parameterless methods, then the states whose sources are all loaded. An unknown parameter name, a
   parameter that is not a state of the same flavor, a type mismatch, or a cycle fails the compilation. For a
-  separate `#[Handles]` handler, the method belongs to the message class, not to the handler.
+  separate `#[Decision]` handler, the method belongs to the message class, not to the handler.
 - Event-sourced states: each round is one `load()`, and every round’s append condition guards the final append, so
   a concurrent change to a source stream (the member moved company) makes the append fail.
 - State-store states: when a source state is missing (`null`), the dependent state is `null` too, without being

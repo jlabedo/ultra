@@ -50,8 +50,7 @@ use Ultra\Time\SystemClock;
  *
  *  3. For each router, match handlers via the descriptor's matcher closure:
  *     - SingleDispatch: enforce one handler per message class
- *     - MultiDispatch: collect subscriptions, resolve via is_a() against known message classes,
- *       sort by priority
+ *     - MultiDispatch: match compatible methods against each concrete tagged message, sort by priority
  *
  *  4. Build ContextualRouterDependencyResolver from the discovered routers, mapping each
  *     router service ID (and its aliases) to its generated contextual wrapper class name.
@@ -124,7 +123,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
 
         // ── Steps 3 + 5: Match handlers, generate per-handler services + router ──
         $adviceCollector = new AdviceCollector($this->collectAdviceDefinitions($container));
-        $descriptorFactory = new HandlerDescriptorFactory($adviceCollector);
+        $descriptorFactory = new HandlerDescriptorFactory($adviceCollector, $container);
         $handlerPool = $this->buildHandlerPool($container, $descriptorFactory);
         $expressionResolvers = [$resolver, new Handler\MessageContextDependencyResolver()];
         $handlerClassGenerator = new HandlerClassGenerator(renderer: new DispatchPlanRenderer($expressionResolvers));
@@ -150,7 +149,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             }
 
             $routes = $descriptor->isSingleDispatch
-                ? $this->matchSingleDispatch($descriptor, $handlerPool)
+                ? $this->matchSingleDispatch($descriptor, $handlerPool, $container)
                 : $this->matchMultiDispatch($descriptor, $handlerPool, $container);
 
             // Generate per-handler service classes and build simplified route map
@@ -169,12 +168,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
                         $asyncMessages[$messageClass] = $handler->async->route;
                     }
 
-                    // For self-handlers, include the message class in the key
-                    // since multiple commands can share serviceId='@self' + same method name.
-                    $handlerKey = HandlerDescriptor::SELF_SERVICE_ID === $handler->serviceId
-                        ? $messageClass . '::@self::' . $handler->method->getName()
-                        : $handler->serviceId . '::' . $handler->method->getName();
-
+                    $handlerKey = $handler->key();
                     $generatedHandlers[$handlerKey] ??= $this->generateHandlerService(
                         $handler,
                         $handlerClassGenerator,
@@ -208,6 +202,8 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $container->setDefinition($serviceId, $routerDef);
         }
 
+        $descriptorFactory->validateRoutes($generatedHandlers);
+
         if ($container->hasDefinition(QueueExtension::MESSAGE_TYPES)) {
             $this->compileMessageTypes($container, $asyncMessages);
         }
@@ -225,7 +221,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $name = 1 === count($attributes) ? $attributes[0]->newInstance()->name : '';
             if ('' === trim($name)) {
                 throw new \LogicException(sprintf(
-                    'Async route "%s" requires exactly one non-empty #[MessageType] on "%s".',
+                    'Async route "%s" requires exactly one non-empty persistent message name on "%s".',
                     $route,
                     $class,
                 ));
@@ -276,17 +272,15 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
                         TagNames::HANDLER,
                     ));
                 }
-                $method = $classRef->getMethod($methodName);
-                $handler = $isSelfHandler
-                    ? $descriptorFactory->createSelfHandler($class, $method)
-                    : $descriptorFactory->createServiceHandler($serviceId, $class, $method);
-                if (null === $handler) {
-                    continue;
-                }
-                $handlerPool[] = $handler;
+                $handlerPool[] = $descriptorFactory->create(
+                    $isSelfHandler ? HandlerDescriptor::SELF_SERVICE_ID : $serviceId,
+                    $class,
+                    $classRef->getMethod($methodName),
+                );
             }
         }
 
+        $container->setParameter(TagNames::MESSAGE_KINDS, $descriptorFactory->messageKinds);
         return $handlerPool;
     }
 
@@ -346,7 +340,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             ]);
 
             // Collect dispatch-phase advices for this handler
-            assert('' !== $handler->messageClass, 'Matched handlers must declare a message class.');
             $dispatchContext = new CompileTimeHandlerMatchContext(
                 $handler->method,
                 $handler->messageClass,
@@ -592,19 +585,23 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
      *
      * @return array<class-string, array{0: HandlerDescriptor}>
      */
-    private function matchSingleDispatch(RouterDescriptor $descriptor, array $handlerPool): array
-    {
+    private function matchSingleDispatch(
+        RouterDescriptor $descriptor,
+        array $handlerPool,
+        ContainerBuilder $container,
+    ): array {
         /** @var array<class-string, array{0: HandlerDescriptor}> $handlers */
         $handlers = [];
 
         foreach ($handlerPool as $handler) {
-            $match = ($descriptor->matcher)($handler->method);
+            $message = $container->getReflectionClass($handler->messageClass);
+            assert(null !== $message, 'Routed messages must be reflectable.');
+            $match = ($descriptor->matcher)($handler->method, $message);
             if (null === $match) {
                 continue;
             }
 
             $messageClass = $handler->messageClass;
-            assert('' !== $messageClass, 'Matched single-dispatch handlers must declare a message class.');
             if (isset($handlers[$messageClass])) {
                 throw new \LogicException(sprintf(
                     'Duplicate handler for message "%s": already registered by service "%s", cannot also register "%s".',
@@ -632,20 +629,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         array $handlerPool,
         ContainerBuilder $container,
     ): array {
-        /** @var array<class-string, list<HandlerDescriptor>> $subscriptions */
-        $subscriptions = [];
-
-        foreach ($handlerPool as $handler) {
-            $match = ($descriptor->matcher)($handler->method);
-            if (null === $match) {
-                continue;
-            }
-
-            $subscriptionType = $handler->messageClass;
-            assert('' !== $subscriptionType, 'Matched event handlers must declare a subscription type.');
-            $subscriptions[$subscriptionType][] = $handler->withPriority($match->priority);
-        }
-
         /** @var array<class-string, list<HandlerDescriptor>> $routes */
         $routes = [];
 
@@ -653,18 +636,21 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         foreach (array_keys($container->findTaggedResourceIds($descriptor->messageTag)) as $resourceServiceId) {
             $definition = $container->getDefinition($resourceServiceId);
             $messageClass = $definition->getClass() ?? $resourceServiceId;
-            assert(class_exists($messageClass), 'Tagged message resources must resolve to existing classes.');
 
             /** @var list<HandlerDescriptor> $matchedHandlers */
             $matchedHandlers = [];
 
-            foreach ($subscriptions as $subscriptionType => $entries) {
-                if (!is_a($messageClass, $subscriptionType, true)) {
+            $message = $container->getReflectionClass($messageClass);
+            assert(null !== $message, 'Tagged messages must be reflectable.');
+            $messageClass = $message->name;
+            foreach ($handlerPool as $handler) {
+                if (!is_a($messageClass, $handler->messageClass, true)) {
                     continue;
                 }
 
-                foreach ($entries as $entry) {
-                    $matchedHandlers[] = $entry;
+                $match = ($descriptor->matcher)($handler->method, $message);
+                if (null !== $match) {
+                    $matchedHandlers[] = $handler->withPriority($match->priority);
                 }
             }
 

@@ -16,9 +16,7 @@ use Ultra\MessageHandling\Async\AsyncHeaderNames;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Attribute\Asynchronous;
-use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
-use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
@@ -26,6 +24,7 @@ use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\GreetingMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\RecordedEvent;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
+use Ultra\Messages\Attribute\Command;
 use Ultra\Time\Instant;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
@@ -80,7 +79,7 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
                     private EventDeliveryLog $log,
                 ) {}
 
-                #[EventHandler]
+                #[Handles]
                 #[Asynchronous('events.second')]
                 public function record(RecordedEvent $event): void
                 {
@@ -95,16 +94,20 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
 
     public function test_self_handlers_with_identical_methods_enqueue_distinct_routes(): void
     {
-        $first = new class {
-            #[SelfHandler]
-            #[Asynchronous('first.run')]
-            public function run(): void {}
-        };
-        $second = new class {
-            #[SelfHandler]
-            #[Asynchronous('second.run')]
-            public function run(): void {}
-        };
+        $first = new
+            #[Command]
+            class {
+                #[Handles]
+                #[Asynchronous('first.run')]
+                public function run(): void {}
+            };
+        $second = new
+            #[Command]
+            class {
+                #[Handles]
+                #[Asynchronous('second.run')]
+                public function run(): void {}
+            };
         $app = $this->ultraLight()->withClass($first::class, $second::class)->boot();
         $app->mediator()->send($first);
         $app->mediator()->send($second);
@@ -324,7 +327,7 @@ final readonly class InlineListener
         private EventDeliveryLog $log,
     ) {}
 
-    #[EventHandler(priority: 20)]
+    #[Handles(priority: 20)]
     public function handle(RecordedEvent $event): void
     {
         $this->log->entries[] = 'first:' . $event->payload;
@@ -337,7 +340,7 @@ final readonly class FirstQueuedListener
         private EventDeliveryLog $log,
     ) {}
 
-    #[EventHandler(priority: 20)]
+    #[Handles(priority: 20)]
     #[Asynchronous('events.first')]
     public function handle(RecordedEvent $event): void
     {
@@ -351,7 +354,7 @@ final readonly class SecondQueuedListener
         private EventDeliveryLog $log,
     ) {}
 
-    #[EventHandler(priority: 10)]
+    #[Handles(priority: 10)]
     #[Asynchronous('events.second')]
     public function handle(RecordedEvent $event): void
     {

@@ -9,7 +9,7 @@ use App\Faculty\Event\CourseCreated;
 use App\Faculty\Event\StudentSubscribedToCourse;
 use App\Faculty\Event\StudentUnsubscribedFromCourse;
 use App\Faculty\Write\SendAllCoursesFullyBookedNotificationCommand;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\MediatorInterface;
 
 final readonly class WhenCourseAvailabilityChangesThenMaybeSendNotification
@@ -18,25 +18,25 @@ final readonly class WhenCourseAvailabilityChangesThenMaybeSendNotification
         private MediatorInterface $mediator,
     ) {}
 
-    #[EventHandler]
+    #[Handles]
     public function onCourseCreated(CourseCreated $event): void
     {
         $this->maybeSendNotification();
     }
 
-    #[EventHandler]
+    #[Handles]
     public function onCourseCapacityChanged(CourseCapacityChanged $event): void
     {
         $this->maybeSendNotification();
     }
 
-    #[EventHandler]
+    #[Handles]
     public function onStudentSubscribed(StudentSubscribedToCourse $event): void
     {
         $this->maybeSendNotification();
     }
 
-    #[EventHandler]
+    #[Handles]
     public function onStudentUnsubscribed(StudentUnsubscribedFromCourse $event): void
     {
         $this->maybeSendNotification();

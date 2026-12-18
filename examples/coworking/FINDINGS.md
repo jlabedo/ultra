@@ -1,4 +1,4 @@
-# Findings: DecisionHandler under a set-based domain
+# Findings: Decision under a set-based domain
 
 For the [booking rules and test setup](README.md), start with the example.
 For current guarantees, consult [decision dependencies](../../docs/message-handling/decisions.md#dependent-states)
@@ -164,7 +164,7 @@ expectations. It keeps the same four normalized entities as Doctrine, with no ro
 This demonstrates that the extra states are a consequence of how this example expresses decision parameters,
 not a mandatory storage model imposed by StateStore itself. The query-scoped-state direction remains separate.
 
-**Also implemented with DecisionHandler:** the StateStore decision flavor now uses the same guarded-query
+**Also implemented with Decision:** the StateStore decision flavor now uses the same guarded-query
 approach through injected dependencies. Its materialized schedules and usage have been removed; see section 11.
 
 
@@ -241,7 +241,7 @@ The comparison is not one-sided:
 ## 10. Direct StateStore: a closer comparison with Doctrine
 
 `StateStoreDirect/BookingService` exposes the same nine operations as the Doctrine service. It calls
-`UnitOfWork::run()` explicitly; there are no messages, `SelfHandler`, `DecisionHandler`, bindings or decision
+`UnitOfWork::run()` explicitly; there are no messages, `#[Command]`, `Decision`, bindings or decision
 aspects in this variant. The unit of work owns one transaction covering the entire flush. The service prepares its work
 outside that transaction, and a weekly series has no intermediate flush.
 
@@ -301,8 +301,8 @@ affect the declared booking queries.
 
 **The decision variants retain capabilities that this service does not reproduce:** automatic expectations for
 declared states, mediator dispatch and advice.
-Those capabilities should be evaluated on their own value. `SelfHandler` combines the message and its decision in
-one place; it also ties business behavior to dispatch conventions. `DecisionHandler` makes mapped state dependencies
+Those capabilities should be evaluated on their own value. A self-handling command combines the message and its decision in
+one place; it also ties business behavior to dispatch conventions. `Decision` makes mapped state dependencies
 visible in signatures and binds consistency checks to them. Guarded repositories now express query-shaped rules
 in both StateStore flavors; understanding dispatch, dependent bindings and returned effects remains an additional
 cost of the decision-based flavor. Direct StateStore makes those steps explicit in service code.
@@ -322,7 +322,7 @@ require observations. It does not derive composite or calendar scopes or enroll 
 ## 11. StateStore decisions with guarded queries
 
 The decision-based flavor now uses the same query-guard protocol as direct StateStore, while keeping
-`SelfHandler`, `DecisionHandler`, automatic mapped-state expectations and dependent company bindings.
+`#[Command]`, `Decision`, automatic mapped-state expectations and dependent company bindings.
 Its repository declares separate `state_store_company_usage` and `state_store_room_bookings` guards, because the
 two flavors watch different tables. Both scopes cover whole companies or rooms; finer calendar scopes are not
 derived by the framework.
@@ -343,7 +343,7 @@ then returns the cancellations as effects.
 This removes the synchronization and same-source/target copy branches, reducing this flavor from **717 to 550
 non-blank lines** and **634 to 511 code lines**, across **16 files instead of 19**. Its extra source compared with
 direct StateStore now principally demonstrates message dispatch, binding and effect semantics, plus the
-email-claim state. It no longer demonstrates a need to materialize query results before using DecisionHandler.
+email-claim state. It no longer demonstrates a need to materialize query results before using Decision.
 
 The trade-off is explicit: StateStore decisions now read through injected repositories, rather than operating
 only on preloaded values. Query dependencies must remain complete, callbacks run again at flush, and an observed
@@ -361,7 +361,7 @@ to store separate copies for query-shaped rules.
 
 Direct StateStore trades Doctrine's long pessimistic transaction for decisions prepared outside a transaction,
 followed by guarded query rechecks and optimistic writes in one flush. Its query guards keep explicit dependency
-declarations, automatically enroll affected writes, and reject decision queries after affected local writes. DecisionHandler offers more automatic consistency
+declarations, automatically enroll affected writes, and reject decision queries after affected local writes. Decision offers more automatic consistency
 checking for its declared boundaries and mediator integration; that benefit should justify the extra
 model and ceremony for the application. EventSourcedState remains useful when deriving schedules and quota from
 recorded domain facts is itself valuable.

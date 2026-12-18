@@ -7,7 +7,7 @@ namespace App\Faculty\Automation\StudentSubscribedNotifier;
 use App\Faculty\Event\StudentSubscribedToCourse;
 use App\Faculty\Infrastructure\Notification\Notification;
 use App\Faculty\Infrastructure\Notification\NotificationService;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 
 final readonly class WhenStudentSubscribedThenSendNotification
 {
@@ -15,7 +15,7 @@ final readonly class WhenStudentSubscribedThenSendNotification
         private NotificationService $notificationService,
     ) {}
 
-    #[EventHandler]
+    #[Handles]
     public function react(StudentSubscribedToCourse $event): void
     {
         $this->notificationService->send(

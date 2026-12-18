@@ -7,9 +7,10 @@ namespace App\TermsOfUse\Write;
 use App\TermsOfUse\State\CurrentTermsOfUseState;
 use App\TermsOfUse\State\UserTermsOfUseAcceptanceState;
 use App\TermsOfUse\Support\CurrentTermsOfUseStateIds;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class AcceptCurrentTermsOfUse
 {
     public function __construct(
@@ -17,8 +18,7 @@ final readonly class AcceptCurrentTermsOfUse
         public string $currentTermsOfUseStateId = CurrentTermsOfUseStateIds::CURRENT,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         ?CurrentTermsOfUseState $terms,
         ?UserTermsOfUseAcceptanceState $acceptance,

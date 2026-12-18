@@ -8,7 +8,7 @@ use App\Faculty\Event\AllCoursesFullyBookedNotificationSent;
 use App\Faculty\Infrastructure\Notification\Notification;
 use App\Faculty\Infrastructure\Notification\NotificationService;
 use App\Faculty\Support\FacultyIds;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 
 final readonly class WhenAllCoursesFullyBookedThenSendNotification
 {
@@ -16,7 +16,7 @@ final readonly class WhenAllCoursesFullyBookedThenSendNotification
         private NotificationService $notificationService,
     ) {}
 
-    #[EventHandler]
+    #[Handles]
     public function react(AllCoursesFullyBookedNotificationSent $event): void
     {
         $this->notificationService->send(new Notification(

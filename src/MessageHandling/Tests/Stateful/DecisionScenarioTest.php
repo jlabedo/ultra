@@ -20,7 +20,7 @@ use Ultra\EventStore\StreamQuery;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MessageHandling\Attribute\EventHandler;
+use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\StatefulMessageHandling\Send;
@@ -237,7 +237,7 @@ final class RecordedCourseCreations
     /** @var list<?string> */
     public array $tenants = [];
 
-    #[EventHandler]
+    #[Handles]
     public function onCourseCreated(CourseCreated $event, MessageContext $context): void
     {
         $this->tenants[] = $context->get('tenant');

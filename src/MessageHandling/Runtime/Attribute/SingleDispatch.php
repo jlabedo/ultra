@@ -8,7 +8,7 @@ namespace Ultra\MessageHandling\Attribute;
 final readonly class SingleDispatch
 {
     /**
-     * @param \Closure(\ReflectionMethod): ?RouteMatch $matcher
+     * @param \Closure(\ReflectionMethod, \ReflectionClass): ?RouteMatch $matcher Receives the handler method and the message type.
      */
     public function __construct(
         public \Closure $matcher,

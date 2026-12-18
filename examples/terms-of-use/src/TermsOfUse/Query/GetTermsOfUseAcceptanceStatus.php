@@ -10,15 +10,17 @@ use App\TermsOfUse\Support\TermsOfUseIds;
 use App\TermsOfUse\TermsOfUseAcceptanceStatus;
 use Ultra\EventSourcedState\EventSourcedStateStore;
 use Ultra\EventStore\DomainIdentifier;
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\Messages\Attribute\Query;
 
+#[Query]
 final readonly class GetTermsOfUseAcceptanceStatus
 {
     public function __construct(
         public string $userId,
     ) {}
 
-    #[SelfHandler]
+    #[Handles]
     public function handle(EventSourcedStateStore $stateStore): TermsOfUseAcceptanceStatus
     {
         /** @var CurrentTermsOfUseState $terms */

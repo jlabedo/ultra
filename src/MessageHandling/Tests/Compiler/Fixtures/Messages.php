@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_Compiler\Tests\Fixtures;
 
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\Messages\Attribute\Command;
+use Ultra\Messages\Attribute\Query;
 
+#[Command]
 final readonly class GreetingMessage
 {
     public function __construct(
@@ -13,6 +16,7 @@ final readonly class GreetingMessage
     ) {}
 }
 
+#[Command]
 final readonly class FarewellMessage
 {
     public function __construct(
@@ -20,6 +24,7 @@ final readonly class FarewellMessage
     ) {}
 }
 
+#[Command]
 final readonly class EmptyMessage {}
 
 final readonly class RecordedEvent
@@ -29,6 +34,7 @@ final readonly class RecordedEvent
     ) {}
 }
 
+#[Command]
 final readonly class ProcessEntityMessage
 {
     public function __construct(
@@ -36,6 +42,7 @@ final readonly class ProcessEntityMessage
     ) {}
 }
 
+#[Command]
 final readonly class ProcessPairMessage
 {
     public function __construct(
@@ -44,13 +51,14 @@ final readonly class ProcessPairMessage
     ) {}
 }
 
+#[Query]
 final readonly class SelfGreetingMessage
 {
     public function __construct(
         public string $name,
     ) {}
 
-    #[SelfHandler]
+    #[Handles]
     public function greet(): string
     {
         return 'Hello, ' . $this->name . '!';

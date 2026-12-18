@@ -8,9 +8,11 @@ use App\TermsOfUse\State\CurrentTermsOfUseState;
 use App\TermsOfUse\State\UserTermsOfUseAcceptanceState;
 use App\TermsOfUse\Support\CurrentTermsOfUseStateIds;
 use App\TermsOfUse\TermsOfUseAcceptanceStatus;
-use Ultra\MessageHandling\Attribute\SelfHandler;
+use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\Messages\Attribute\Query;
 use Ultra\StatefulMessageHandling\Attribute\StateReader;
 
+#[Query]
 final readonly class GetTermsOfUseAcceptanceStatus
 {
     public function __construct(
@@ -18,7 +20,7 @@ final readonly class GetTermsOfUseAcceptanceStatus
         public string $currentTermsOfUseStateId = CurrentTermsOfUseStateIds::CURRENT,
     ) {}
 
-    #[SelfHandler]
+    #[Handles]
     #[StateReader]
     public function handle(
         ?CurrentTermsOfUseState $terms,

@@ -17,9 +17,10 @@ use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStore;
 use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MessageHandling\Attribute\Handles;
-use Ultra\MessageHandling\Attribute\SelfHandler;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MessageContext;
+use Ultra\Messages\Attribute\Command;
+use Ultra\Messages\Attribute\Query;
 use Ultra\PersonalData\Reference;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
@@ -27,7 +28,7 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Attribute\StateReader;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StatefulMessageHandling\Violation;
@@ -145,6 +146,7 @@ final class AliasDayDesksState
  * Books a desk while, between the load and the append, a booking of that desk on the same day is moved to another
  * day: the concurrent event only carries the day as its alias tag.
  */
+#[Command]
 final readonly class BookAliasDeskWhileAnotherMovesAway
 {
     public function __construct(
@@ -152,8 +154,7 @@ final readonly class BookAliasDeskWhileAnotherMovesAway
         public string $desk,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(AliasDayDesksState $day, EventStore $eventStore): AliasDeskBooked
     {
         $eventStore->append([new StoredEvent(
@@ -214,6 +215,7 @@ final class DependentSeatsState
     }
 }
 
+#[Command]
 final readonly class JoinDependentCompany
 {
     public function __construct(
@@ -221,8 +223,7 @@ final readonly class JoinDependentCompany
         public string $companyId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(DependentMemberState $member): DependentMemberJoined
     {
         return new DependentMemberJoined($this->memberId, $this->companyId);
@@ -232,6 +233,7 @@ final readonly class JoinDependentCompany
 /**
  * One seat per company and month; the company comes from the member.
  */
+#[Command]
 final readonly class TakeDependentSeat
 {
     public function __construct(
@@ -244,8 +246,7 @@ final readonly class TakeDependentSeat
         return $member->companyId . '@' . $this->month;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         #[BindTo(method: 'companyMonthId')]
         DependentSeatsState $seats,
@@ -262,6 +263,7 @@ final readonly class TakeDependentSeat
     }
 }
 
+#[Command]
 final readonly class TakeDependentSeatForCompany
 {
     public function __construct(
@@ -275,8 +277,7 @@ final readonly class TakeDependentSeatForCompany
         return $this->companyId . '@' . $this->month;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo(method: 'companyMonthId')] DependentSeatsState $seats): DependentSeatTaken
     {
         return new DependentSeatTaken($this->companyMonthId(), $this->memberId);
@@ -286,6 +287,7 @@ final readonly class TakeDependentSeatForCompany
 /**
  * Moves the member to another company between the load and the append of its own decision.
  */
+#[Command]
 final readonly class TakeDependentSeatWhileMemberMoves
 {
     public function __construct(
@@ -298,8 +300,7 @@ final readonly class TakeDependentSeatWhileMemberMoves
         return $member->companyId . '@' . $this->month;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         DependentMemberState $member,
         #[BindTo(method: 'companyMonthId')]
@@ -319,6 +320,7 @@ final readonly class TakeDependentSeatWhileMemberMoves
 /**
  * Same decision as TakeDependentSeat, bound by convention: the companyMonth tag reads companyMonthId(), a method.
  */
+#[Command]
 final readonly class TakeDependentSeatByConvention
 {
     public function __construct(
@@ -331,8 +333,7 @@ final readonly class TakeDependentSeatByConvention
         return $member->companyId . '@' . $this->month;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(DependentSeatsState $seats, DependentMemberState $member): DependentSeatTaken
     {
         if ([] !== $seats->memberIds) {
@@ -346,6 +347,7 @@ final readonly class TakeDependentSeatByConvention
     }
 }
 
+#[Command]
 final class DependentBindingConventionClashCommand
 {
     public string $companyMonthId = 'acme@2026-09';
@@ -355,24 +357,24 @@ final class DependentBindingConventionClashCommand
         return 'globex@2026-09';
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(DependentSeatsState $seats): array
     {
         return [];
     }
 }
 
+#[Command]
 final readonly class DependentBindingConventionMissingCommand
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(DependentSeatsState $seats): array
     {
         return [];
     }
 }
 
+#[Command]
 final readonly class DependentBindingUnknownParameterCommand
 {
     public function __construct(
@@ -384,8 +386,7 @@ final readonly class DependentBindingUnknownParameterCommand
         return $someone->companyId;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         DependentMemberState $member,
         #[BindTo(method: 'companyMonthId')]
@@ -395,6 +396,7 @@ final readonly class DependentBindingUnknownParameterCommand
     }
 }
 
+#[Command]
 final readonly class DependentBindingNonStateParameterCommand
 {
     public function __construct(
@@ -406,8 +408,7 @@ final readonly class DependentBindingNonStateParameterCommand
         return $clock->format('Y-m');
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         #[BindTo(method: 'companyMonthId')]
         DependentSeatsState $seats,
@@ -417,6 +418,7 @@ final readonly class DependentBindingNonStateParameterCommand
     }
 }
 
+#[Command]
 final readonly class DependentBindingTypeMismatchCommand
 {
     public function __construct(
@@ -428,8 +430,7 @@ final readonly class DependentBindingTypeMismatchCommand
         return '';
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         DependentMemberState $member,
         #[BindTo(method: 'companyMonthId')]
@@ -439,6 +440,7 @@ final readonly class DependentBindingTypeMismatchCommand
     }
 }
 
+#[Command]
 final readonly class DependentBindingCycleCommand
 {
     public function memberId(DependentSeatsState $seats): string
@@ -451,8 +453,7 @@ final readonly class DependentBindingCycleCommand
         return '';
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         #[BindTo(method: 'memberId')]
         DependentMemberState $member,
@@ -463,16 +464,17 @@ final readonly class DependentBindingCycleCommand
     }
 }
 
+#[Command]
 final readonly class DependentBindingMissingMethodCommand
 {
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo(method: 'companyMonthId')] DependentSeatsState $seats): array
     {
         return [];
     }
 }
 
+#[Command]
 final readonly class DependentBindingBothTargetsCommand
 {
     public function __construct(
@@ -484,22 +486,21 @@ final readonly class DependentBindingBothTargetsCommand
         return $this->companyMonthId;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('companyMonthId', method: 'seatsId')] DependentSeatsState $seats): array
     {
         return [];
     }
 }
 
+#[Command]
 final readonly class DependentBindingNoTargetCommand
 {
     public function __construct(
         public string $companyMonthId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo] DependentSeatsState $seats): array
     {
         return [];
@@ -542,6 +543,7 @@ final readonly class DependentUsageRow
 /**
  * Three loading rounds: member, then its company, then the company's usage for the month.
  */
+#[Command]
 final readonly class ChargeDependentMinutes
 {
     public function __construct(
@@ -563,8 +565,7 @@ final readonly class ChargeDependentMinutes
     /**
      * Bound by convention: each #[StateId] property name (companyId, companyMonthId) is a message method.
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         ?DependentUsageRow $usage,
         ?DependentCompanyRow $company,
@@ -591,6 +592,7 @@ final readonly class ChargeDependentMinutes
     }
 }
 
+#[Query]
 final readonly class GetDependentUsage
 {
     public function __construct(
@@ -603,7 +605,7 @@ final readonly class GetDependentUsage
         return $member->companyId . '@' . $this->month;
     }
 
-    #[SelfHandler]
+    #[Handles]
     #[StateReader]
     public function read(
         ?DependentMemberRow $member,
@@ -614,6 +616,7 @@ final readonly class GetDependentUsage
     }
 }
 
+#[Command]
 final readonly class DependentOnNullableSourceCommand
 {
     public function __construct(
@@ -625,8 +628,7 @@ final readonly class DependentOnNullableSourceCommand
         return $member->companyId;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(
         ?DependentMemberRow $member,
         #[BindTo(method: 'companyId')]
@@ -652,20 +654,21 @@ final readonly class DecisionOrderState
     }
 }
 
+#[Command]
 final readonly class ShipDecisionOrderCommand
 {
     public function __construct(
         public string $orderId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(DecisionOrderState $order): DecisionOrderState
     {
         return $order->withStatus('shipped');
     }
 }
 
+#[Command]
 final readonly class ConfirmDecisionOrderCommand
 {
     public function __construct(
@@ -675,22 +678,21 @@ final readonly class ConfirmDecisionOrderCommand
 
 final readonly class ConfirmDecisionOrderHandler
 {
-    #[Handles]
-    #[DecisionHandler]
+    #[Decision]
     public function handle(ConfirmDecisionOrderCommand $command, DecisionOrderState $order): DecisionOrderState
     {
         return $order->withStatus('confirmed');
     }
 }
 
+#[Command]
 final readonly class CreateDecisionOrderCommand
 {
     public function __construct(
         public string $orderId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(?DecisionOrderState $order): DecisionOrderState
     {
         if (null !== $order) {
@@ -701,13 +703,14 @@ final readonly class CreateDecisionOrderCommand
     }
 }
 
+#[Query]
 final readonly class GetDecisionOrderStatusQuery
 {
     public function __construct(
         public string $orderId,
     ) {}
 
-    #[SelfHandler]
+    #[Handles]
     #[StateReader]
     public function handle(?DecisionOrderState $order): ?string
     {
@@ -744,14 +747,14 @@ final readonly class DecisionTermsState
     ) {}
 }
 
+#[Command]
 final readonly class AcceptDecisionTermsCommand
 {
     public function __construct(
         public DecisionAcceptanceId $acceptanceId,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function accept(
         #[BindTo('acceptanceId.termsId')]
         DecisionTermsState $terms,
@@ -768,13 +771,14 @@ final readonly class AcceptDecisionTermsCommand
     }
 }
 
+#[Query]
 final readonly class GetDecisionTermsStatusQuery
 {
     public function __construct(
         public DecisionAcceptanceId $acceptanceId,
     ) {}
 
-    #[SelfHandler]
+    #[Handles]
     #[StateReader]
     public function read(
         #[BindTo('acceptanceId.termsId')]
@@ -792,6 +796,7 @@ final readonly class NestedCourseReference
     ) {}
 }
 
+#[Command]
 final readonly class CreateNestedCourseCommand
 {
     public function __construct(
@@ -800,8 +805,7 @@ final readonly class CreateNestedCourseCommand
         public int $maxCapacity,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(#[BindTo('reference.courseId')] CourseCapacityState $course): array
     {
         if ($course->exists()) {
@@ -812,6 +816,7 @@ final readonly class CreateNestedCourseCommand
     }
 }
 
+#[Command]
 final readonly class CreateCourseWithSeparateHandlerCommand
 {
     public function __construct(
@@ -823,8 +828,7 @@ final readonly class CreateCourseWithSeparateHandlerCommand
 
 final readonly class CreateCourseWithSeparateHandler
 {
-    #[Handles]
-    #[DecisionHandler]
+    #[Decision]
     public function handle(CreateCourseWithSeparateHandlerCommand $command, CourseCapacityState $course): array
     {
         return [new CourseCreated($command->courseId, $command->name, $command->maxCapacity)];
@@ -855,6 +859,7 @@ final class UuidCourseState
     }
 }
 
+#[Command]
 final readonly class CreateUuidCourse
 {
     public function __construct(
@@ -862,8 +867,7 @@ final readonly class CreateUuidCourse
         public string $name,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(UuidCourseState $course): UuidCourseCreated
     {
         if (null !== $course->courseId) {
@@ -874,6 +878,7 @@ final readonly class CreateUuidCourse
     }
 }
 
+#[Command]
 final readonly class InspectUuidCourse
 {
     public function __construct(
@@ -885,28 +890,28 @@ final readonly class InspectUuidCourse
         return $this->id;
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(UuidCourseState $course): ?string
     {
         return $course->name;
     }
 }
 
+#[Command]
 final readonly class InspectBareUuidCourse
 {
     public function __construct(
         public Uuid $course,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(UuidCourseState $state): ?string
     {
         return $state->name;
     }
 }
 
+#[Query]
 final readonly class ReadOrderByStateIdConvention
 {
     public function __construct(
@@ -914,7 +919,7 @@ final readonly class ReadOrderByStateIdConvention
         public string $order,
     ) {}
 
-    #[SelfHandler]
+    #[Handles]
     #[StateReader]
     public function read(?DecisionOrderState $state): ?string
     {
@@ -932,20 +937,21 @@ final class DecisionService
     }
 }
 
+#[Command]
 final readonly class InspectDecisionWithoutState
 {
     public function __construct(
         public mixed $result,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(): mixed
     {
         return $this->result;
     }
 }
 
+#[Command]
 final readonly class InspectDecisionCourse
 {
     public function __construct(
@@ -953,8 +959,7 @@ final readonly class InspectDecisionCourse
         public mixed $result,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseCapacityState $course, DecisionService $service): mixed
     {
         $service->called();
@@ -962,6 +967,7 @@ final readonly class InspectDecisionCourse
     }
 }
 
+#[Command]
 final readonly class InspectDecisionOrder
 {
     public function __construct(
@@ -969,8 +975,7 @@ final readonly class InspectDecisionOrder
         public mixed $result,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(?DecisionOrderState $order, DecisionService $service): mixed
     {
         $service->called();
@@ -978,6 +983,7 @@ final readonly class InspectDecisionOrder
     }
 }
 
+#[Command]
 final readonly class InspectMixedDecision
 {
     public function __construct(
@@ -986,8 +992,7 @@ final readonly class InspectMixedDecision
         public mixed $result,
     ) {}
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(?DecisionOrderState $order, DecisionService $service, CourseCapacityState $course): mixed
     {
         $service->called();

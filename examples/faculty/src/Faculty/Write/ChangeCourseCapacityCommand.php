@@ -7,11 +7,12 @@ namespace App\Faculty\Write;
 use App\Faculty\Event\CourseCapacityChanged;
 use App\Faculty\State\CourseState;
 use App\Faculty\Support\FacultyIds;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StatefulMessageHandling\Violation;
 
+#[Command]
 final readonly class ChangeCourseCapacityCommand
 {
     public function __construct(
@@ -41,8 +42,7 @@ final readonly class ChangeCourseCapacityCommand
     /**
      * @return list<CourseCapacityChanged>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseState $course): array
     {
         $violations = $this->check($course);

@@ -27,12 +27,14 @@ use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\Messages\Attribute\Query;
 use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
 use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData\Record;
 use Ultra\PersonalData\Subject;
 use Ultra\PersonalData\SubjectErased;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Delete;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
@@ -208,7 +210,54 @@ final class DecisionEffectsTest extends DecisionTestCase
         }
     }
 
-    public function test_only_send_dispatches_a_command_without_stores_and_preserves_the_decision_result(): void
+    public function test_decision_and_handles_cannot_register_the_same_subscription_twice(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('multiple handler attributes');
+        $this
+            ->application([DecisionNotification::class])
+            ->withBundle(new EventsExtension())
+            ->withService(new class {
+                #[Handles]
+                #[Decision]
+                public function onNotification(DecisionNotification $event): void {}
+            })
+            ->boot();
+    }
+
+    public function test_queries_cannot_declare_decisions(): void
+    {
+        $query = new
+            #[Query]
+            class {
+                #[Decision]
+                public function read(): void {}
+            };
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('cannot be handled by a decision');
+        $this->application([$query::class])->boot();
+    }
+
+    public static function queryEffects(): iterable
+    {
+        $query = new GetDecisionOrderStatusQuery('order');
+        yield 'bare' => [$query];
+        yield 'wrapped' => [new Send($query)];
+    }
+
+    #[DataProvider('queryEffects')]
+    public function test_queries_cannot_be_returned_as_decision_effects(object $effect): void
+    {
+        $mediator = $this
+            ->storedApplication(InspectDecisionWithoutState::class, GetDecisionOrderStatusQuery::class)
+            ->boot()
+            ->get('test.mediator');
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('cannot be a decision effect');
+        $mediator->send(new InspectDecisionWithoutState($effect));
+    }
+
+    public function test_bare_and_wrapped_commands_dispatch_without_stores_and_preserve_the_decision_result(): void
     {
         $handler = new class {
             public array $commands = [];
@@ -230,9 +279,9 @@ final class DecisionEffectsTest extends DecisionTestCase
         $send = new Send($command);
         $decision = new InspectDecisionWithoutState($send);
         static::assertSame($command, $mediator->send(new InspectDecisionWithoutState($command)));
-        static::assertSame([], $handler->commands);
-        static::assertSame($send, $mediator->send($decision));
         static::assertSame([$command], $handler->commands);
+        static::assertSame($send, $mediator->send($decision));
+        static::assertSame([$command, $command], $handler->commands);
     }
 
     public function test_commands_receive_distinct_child_contexts_from_the_final_decision_context(): void
@@ -271,7 +320,7 @@ final class DecisionEffectsTest extends DecisionTestCase
             MessageContextKeys::CAUSATION_ID => 'supplied',
         ]);
         $send = new Send(new ShipOrder('order'));
-        $mediator->send(new InspectDecisionWithoutState([$custom, $send, $send]), [
+        $mediator->send(new InspectDecisionWithoutState([$custom, $send->command, $send]), [
             MessageContextKeys::MESSAGE_ID => 'parent',
             MessageContextKeys::CORRELATION_ID => 'trace',
             MessageContextKeys::OCCURRED_AT => '2025-01-02T03:04:05.000001+02:00',
@@ -389,7 +438,7 @@ final class DecisionEffectsTest extends DecisionTestCase
             ->boot();
         $decision = new InspectDecisionWithoutState([
             new DecisionOrderState('order', 'paid'),
-            new Send(new CreateDecisionOrderCommand('other')),
+            new CreateDecisionOrderCommand('other'),
             new Send(new CreateDecisionOrderCommand('order')),
         ]);
 
@@ -408,7 +457,7 @@ final class DecisionEffectsTest extends DecisionTestCase
     {
         $bus = new DecisionEventBus();
         $mediator = $this
-            ->application([InspectDecisionWithoutState::class, DecisionNotification::class])
+            ->application([InspectDecisionWithoutState::class, DecisionNotification::class, ShipOrder::class])
             ->withBundle(new EventsExtension())
             ->withService($bus, EventBusInterface::class)
             ->boot()
@@ -416,10 +465,10 @@ final class DecisionEffectsTest extends DecisionTestCase
 
         try {
             $mediator->send(new InspectDecisionWithoutState([
-                new Send(new ShipOrder('order')),
+                new ShipOrder('order'),
                 new DecisionNotification('Order shipped'),
             ]));
-            static::fail('An unroutable Send must fail the decision.');
+            static::fail('An unroutable command must fail the decision.');
         } catch (NoHandlerFound $failure) {
             static::assertStringContainsString(ShipOrder::class, $failure->getMessage());
             static::assertSame([], $bus->events);
@@ -466,7 +515,7 @@ final class DecisionEffectsTest extends DecisionTestCase
         $container->get('test.state_store')->save($other);
         $this->flush($container);
         $effects = [
-            new Send($first),
+            $first,
             $notification,
             $event,
             new Send($second),

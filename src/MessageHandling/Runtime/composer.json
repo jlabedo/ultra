@@ -13,6 +13,7 @@
         "php": ">=8.5",
         "symfony/uid": "7.*|8.*",
         "ultra/container": "*",
+        "ultra/messages": "self.version",
         "ultra/time": "self.version",
         "ultra/unit-of-work": "self.version"
     },

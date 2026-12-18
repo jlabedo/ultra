@@ -7,9 +7,10 @@ namespace ComplianceExample\Write;
 use ComplianceExample\Event\EvidenceProvided;
 use ComplianceExample\State\EvidenceState;
 use ComplianceExample\State\EvidenceStatus;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class ProvideEvidence
 {
     public function __construct(
@@ -21,8 +22,7 @@ final readonly class ProvideEvidence
         CommandInput::requireValues($account, $subject, $evidence, $documentType);
     }
 
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(EvidenceState $state): EvidenceProvided
     {
         if (EvidenceStatus::Unused !== $state->status) {

@@ -46,7 +46,7 @@ final class IsolatedDecisionTest extends TestCase
 
         $reserved->when($saga->onPaymentReceived(...), new PaymentReceived('a'))->then(
             new ShipmentProgress('a', true, true),
-            new Send(new ShipOrder('a')),
+            new ShipOrder('a'),
         );
         $reserved
             ->when($saga->expire(...), new ExpireReservation('a'))

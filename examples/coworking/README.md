@@ -1,11 +1,11 @@
-# Coworking example: DecisionHandler stress test
+# Coworking example: Decision stress test
 
 The same booking domain is implemented four times against one Postgres database, and a single scenario suite runs against every implementation:
 
 | Flavor | Code | Persistence |
 |---|---|---|
-| Event sourced | `src/Booking/EventSourced` | `#[DecisionHandler]` + `DecisionAspect`, Postgres event store and a stored email claim |
-| State store | `src/Booking/StateStore` | `#[DecisionHandler]` + `DecisionAspect`, normalized tables and compiled query guards |
+| Event sourced | `src/Booking/EventSourced` | `#[Decision]` + `DecisionAspect`, Postgres event store and a stored email claim |
+| State store | `src/Booking/StateStore` | `#[Decision]` + `DecisionAspect`, normalized tables and compiled query guards |
 | State store direct | `src/Booking/StateStoreDirect` | Plain service, `StateStore`, compiled query guards and SQL expectations |
 | Classic | `src/Booking/Classic` | Doctrine ORM entities, repository queries, pessimistic locks |
 
@@ -26,13 +26,13 @@ cancellations. `EmailClaimState` remains the uniqueness anchor for member regist
 The planner observes booking identifiers, verifies all slots, and checks total requested minutes per month through
 the guarded repository. `DecisionAspect` still loads and expects declared room, member and company
 states, resolves dependent company identities, and saves the returned bookings. Weekly booking is now one
-`SelfHandler` decision, with no intermediate dispatch or flush. Rescheduling returns one moved booking; cancelling
+self-handling decision, with no intermediate dispatch or flush. Rescheduling returns one moved booking; cancelling
 and bulk closure return only cancelled bookings. All affected writers automatically acquire their query guards.
 Decisions perform reads through injected dependencies; they no longer operate solely on preloaded state values.
 
 The direct variant uses four normalized tables (company, member, room, booking), like Doctrine. It has no schedule
 or usage copies to maintain. `BookingService` calls `UnitOfWork::run()` explicitly, without the mediator,
-`SelfHandler` or `DecisionHandler`. The unit of work prepares the decision outside a transaction and flushes once in one
+`#[Command]` or `Decision`. The unit of work prepares the decision outside a transaction and flushes once in one
 transaction: acquire the query guards, replay the SQL expectations, then check and write the row plans.
 `MappedTableUnitOfWork` owns guard requests. `PostgresMappedTableAdapter` acquires the locks and applies the row
 plans on the connection used by the repository queries. `MappedRowSet` buffers row changes and optimistic expectations.

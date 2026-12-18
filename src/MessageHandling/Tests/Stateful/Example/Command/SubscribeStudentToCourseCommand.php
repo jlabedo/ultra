@@ -7,11 +7,12 @@ namespace Ultra\StatefulMessageHandling\Tests\Example\Command;
 use Ultra\EventSourcedState\Tests\Example\Event\StudentSubscribed;
 use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventSourcedState\Tests\Example\State\StudentSubscriptionState;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StatefulMessageHandling\Violation;
 
+#[Command]
 readonly class SubscribeStudentToCourseCommand
 {
     public function __construct(
@@ -22,8 +23,7 @@ readonly class SubscribeStudentToCourseCommand
     /**
      * @return list<StudentSubscribed>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CourseCapacityState $course, StudentSubscriptionState $student): array
     {
         $violations = array_values(array_filter([

@@ -18,15 +18,17 @@ use Ultra\MessageHandling\MessageContextKeys;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\MessageMetadata;
 use Ultra\MessageHandling\ProceedResult;
+use Ultra\Messages\Attribute\Query;
 use Ultra\PersonalData\Erase;
 use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData\Record;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\Time\Instant;
 
 /** @phpstan-import-type Plan from StateBindings */
 final readonly class DecisionAspect
 {
+    /** @param array<class-string, class-string> $messageKinds */
     public function __construct(
         private ?StoredDecisionStates $storedStates,
         private ?EventSourcedDecisionStates $eventSourcedStates,
@@ -37,6 +39,7 @@ final readonly class DecisionAspect
         private ?UltraNormalizer $normalizer,
         private ?MediatorInterface $mediator = null,
         private ?PersonalData $personalData = null,
+        private array $messageKinds = [],
     ) {}
 
     /**
@@ -44,8 +47,12 @@ final readonly class DecisionAspect
      * @param callable(mixed ...): ProceedResult $proceed
      */
     #[Around(static function (HandlerMatchContext $ctx): ?MatchResult {
-        if ([] === $ctx->method()->getAttributes(DecisionHandler::class)) {
+        if ([] === $ctx->method()->getAttributes(Decision::class)) {
             return null;
+        }
+
+        if ([] !== new \ReflectionClass($ctx->messageClass())->getAttributes(Query::class)) {
+            throw new \LogicException(sprintf('Query "%s" cannot be handled by a decision.', $ctx->messageClass()));
         }
 
         $eventSourced = EventSourcedDecisionStates::bindings($ctx);
@@ -76,6 +83,7 @@ final readonly class DecisionAspect
         $personalEffects = [];
         $storedEvents = [];
         $dispatches = [];
+        $commandParent = null;
         $registry = $this->eventRegistry;
         foreach (is_array($result->value) ? $result->value : [$result->value] as $effect) {
             if (!is_object($effect)) {
@@ -95,15 +103,20 @@ final readonly class DecisionAspect
                 continue;
             }
 
-            if ($effect instanceof Send) {
+            $wrapped = $effect instanceof Send;
+            if ($wrapped || isset($this->messageKinds[$effect::class])) {
+                $command = $wrapped ? $effect->command : $effect;
+                if (Query::class === ($this->messageKinds[$command::class] ?? null)) {
+                    throw new \LogicException(sprintf('Query "%s" cannot be a decision effect.', $command::class));
+                }
                 if (null === $this->mediator) {
                     throw new \LogicException('Sending returned commands requires a mediator.');
                 }
                 $context = $this->contextPropagator->createChildContext(
-                    $result->context->propagated(),
-                    $effect->context,
+                    $commandParent ??= $result->context->propagated(),
+                    $wrapped ? $effect->context : null,
                 );
-                $dispatches[] = [$effect, $context];
+                $dispatches[] = [$command, $context, true];
                 continue;
             }
 
@@ -128,7 +141,7 @@ final readonly class DecisionAspect
             if ([] !== $domainIds) {
                 $storedEvents[] = $this->toStoredEvent($effect, $name, $domainIds, $context);
             }
-            $dispatches[] = [$effect, $context];
+            $dispatches[] = [$effect, $context, false];
         }
 
         if ([] !== $storedEvents && null === $this->eventStore) {
@@ -146,9 +159,9 @@ final readonly class DecisionAspect
         if ([] !== $storedEvents) {
             $this->eventStore->append($storedEvents, ...$appendConditions);
         }
-        foreach ($dispatches as [$effect, $context]) {
-            if ($effect instanceof Send) {
-                $this->mediator?->send($effect->command, $context);
+        foreach ($dispatches as [$effect, $context, $send]) {
+            if ($send) {
+                $this->mediator?->send($effect, $context);
             } else {
                 $this->eventBus?->publish($effect, $context);
             }

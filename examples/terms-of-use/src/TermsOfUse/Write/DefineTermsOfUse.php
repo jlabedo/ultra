@@ -7,9 +7,10 @@ namespace App\TermsOfUse\Write;
 use App\TermsOfUse\Event\TermsOfUseDefined;
 use App\TermsOfUse\State\CurrentTermsOfUseState;
 use App\TermsOfUse\Support\TermsOfUseIds;
-use Ultra\MessageHandling\Attribute\SelfHandler;
-use Ultra\StatefulMessageHandling\Attribute\DecisionHandler;
+use Ultra\Messages\Attribute\Command;
+use Ultra\StatefulMessageHandling\Attribute\Decision;
 
+#[Command]
 final readonly class DefineTermsOfUse
 {
     public function __construct(
@@ -21,8 +22,7 @@ final readonly class DefineTermsOfUse
     /**
      * @return list<TermsOfUseDefined>
      */
-    #[SelfHandler]
-    #[DecisionHandler]
+    #[Decision]
     public function decide(CurrentTermsOfUseState $terms): array
     {
         $termsOfUseId = trim($this->termsOfUseId);

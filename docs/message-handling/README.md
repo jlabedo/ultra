@@ -9,6 +9,77 @@ For deferred handlers, check [delivery and retries](async.md). For nested sends,
 
 For event-driven decisions, see [sagas](sagas.md). To verify the compiled flow, use [decision scenarios](decision-scenarios.md).
 
+## Declaring handlers
+
+Mark the message class with `#[Command]` or `#[Query]` from `Ultra\Messages\Attribute`.
+Register events with [`#[Event]`](decisions.md#attributes). Choose **one** method attribute.
+
+| Message | `#[Handles]` | `#[Decision]` |
+| --- | --- | --- |
+| Command | Mediator | Mediator with decision effects |
+| Query | Mediator | Rejected at compilation |
+| Registered event or subscription interface | Event bus | Event bus with decision effects |
+
+```php
+use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\Messages\Attribute\Query;
+
+#[Query]
+final readonly class FindCourse
+{
+    public function __construct(public string $id) {}
+
+    #[Handles]
+    public function find(CourseRepository $courses): ?Course
+    {
+        return $courses->find($this->id);
+    }
+}
+```
+
+On a command or query, the method receives dependencies and accesses the message through
+`$this`. On a separate service, type the first parameter with the message and put dependencies
+after it. The compiler rejects both sources together and methods lacking a message.
+Method names are free. Use `priority` on either attribute for event subscriptions.
+For [decisions](decisions.md), enable `StatefulMessageHandlingExtension`.
+
+To migrate, move the message declaration to the class, replace `#[SelfHandler]` and
+`#[EventHandler]` with `#[Handles]`, and replace any pair containing `#[DecisionHandler]`
+with just `#[Decision]`. Keep event priorities and [persistent names](async.md#persistent-message-types).
+Review returned commands because [decisions now send them directly](stateful.md#commands-as-decision-effects).
+
+## Custom routers
+
+Tag the router interface with `TagNames::ROUTER` and declare one dispatch method.
+The compiler calls the matcher with the handler method and the message class.
+Return `RouteMatch::for()` to include the handler or `null` to skip it.
+
+```php
+use Ultra\MessageHandling\Attribute\RouteMatch;
+use Ultra\MessageHandling\Attribute\SingleDispatch;
+use Ultra\MessageHandling\MessageContext;
+
+interface DocumentLookup
+{
+    #[SingleDispatch(matcher: static function (\ReflectionMethod $method, \ReflectionClass $message): ?RouteMatch {
+        return 'fetch' === $method->name && $message->implementsInterface(Document::class)
+            ? RouteMatch::for()
+            : null;
+    })]
+    public function fetch(object $document, array|MessageContext $context = []): mixed;
+}
+```
+
+`SingleDispatch` passes the declared message type and allows one handler per class.
+`MultiDispatch` takes a `messageTag` for concrete message resources and a method returning
+`void`. For each compatible handler, the matcher receives the concrete class, even when
+the first parameter is an interface. It can filter by class attributes and set a priority
+for each match. These checks run during compilation.
+
+Use `#[Handles]` for discovery, or tag a service with `TagNames::HANDLER` and
+`['method' => 'track']` to use your own method attributes. See the
+[custom routing example](../../src/MessageHandling/Tests/RoutingTest.php) for both forms.
+
 ## Message context
 
 [MessageContext](../../src/MessageHandling/Runtime/MessageContext.php) is immutable.

@@ -15,7 +15,6 @@ use Ultra\MessageHandling\Async\AsyncHeaderNames;
 use Ultra\MessageHandling\Async\AsyncHeaders;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Attribute\Asynchronous;
-use Ultra\MessageHandling\Attribute\EventHandler;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MediatorInterface;
@@ -27,7 +26,7 @@ use Ultra\MessageHandling\Tests\Support\QueueMessage;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
-use Ultra\Messages\Attribute\MessageType;
+use Ultra\Messages\Attribute\Command;
 use Ultra\Messages\MessageTypeMap;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
@@ -74,7 +73,7 @@ final class EnvelopeRepresentationTest extends QueueTestCase
         $handler = new class {
             public ?ShipmentEvent $received = null;
 
-            #[EventHandler]
+            #[Handles]
             #[Asynchronous('orders.notify')]
             public function notify(ShipmentEvent $event): void
             {
@@ -177,7 +176,7 @@ final class EnvelopeRepresentationTest extends QueueTestCase
     }
 }
 
-#[MessageType('orders.ship-command')]
+#[Command('orders.ship-command')]
 final readonly class OriginalCommand
 {
     public function __construct(
@@ -185,7 +184,7 @@ final readonly class OriginalCommand
     ) {}
 }
 
-#[MessageType('orders.ship-command')]
+#[Command('orders.ship-command')]
 final readonly class RenamedCommand
 {
     public function __construct(
