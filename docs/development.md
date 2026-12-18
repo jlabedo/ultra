@@ -160,6 +160,9 @@ and runs Compliance separately from the root suite.
 
 ## Benchmarks
 
+For PostgreSQL comparisons on Docker Desktop, use the [direct Docker network](#direct-postgresql-benchmarks).
+The published port can change which implementation appears faster.
+
 After setup, run [bin/phpbench](../bin/phpbench). [phpbench.json](../phpbench.json) owns runner settings;
 `bin/phpbench run --help` lists selection and reporting options. For EventStore scenarios, dataset overrides
 and GIN maintenance comparisons, read [Postgres workloads](event-sourcing/postgres.md#benchmarks).
@@ -189,12 +192,27 @@ budgets and the context's guarantee suites for correctness.
 
 ### Direct PostgreSQL benchmarks
 
-For reference projection timings, run PHP on the same Docker network as PostgreSQL.
-Docker Desktop's published port can [delay the command following a large result](research/cache-refresh-projections.md#why-grouped-reads-were-slower-through-the-published-port).
-Report host-port timings separately. Keep the same PHP image across revisions.
+For reference timings, run the benchmark client on the same Docker network as
+PostgreSQL and connect to `postgres:5432`. Keep the same PHP image and driver
+across revisions. Record the route alongside the results. Report timings through
+`127.0.0.1:55432` or `host.docker.internal:55432` separately. Both use the published port.
+
+On macOS with Docker Desktop 4.103.0, a TCP request through a published port took
+about 0.2 ms for an 8,192-byte response and 15 ms for 8,193 bytes. Both responses
+took about 0.012 ms on the direct bridge. We reproduced the jump with libpq
+on PostgreSQL 18 during Mapped Table benchmarks. The result size includes
+protocol overhead. The threshold and latency are specific to this environment.
+
+If a larger batch suddenly slows down while PostgreSQL execution time stays
+low, time the full fetch and the [next command](research/cache-refresh-projections.md#why-grouped-reads-were-slower-through-the-published-port)
+on one connection. For a quick check, alternate `SELECT repeat('x', 8000)`
+and `SELECT repeat('x', 9000)`, each followed by `SELECT 1`. Repeat on the
+direct bridge with the same client and server before tuning SQL or batch sizes.
 
 After Composer setup, set `ULTRA_PHP_IMAGE` to a Linux CLI image with PHP 8.5,
-PDO PostgreSQL and process spawning enabled. From the repository root, run
+PDO PostgreSQL and process spawning enabled. This example runs the projection
+workloads from the repository root. Substitute the benchmark commands for the
+context under test and check that they use the direct DSN.
 
 ```sh
 docker compose up -d --wait postgres

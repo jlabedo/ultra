@@ -9,6 +9,11 @@ For individual SQL statements and failures, [trace a scenario](../../examples/ma
 From the repository root, install the Composer dependencies and start the
 [development database](../development.md#setup). The benchmark creates a temporary table on each connection.
 
+For performance comparisons on Docker Desktop, run the PHP commands on the
+[direct PostgreSQL network](../development.md#direct-postgresql-benchmarks)
+with the container DSN from that guide. The host command below uses the
+published port for a local smoke test.
+
 ```bash
 export ULTRA_TEST_POSTGRES_DSN='pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test'
 benchmark=examples/mapped-table-sql/bin/benchmark-flush.php
