@@ -9,12 +9,12 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\Codec\ScalarCodec;
@@ -51,6 +51,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $php = new PhpDumper($container)->dump(['class' => $class]);
         self::assertStringNotContainsString(SchemaDefinition::class, $php);
         self::assertStringNotContainsString(TableDefinition::class, $php);
+        self::assertStringNotContainsString(RowMapping::class, $php);
         $file = tempnam(sys_get_temp_dir(), 'schema-mapped-table-');
         assert(is_string($file));
         try {
@@ -132,17 +133,30 @@ final class SchemaRowSetCompilationTest extends TestCase
         new MappedTableUnitOfWork(['records' => $rows], $adapter);
     }
 
+    public function test_manual_assembly_selects_mapped_tables_and_their_owners_only(): void
+    {
+        $schema = MappedCollectionsSchema::ownership();
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+        $rows = [];
+        foreach (RowMapping::tablesIn($schema) as $id => $table) {
+            $rows[$id] = $adapter->compileRowSet($table, schema: $schema)();
+        }
+        new MappedTableUnitOfWork($rows, $adapter);
+
+        self::assertEqualsCanonicalizing(['test.roots', 'test.parents', 'test.children'], array_keys($rows));
+    }
+
     public function test_symfony_discovers_the_row_set_and_its_owners_in_the_same_coordinator(): void
     {
         $container = self::container(MappedCollectionsSchema::class);
-        foreach (['test.active_children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
+        foreach (['test.children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
             $container->setAlias('public.' . $id, $id)->setPublic(true);
         }
         $container->compile();
         $database = new InMemoryRowDatabase();
         $container->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter($database));
 
-        $children = $container->get('public.test.active_children');
+        $children = $container->get('public.test.children');
         $parents = $container->get('public.test.parents');
         $roots = $container->get('public.test.roots');
         $unit = $container->get('public.' . MappedTableUnitOfWork::class);
@@ -163,10 +177,50 @@ final class SchemaRowSetCompilationTest extends TestCase
         $container->register(DuplicateEntryRowSet::class)->setAutoconfigured(true);
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage(
-            'Duplicate activation of row set "test.duplicate_entries" for table "test.entries".',
-        );
+        $this->expectExceptionMessage('Multiple RowMapping declarations for table "test.entries".');
         $container->compile();
+    }
+
+    public function test_manual_compilation_never_silently_discards_a_positional_scope(): void
+    {
+        $table = MappedRowSetsSchema::entries()->table('test.entries');
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+
+        $this->expectException(\ArgumentCountError::class);
+        $this->expectExceptionMessage('RowMapping');
+        $adapter->compileRowSet($table, null, false, ['entry_name']);
+    }
+
+    public function test_manual_compilation_rejects_duplicate_mappings_across_fragments(): void
+    {
+        $schema = SchemaDefinition::merge(MappedRowSetsSchema::entries(), DuplicateEntryRowSet::definition());
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Multiple RowMapping declarations for table "test.entries".');
+        $adapter->compileRowSet($schema->table('test.entries'));
+    }
+
+    public function test_collection_ownership_requires_a_single_source(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Choose a foreign-key owner or owner columns');
+        new RowMapping(owner: 'parent', ownerColumns: ['parent_id']);
+    }
+
+    public function test_an_unknown_owner_is_rejected_by_the_mapping_consumer(): void
+    {
+        $table = new TableDefinition(
+            'items',
+            columns: [new ColumnDefinition('id', type: 'text')],
+            primaryKey: ['id'],
+            attributes: [new RowMapping(owner: 'parent')],
+        );
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Unknown owner foreign key "parent" on schema table "items".');
+        $adapter->compileRowSet($table);
     }
 
     /** @param class-string $schema */
@@ -188,7 +242,6 @@ final class SchemaRowSetCompilationTest extends TestCase
 final class MappedRowSetsSchema
 {
     #[DefineSchema]
-    #[MapTable('test.entries')]
     public static function entries(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -202,6 +255,7 @@ final class MappedRowSetsSchema
                     new ColumnDefinition('internal', type: SqlType::fromSql('hstore')),
                 ],
                 primaryKey: ['id'],
+                attributes: [new \stdClass(), new RowMapping()],
             ),
         ]);
     }
@@ -210,11 +264,10 @@ final class MappedRowSetsSchema
 final class MappedCollectionsSchema
 {
     #[DefineSchema]
-    #[MapTable('test.children', serviceId: 'test.active_children')]
     public static function ownership(): SchemaDefinition
     {
         return new SchemaDefinition([
-            ...MappedRowSetsSchema::entries()->tables,
+            new TableDefinition('test.entries', attributes: [new \stdClass()]),
             new TableDefinition(
                 'test.roots',
                 columns: [new ColumnDefinition('id', type: ColumnType::Int32)],
@@ -228,7 +281,7 @@ final class MappedCollectionsSchema
                 ],
                 primaryKey: ['root', 'id'],
                 foreignKeys: ['root_reference' => new ForeignKeyDefinition('test.roots', ['root' => 'id'])],
-                owner: 'root_reference',
+                attributes: [new RowMapping(owner: 'root_reference')],
             ),
             new TableDefinition(
                 'test.children',
@@ -244,7 +297,7 @@ final class MappedCollectionsSchema
                         'parent' => 'id',
                     ]),
                 ],
-                owner: 'parent_reference',
+                attributes: [new RowMapping(owner: 'parent_reference')],
             ),
         ]);
     }
@@ -253,13 +306,13 @@ final class MappedCollectionsSchema
 final class AmbiguousCodecSchema
 {
     #[DefineSchema]
-    #[MapTable('test.ambiguous_codec')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([new TableDefinition(
             'test.ambiguous_codec',
             columns: [new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec())],
             primaryKey: ['id'],
+            attributes: [new RowMapping()],
         )]);
     }
 }
@@ -267,16 +320,22 @@ final class AmbiguousCodecSchema
 final class ExplicitCollationSchema
 {
     #[DefineSchema]
-    #[MapTable('test.explicit_collation')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([new TableDefinition(
             'test.explicit_collation',
             columns: [new ColumnDefinition('id', type: 'text', constraints: ['COLLATE case_insensitive'])],
             primaryKey: ['id'],
+            attributes: [new RowMapping()],
         )]);
     }
 }
 
-#[MapTable('test.entries', serviceId: 'test.duplicate_entries')]
-final class DuplicateEntryRowSet {}
+final class DuplicateEntryRowSet
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition('test.entries', attributes: [new RowMapping()])]);
+    }
+}

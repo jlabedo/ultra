@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Projection;
 
-use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -16,7 +16,6 @@ final class OrderSummarySchema
     public const string ORDER_SUMMARY = 'order_summary';
 
     #[DefineSchema]
-    #[MapTable(self::ORDER_SUMMARY)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -28,6 +27,7 @@ final class OrderSummarySchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }

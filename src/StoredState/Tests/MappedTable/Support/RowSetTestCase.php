@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -74,7 +75,7 @@ abstract class RowSetTestCase extends TestCase
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: $keys,
-                ownerColumns: ['tenant', 'owner'],
+                attributes: [new RowMapping(ownerColumns: ['tenant', 'owner'])],
             ),
         ]);
         $rows = $fixture->adapter->compileRowSet($schema->table($fixture->tableName))();

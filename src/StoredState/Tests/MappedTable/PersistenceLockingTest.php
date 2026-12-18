@@ -14,6 +14,7 @@ use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -247,7 +248,7 @@ final class PersistenceLockingTest extends RowSetTestCase
                                 new ColumnDefinition('id', type: 'text'),
                             ],
                             primaryKey: ['tenant', 'owner', 'id'],
-                            ownerColumns: ['tenant', 'owner'],
+                            attributes: [new RowMapping(ownerColumns: ['tenant', 'owner'])],
                         ),
                     )();
                     $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);

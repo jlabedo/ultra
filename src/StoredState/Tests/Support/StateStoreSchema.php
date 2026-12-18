@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore\Tests\Support;
 
-use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -24,9 +24,6 @@ final class StateStoreSchema
     public const string CONVENTIONAL_NAMES = 'conventional_names';
 
     #[DefineSchema]
-    #[MapTable(self::ORDER_LINES)]
-    #[MapTable('projects', scope: ['tenant'])]
-    #[MapTable('tasks', serviceId: 'task_rows', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return self::schema();
@@ -43,6 +40,7 @@ final class StateStoreSchema
                     new ColumnDefinition('title', type: ColumnType::Text),
                 ],
                 primaryKey: ['project_id'],
+                attributes: [new RowMapping(scope: ['tenant'])],
             ),
             new TableDefinition(
                 'tasks',
@@ -54,7 +52,7 @@ final class StateStoreSchema
                     new ColumnDefinition('title', type: ColumnType::Text),
                 ],
                 primaryKey: ['project_id', 'task_id'],
-                owner: 'owner',
+                attributes: [new RowMapping(scope: ['tenant'], owner: 'owner')],
                 foreignKeys: [
                     'owner' => new ForeignKeyDefinition('projects', ['project_id' => 'project_id']),
                 ],
@@ -69,6 +67,7 @@ final class StateStoreSchema
                     new ColumnDefinition('shipping_zip', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
+                attributes: $withOrderLinesOwner ? [] : [new RowMapping()],
             ),
             new TableDefinition(
                 self::ORDER_LINES,
@@ -79,8 +78,9 @@ final class StateStoreSchema
                     new ColumnDefinition('quantity', type: ColumnType::Int32),
                 ],
                 primaryKey: ['order_id', 'line_id'],
-                owner: $withOrderLinesOwner ? 'owner' : null,
-                ownerColumns: $withOrderLinesOwner ? [] : ['order_id'],
+                attributes: [
+                    $withOrderLinesOwner ? new RowMapping(owner: 'owner') : new RowMapping(ownerColumns: ['order_id']),
+                ],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, ['order_id' => 'order_id'])],
             ),
             new TableDefinition(
@@ -101,7 +101,7 @@ final class StateStoreSchema
                     new ColumnDefinition('quantity', type: ColumnType::Int32),
                 ],
                 primaryKey: ['tenant_id', 'order_number', 'line_sku', 'line_variant'],
-                owner: 'owner',
+                attributes: [new RowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::COMPOSITE_ORDERS, [
                     'tenant_id' => 'tenant_id',
                     'order_number' => 'order_number',

@@ -176,12 +176,6 @@ final readonly class SchemaDefinition
             $policies[$key] = $policy;
         }
 
-        $leftOwner = $left->owner ?? $left->ownerColumns;
-        $rightOwner = $right->owner ?? $right->ownerColumns;
-        if ([] !== $leftOwner && [] !== $rightOwner && $leftOwner !== $rightOwner) {
-            throw new \InvalidArgumentException(sprintf('Conflicting owner for table "%s".', $left->id));
-        }
-
         return new TableDefinition(
             id: $left->id,
             name: $name,
@@ -193,8 +187,7 @@ final readonly class SchemaDefinition
             checks: $checks,
             rowLevelSecurity: $left->rowLevelSecurity ?? $right->rowLevelSecurity,
             policies: $policies,
-            owner: $left->owner ?? $right->owner,
-            ownerColumns: [] === $left->ownerColumns ? $right->ownerColumns : $left->ownerColumns,
+            attributes: [...$left->attributes, ...$right->attributes],
         );
     }
 

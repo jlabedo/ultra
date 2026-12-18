@@ -125,8 +125,7 @@ final class StateStoreFixture
             if (!isset($required[$table->id])) {
                 continue;
             }
-            $scope = in_array($table->id, ['projects', 'tasks'], true) ? ['tenant'] : [];
-            $rowSets[$table->id] = $factory->compileRowSet($table, schema: $schema, scope: $scope)();
+            $rowSets[$table->id] = $factory->compileRowSet($table, schema: $schema)();
         }
         $unitOfWork = new MappedTableUnitOfWork($rowSets, $factory, queryGuards: $guards);
         $bindings = new StateRowSets($rowSets, $unitOfWork);

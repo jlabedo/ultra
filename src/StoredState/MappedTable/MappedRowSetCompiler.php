@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Ultra\Schema\ColumnCodec;
-use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 
@@ -13,17 +12,14 @@ use Ultra\Schema\TableDefinition;
 final class MappedRowSetCompiler
 {
     /**
-     * @param list<string> $scope
      * @param array<string, class-string<ColumnCodec>> $codecServices
      */
     public static function compile(
         TableDefinition $table,
         ?SchemaDefinition $schema = null,
-        bool $singleWriter = false,
         array $codecServices = [],
-        ?string $ownerService = null,
-        array $scope = [],
     ): MappedRowSetMapping {
+        $mapping = RowMapping::forTable($table) ?? new RowMapping();
         if ([] === $table->primaryKey) {
             throw new \InvalidArgumentException(sprintf(
                 'Mapped schema table "%s" requires a primary key.',
@@ -60,9 +56,9 @@ final class MappedRowSetCompiler
                     $table->id,
                 ))
             )->name,
-            $table->ownerColumns,
+            $mapping->ownerColumns,
         );
-        $reference = self::ownerReference($table);
+        $reference = $mapping->ownerReference($table);
         $owner = null;
         if (null !== $reference) {
             if (null === $schema) {
@@ -80,33 +76,17 @@ final class MappedRowSetCompiler
                     $parent->id,
                 ));
             }
-            $owner = new MappedRowSetOwner($ownerService ?? $parent->id, $reference->physicalColumns($table, $parent));
+            $owner = new MappedRowSetOwner($parent->id, $reference->physicalColumns($table, $parent));
         }
 
         return new MappedRowSetMapping(
-            $table->id,
             $table->name,
             $columns,
             $key,
             $ownerColumns,
             $owner,
-            $singleWriter,
-            $scope,
-        );
-    }
-
-    public static function ownerReference(TableDefinition $table): ?ForeignKeyDefinition
-    {
-        if (null === $table->owner) {
-            return null;
-        }
-
-        return (
-            $table->foreignKeys[$table->owner] ?? throw new \InvalidArgumentException(sprintf(
-                'Unknown owner foreign key "%s" on schema table "%s".',
-                $table->owner,
-                $table->id,
-            ))
+            $mapping->singleWriter,
+            $mapping->scope,
         );
     }
 }

@@ -335,11 +335,19 @@ new ColumnDefinition('metadata', type: 'hstore');
 Schema can reference types supplied by extensions or the application. Create and alter those types
 in explicit SQL migrations. Mapped Table documents the [types it can expose](../stored-state/mapped-table.md#column-types).
 
-A `ColumnDefinition` can declare a `codec` for application values. A `TableDefinition` can declare
-an `owner` foreign key or `ownerColumns` for a collection. Schema preserves these declarations
-when it assembles fragments. Migration comparison and snapshots use the physical schema.
-[Mapped Table](../stored-state/mapped-table.md#compile-row-sets-from-schema) uses the runtime
-declarations when it compiles a row set.
+### Table attributes
+
+`TableDefinition::attributes` accepts a list of objects for consumers of the schema.
+`SchemaDefinition::merge()` appends them in fragment order, preserving duplicates.
+Use `$table->attributesOf(MyDeclaration::class)` to read all matching objects, including
+implementations of an interface. The consumer defines their meaning and validates
+how many can appear on one table.
+
+For example, [Mapped Table](../stored-state/mapped-table.md#compile-row-sets-from-schema)
+uses `RowMapping` to declare row sets and collection ownership. Foreign keys remain
+physical constraints on the table. A `ColumnDefinition` can also declare a `codec`
+for application values. Table attributes and codecs are excluded from migration
+comparison, generated SQL and schema snapshots.
 
 ## Symfony discovery
 
@@ -356,7 +364,9 @@ Each declared method takes no parameters and returns a `SchemaDefinition`. A ser
 methods. Symfony invokes static methods once during compilation, even when several service definitions
 declare the same method. A service such as a projection can declare a static fragment and still be
 autowired and injected normally. Static fragments must resolve their foreign keys during compilation
-so that compiler passes such as MappedTable can use them.
+so that compiler passes such as MappedTable can use them. Register static fragments
+before schema discovery at priority `1`. Consumers at the default priority can then
+read the merged schema. The compiler discards it at priority `-100`.
 
 For instance methods, the compiler passes service factories and method names to the Symfony migration
 command. The command calls those methods when it generates a migration and merges their fragments with the
@@ -370,7 +380,7 @@ The tests live together under [src/Schema/Tests](../../src/Schema/Tests), organi
 
 | Guarantee | Suite |
 | --- | --- |
-| Fragments combine by identity, preserve explicit names and reject conflicting or duplicate definitions | [DefinitionCompositionTest](../../src/Schema/Tests/DefinitionCompositionTest.php) |
+| Fragments combine by identity, preserve explicit names and ordered attributes, reject conflicting definitions and keep consumer metadata out of migrations | [DefinitionCompositionTest](../../src/Schema/Tests/DefinitionCompositionTest.php) |
 | Comparison preserves index identities and rejects unsupported changes to primary keys and inline column constraints | [SchemaComparisonTest](../../src/Schema/Tests/SchemaComparisonTest.php) |
 | Column changes have minimal inspectable payloads; renames preserve stored rows; dependent operations address resolved names; generated SQL applies types, defaults, constraints, indexes and management comments | [ExecutableMigrationTest](../../src/Schema/Tests/ExecutableMigrationTest.php) |
 | Composite keys resolve column IDs to physical names, foreign keys enforce the declared timing and delete action, and named table checks can be added and replaced when tables and columns change | [RelationalConstraintsTest](../../src/Schema/Tests/RelationalConstraintsTest.php) |

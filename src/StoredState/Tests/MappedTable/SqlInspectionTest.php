@@ -23,6 +23,7 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\FlushSqlSnapshot;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -80,8 +81,8 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('name', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(scope: ['tenant', 'region'])],
             ),
-            scope: ['tenant', 'region'],
         )();
         $unit = new MappedTableUnitOfWork(['products' => $rows], $adapter);
         $scope = ['tenant' => 'a', 'region' => 1];
@@ -138,8 +139,8 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(singleWriter: $singleWriter)],
             ),
-            singleWriter: $singleWriter,
         )();
         $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);
 
@@ -204,8 +205,8 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(singleWriter: $singleWriter)],
             ),
-            singleWriter: $singleWriter,
         )();
         $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
 
@@ -440,8 +441,8 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(singleWriter: $singleWriter)],
             ),
-            singleWriter: $singleWriter,
         )();
         $unit = new MappedTableUnitOfWork(['conditional_rows' => $rows], $adapter);
         $conditional = static function (
@@ -553,8 +554,8 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('note', type: 'text', nullable: true, defaultExpression: "'default'"),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(singleWriter: true)],
             ),
-            singleWriter: true,
         )();
         $unit = new MappedTableUnitOfWork(['replaced_rows' => $rows], $adapter);
         $buffer = static function (string $expectedNote) use ($rows): void {
@@ -616,9 +617,8 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('id', type: 'text'),
                 ],
                 primaryKey: ['owner', 'id'],
-                ownerColumns: ['owner'],
+                attributes: [new RowMapping(ownerColumns: ['owner'], singleWriter: true)],
             ),
-            singleWriter: true,
         )();
         $unit = new MappedTableUnitOfWork(['reconciled_rows' => $rows], $adapter);
         $rows->expectSameRowKeysForOwner(['owner' => 'a'], [
@@ -872,7 +872,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['owner_id', 'id'],
-                ownerColumns: ['owner_id'],
+                attributes: [new RowMapping(ownerColumns: ['owner_id'])],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('owner_read_rows'))();
@@ -913,7 +913,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('id', type: 'text'),
                 ],
                 primaryKey: ['tenant', 'owner_id', 'id'],
-                ownerColumns: ['tenant', 'owner_id'],
+                attributes: [new RowMapping(ownerColumns: ['tenant', 'owner_id'])],
             ),
         )();
         $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);

@@ -15,6 +15,7 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -331,6 +332,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                     new ColumnDefinition('tenant', type: ColumnType::Uuid),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(scope: ['tenant'])],
             );
             $guard = new QueryGuardDefinition('usage', [new QueryGuardDependency($tableName, 'tenant')]);
             $other = PostgresConnectionSupport::sharedConnection(
@@ -340,8 +342,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             try {
                 $readAdapter = new PostgresMappedTableAdapter($connection);
                 $writeAdapter = new PostgresMappedTableAdapter($other);
-                $readRows = $readAdapter->compileRowSet($definition, scope: ['tenant'])();
-                $writeRows = $writeAdapter->compileRowSet($definition, scope: ['tenant'])();
+                $readRows = $readAdapter->compileRowSet($definition)();
+                $writeRows = $writeAdapter->compileRowSet($definition)();
                 $reader = new MappedTableUnitOfWork([$tableName => $readRows], $readAdapter, queryGuards: [$guard]);
                 $writer = new MappedTableUnitOfWork([$tableName => $writeRows], $writeAdapter, queryGuards: [$guard]);
 
@@ -377,8 +379,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                         new ColumnDefinition('status', type: 'uuid'),
                     ],
                     primaryKey: ['id'],
+                    attributes: [new RowMapping(scope: ['status'])],
                 ),
-                scope: ['status'],
             )();
             $registry = new MappedTableUnitOfWork(['manual_state' => $rows], $adapter);
             $metadata = new StateMetadata(
@@ -649,7 +651,7 @@ final class CooperativeSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: $collection ? ['id', 'status', 'version_a'] : ['id'],
-                ownerColumns: $collection ? ['status', 'version_a'] : [],
+                attributes: [new RowMapping(ownerColumns: $collection ? ['status', 'version_a'] : [])],
             ),
         ]);
 

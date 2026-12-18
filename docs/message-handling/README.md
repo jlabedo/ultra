@@ -92,8 +92,9 @@ the command and query index used by decisions.
 
 For custom Symfony compiler passes, routing runs at priority `0`. Default declarations
 and queue collection follow at `-1`. Routing and stored state compilation share the
-same state declarations, so either can run first. Register table activations and
-state resources before either pass reads them. Decisions and readers validate
+same state declarations, so either can run first. Register static [schema fragments](../schema/README.md#symfony-discovery)
+before discovery at priority `1` so routing can read each table's `RowMapping` scope.
+Register state resources before routing or stored state compilation reads them. Decisions and readers validate
 [scope bindings](decisions.md#stored-state-scope) when routing is compiled.
 
 ## Message context

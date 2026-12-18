@@ -171,8 +171,8 @@ its own changes. Without a unit of work, the runtime only invokes handlers and t
 
 ### Mapped row sets in Symfony
 
-Declare the read model with [`#[MapTable('account_balance')]`](../stored-state/mapped-table.md#compile-row-sets-from-schema).
-Inject the shared row set by service ID into the projection or its repository.
+Add [`attributes: [new RowMapping()]`](../stored-state/mapped-table.md#compile-row-sets-from-schema)
+to the `account_balance` table. Inject the shared row set by table ID into the projection or its repository.
 
 Use the EventStore history as the source for replay. A projection can read its own read
 model while applying events. Reserve writes to that model for the projection and use a

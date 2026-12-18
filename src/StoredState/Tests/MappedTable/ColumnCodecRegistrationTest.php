@@ -9,10 +9,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Attribute\DefineSchema;
@@ -101,7 +101,7 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         $builder->register(LevelsSchema::class)->setAutoconfigured(true);
         new MappedTableExtension()->build($builder);
         $builder->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setSynthetic(true);
-        $builder->setAlias('public.levels', 'test.levels')->setPublic(true);
+        $builder->setAlias('public.levels', 'levels')->setPublic(true);
         $builder->register('test.level_prefix', LevelPrefix::class)->setArguments(['rank:']);
         $builder->register('test.level_codec', LevelCodec::class)->setArguments([new Reference('test.level_prefix')]);
         $builder->compile();
@@ -136,7 +136,6 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
 final class LevelsSchema
 {
     #[DefineSchema]
-    #[MapTable('levels', serviceId: 'test.levels')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([new TableDefinition(
@@ -147,6 +146,7 @@ final class LevelsSchema
                 new ColumnDefinition('level', type: 'smallint', codec: 'test.level_codec'),
             ],
             primaryKey: ['id'],
+            attributes: [new RowMapping()],
         )]);
     }
 }

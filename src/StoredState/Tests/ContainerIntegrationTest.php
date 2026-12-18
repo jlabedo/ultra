@@ -13,7 +13,6 @@ use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore\EventStore;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
@@ -22,6 +21,7 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Mapper_Bundle\TagNames as MapperTagNames;
@@ -631,7 +631,6 @@ final class BundleOrdersSchema
     public const string ORDERS = 'orders';
 
     #[DefineSchema]
-    #[MapTable(self::ORDERS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -644,6 +643,7 @@ final class BundleOrdersSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }
@@ -830,8 +830,6 @@ final readonly class BundleOrderEnumView
 final class ScopeOnlyStateStoreSchema
 {
     #[DefineSchema]
-    #[MapTable(StateStoreSchema::ORDERS)]
-    #[MapTable(StateStoreSchema::ORDER_LINES)]
     public static function definition(): SchemaDefinition
     {
         return StateStoreSchema::schema(withOrderLinesOwner: false);
@@ -843,6 +841,6 @@ final class UnmappedStateStoreSchema
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
-        return StateStoreSchema::schema();
+        return new SchemaDefinition([StateStoreSchema::schema()->table(StateStoreSchema::ORDERS)]);
     }
 }

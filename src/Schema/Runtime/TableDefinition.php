@@ -21,8 +21,7 @@ final readonly class TableDefinition
      * @param array<string, ForeignKeyDefinition> $foreignKeys By constraint name.
      * @param array<string, string> $checks SQL expressions by constraint name.
      * @param array<array-key, PostgresPolicyDefinition> $policies By policy name.
-     * @param ?string $owner Declared foreign key that defines a mapped collection and its persistence dependency.
-     * @param list<string> $ownerColumns Scope of a mapped collection without a persistence dependency.
+     * @param list<object> $attributes Consumer declarations excluded from migrations.
      */
     public function __construct(
         public string $id,
@@ -35,15 +34,12 @@ final readonly class TableDefinition
         public array $checks = [],
         public ?RowLevelSecurity $rowLevelSecurity = null,
         public array $policies = [],
-        public ?string $owner = null,
-        public array $ownerColumns = [],
+        public array $attributes = [],
     ) {
         $this->name = $name ?? $this->id;
         $this->hasExplicitName = $hasExplicitName ?? null !== $name;
 
-        if (null !== $owner && [] !== $ownerColumns) {
-            throw new \InvalidArgumentException('Choose a foreign-key owner or owner columns for a table.');
-        }
+        self::validateAttributes($attributes);
 
         $columnIds = [];
         $columnNames = [];
@@ -131,6 +127,35 @@ final readonly class TableDefinition
                 throw new \InvalidArgumentException(sprintf('A policy on table "%s" needs a valid name.', $this->id));
             }
         }
+    }
+
+    /** @param array<array-key, mixed> $attributes */
+    private static function validateAttributes(array $attributes): void
+    {
+        if (
+            !array_is_list($attributes)
+            || !array_all($attributes, static fn(mixed $attribute): bool => is_object($attribute))
+        ) {
+            throw new \InvalidArgumentException('Table attributes must be a list of objects.');
+        }
+    }
+
+    /**
+     * @template T of object
+     * @param class-string<T> $class
+     * @return list<T>
+     */
+    public function attributesOf(string $class): array
+    {
+        $matches = [];
+        foreach ($this->attributes as $attribute) {
+            if (!$attribute instanceof $class) {
+                continue;
+            }
+            $matches[] = $attribute;
+        }
+
+        return $matches;
     }
 
     /**

@@ -164,8 +164,7 @@ final class SchemaExpansion
             $checks,
             $requested->rowLevelSecurity,
             $requested->policies,
-            $requested->owner,
-            $requested->ownerColumns,
+            $requested->attributes,
         );
     }
 

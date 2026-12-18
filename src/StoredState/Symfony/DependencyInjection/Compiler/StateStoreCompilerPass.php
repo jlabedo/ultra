@@ -85,7 +85,7 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             $rowSets = new StateRowSetBindings($mappings, $identityShapes, $normalizers, $asValue);
             $bindings = $rowSets->compile($rootMetadata);
             foreach ($rootMetadata as $class => $metadata) {
-                $mapping = $mappings[$bindings[$metadata->tableId]];
+                $mapping = $mappings[$metadata->tableId];
                 $scope = $declarations->scopeFor($class, $mapping->scopeColumns);
                 if ([] !== $scope) {
                     $rootMetadata[$class] = $metadata->withScopeProperties($scope);
@@ -107,7 +107,7 @@ final class StateStoreCompilerPass implements CompilerPassInterface
         $container
             ->register(StateRowSets::class, StateRowSets::class)
             ->setArguments([
-                array_map(static fn(string $definition): Reference => new Reference($definition), $bindings),
+                $bindings,
                 new Reference(MappedTableUnitOfWork::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             ]);
     }

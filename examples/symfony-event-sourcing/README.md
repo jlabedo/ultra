@@ -70,7 +70,7 @@ et la même connexion DBAL, fournie par DoctrineBundle et configurée dans
 [intégration Symfony](../../docs/transactions/symfony.md).
 
 [OrderSummary](src/Projection/OrderSummary.php) reçoit son [dépôt](src/Projection/OrderSummaryRepository.php)
-par constructeur. L’attribut `#[MapTable]` sur la définition dans
+par constructeur. La déclaration `attributes: [new RowMapping()]` dans
 [OrderSummarySchema](src/Projection/OrderSummarySchema.php) rattache la table au
 même coordinateur que les écritures de l’application. Le worker réutilise ce
 coordinateur pour chaque lot dans sa propre transaction.

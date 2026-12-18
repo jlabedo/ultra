@@ -30,7 +30,8 @@ if (null !== $state) {
 
 ## Scoped states
 
-For a [scoped table](mapped-table.md#row-scope), keep `#[StateId]` on the global ID.
+For a [scoped table](mapped-table.md#row-scope), declare `new RowMapping(scope: ['organization_id'])`
+in the table attributes and keep `#[StateId]` on the global ID.
 Map each scope column to a regular property on every root state for that table.
 Use property names in the store, even with a custom column name.
 

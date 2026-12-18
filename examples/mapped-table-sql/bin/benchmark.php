@@ -10,6 +10,7 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -137,7 +138,7 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
                 new ColumnDefinition('status', type: ColumnType::Text),
             ],
             primaryKey: ['owner', 'id'],
-            ownerColumns: ['owner'],
+            attributes: [new RowMapping(ownerColumns: ['owner'])],
         ),
     ]);
     $adapter = new PostgresMappedTableAdapter($connection);

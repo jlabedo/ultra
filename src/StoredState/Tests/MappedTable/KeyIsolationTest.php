@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Codec\ScalarCodec;
 use Ultra\Schema\ColumnCodec;
@@ -226,7 +227,7 @@ final class KeyIsolationTest extends RowSetTestCase
                     new ColumnDefinition('id', type: 'integer'),
                 ],
                 primaryKey: ['owner', 'id'],
-                ownerColumns: ['owner'],
+                attributes: [new RowMapping(ownerColumns: ['owner'])],
             ),
         )();
         $rows->withKey(['owner' => '01', 'id' => '02'])->insert();

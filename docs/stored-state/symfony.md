@@ -1,15 +1,14 @@
 # State Store Bundle
 
 `StateStoreExtension` wires the state store into Symfony's dependency injection container. The default
-`Ultra\SymfonyBundle\UltraBundle` includes this extension and `MappedTableExtension` when installed.
-In a custom container, build both extensions before compilation, alongside the mapper and unit-of-work extensions.
+`Ultra\SymfonyBundle\UltraBundle` includes this extension, `SchemaExtension` and `MappedTableExtension` when installed.
+In a custom container, build all three extensions before compilation, alongside the mapper and unit-of-work extensions.
 
 ## Services and state discovery
 
-Register the independent [MappedTable definitions](mapped-table.md#defined-row-sets-and-owner-collections)
+Register the [static schema fragments](mapped-table.md#compile-row-sets-from-schema)
 and `#[Ultra\StateStore\Attribute\State]` classes as autoconfigured resources. Register repositories as
-autowired services. The compiler binds roots and collection items by [Schema table ID](mapping.md#mapping),
-including when the row set uses a custom `serviceId`.
+autowired services. The compiler binds roots and collection items by [Schema table ID](mapping.md#mapping).
 StateStore and services injecting the row set by definition share the same instance. The composite unit of
 work enrolls a single `MappedTableUnitOfWork` for these row sets.
 

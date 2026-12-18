@@ -16,6 +16,7 @@ use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetMapping;
 use Ultra\MappedTable\MappedRowSetOwner;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Codec\TextCodec;
@@ -253,14 +254,12 @@ final class FlushCoordinationTest extends RowSetTestCase
         $text = new MappedColumn(false, new TextCodec(), 'text');
         $columns = ['owner' => $text, 'id' => $text];
         $orders = $parent->adapter->createDefined(new MappedRowSetMapping(
-            FlushSchema::ORDERS,
             $parent->tableName,
             $columns,
             ['owner', 'id'],
             owner: new MappedRowSetOwner(FlushSchema::LINES, ['owner' => 'id']),
         ));
         $lines = $child->adapter->createDefined(new MappedRowSetMapping(
-            FlushSchema::LINES,
             $child->tableName,
             $columns,
             ['owner', 'id'],
@@ -346,7 +345,7 @@ final class FlushSchema
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['order_tenant', 'order_id', 'id'],
-                owner: 'owner',
+                attributes: [new RowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, [
                     'order_tenant' => 'tenant',
                     'order_id' => 'id',

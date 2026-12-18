@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ComplianceExample;
 
-use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -19,9 +19,6 @@ final class ComplianceSchema
     public const string ELIGIBILITY = 'compliance_eligibility';
 
     #[DefineSchema]
-    #[MapTable(self::EVIDENCE)]
-    #[MapTable(self::QUALIFICATIONS)]
-    #[MapTable(self::ELIGIBILITY)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -41,6 +38,7 @@ final class ComplianceSchema
                     ]),
                 ],
                 primaryKey: ['account_id', 'subject_id', 'evidence_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::QUALIFICATIONS,
@@ -51,6 +49,7 @@ final class ComplianceSchema
                     new ColumnDefinition('ready', type: ColumnType::Boolean, defaultExpression: 'false'),
                 ],
                 primaryKey: ['account_id', 'qualification_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::ELIGIBILITY,
@@ -67,6 +66,7 @@ final class ComplianceSchema
                     ]),
                 ],
                 primaryKey: ['account_id', 'subject_id', 'qualification_id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }

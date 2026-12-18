@@ -13,6 +13,7 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -92,11 +93,14 @@ final class RowSetFixture
         bool $singleWriter = false,
         array $scope = [],
     ): MappedRowSet {
-        return ($adapter ?? $this->adapter)->compileRowSet(
-            $this->definition,
-            singleWriter: $singleWriter,
-            scope: $scope,
-        )();
+        $table = new TableDefinition(
+            $this->tableName,
+            columns: $this->definition->columns,
+            primaryKey: $this->keyColumns,
+            attributes: [new RowMapping(scope: $scope, singleWriter: $singleWriter)],
+        );
+
+        return ($adapter ?? $this->adapter)->compileRowSet($table)();
     }
 
     /** @param array<string, mixed> $row */

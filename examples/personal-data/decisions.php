@@ -12,10 +12,10 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperExtension;
@@ -139,7 +139,6 @@ final readonly class EraseDoorCodes
 final class Deliveries
 {
     #[DefineSchema]
-    #[MapTable('deliveries')]
     public static function schema(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -151,6 +150,7 @@ final class Deliveries
                     new ColumnDefinition('access', type: ColumnType::Uuid, nullable: true),
                 ],
                 primaryKey: ['customer_id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }

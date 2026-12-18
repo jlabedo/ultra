@@ -12,6 +12,7 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
@@ -274,7 +275,7 @@ final class GuardStateSchema
                     new ColumnDefinition('description', type: ColumnType::Text),
                 ],
                 primaryKey: ['owner_tenant', 'owner_role', 'permission_name'],
-                owner: 'owner',
+                attributes: [new RowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ROLES, [
                     'owner_tenant' => 'tenant_id',
                     'owner_role' => 'role_id',

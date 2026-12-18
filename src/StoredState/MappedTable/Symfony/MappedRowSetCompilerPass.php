@@ -18,6 +18,7 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowSetDependencies;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\Codec\IntegerCodec;
@@ -32,41 +33,41 @@ use Ultra\UnitOfWork\TagNames;
 final class MappedRowSetCompilerPass implements CompilerPassInterface
 {
     public const string MAPPINGS = 'ultra.mapped_table.compiling.mappings';
-    public const string TABLE_TAG = 'ultra.mapped_table.table';
 
     /** @return array<string, list<string>> Scope columns by Schema table ID, before row sets are compiled. */
     public static function scopesByTableId(ContainerBuilder $container): array
     {
         $scopes = [];
-        foreach (self::configured($container) as $selection) {
-            $scopes[$selection['table']] = $selection['scope'] ?? [];
+        foreach (self::schema($container)->tables as $table) {
+            $mapping = RowMapping::forTable($table);
+            if (null === $mapping || [] === $mapping->scope) {
+                continue;
+            }
+            $scopes[$table->id] = $mapping->scope;
         }
 
         return $scopes;
     }
 
-    /** @return list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> */
-    private static function configured(ContainerBuilder $container): array
+    private static function schema(ContainerBuilder $container): SchemaDefinition
     {
-        $configured = [];
-        foreach ($container->findTaggedServiceIds(self::TABLE_TAG, throwOnAbstract: true) as $tags) {
-            /** @var list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> $tags */
-            array_push($configured, ...$tags);
-        }
-        return $configured;
+        return (
+            $container->hasParameter(SchemaExtension::COMPILED_SCHEMA)
+                ? SchemaExtension::compiledSchema($container)
+                : new SchemaDefinition([])
+        );
     }
 
     public function process(ContainerBuilder $container): void
     {
-        $configured = self::configured($container);
-        if ([] === $configured) {
+        $schema = self::schema($container);
+        $tables = RowMapping::tablesIn($schema);
+        if ([] === $tables) {
             $container->setParameter(self::MAPPINGS, []);
 
             return;
         }
 
-        $schema = SchemaExtension::compiledSchema($container);
-        $selections = $this->selectWithOwners($configured, $schema);
         $adapter = $container->findDefinition(MappedTableAdapter::class);
         if (!$adapter->isShared()) {
             throw new \LogicException('Compiled mapped row sets require a shared MappedTableAdapter.');
@@ -82,11 +83,14 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
 
         $mappings = [];
         $rowSets = [];
-        foreach ($selections as $id => $selection) {
+        foreach ($tables as $table) {
+            $id = $table->id;
+            if ('' === $id || is_numeric($id)) {
+                throw new \InvalidArgumentException('Row sets need non-empty, non-numeric service IDs.');
+            }
             if ($container->has($id)) {
                 throw new \LogicException(sprintf('Mapped row set "%s" conflicts with another service.', $id));
             }
-            $table = $schema->table($selection['table']);
             $services = [];
             $references = [];
             foreach ($table->columns as $column) {
@@ -101,14 +105,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $services[$codec] = $class;
                 $references[$column->name] = new Reference($codec);
             }
-            $mapping = MappedRowSetCompiler::compile(
-                $table,
-                $schema,
-                $selection['singleWriter'],
-                $services,
-                $selection['owner'],
-                $selection['scope'],
-            );
+            $mapping = MappedRowSetCompiler::compile($table, $schema, $services);
             $mappings[$id] = $mapping;
             $rowSets[$id] = new Reference($id);
             $columns = [];
@@ -162,71 +159,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         if ($postgres) {
             $adapter->addTag('ultra.transaction.connection_provider');
         }
-    }
-
-    /**
-     * @param list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> $configured
-     * @return array<string, array{table: string, singleWriter: bool, scope: list<string>, owner: ?string}>
-     */
-    private function selectWithOwners(array $configured, SchemaDefinition $schema): array
-    {
-        $selections = [];
-        $byTable = [];
-        $queue = [];
-        foreach ($configured as $selection) {
-            [
-                'id' => $id,
-                'table' => $table,
-                'singleWriter' => $singleWriter,
-            ] = $selection;
-            if ('' === $id || is_numeric($id)) {
-                throw new \InvalidArgumentException('Row sets need non-empty, non-numeric service IDs.');
-            }
-            if (isset($selections[$id]) || isset($byTable[$table])) {
-                throw new \LogicException(sprintf('Duplicate activation of row set "%s" for table "%s".', $id, $table));
-            }
-            $selections[$id] = [
-                'table' => $table,
-                'singleWriter' => $singleWriter,
-                'scope' => $selection['scope'] ?? [],
-                'owner' => null,
-            ];
-            $byTable[$table] = $id;
-            $queue[] = $id;
-        }
-
-        for ($position = 0; $position < count($queue); ++$position) {
-            $id = $queue[$position];
-            $selection = $selections[$id];
-            $table = $schema->table($selection['table']);
-            $reference = MappedRowSetCompiler::ownerReference($table);
-            if (null === $reference) {
-                continue;
-            }
-
-            $parent = $reference->table;
-            $owner = $byTable[$parent] ?? null;
-            if (null === $owner) {
-                if (isset($selections[$parent])) {
-                    throw new \LogicException(sprintf(
-                        'Implicit owner row set "%s" conflicts with an activated service ID.',
-                        $parent,
-                    ));
-                }
-                $owner = $parent;
-                $selections[$owner] = [
-                    'table' => $parent,
-                    'singleWriter' => false,
-                    'scope' => [],
-                    'owner' => null,
-                ];
-                $byTable[$parent] = $owner;
-                $queue[] = $owner;
-            }
-            $selections[$id]['owner'] = $owner;
-        }
-
-        return $selections;
     }
 
     private function inlineCodec(ColumnCodec $codec): Definition

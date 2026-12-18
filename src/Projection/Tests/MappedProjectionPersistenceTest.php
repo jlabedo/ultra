@@ -17,12 +17,12 @@ use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
@@ -98,7 +98,6 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             ->withClass(
                 $projection,
                 ProjectionCourseRows::class,
-                ProjectedDetailsRows::class,
                 ProjectionTablesSchema::class,
                 ApplicationMappedProjectionRows::class,
             )
@@ -242,7 +241,6 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $container->getDefinition(EventStore::class)->setPublic(true);
         $container->register(ProjectionTablesSchema::class)->setAutoconfigured(true);
         $container->register(CompiledMappedProjection::class)->setAutoconfigured(true);
-        $container->register(ProjectedDetailsRows::class)->setAutoconfigured(true);
 
         if (null !== $separate || !$shared) {
             $this->expectException(\LogicException::class);
@@ -305,9 +303,6 @@ final readonly class ProjectionCourseRows
     ) {}
 }
 
-#[MapTable(ProjectionTablesSchema::DETAILS)]
-final class ProjectedDetailsRows {}
-
 final class ProjectionTablesSchema
 {
     public const string COURSES = 'mapped_projection_courses';
@@ -315,7 +310,6 @@ final class ProjectionTablesSchema
     public const string APPLICATION = 'mapped_projection_application';
 
     #[DefineSchema]
-    #[MapTable(self::COURSES)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -326,6 +320,7 @@ final class ProjectionTablesSchema
                     new ColumnDefinition('name', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::DETAILS,
@@ -334,7 +329,7 @@ final class ProjectionTablesSchema
                     new ColumnDefinition('id', type: ColumnType::Text),
                 ],
                 primaryKey: ['course_id', 'id'],
-                owner: 'owner',
+                attributes: [new RowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::COURSES, ['course_id' => 'id'])],
             ),
             new TableDefinition(
@@ -348,5 +343,11 @@ final class ProjectionTablesSchema
     }
 }
 
-#[MapTable(ProjectionTablesSchema::APPLICATION)]
-final class ApplicationMappedProjectionRows {}
+final class ApplicationMappedProjectionRows
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(ProjectionTablesSchema::APPLICATION, attributes: [new RowMapping()])]);
+    }
+}

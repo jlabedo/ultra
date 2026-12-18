@@ -23,6 +23,7 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
 use Ultra\StateStore\Attribute\StateId;
@@ -76,8 +77,7 @@ final readonly class Runtime
 
         $rowSets = [];
         $schema = IamSchema::definition();
-        foreach (IamSchema::rowSets() as $id) {
-            $table = $schema->table($id);
+        foreach (RowMapping::tablesIn($schema) as $id => $table) {
             $rowSets[$id] = $adapter->compileRowSet($table, schema: $schema)();
         }
         $mappedTables = new MappedTableUnitOfWork(

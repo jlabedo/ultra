@@ -6,6 +6,7 @@ namespace Ultra\Schema\Tests;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnDefinition;
@@ -40,21 +41,37 @@ final class DefinitionCompositionTest extends TestCase
             primaryKey: ['owner_id', 'id'],
         )]);
         $codec = new TextCodec(maxLength: 80);
+        $first = new \ArrayObject();
+        $second = new \ArrayObject();
+        $other = static fn(): string => 'unrelated';
         $runtime = new SchemaDefinition([new TableDefinition(
             'entries',
             columns: [new ColumnDefinition('value', type: 'text', codec: $codec)],
-            ownerColumns: ['owner_id'],
+            attributes: [$first, $other],
         )]);
 
-        $merged = SchemaDefinition::merge($physical, $runtime, $runtime);
+        $additional = new SchemaDefinition([new TableDefinition('entries', attributes: [$second])]);
+        $merged = SchemaDefinition::merge($physical, $runtime, $additional, $runtime);
 
         self::assertSame($codec, $merged->table('entries')->columnsById()['value']->codec);
-        self::assertSame(['owner_id'], $merged->table('entries')->ownerColumns);
+        $table = $merged->table('entries');
+        self::assertSame([$first, $other, $second, $first, $other], $table->attributes);
+        self::assertSame([$first, $second, $first], $table->attributesOf(\Traversable::class));
+        self::assertSame([], $table->attributesOf(\DateTimeImmutable::class));
         self::assertSame([], new SchemaReconciler()->reconcile($physical, $merged));
         self::assertSame(
             json_encode(SchemaDefinitionData::encode($physical), JSON_THROW_ON_ERROR),
             json_encode(SchemaDefinitionData::encode($merged), JSON_THROW_ON_ERROR),
         );
+    }
+
+    #[TestWith([['mapping' => new \stdClass()]])]
+    #[TestWith([['mapping']])]
+    public function test_table_attributes_require_a_list_of_objects(array $attributes): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Table attributes must be a list of objects.');
+        new TableDefinition('entries', attributes: $attributes);
     }
 
     public function test_fragments_reject_conflicting_codec_service_ids(): void

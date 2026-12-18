@@ -9,8 +9,9 @@ conteneur Symfony compilé. Il adresse les clés composites avec des tableaux as
 ## Ce que montre l’exemple
 
 - `WorkshopSchema` déclare les deux tables et leur relation une seule fois. Symfony découvre cette
-  définition via `#[DefineSchema]`. `#[MapTable]` active les réservations,
-  puis le compilateur active leur atelier dans le même coordinateur. La même méthode fournit
+  définition via `#[DefineSchema]`. Sur la table des réservations, `RowMapping` désigne la clé
+  étrangère vers l’atelier avec `owner`. Le compilateur active les deux tables dans le même
+  coordinateur. La même méthode fournit
   le schéma utilisé pour générer le DDL PostgreSQL.
 - La publication crée l’atelier et ses réservations initiales dans le même flush. La déclaration
   du propriétaire permet à MappedTable d’insérer l’atelier avant les réservations qui le référencent.

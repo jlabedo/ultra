@@ -184,7 +184,10 @@ Le provisionnement crée le tenant et écrit son audit dans le même flush. La c
 
 Le [schéma IAM](src/Infrastructure/Rows/IamSchema.php) fournit les définitions
 MappedTable et le DDL PostgreSQL, y compris les contraintes d’attribution et l’index
-partiel des appartenances actives.
+partiel des appartenances actives. L’[assemblage manuel](src/Infrastructure/Runtime.php)
+utilise `RowMapping::tablesIn($schema)` pour sélectionner les tables mappées.
+La table des tenants est incluse automatiquement parce qu’elle est propriétaire
+des groupes, des rôles et des sujets.
 
 La suppression explicite de StateStore figure déjà dans la TODO. Elle serait
 utile pour une purge de données, mais ne bloque pas les révocations métier de

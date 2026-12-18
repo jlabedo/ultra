@@ -16,7 +16,7 @@ use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
-use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MessageContext;
@@ -1193,8 +1193,6 @@ final class DecisionSchema
     public const string DEPENDENT_USAGES = 'dependent_usages';
 
     #[DefineSchema]
-    #[MapTable(self::ORDERS)]
-    #[MapTable(tableId: 'product_catalog', serviceId: 'product_rows', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -1207,6 +1205,7 @@ final class DecisionSchema
                     new ColumnDefinition('name', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
+                attributes: [new RowMapping(scope: ['tenant'])],
             ),
             new TableDefinition(
                 self::ORDERS,
@@ -1215,6 +1214,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::DELIVERIES,
@@ -1223,6 +1223,7 @@ final class DecisionSchema
                     new ColumnDefinition('address', type: ColumnType::Uuid),
                 ],
                 primaryKey: ['order_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::TERMS,
@@ -1231,6 +1232,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['terms_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::ACCEPTANCES,
@@ -1240,6 +1242,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['identity_id', 'terms_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::DEPENDENT_MEMBERS,
@@ -1248,6 +1251,7 @@ final class DecisionSchema
                     new ColumnDefinition('company_id', type: ColumnType::Text),
                 ],
                 primaryKey: ['member_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::DEPENDENT_COMPANIES,
@@ -1256,6 +1260,7 @@ final class DecisionSchema
                     new ColumnDefinition('monthly_minutes', type: ColumnType::Int32),
                 ],
                 primaryKey: ['company_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::DEPENDENT_USAGES,
@@ -1264,15 +1269,8 @@ final class DecisionSchema
                     new ColumnDefinition('used_minutes', type: ColumnType::Int32),
                 ],
                 primaryKey: ['company_month_id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }
 }
-
-#[MapTable(DecisionSchema::TERMS)]
-#[MapTable(DecisionSchema::DELIVERIES)]
-#[MapTable(DecisionSchema::ACCEPTANCES)]
-#[MapTable(DecisionSchema::DEPENDENT_MEMBERS)]
-#[MapTable(DecisionSchema::DEPENDENT_COMPANIES)]
-#[MapTable(DecisionSchema::DEPENDENT_USAGES)]
-final class DecisionTestTables {}

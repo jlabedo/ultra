@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
-use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -14,7 +14,6 @@ use Ultra\Schema\TableDefinition;
 final class ShipmentSchema
 {
     #[DefineSchema]
-    #[MapTable('shipment_progress')]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -27,6 +26,7 @@ final class ShipmentSchema
                     new ColumnDefinition('expired', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['order_id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }

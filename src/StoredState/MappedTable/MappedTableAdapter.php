@@ -20,16 +20,15 @@ abstract class MappedTableAdapter
     /**
      * Compile a definition once and return a factory for fresh row buffers.
      *
-     * @param list<string> $scope
      * @return \Closure(): MappedRowSet
      */
-    final public function compileRowSet(
-        TableDefinition $table,
-        ?SchemaDefinition $schema = null,
-        bool $singleWriter = false,
-        array $scope = [],
-    ): \Closure {
-        $mapping = MappedRowSetCompiler::compile($table, $schema, $singleWriter, scope: $scope);
+    final public function compileRowSet(TableDefinition $table, ?SchemaDefinition $schema = null): \Closure
+    {
+        // PHP accepts extra positional arguments. Never drop a caller's scope silently.
+        if (func_num_args() > 2) {
+            throw new \ArgumentCountError('Declare singleWriter and scope on the table with RowMapping.');
+        }
+        $mapping = MappedRowSetCompiler::compile($table, $schema);
 
         $adapter = $this;
         if ($adapter instanceof PostgresMappedTableAdapter) {

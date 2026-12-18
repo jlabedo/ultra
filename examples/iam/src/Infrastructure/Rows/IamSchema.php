@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace IamExample\Infrastructure\Rows;
 
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
@@ -46,6 +47,7 @@ final class IamSchema
                     new IndexDefinition('iam_audit_tenant', columns: ['tenant_id', 'occurred_at', 'entry_id']),
                 ],
                 primaryKey: ['entry_id'],
+                attributes: [new RowMapping()],
                 foreignKeys: [
                     'iam_audit_tenant_id_fkey' => new ForeignKeyDefinition(
                         self::TENANTS,
@@ -71,6 +73,7 @@ final class IamSchema
                     new ColumnDefinition('expires_at', type: ColumnType::TimestampWithTimeZone, nullable: true),
                 ],
                 primaryKey: ['tenant_id', 'principal_type', 'principal_id', 'role_id', 'scope_type', 'scope_id'],
+                attributes: [new RowMapping()],
                 foreignKeys: [
                     'iam_bindings_tenant_id_role_id_fkey' => new ForeignKeyDefinition(
                         self::ROLES,
@@ -90,7 +93,7 @@ final class IamSchema
                     new ColumnDefinition('active', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['tenant_id', 'group_id'],
-                owner: self::GROUP_OWNER,
+                attributes: [new RowMapping(owner: self::GROUP_OWNER)],
                 foreignKeys: [
                     self::GROUP_OWNER => new ForeignKeyDefinition(self::TENANTS, ['tenant_id' => 'tenant_id']),
                 ],
@@ -110,6 +113,7 @@ final class IamSchema
                     ),
                 ],
                 primaryKey: ['tenant_id', 'group_id', 'subject_id'],
+                attributes: [new RowMapping()],
                 foreignKeys: [
                     'iam_memberships_tenant_id_group_id_fkey' => new ForeignKeyDefinition(
                         self::GROUPS,
@@ -131,7 +135,7 @@ final class IamSchema
                     new ColumnDefinition('permission', type: ColumnType::Text),
                 ],
                 primaryKey: ['tenant_id', 'role_id', 'permission'],
-                owner: self::PERMISSION_OWNER,
+                attributes: [new RowMapping(owner: self::PERMISSION_OWNER)],
                 foreignKeys: [
                     self::PERMISSION_OWNER => new ForeignKeyDefinition(
                         self::ROLES,
@@ -149,7 +153,7 @@ final class IamSchema
                     new ColumnDefinition('active', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['tenant_id', 'role_id'],
-                owner: self::ROLE_OWNER,
+                attributes: [new RowMapping(owner: self::ROLE_OWNER)],
                 foreignKeys: [
                     self::ROLE_OWNER => new ForeignKeyDefinition(self::TENANTS, ['tenant_id' => 'tenant_id']),
                 ],
@@ -162,7 +166,7 @@ final class IamSchema
                     new ColumnDefinition('active', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['tenant_id', 'subject_id'],
-                owner: self::SUBJECT_OWNER,
+                attributes: [new RowMapping(owner: self::SUBJECT_OWNER)],
                 foreignKeys: [
                     self::SUBJECT_OWNER => new ForeignKeyDefinition(self::TENANTS, ['tenant_id' => 'tenant_id']),
                 ],
@@ -175,20 +179,5 @@ final class IamSchema
                 primaryKey: ['tenant_id'],
             ),
         ]);
-    }
-
-    /** @return list<string> */
-    public static function rowSets(): array
-    {
-        return [
-            self::AUDIT,
-            self::BINDINGS,
-            self::GROUPS,
-            self::MEMBERSHIPS,
-            self::ROLE_PERMISSIONS,
-            self::ROLES,
-            self::SUBJECTS,
-            self::TENANTS,
-        ];
     }
 }

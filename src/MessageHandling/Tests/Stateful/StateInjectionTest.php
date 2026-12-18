@@ -16,10 +16,13 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\MutableDomainId;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\Symfony\MappedRowSetCompilerPass;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling_Compiler\DefaultMessageDeclarations;
 use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
+use Ultra\Schema\SchemaDefinition;
+use Ultra\Schema\Symfony\SchemaExtension;
+use Ultra\Schema\TableDefinition;
 use Ultra\StatefulMessageHandling\Tests\Example\Command\CreateCourseCommand;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StateStore\Exception\StateNotFoundException;
@@ -442,16 +445,21 @@ final class StateInjectionTest extends DecisionTestCase
 
             public function process(ContainerBuilder $container): void
             {
-                $tag = MappedRowSetCompilerPass::TABLE_TAG;
-                foreach ($container->findTaggedServiceIds($tag) as $id => $tables) {
-                    $definition = $container->getDefinition($id)->clearTag($tag);
-                    foreach ($tables as $table) {
-                        if ('product_catalog' === $table['table']) {
-                            $table['scope'] = [];
-                        }
-                        $definition->addTag($tag, $table);
+                $schema = SchemaExtension::compiledSchema($container);
+                $tables = $schema->tables;
+                foreach ($tables as $index => $table) {
+                    if ('product_catalog' !== $table->id) {
+                        continue;
                     }
+                    $tables[$index] = new TableDefinition(
+                        $table->id,
+                        $table->name,
+                        $table->columns,
+                        primaryKey: $table->primaryKey,
+                        attributes: [new RowMapping()],
+                    );
                 }
+                $container->setParameter(SchemaExtension::COMPILED_SCHEMA, [new SchemaDefinition($tables)]);
             }
         });
 

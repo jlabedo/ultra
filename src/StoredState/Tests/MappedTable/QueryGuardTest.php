@@ -20,6 +20,7 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\RowCondition;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -53,8 +54,9 @@ final class QueryGuardTest extends RowSetTestCase
                 new ColumnDefinition('tenant', type: ColumnType::Uuid),
             ],
             primaryKey: ['id'],
+            attributes: [new RowMapping(scope: $scoped ? ['tenant'] : [])],
         );
-        $rows = $adapter->compileRowSet($table, scope: $scoped ? ['tenant'] : [])();
+        $rows = $adapter->compileRowSet($table)();
         $unit = new MappedTableUnitOfWork(['products' => $rows], $adapter, queryGuards: [
             new QueryGuardDefinition('usage', [new QueryGuardDependency('products', 'tenant')]),
         ]);
@@ -556,7 +558,7 @@ final class GuardedSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['owner', 'id'],
-                ownerColumns: ['owner'],
+                attributes: [new RowMapping(ownerColumns: ['owner'])],
             ),
         ]);
 

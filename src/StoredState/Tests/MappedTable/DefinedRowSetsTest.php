@@ -13,7 +13,6 @@ use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\Guard\QueryGuardRules;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
@@ -25,6 +24,7 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
+use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -343,7 +343,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['id', 'owner'],
-                ownerColumns: ['owner'],
+                attributes: [new RowMapping(ownerColumns: ['owner'])],
             ),
         ]);
         $rows = $fixture->adapter->compileRowSet($schema->table($table))();
@@ -395,7 +395,6 @@ final class CompileTimeRowsSchema
     public static int $definitions = 0;
 
     #[DefineSchema]
-    #[MapTable(self::ORDERS)]
     public static function definition(): SchemaDefinition
     {
         ++self::$definitions;
@@ -405,6 +404,7 @@ final class CompileTimeRowsSchema
                 self::ORDERS,
                 columns: [new ColumnDefinition('id', type: ColumnType::Text)],
                 primaryKey: ['id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::LINES,
@@ -416,7 +416,6 @@ final class CompileTimeRowsSchema
                 ],
                 primaryKey: ['owner', 'id'],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, ['owner' => 'id'])],
-                owner: 'owner',
             ),
         ]);
     }
@@ -458,8 +457,25 @@ final readonly class AttributeGuardReader
     }
 }
 
-#[MapTable(CompileTimeRowsSchema::LINES)]
-final class CompileTimeLines {}
+final class CompileTimeLines
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(CompileTimeRowsSchema::LINES, attributes: [new RowMapping(
+            owner: 'owner',
+        )])]);
+    }
+}
 
-#[MapTable(CompileTimeRowsSchema::LINES, singleWriter: true)]
-final class SingleWriterCompileTimeLines {}
+final class SingleWriterCompileTimeLines
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(CompileTimeRowsSchema::LINES, attributes: [new RowMapping(
+            owner: 'owner',
+            singleWriter: true,
+        )])]);
+    }
+}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore_Bundle\DependencyInjection\Compiler;
 
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\CollectionType;
 use Symfony\Component\TypeInfo\Type\ObjectType;
@@ -24,9 +25,6 @@ use Ultra\StateStore\StateMetadata;
  */
 final readonly class StateRowSetBindings
 {
-    /** @var array<string, string> */
-    private array $byTableId;
-
     private CodeGeneratorBuilderRegistry $generators;
 
     private TypeResolver $typeResolver;
@@ -43,11 +41,6 @@ final readonly class StateRowSetBindings
         private array $runtimeNormalizers,
         array $asValue = [],
     ) {
-        $byTableId = [];
-        foreach ($mappings as $definition => $mapping) {
-            $byTableId[$mapping->tableId] = $definition;
-        }
-        $this->byTableId = $byTableId;
         $this->generators = new CodeGeneratorBuilderRegistry(
             array_fill_keys(array_keys($runtimeNormalizers), true),
             $asValue,
@@ -57,16 +50,15 @@ final readonly class StateRowSetBindings
 
     /**
      * @param iterable<StateMetadata> $states
-     * @return array<string, string>
+     * @return array<string, Reference>
      */
     public function compile(iterable $states): array
     {
         $bindings = [];
         foreach ($states as $state) {
             $context = sprintf('State "%s"', $state->stateClass);
-            $definition = $this->bind($context, $state->tableId, $state->keyColumns());
-            $bindings[$state->tableId] = $definition;
-            $mapping = $this->mappings[$definition];
+            $mapping = $this->bind($context, $state->tableId, $state->keyColumns());
+            $bindings[$state->tableId] = new Reference($state->tableId);
             $this->assertIdentity($context, $state->stateClass, $state->idPropertyColumns, $mapping);
             $this->assertProperties($context, $state->stateClass, $state->propertyColumns, $mapping);
 
@@ -93,9 +85,8 @@ final readonly class StateRowSetBindings
                     ));
                 }
 
-                $child = $this->bind($collectionContext, $collection->tableId, $collection->keyColumns());
-                $bindings[$collection->tableId] = $child;
-                $childMapping = $this->mappings[$child];
+                $childMapping = $this->bind($collectionContext, $collection->tableId, $collection->keyColumns());
+                $bindings[$collection->tableId] = new Reference($collection->tableId);
                 $owner = $childMapping->owner;
                 if ([] !== array_intersect($collection->itemPropertyColumns, $mapping->scopeColumns)) {
                     throw new InvalidStateConfigurationException(sprintf(
@@ -110,11 +101,11 @@ final readonly class StateRowSetBindings
                 $declaredOwnerColumns = $owner->columns ?? [];
                 ksort($ownerColumns, SORT_STRING);
                 ksort($declaredOwnerColumns, SORT_STRING);
-                if ($owner?->definition !== $definition || $declaredOwnerColumns !== $ownerColumns) {
+                if ($owner?->definition !== $state->tableId || $declaredOwnerColumns !== $ownerColumns) {
                     throw new InvalidStateConfigurationException(sprintf(
                         '%s must match the owner dependency of mapped row set "%s".',
                         $collectionContext,
-                        $child,
+                        $collection->tableId,
                     ));
                 }
                 $this->assertIdentity(
@@ -140,23 +131,23 @@ final readonly class StateRowSetBindings
     /**
      * @param list<string> $keys
      */
-    private function bind(string $context, string $table, array $keys): string
+    private function bind(string $context, string $table, array $keys): MappedRowSetMapping
     {
-        $definition = $this->byTableId[$table] ?? throw new InvalidStateConfigurationException(sprintf(
+        $mapping = $this->mappings[$table] ?? throw new InvalidStateConfigurationException(sprintf(
             '%s needs a mapped row set definition for table "%s".',
             $context,
             $table,
         ));
-        if ($this->mappings[$definition]->primaryKey !== $keys) {
+        if ($mapping->primaryKey !== $keys) {
             throw new InvalidStateConfigurationException(sprintf(
                 '%s must map the complete key of table "%s" [%s].',
                 $context,
                 $table,
-                implode(', ', $this->mappings[$definition]->primaryKey),
+                implode(', ', $mapping->primaryKey),
             ));
         }
 
-        return $definition;
+        return $mapping;
     }
 
     /**

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\TermsOfUse\Persistence;
 
-use Ultra\MappedTable\Attribute\MapTable;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -17,8 +17,6 @@ final class TermsSchema
     public const string CURRENT_TERMS = 'current_terms_of_use';
 
     #[DefineSchema]
-    #[MapTable(self::ACCEPTED_TERMS)]
-    #[MapTable(self::CURRENT_TERMS)]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
@@ -30,6 +28,7 @@ final class TermsSchema
                     new ColumnDefinition('accepted_terms_url', type: ColumnType::Text),
                 ],
                 primaryKey: ['user_id'],
+                attributes: [new RowMapping()],
             ),
             new TableDefinition(
                 self::CURRENT_TERMS,
@@ -39,6 +38,7 @@ final class TermsSchema
                     new ColumnDefinition('terms_url', type: ColumnType::Text),
                 ],
                 primaryKey: ['state_id'],
+                attributes: [new RowMapping()],
             ),
         ]);
     }

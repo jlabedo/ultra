@@ -17,6 +17,7 @@ use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -41,19 +42,17 @@ function create_fixture(Connection $connection, bool $owned): array
     $adapter = new PostgresMappedTableAdapter($connection, tablePolicies: [
         'mapped_flush_bench' => new MappedTablePolicy(allowAbsentObservations: true),
     ]);
-    $rows = $adapter->compileRowSet(
-        new TableDefinition(
-            $table,
-            columns: [
-                ...($owned ? [new ColumnDefinition('owner', type: 'text')] : []),
-                new ColumnDefinition('id', type: 'text'),
-                new ColumnDefinition('status', type: 'text', nullable: true),
-                new ColumnDefinition('note', type: 'text', nullable: true),
-            ],
-            primaryKey: $owned ? ['owner', 'id'] : ['id'],
-            ownerColumns: $owned ? ['owner'] : [],
-        ),
-    )();
+    $rows = $adapter->compileRowSet(new TableDefinition(
+        $table,
+        columns: [
+            ...($owned ? [new ColumnDefinition('owner', type: 'text')] : []),
+            new ColumnDefinition('id', type: 'text'),
+            new ColumnDefinition('status', type: 'text', nullable: true),
+            new ColumnDefinition('note', type: 'text', nullable: true),
+        ],
+        primaryKey: $owned ? ['owner', 'id'] : ['id'],
+        attributes: [new RowMapping(ownerColumns: $owned ? ['owner'] : [])],
+    ))();
 
     return [$rows, new MappedTableUnitOfWork([$table => $rows], $adapter)];
 }

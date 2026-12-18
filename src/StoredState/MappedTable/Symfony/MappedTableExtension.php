@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Symfony;
 
-use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\Container\ContainerExtension;
-use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MappedTable\QueryGuardDefinition;
 
 final readonly class MappedTableExtension implements ContainerExtension
@@ -24,18 +22,6 @@ final readonly class MappedTableExtension implements ContainerExtension
             /** @var list<QueryGuardDefinition> $configured */
             $configured = $container->getParameter(MappedQueryGuardCompilerPass::CONFIGURED_GUARDS);
         } else {
-            $container->registerAttributeForAutoconfiguration(MapTable::class, static function (
-                ChildDefinition $definition,
-                MapTable $attribute,
-                \ReflectionClass|\ReflectionMethod $reflector,
-            ): void {
-                $definition->addTag(MappedRowSetCompilerPass::TABLE_TAG, [
-                    'id' => $attribute->serviceId ?? $attribute->tableId,
-                    'table' => $attribute->tableId,
-                    'singleWriter' => $attribute->singleWriter,
-                    'scope' => $attribute->scope,
-                ]);
-            });
             $container->addCompilerPass(new MappedRowSetCompilerPass(), priority: -5);
             $container->addCompilerPass(new MappedQueryGuardCompilerPass(), priority: -30);
         }
