@@ -11,7 +11,7 @@
 | [ContainerSetupTest](ContainerSetupTest.php) | Derived UltraLight setup preserves registration, leaves the base setup reusable, selects the requested container factory, and rejects duplicate service identities. |
 | [InMemoryTestSessionTest](InMemoryTestSessionTest.php) | Compiled kernels recreate adapters with their own clock and share stored events, queued work, and projection checkpoints for one session. Tests can disable projections or control projection registration. A failed flush or PostgreSQL commit restores state before retry. Application aliases can select custom adapters, and each new session starts empty. |
 | [PostgresFixtureIsolationTest](PostgresFixtureIsolationTest.php) | Shared connections retain identity while reset rolls back every nested transaction and releases session advisory locks. Named sessions and fresh connections use independent backends; resetting one session preserves another's transaction and locks. |
-| [SqlTraceTest](SqlTraceTest.php) | Real PDO and native PostgreSQL calls preserve results, affected rows and exceptions while exposing parameters, types, phases, transaction events and failing SQL. |
+| [SqlTraceTest](SqlTraceTest.php) | Real PDO, native PostgreSQL and Ultra driver calls preserve results, affected rows and exceptions while exposing parameters, types, phases, transaction events and failing SQL. |
 
 ## Process prerequisites and coverage
 

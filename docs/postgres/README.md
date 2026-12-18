@@ -60,8 +60,8 @@ several commands. Use `nextRowset()` to advance through their results.
 - `getAttribute()` exposes the driver name, server version, timeout, error mode, default fetch mode and
   prepare emulation flag. Set `Connection::ATTR_DEFAULT_FETCH_MODE` through the fourth constructor argument
   or `setAttribute()`. Set `ATTR_TIMEOUT` at construction. Native prepares and exceptions are always enabled.
-  The API shares common PDO constants and method conventions. It has its own types and omits persistent
-  connections, scrollable cursors, custom class hydration and other PDO attributes.
+  The API shares common PDO constants and method conventions. It has its own types and omits scrollable
+  cursors, custom class hydration and other PDO attributes.
 
 ## Pipeline
 
@@ -120,6 +120,63 @@ $results = $dbal->getNativeConnection()->pipeline(['SELECT 1', 'SELECT 2']);
 
 The native client shares DBAL's session. Let DBAL manage transaction boundaries and nesting.
 Native calls bypass DBAL middleware, value conversion and exception translation.
+
+## Persistent connections for test suites
+
+Enable persistence to reuse an authenticated PostgreSQL session across successive DBAL connections
+and Symfony kernel restarts in the same PHP process. Each PHPUnit or ParaTest worker has its own cache.
+The cache lives for one PHP execution. It does not survive separate PHP-FPM requests or PHPUnit process isolation.
+
+For DoctrineBundle with a `postgresql://` URL, put this in `config/packages/test/doctrine.yaml`.
+The URL scheme must match the key under `driver_schemes`. For `postgres://`, use `postgres` instead.
+
+```yaml
+doctrine:
+    dbal:
+        driver_schemes:
+            postgresql: Ultra\Postgres_DBAL\Driver
+        url: '%env(resolve:DATABASE_URL)%'
+        charset: UTF8
+        persistent: true
+```
+
+With separate host, port, user, password and database settings, use
+`driver_class: Ultra\Postgres_DBAL\Driver`, `charset: UTF8` and `persistent: true`.
+Remove any inherited URL in that case, since a driver selected by the URL overrides `driver_class`.
+In the DBAL example above, add `'persistent' => true` to the connection parameters.
+The driver also accepts `driverOptions[Connection::ATTR_PERSISTENT]` when `persistent` is absent.
+To opt in directly from PHP, use the native client’s constructor option.
+
+```php
+$db = new Ultra\Postgres\Connection($dsn, options: [
+    Ultra\Postgres\Connection::ATTR_PERSISTENT => true,
+]);
+try {
+    $pid = $db->getPid();
+} finally {
+    $db->close();
+}
+```
+
+- DoctrineBundle closes DBAL connections at kernel shutdown. If tests retain the same kernel,
+  call `$dbal->close()` in teardown to end a session's use by one test. With the native API,
+  call `close()` explicitly when retaining statements. Otherwise the session becomes available
+  when the last connection or statement owning it is destroyed.
+- A release rolls back any open or failed transaction and runs `DISCARD ALL`. This clears
+  temporary tables, prepared statements, session settings, advisory locks and subscriptions.
+  **Committed data remains in the database.** Use fixtures or test transactions for data isolation.
+  Recreate session settings and statements after reconnecting. Old native handles obtained
+  through DBAL and their statements expire on DBAL close.
+- The driver keeps one idle connection per configuration, including credentials, TLS and timeout.
+  Concurrent borrowers receive separate sessions. A failed reset or a detected idle disconnect
+  causes the driver to discard the socket. Application commands are never replayed automatically.
+  `Ultra\Postgres\Connection::clearPersistentConnections()` closes idle sockets only.
+- Check reuse with `SELECT pg_backend_pid()` before and after a kernel restart. To exercise
+  the repository's DBAL fixtures with persistence enabled, use the following test URL.
+
+```bash
+ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test?persistent=1' bin/phpunit
+```
 
 ## Verification and performance
 

@@ -22,7 +22,9 @@ final class Driver extends AbstractPostgreSQLDriver
         }
 
         try {
-            return new Connection(new Client($options));
+            $persistent = $params['persistent'] ?? $params['driverOptions'][Client::ATTR_PERSISTENT] ?? false;
+
+            return new Connection(new Client($options, options: [Client::ATTR_PERSISTENT => $persistent]));
         } catch (PostgresException $error) {
             throw new Exception($error);
         }

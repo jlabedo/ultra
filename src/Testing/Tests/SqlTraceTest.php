@@ -28,6 +28,7 @@ final class SqlTraceTest extends TestCase
     {
         yield 'PDO' => ['pdo-pgsql'];
         yield 'native' => ['pgsql'];
+        yield 'Ultra' => ['ultra-pgsql'];
     }
 
     #[DataProvider('drivers')]
@@ -68,7 +69,7 @@ final class SqlTraceTest extends TestCase
                 static::assertGreaterThanOrEqual(0, $entry->durationMilliseconds);
             }
         } finally {
-            $connection->close();
+            $this->dropTraceTableAndClose($connection);
         }
     }
 
@@ -106,7 +107,7 @@ final class SqlTraceTest extends TestCase
             static::assertNotNull($entries[2]->errorClass);
             static::assertNotEmpty($entries[2]->errorMessage);
         } finally {
-            $connection->close();
+            $this->dropTraceTableAndClose($connection);
         }
     }
 
@@ -133,13 +134,25 @@ final class SqlTraceTest extends TestCase
         }
     }
 
+    private function dropTraceTableAndClose(Connection $connection): void
+    {
+        try {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            $connection->executeStatement('DROP TABLE IF EXISTS pg_temp.trace_values');
+        } finally {
+            $connection->close();
+        }
+    }
+
     private function connection(SqlTrace $trace, string $driver): Connection
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
             static::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to verify real SQL tracing.');
         }
-        if (!extension_loaded('pgsql' === $driver ? 'pgsql' : 'pdo_pgsql')) {
+        if ('ultra-pgsql' !== $driver && !extension_loaded('pgsql' === $driver ? 'pgsql' : 'pdo_pgsql')) {
             static::markTestSkipped('The selected PostgreSQL driver extension is unavailable.');
         }
         $configuration = new Configuration();

@@ -16,6 +16,15 @@ final readonly class Connection implements DriverConnection
         private Client $client,
     ) {}
 
+    public function __destruct()
+    {
+        // DBAL close() releases this wrapper. Expire borrowed native handles
+        // and statements even if a test retains them across kernel shutdown.
+        if ($this->client->getAttribute(Client::ATTR_PERSISTENT)) {
+            $this->client->close();
+        }
+    }
+
     public function getNativeConnection(): Client
     {
         return $this->client;

@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use LogicException;
 use Ultra\Postgres\Internal\Columns;
 use Ultra\Postgres\Internal\Parameters;
+use Ultra\Postgres\Internal\PersistentSessions;
 use Ultra\Postgres\Internal\Session;
 use Ultra\Postgres\Internal\Startup;
 use Ultra\Postgres\Internal\Wire;
@@ -18,6 +19,7 @@ final class Connection
     public const int ATTR_TIMEOUT = 2;
     public const int ATTR_ERRMODE = 3;
     public const int ATTR_SERVER_VERSION = 4;
+    public const int ATTR_PERSISTENT = 12;
     public const int ATTR_DRIVER_NAME = 16;
     public const int ATTR_DEFAULT_FETCH_MODE = 19;
     public const int ATTR_EMULATE_PREPARES = 20;
@@ -25,6 +27,7 @@ final class Connection
 
     private readonly Session $session;
     private readonly int $timeout;
+    private readonly bool $persistent;
     private int $fetchMode = Result::FETCH_ASSOC;
     private int $sequence = 0;
 
@@ -47,13 +50,28 @@ final class Connection
         if ($this->timeout <= 0) {
             throw new InvalidArgumentException('Expected a positive timeout in seconds.');
         }
-        unset($options[self::ATTR_TIMEOUT]);
+        $this->persistent = in_array(
+            $options[self::ATTR_PERSISTENT] ?? $config['persistent'] ?? false,
+            [true, 1, '1', 'true', 'on', 'yes'],
+            true,
+        );
+        unset($options[self::ATTR_TIMEOUT], $options[self::ATTR_PERSISTENT]);
         foreach ($options as $attribute => $value) {
             $this->setAttribute($attribute, $value);
         }
+        $password ??= $config['password'] ?? '';
+        $pool = $this->persistent ? new PersistentSessions($config, $user, $password, $this->timeout) : null;
+        $idle = $pool?->take();
+        if (null !== $idle) {
+            [$wire, $pid, $parameters] = $idle;
+            $this->session = new Session($wire, $pool, $pid, $parameters);
+
+            return;
+        }
+
         $wire = new Wire($config, $this->timeout);
-        Startup::authenticate($wire, $config, $user, $password ?? $config['password'] ?? '');
-        $this->session = new Session($wire);
+        Startup::authenticate($wire, $config, $user, $password);
+        $this->session = new Session($wire, $pool);
     }
 
     private function __clone() {}
@@ -63,6 +81,7 @@ final class Connection
         return match ($attribute) {
             self::ATTR_DRIVER_NAME => 'pgsql',
             self::ATTR_SERVER_VERSION => $this->parameterStatus('server_version'),
+            self::ATTR_PERSISTENT => $this->persistent,
             self::ATTR_TIMEOUT => $this->timeout,
             self::ATTR_DEFAULT_FETCH_MODE => $this->fetchMode,
             self::ATTR_ERRMODE => self::ERRMODE_EXCEPTION,
@@ -92,6 +111,12 @@ final class Connection
     public function close(): void
     {
         $this->session->close();
+    }
+
+    /** Close idle connections only. Active clients keep exclusive ownership of their sessions. */
+    public static function clearPersistentConnections(): void
+    {
+        PersistentSessions::clear();
     }
 
     public function prepare(string $sql): Statement

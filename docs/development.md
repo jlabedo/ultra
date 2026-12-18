@@ -48,6 +48,7 @@ read-model maintenance through DependencyInjection with Symfony Config and HttpK
 Postgres tests use the local database through DBAL's `pdo_pgsql` driver by default; PHP must have `pdo_pgsql` enabled.
 Set `ULTRA_TEST_POSTGRES_DSN` to use another database or driver. An explicit `pgsql://` DSN keeps the native `pgsql` driver.
 Use `ultra-pgsql://` to run the shared DBAL fixtures with the [pure PHP driver](postgres/README.md).
+For DBAL connections recreated between tests, see [persistent connections](postgres/README.md#persistent-connections-for-test-suites).
 The driver guarantees exercise the PHP protocol implementation directly even with the default test URL.
 
 [`PostgresConnectionSupport`](../src/Testing/Postgres/PostgresConnectionSupport.php), provided by

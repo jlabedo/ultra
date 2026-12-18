@@ -31,14 +31,28 @@ final class Session
 
     private bool $busy = false;
     private string $closing = '';
+    private ?Wire $wire;
 
+    /** @param array<string, string> $parameters */
     public function __construct(
-        private readonly Wire $wire,
+        Wire $wire,
+        private readonly ?PersistentSessions $pool = null,
+        ?int $pid = null,
+        array $parameters = [],
     ) {
+        $this->wire = $wire;
+        if (null !== $pid) {
+            $this->pid = $pid;
+            $this->parameters = $parameters;
+
+            return;
+        }
+
         while (true) {
             [$type, $body] = $wire->read();
             if ('Z' === $type) {
                 $this->transaction = $body;
+
                 return;
             }
             if ('E' === $type) {
@@ -48,11 +62,59 @@ final class Session
         }
     }
 
+    public function __destruct()
+    {
+        if (null !== $this->pool) {
+            $this->close();
+        }
+    }
+
     public function close(): void
     {
-        $this->wire->close();
+        $wire = $this->wire;
+        if (null === $wire) {
+            return;
+        }
+
+        $this->notice = null;
+        $this->notifications = [];
+        $this->closing = '';
+        $pool = $this->pool;
+        if ($this->busy || null === $pool || !$pool->available()) {
+            $this->disconnect();
+
+            return;
+        }
+
+        try {
+            // DISCARD ALL must run outside a transaction, including an aborted one.
+            if ('I' !== $this->transaction) {
+                $this->run(Wire::frame('Q', "ROLLBACK\0"));
+            }
+            $this->run(Wire::frame('Q', "DISCARD ALL\0"));
+        } catch (Throwable) {
+            // A failed reset must never escape a destructor or return a dirty session.
+            $this->disconnect();
+
+            return;
+        }
+
+        // Old statements still reference this Session. Only transfer the clean wire.
+        $this->wire = null;
+        $pool->store($wire, $this->pid, $this->parameters);
+    }
+
+    private function disconnect(): void
+    {
+        $this->wire?->close();
+        $this->wire = null;
         $this->transaction = 'I';
         $this->notice = null;
+    }
+
+    private function transport(): Wire
+    {
+        return $this->wire ?? throw new PostgresException('PostgreSQL connection is closed.', '08003');
     }
 
     public function release(string $name): void
@@ -67,7 +129,7 @@ final class Session
                 [$key, $value] = explode("\0", $body, 3);
                 $this->parameters[$key] = $value;
                 if ('client_encoding' === $key && 'UTF8' !== $value) {
-                    $this->wire->fail('The PostgreSQL driver requires UTF8.');
+                    $this->transport()->fail('The PostgreSQL driver requires UTF8.');
                 }
 
                 break;
@@ -94,7 +156,7 @@ final class Session
             case 'c':
                 break;
             default:
-                $this->wire->fail("Unexpected PostgreSQL message '{$type}'.");
+                $this->transport()->fail("Unexpected PostgreSQL message '{$type}'.");
         }
     }
 
@@ -105,12 +167,13 @@ final class Session
             throw new LogicException('Connection is busy.');
         }
 
+        $wire = $this->transport();
         $deadline = hrtime(true) + ($timeout * 1_000_000);
         while ([] === $this->notifications) {
-            if (!$this->wire->readable($timeout)) {
+            if (!$wire->readable($timeout)) {
                 return false;
             }
-            [$type, $body] = $this->wire->read();
+            [$type, $body] = $wire->read();
             $this->event($type, $body);
             $timeout = max(0, (int) ceil(($deadline - hrtime(true)) / 1_000_000));
         }
@@ -121,19 +184,20 @@ final class Session
     /** @param iterable<string> $input */
     private function sendCopy(iterable $input): void
     {
+        $wire = $this->transport();
         $buffer = '';
         foreach ($input as $chunk) {
             $buffer .= $chunk;
             if (strlen($buffer) < 32_768) {
                 continue;
             }
-            $this->wire->write(Wire::frame('d', $buffer));
+            $wire->write(Wire::frame('d', $buffer));
             $buffer = '';
         }
         if ('' !== $buffer) {
-            $this->wire->write(Wire::frame('d', $buffer));
+            $wire->write(Wire::frame('d', $buffer));
         }
-        $this->wire->write(Wire::frame('c', ''));
+        $wire->write(Wire::frame('c', ''));
     }
 
     /**
@@ -153,16 +217,17 @@ final class Session
             throw new LogicException('Connection is busy.');
         }
 
+        $wire = $this->transport();
         $this->busy = true;
         $this->error = null;
         $results = [];
         $current = null;
         $failure = null;
         try {
-            $this->wire->write('' === $this->closing ? $request : $this->closing . $request);
+            $wire->write('' === $this->closing ? $request : $this->closing . $request);
             $this->closing = '';
             while (true) {
-                [$type, $body] = $this->wire->read();
+                [$type, $body] = $wire->read();
                 switch ($type) {
                     case 'T':
                         $current = new RowSet(new Columns($body));
@@ -213,7 +278,7 @@ final class Session
                             $this->sendCopy($input);
                         } catch (Throwable $exception) {
                             $failure = $exception;
-                            $this->wire->write(Wire::frame('f', "Aborted by client\0"));
+                            $wire->write(Wire::frame('f', "Aborted by client\0"));
                         }
 
                         break;
@@ -238,7 +303,7 @@ final class Session
                 }
             }
         } catch (Throwable $exception) {
-            $this->close();
+            $this->disconnect();
 
             throw $exception;
         } finally {
