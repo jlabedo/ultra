@@ -83,7 +83,16 @@ final class MappedRowSetCompiler
             $owner = new MappedRowSetOwner($ownerService ?? $parent->id, $reference->physicalColumns($table, $parent));
         }
 
-        return new MappedRowSetMapping($table->name, $columns, $key, $ownerColumns, $owner, $singleWriter, $scope);
+        return new MappedRowSetMapping(
+            $table->id,
+            $table->name,
+            $columns,
+            $key,
+            $ownerColumns,
+            $owner,
+            $singleWriter,
+            $scope,
+        );
     }
 
     public static function ownerReference(TableDefinition $table): ?ForeignKeyDefinition

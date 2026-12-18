@@ -1064,7 +1064,7 @@ final readonly class InspectMixedDecision
     }
 }
 
-#[State(table: 'decision_products')]
+#[State(table: 'product_catalog')]
 final readonly class ScopedProduct
 {
     public function __construct(
@@ -1148,7 +1148,7 @@ final class DecisionSchema
 
     #[DefineSchema]
     #[MapTable(self::ORDERS)]
-    #[MapTable('product_catalog', scope: ['tenant'])]
+    #[MapTable('product_catalog', serviceId: 'product_rows', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

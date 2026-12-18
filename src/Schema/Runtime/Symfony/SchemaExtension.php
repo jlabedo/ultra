@@ -42,8 +42,7 @@ final class SchemaExtension implements ContainerExtension
             ->setArguments([self::VALIDATE_COMMAND, null])
             ->addTag('console.command', ['command' => self::VALIDATE_COMMAND]);
 
-        // Resolve physical table names after autoconfiguration and before default-priority consumers.
-        $container->addCompilerPass(new SchemaCompilerPass(), priority: 1);
+        $container->addCompilerPass(new SchemaCompilerPass());
         $container->addCompilerPass(
             new class implements CompilerPassInterface {
                 public function process(ContainerBuilder $container): void

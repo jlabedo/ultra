@@ -370,7 +370,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             $adapter = new PostgresMappedTableAdapter($connection);
             $rows = $adapter->compileRowSet(
                 new TableDefinition(
-                    $tableName,
+                    'manual_state',
+                    name: $tableName,
                     columns: [
                         new ColumnDefinition('id', type: 'uuid'),
                         new ColumnDefinition('status', type: 'uuid'),
@@ -379,10 +380,10 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 ),
                 scope: ['status'],
             )();
-            $registry = new MappedTableUnitOfWork([$tableName => $rows], $adapter);
+            $registry = new MappedTableUnitOfWork(['manual_state' => $rows], $adapter);
             $metadata = new StateMetadata(
                 ManualQueryState::class,
-                $tableName,
+                'manual_state',
                 'id',
                 'string',
                 true,
@@ -392,7 +393,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             );
             $store = new StateStore(
                 new StateMetadataRegistry([ManualQueryState::class => $metadata]),
-                new StateRowSets([$tableName => $rows], $registry),
+                new StateRowSets(['manual_state' => $rows], $registry),
                 new UltraNormalizer(),
             );
             $id = 'aaaa0000-0000-0000-0000-000000000001';

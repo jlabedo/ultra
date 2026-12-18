@@ -321,7 +321,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $store->save(new BundleOrderState('one', 'pending', 'draft'));
         $row = $orders->withKey('one');
         static::assertSame(['status' => 'pending'], $row->get(['status']));
-        static::assertFalse($database->row('orders', 'order_id', 'one', ['status']));
+        static::assertFalse($database->row('sales_orders', 'order_id', 'one', ['status']));
 
         $row->setColumn('status', 'shipped');
         static::assertEquals(
@@ -333,7 +333,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
         static::assertSame(
             ['status' => 'shipped', 'note' => 'draft'],
-            $database->row('orders', 'order_id', 'one', ['status', 'note']),
+            $database->row('sales_orders', 'order_id', 'one', ['status', 'note']),
         );
     }
 
@@ -485,6 +485,10 @@ final class ContainerIntegrationTest extends StateStoreTestCase
     public static function invalidBindings(): iterable
     {
         yield 'missing scope' => [IncompleteProject::class, 'must map every scope column'];
+        yield 'physical name instead of table ID' => [
+            BundlePhysicalTableState::class,
+            'needs a mapped row set definition for table "project_tasks"',
+        ];
         yield 'missing definition' => [BundleUnmappedState::class, 'needs a mapped row set definition'];
         yield 'incomplete key' => [BundleWrongKeyState::class, 'must map the complete key'];
         yield 'alternate key for the same table' => [BundleAlternateOrderKey::class, 'must map the complete key'];
@@ -624,7 +628,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
 final class BundleOrdersSchema
 {
-    public const string ORDERS = 'schema.orders';
+    public const string ORDERS = 'orders';
 
     #[DefineSchema]
     #[MapTable(self::ORDERS)]
@@ -633,7 +637,7 @@ final class BundleOrdersSchema
         return new SchemaDefinition([
             new TableDefinition(
                 self::ORDERS,
-                'orders',
+                'sales_orders',
                 [
                     new ColumnDefinition('id', 'order_id', ColumnType::Text),
                     new ColumnDefinition('status', type: ColumnType::Text),
@@ -717,6 +721,15 @@ final readonly class BundleConflictingGuardRepository
             new QueryGuardDependency(StateStoreSchema::ORDERS, 'order_id', ['note']),
         ])]
         private QueryGuard $guard,
+    ) {}
+}
+
+#[State(table: 'project_tasks')]
+final readonly class BundlePhysicalTableState
+{
+    public function __construct(
+        #[StateId(column: 'task_id')]
+        public string $id,
     ) {}
 }
 

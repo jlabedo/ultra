@@ -230,7 +230,7 @@ final readonly class StateStore
         [$metadata, $normalizedState] = $this->normalizeState($state);
         $key = $metadata->keyFromNormalizedState($normalizedState);
         $scope = $metadata->scopeFromNormalized($normalizedState);
-        $this->rowSets->lock($metadata->tableName, [] === $scope ? $key : $key->mergedWith(new MappedKey($scope)));
+        $this->rowSets->lock($metadata->tableId, [] === $scope ? $key : $key->mergedWith(new MappedKey($scope)));
     }
 
     public function expect(object $state): void

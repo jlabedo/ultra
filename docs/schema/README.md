@@ -356,9 +356,7 @@ Each declared method takes no parameters and returns a `SchemaDefinition`. A ser
 methods. Symfony invokes static methods once during compilation, even when several service definitions
 declare the same method. A service such as a projection can declare a static fragment and still be
 autowired and injected normally. Static fragments must resolve their foreign keys during compilation
-so that compiler passes such as MappedTable can use them. Schema discovery runs at priority `1`
-before optimization. Register fragment tags before that pass. Default-priority passes can then
-resolve stable table IDs to physical names regardless of extension registration order.
+so that compiler passes such as MappedTable can use them.
 
 For instance methods, the compiler passes service factories and method names to the Symfony migration
 command. The command calls those methods when it generates a migration and merges their fragments with the

@@ -6,6 +6,16 @@ Read when changing state attributes, identifiers, embedded values or collections
 
 Mark state classes with `#[Ultra\StateStore\Attribute\State(...)]` and one identifier property with `#[Ultra\StateStore\Attribute\StateId]`.
 
+Use the stable Schema table ID in `#[State(table: ...)]` for both roots and collection items.
+For example, a table declared with ID `orders` and SQL name `sales_orders` uses
+`#[MapTable('orders')]` and `#[State(table: 'orders')]`. Renaming the SQL table or changing
+the row set's Symfony service ID leaves these declarations unchanged. Column mappings still
+refer to physical column names.
+
+When upgrading, replace physical table names that differ from their IDs and rebuild the container.
+For manual assembly, key `StateRowSets` by table ID and regenerate serialized state and collection
+metadata, which now use `tableId` in place of `tableName`. See the [IAM assembly](../../examples/iam/src/Infrastructure/Runtime.php).
+
 Column names default to snake_case: `acceptedAt` becomes `accepted_at`, and `HTTPStatus` becomes `http_status`.
 This applies to scalar identifiers, composite identifier components, ordinary properties and embedded fields,
 including collection items. Existing snake_case names are retained. Explicit `StateColumn`, `StateId::column`

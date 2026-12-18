@@ -88,7 +88,7 @@ final class StateStoreFixture
         if ($storage instanceof Connection) {
             $statements = [
                 'projects' => 'CREATE TABLE projects (project_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, title TEXT NOT NULL)',
-                'tasks' => 'CREATE TABLE tasks (project_id TEXT REFERENCES projects (project_id), task_id TEXT, tenant TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY (project_id, task_id))',
+                'tasks' => 'CREATE TABLE project_tasks (project_id TEXT REFERENCES projects (project_id), task_id TEXT, tenant TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY (project_id, task_id))',
                 'orders' => 'CREATE TABLE orders (order_id TEXT PRIMARY KEY, status TEXT, note TEXT, shipping_street TEXT, shipping_zip TEXT)',
                 'order_lines' => 'CREATE TABLE order_lines (order_id TEXT REFERENCES orders (order_id), line_id TEXT, sku TEXT, quantity INT, PRIMARY KEY (order_id, line_id))',
                 'composite_orders' => 'CREATE TABLE composite_orders (tenant_id TEXT, order_number TEXT, PRIMARY KEY (tenant_id, order_number))',
@@ -120,19 +120,16 @@ final class StateStoreFixture
 
         $required = $this->requiredTables($stateClasses);
         $rowSets = [];
-        $tables = [];
         $schema = StateStoreSchema::definition();
         foreach ($schema->tables as $table) {
-            if (!isset($required[$table->name])) {
+            if (!isset($required[$table->id])) {
                 continue;
             }
-            $scope = in_array($table->name, ['projects', 'tasks'], true) ? ['tenant'] : [];
-            $rowSet = $factory->compileRowSet($table, schema: $schema, scope: $scope)();
-            $rowSets[$table->id] = $rowSet;
-            $tables[$table->name] = $rowSet;
+            $scope = in_array($table->id, ['projects', 'tasks'], true) ? ['tenant'] : [];
+            $rowSets[$table->id] = $factory->compileRowSet($table, schema: $schema, scope: $scope)();
         }
         $unitOfWork = new MappedTableUnitOfWork($rowSets, $factory, queryGuards: $guards);
-        $bindings = new StateRowSets($tables, $unitOfWork);
+        $bindings = new StateRowSets($rowSets, $unitOfWork);
 
         return [new StateStore($this->metadata, $bindings, new UltraNormalizer()), $unitOfWork, $bindings];
     }
@@ -146,9 +143,9 @@ final class StateStoreFixture
         $required = [];
         foreach ($stateClasses as $class) {
             $metadata = $this->metadata->metadataFor($class);
-            $required[$metadata->tableName] = true;
+            $required[$metadata->tableId] = true;
             foreach ($metadata->collections as $collection) {
-                $required[$collection->tableName] = true;
+                $required[$collection->tableId] = true;
             }
         }
 
@@ -167,7 +164,7 @@ final class StateStoreFixture
             ? new PostgresMappedTableAdapter($this->storage)
             : new InMemoryMappedTableAdapter($this->storage);
         $schema = StateStoreSchema::definition();
-        $rows = $factory->compileRowSet($schema->table($collection->tableName), schema: $schema)();
+        $rows = $factory->compileRowSet($schema->table($collection->tableId), schema: $schema)();
 
         return $rows->rowsForOwner($collection->ownerKey($normalizedId));
     }

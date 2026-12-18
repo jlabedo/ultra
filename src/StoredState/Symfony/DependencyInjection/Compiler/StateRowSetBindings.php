@@ -25,7 +25,7 @@ use Ultra\StateStore\StateMetadata;
 final readonly class StateRowSetBindings
 {
     /** @var array<string, string> */
-    private array $byTable;
+    private array $byTableId;
 
     private CodeGeneratorBuilderRegistry $generators;
 
@@ -43,11 +43,11 @@ final readonly class StateRowSetBindings
         private array $runtimeNormalizers,
         array $asValue = [],
     ) {
-        $byTable = [];
+        $byTableId = [];
         foreach ($mappings as $definition => $mapping) {
-            $byTable[$mapping->table] = $definition;
+            $byTableId[$mapping->tableId] = $definition;
         }
-        $this->byTable = $byTable;
+        $this->byTableId = $byTableId;
         $this->generators = new CodeGeneratorBuilderRegistry(
             array_fill_keys(array_keys($runtimeNormalizers), true),
             $asValue,
@@ -64,8 +64,8 @@ final readonly class StateRowSetBindings
         $bindings = [];
         foreach ($states as $state) {
             $context = sprintf('State "%s"', $state->stateClass);
-            $definition = $this->bind($context, $state->tableName, $state->keyColumns());
-            $bindings[$state->tableName] = $definition;
+            $definition = $this->bind($context, $state->tableId, $state->keyColumns());
+            $bindings[$state->tableId] = $definition;
             $mapping = $this->mappings[$definition];
             $this->assertIdentity($context, $state->stateClass, $state->idPropertyColumns, $mapping);
             $this->assertProperties($context, $state->stateClass, $state->propertyColumns, $mapping);
@@ -93,8 +93,8 @@ final readonly class StateRowSetBindings
                     ));
                 }
 
-                $child = $this->bind($collectionContext, $collection->tableName, $collection->keyColumns());
-                $bindings[$collection->tableName] = $child;
+                $child = $this->bind($collectionContext, $collection->tableId, $collection->keyColumns());
+                $bindings[$collection->tableId] = $child;
                 $childMapping = $this->mappings[$child];
                 $owner = $childMapping->owner;
                 if ([] !== array_intersect($collection->itemPropertyColumns, $mapping->scopeColumns)) {
@@ -142,7 +142,7 @@ final readonly class StateRowSetBindings
      */
     private function bind(string $context, string $table, array $keys): string
     {
-        $definition = $this->byTable[$table] ?? throw new InvalidStateConfigurationException(sprintf(
+        $definition = $this->byTableId[$table] ?? throw new InvalidStateConfigurationException(sprintf(
             '%s needs a mapped row set definition for table "%s".',
             $context,
             $table,

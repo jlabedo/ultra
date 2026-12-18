@@ -253,12 +253,14 @@ final class FlushCoordinationTest extends RowSetTestCase
         $text = new MappedColumn(false, new TextCodec(), 'text');
         $columns = ['owner' => $text, 'id' => $text];
         $orders = $parent->adapter->createDefined(new MappedRowSetMapping(
+            FlushSchema::ORDERS,
             $parent->tableName,
             $columns,
             ['owner', 'id'],
             owner: new MappedRowSetOwner(FlushSchema::LINES, ['owner' => 'id']),
         ));
         $lines = $child->adapter->createDefined(new MappedRowSetMapping(
+            FlushSchema::LINES,
             $child->tableName,
             $columns,
             ['owner', 'id'],

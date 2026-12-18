@@ -14,7 +14,7 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 /** @internal The coordinated row sets used by StateStore views. */
 final readonly class StateRowSets
 {
-    /** @param array<string, MappedRowSet> $tables Row sets indexed by physical table name. */
+    /** @param array<string, MappedRowSet> $tables Row sets indexed by Schema table ID. */
     public function __construct(
         private array $tables,
         private ?MappedTableUnitOfWork $unitOfWork,
@@ -23,31 +23,31 @@ final readonly class StateRowSets
     /** @return list<string> */
     public function scopeColumns(StateMetadata $metadata): array
     {
-        $table = $this->tables[$metadata->tableName] ?? null;
+        $table = $this->tables[$metadata->tableId] ?? null;
         return $table?->mappingForCoordination()->scopeColumns ?? [];
     }
 
     public function tableFor(StateMetadata $metadata): MappedRowSet
     {
-        return $this->tables[$metadata->tableName];
+        return $this->tables[$metadata->tableId];
     }
 
     /** @return list<MappedRow> */
     public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner): array
     {
-        return $this->tables[$collection->tableName]->rowsForOwner($owner, $collection->readColumns);
+        return $this->tables[$collection->tableId]->rowsForOwner($owner, $collection->readColumns);
     }
 
     /** @param list<MappedKey> $keys */
     public function expectCollection(StateCollectionMetadata $collection, MappedKey $owner, array $keys): void
     {
-        $this->tables[$collection->tableName]->expectSameRowKeysForOwner($owner, $keys);
+        $this->tables[$collection->tableId]->expectSameRowKeysForOwner($owner, $keys);
     }
 
     /** @param iterable<MappedRow> $rows */
     public function reconcileCollection(StateCollectionMetadata $collection, MappedKey $owner, iterable $rows): void
     {
-        $this->tables[$collection->tableName]->reconcileForOwner($owner, $rows);
+        $this->tables[$collection->tableId]->reconcileForOwner($owner, $rows);
     }
 
     /** @param array<string, mixed> $scope */
@@ -73,9 +73,10 @@ final readonly class StateRowSets
         }
     }
 
-    public function lock(string $table, MappedKey $key): void
+    public function lock(string $tableId, MappedKey $key): void
     {
-        $this->coordinator()->lockRow($table, $this->tables[$table]->mappingForCoordination()->key($key));
+        $mapping = $this->tables[$tableId]->mappingForCoordination();
+        $this->coordinator()->lockRow($mapping->table, $mapping->key($key));
     }
 
     /** @param callable(): mixed $query */

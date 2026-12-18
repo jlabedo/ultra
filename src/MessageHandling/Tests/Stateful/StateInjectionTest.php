@@ -456,7 +456,7 @@ final class StateInjectionTest extends DecisionTestCase
         });
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Scope of table "decision_products" changed during compilation.');
+        $this->expectExceptionMessage('Scope of table "product_catalog" changed during compilation.');
         $app->boot();
     }
 

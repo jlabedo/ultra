@@ -223,8 +223,8 @@ final class QueryDependencyTest extends TestCase
         $store = new StateStore(
             $metadata,
             new StateRowSets([
-                $state->tableName => $roles,
-                $state->collections['permissions']->tableName => $permissions,
+                $state->tableId => $roles,
+                $state->collections['permissions']->tableId => $permissions,
             ], $registry),
             new UltraNormalizer(),
         );

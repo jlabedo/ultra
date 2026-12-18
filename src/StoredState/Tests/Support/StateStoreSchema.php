@@ -26,7 +26,7 @@ final class StateStoreSchema
     #[DefineSchema]
     #[MapTable(self::ORDER_LINES)]
     #[MapTable('projects', scope: ['tenant'])]
-    #[MapTable('tasks', scope: ['tenant'])]
+    #[MapTable('tasks', serviceId: 'task_rows', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return self::schema();
@@ -46,6 +46,7 @@ final class StateStoreSchema
             ),
             new TableDefinition(
                 'tasks',
+                name: 'project_tasks',
                 columns: [
                     new ColumnDefinition('project_id', type: ColumnType::Text),
                     new ColumnDefinition('task_id', type: ColumnType::Text),

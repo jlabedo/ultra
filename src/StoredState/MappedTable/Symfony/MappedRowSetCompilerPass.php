@@ -34,20 +34,12 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
     public const string MAPPINGS = 'ultra.mapped_table.compiling.mappings';
     public const string TABLE_TAG = 'ultra.mapped_table.table';
 
-    /** @return array<string, list<string>> Scope columns by physical table name, before row sets are compiled. */
-    public static function scopesByTableName(ContainerBuilder $container): array
+    /** @return array<string, list<string>> Scope columns by Schema table ID, before row sets are compiled. */
+    public static function scopesByTableId(ContainerBuilder $container): array
     {
-        $schema = null;
         $scopes = [];
         foreach (self::configured($container) as $selection) {
-            $scope = $selection['scope'] ?? [];
-            if ([] === $scope) {
-                continue;
-            }
-
-            $schema ??= SchemaExtension::compiledSchema($container);
-            $table = $schema->table($selection['table']);
-            $scopes[$table->name] = $scope;
+            $scopes[$selection['table']] = $selection['scope'] ?? [];
         }
 
         return $scopes;

@@ -75,13 +75,10 @@ final readonly class Runtime
         }
 
         $rowSets = [];
-        $tables = [];
         $schema = IamSchema::definition();
         foreach (IamSchema::rowSets() as $id) {
             $table = $schema->table($id);
-            $row = $adapter->compileRowSet($table, schema: $schema)();
-            $rowSets[$id] = $row;
-            $tables[$table->name] = $row;
+            $rowSets[$id] = $adapter->compileRowSet($table, schema: $schema)();
         }
         $mappedTables = new MappedTableUnitOfWork(
             $rowSets,
@@ -98,7 +95,7 @@ final readonly class Runtime
         $normalizer = new UltraNormalizer(__DIR__ . '/../../var/normalizers');
         $this->states = new StateStore(
             new StateMetadataRegistry($metadata),
-            new StateRowSets($tables, $mappedTables),
+            new StateRowSets($rowSets, $mappedTables),
             $normalizer,
         );
         $this->authorizationGuard = $mappedTables->queryGuard('iam_authorization');

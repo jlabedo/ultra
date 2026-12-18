@@ -14,6 +14,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
      * @param list<string> $ownerColumns Owner columns for collections without a declared persistence dependency.
      */
     public function __construct(
+        public string $tableId,
         string $table,
         array $columns,
         array $keyColumns,

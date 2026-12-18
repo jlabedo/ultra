@@ -10,7 +10,7 @@ use Ultra\MappedTable\MappedRow;
 /**
  * @phpstan-type StateCollectionMetadataDefinition array{
  *     property: string,
- *     tableName: string,
+ *     tableId: string,
  *     ownerScalar: bool,
  *     ownerPropertyColumns: array<string, string>,
  *     itemClass: class-string,
@@ -40,7 +40,7 @@ final readonly class StateCollectionMetadata
      */
     public function __construct(
         public string $property,
-        public string $tableName,
+        public string $tableId,
         public bool $ownerScalar,
         public array $ownerPropertyColumns,
         public string $itemClass,
@@ -71,7 +71,7 @@ final readonly class StateCollectionMetadata
     {
         return [
             'property' => $this->property,
-            'tableName' => $this->tableName,
+            'tableId' => $this->tableId,
             'ownerScalar' => $this->ownerScalar,
             'ownerPropertyColumns' => $this->ownerPropertyColumns,
             'itemClass' => $this->itemClass,

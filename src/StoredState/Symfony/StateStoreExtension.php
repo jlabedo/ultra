@@ -42,7 +42,7 @@ final class StateStoreExtension implements ContainerExtension
             ]);
 
         $container->set(StateDeclarations::class, new StateDeclarations(
-            static fn(): array => MappedRowSetCompilerPass::scopesByTableName($container),
+            static fn(): array => MappedRowSetCompilerPass::scopesByTableId($container),
         ));
         $container->addCompilerPass(new StateStoreCompilerPass(), priority: -10);
         $container->addCompilerPass(new class implements CompilerPassInterface {
