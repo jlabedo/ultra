@@ -7,10 +7,21 @@ namespace Ultra\Postgres\Internal;
 use InvalidArgumentException;
 use Ultra\Postgres\Statement;
 
+use function array_is_list;
+use function count;
+use function is_bool;
+use function is_float;
+use function is_int;
+use function is_string;
+use function pack;
+use function str_contains;
+use function strlen;
+
 /** @internal Compile PDO markers once. Bind always sends values separately from SQL text. */
 final readonly class Parameters
 {
     private string $anonymousParse;
+    private string $anonymousBind;
 
     /** @param array<string, int> $names */
     private function __construct(
@@ -134,15 +145,27 @@ final readonly class Parameters
     public function anonymous(array $values, ?array $types = null): string
     {
         $this->anonymousParse ??= Wire::frame('P', "\0" . $this->sql . "\0\0\0");
+        $this->anonymousBind ??= $this->bindHeader('');
 
-        return $this->anonymousParse . $this->bind('', $values, $types) . Session::DESCRIBE . Session::EXECUTE;
+        return (
+            $this->anonymousParse
+            . $this->bind($this->anonymousBind, $values, $types)
+            . Session::DESCRIBE
+            . Session::EXECUTE
+        );
+    }
+
+    /** Unnamed portal, statement name, text format for all values, parameter count. */
+    public function bindHeader(string $name): string
+    {
+        return "\0" . $name . "\0\0\0" . pack('n', $this->count);
     }
 
     /**
      * @param array<array-key, mixed> $values
      * @param array<int, int|null>|null $types Bound values and their types are already indexed by position.
      */
-    public function bind(string $name, array $values, ?array $types = null): string
+    public function bind(string $payload, array $values, ?array $types = null): string
     {
         if (count($values) !== $this->count) {
             throw new InvalidArgumentException("Expected {$this->count} parameters.");
@@ -161,7 +184,6 @@ final readonly class Parameters
             }
         }
 
-        $payload = "\0" . $name . "\0\0\0" . pack('n', $this->count);
         foreach ($values as $index => $value) {
             $type = $types[$index] ?? null;
             if (null === $value || Statement::PARAM_NULL === $type) {
@@ -193,7 +215,8 @@ final readonly class Parameters
             $payload .= pack('N', strlen($text)) . $text;
         }
 
-        return Wire::frame('B', $payload . "\0\0");
+        // Length includes its own four bytes and the two-byte result format count.
+        return 'B' . pack('N', strlen($payload) + 6) . $payload . "\0\0";
     }
 
     public static function binary(mixed $value): string

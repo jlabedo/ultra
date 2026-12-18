@@ -27,6 +27,7 @@ final class Statement extends Result
     private array $types = [];
 
     private ?PostgresException $error = null;
+    private readonly string $bindHeader;
 
     /** @internal */
     public function __construct(
@@ -37,6 +38,7 @@ final class Statement extends Result
         public readonly string $queryString,
         int $mode,
     ) {
+        $this->bindHeader = $parameters->bindHeader($preparation->name);
         parent::__construct(new RowSet(), $mode);
     }
 
@@ -154,8 +156,8 @@ final class Statement extends Result
         $preparation = $this->preparation;
         $name = $preparation->name;
         $bind = null === $params
-            ? $this->parameters->bind($name, $this->values, $this->types)
-            : $this->parameters->bind($name, $params);
+            ? $this->parameters->bind($this->bindHeader, $this->values, $this->types)
+            : $this->parameters->bind($this->bindHeader, $params);
 
         if ('' !== $name) {
             if (null !== $preparation->columns || isset($pending[$name])) {

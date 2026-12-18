@@ -137,6 +137,16 @@ class Result implements IteratorAggregate
     public function fetchAll(int $mode = 0, int $column = 0): array
     {
         $rows = [];
+        if (self::FETCH_COLUMN === $mode && [] === $this->bindings) {
+            $columns = $this->set->columns;
+            $data = $this->set->rows;
+            for ($i = $this->position; isset($data[$i]); ++$i) {
+                $rows[] = $columns->decodeColumn($data[$i], $column);
+            }
+            $this->position = $i;
+
+            return $rows;
+        }
         while (isset($this->set->rows[$this->position])) {
             if (self::FETCH_KEY_PAIR === $mode) {
                 if (2 !== $this->columnCount()) {

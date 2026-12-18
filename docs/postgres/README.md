@@ -195,10 +195,12 @@ ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test?pe
 ## Verification and performance
 
 Use the [development setup](../development.md#tests) and the [driver guarantees](../../src/Postgres/Tests).
-Each benchmark reads 100 integers per revolution. The [DBAL benchmark](../../src/Postgres/Tests/Benchmark/DbalBench.php)
+Each benchmark runs 100 queries per revolution. The [DBAL benchmark](../../src/Postgres/Tests/Benchmark/DbalBench.php)
 includes preparation in every parameterized `fetchOne()` with the default Ultra and PDO adapters.
 The [native benchmark](../../src/Postgres/Tests/Benchmark/DriverBench.php) measures fresh Ultra statements,
 serial reuse of a named statement with Ultra and PDO, and pipelined reuse with Ultra.
+The two `Rows` subjects fetch 32 integers per execution with `fetchAll(FETCH_COLUMN)`.
+The other subjects fetch one integer per query.
 Use a `pdo-pgsql` URL and the PDO PostgreSQL extension for the full comparison.
 Connection setup, warmup and result validation run outside timed revolutions.
 Network latency and query cost determine how much pipelining helps.

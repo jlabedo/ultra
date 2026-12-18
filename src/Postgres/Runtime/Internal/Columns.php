@@ -6,6 +6,10 @@ namespace Ultra\Postgres\Internal;
 
 use Ultra\Postgres\PostgresException;
 
+use function count;
+use function substr;
+use function unpack;
+
 /** @internal Shared across executions of a prepared statement. */
 final class Columns
 {
@@ -74,6 +78,11 @@ final class Columns
         if (!isset($this->types[$column])) {
             return null;
         }
+        // A sole field occupies the rest of the DataRow. Its length is -1 for NULL.
+        if (1 === count($this->types)) {
+            return "\xff" === $row[2] ? null : self::value($this->types[0], substr($row, 6));
+        }
+
         $offset = 2;
         for ($i = 0; $i < $column; ++$i) {
             $length = unpack('N', $row, $offset)[1];

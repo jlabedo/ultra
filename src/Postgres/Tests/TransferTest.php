@@ -7,6 +7,7 @@ namespace Ultra\Postgres\Tests;
 use InvalidArgumentException;
 use RuntimeException;
 use Ultra\Postgres\PostgresException;
+use Ultra\Postgres\Result;
 
 final class TransferTest extends PostgresTestCase
 {
@@ -76,8 +77,22 @@ final class TransferTest extends PostgresTestCase
         $this->db->setNoticeCallback(static function (string $message) use (&$notices): void {
             $notices[] = $message;
         });
-        $results = $this->db->pipeline(["DO $$ BEGIN RAISE NOTICE 'hello'; END $$", 'SELECT 1']);
-        self::assertSame(['hello'], $notices);
-        self::assertSame(1, $results[1]->fetchColumn());
+        $this->db->exec(<<<'SQL'
+            CREATE FUNCTION pg_temp.emit(n integer) RETURNS integer LANGUAGE plpgsql AS $$
+            BEGIN
+                IF n = 3 THEN RAISE NOTICE 'halfway'; END IF;
+                RETURN n;
+            END $$
+            SQL);
+        $statement = $this->db->prepare("SELECT repeat('x', 5000), pg_temp.emit(n) FROM generate_series(1, ?) AS n");
+        [$first, $second, $last] = $this->db->pipeline([
+            "DO $$ BEGIN RAISE NOTICE 'hello'; END $$",
+            [$statement, [5]],
+            [$statement, [2]],
+        ]);
+        self::assertSame(['hello', 'halfway'], $notices);
+        self::assertSame(0, $first->columnCount());
+        self::assertSame(range(1, 5), $second->fetchAll(Result::FETCH_COLUMN, 1));
+        self::assertSame([1, 2], $last->fetchAll(Result::FETCH_COLUMN, 1));
     }
 }

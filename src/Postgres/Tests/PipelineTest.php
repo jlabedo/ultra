@@ -71,6 +71,21 @@ final class PipelineTest extends PostgresTestCase
         self::assertSame(6, $last->executeQuery([6])->fetchColumn());
     }
 
+    public function test_error_after_streamed_rows_discards_the_incomplete_result_and_keeps_the_statement(): void
+    {
+        $statement = $this->db->prepare("SELECT repeat('x', 5000), 12 / (?::int - n) FROM generate_series(1, 4) AS n");
+        try {
+            $this->db->pipeline([[$statement, [5]], [$statement, [4]], 'SELECT 1']);
+            self::fail('Expected division by zero in the last row.');
+        } catch (PostgresException $error) {
+            self::assertSame(1, $error->pipelineIndex);
+            self::assertSame('22012', $error->sqlState);
+        }
+
+        $statement->execute([5]);
+        self::assertSame([3, 4, 6, 12], $statement->fetchAll(Result::FETCH_COLUMN, 1));
+    }
+
     public function test_explicit_transaction_stays_aborted_until_rollback(): void
     {
         $this->db->beginTransaction();

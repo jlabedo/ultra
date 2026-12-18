@@ -9,6 +9,9 @@ use LogicException;
 use Throwable;
 use Ultra\Postgres\PostgresException;
 
+use function count;
+use function strlen;
+
 /** @internal One protocol cycle lasts until ReadyForQuery, including after ErrorResponse. */
 final class Session
 {
@@ -240,13 +243,13 @@ final class Session
         $this->error = null;
         $results = [];
         $preparation = $preparations[0] ?? null;
-        $current = null;
+        $current = $preparation?->rowSet();
         $failure = null;
         try {
             $wire->write('' === $this->closing ? $request : $this->closing . $request);
             $this->closing = '';
             while (true) {
-                [$type, $body] = $wire->read();
+                [$type, $body] = $wire->read($current);
                 switch ($type) {
                     case '2':
                     case '3':
@@ -282,7 +285,7 @@ final class Session
                         $current->command = rtrim($body, "\0");
                         $results[] = $current;
                         $preparation = $preparations[count($results)] ?? null;
-                        $current = null;
+                        $current = $preparation?->rowSet();
 
                         break;
                     case 'E':

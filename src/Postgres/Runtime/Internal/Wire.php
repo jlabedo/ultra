@@ -7,6 +7,10 @@ namespace Ultra\Postgres\Internal;
 use InvalidArgumentException;
 use Ultra\Postgres\PostgresException;
 
+use function strlen;
+use function substr;
+use function unpack;
+
 /** @internal Buffered PostgreSQL v3 message transport. */
 final class Wire
 {
@@ -182,30 +186,50 @@ final class Wire
         return $ready > 0;
     }
 
-    /** @return array{string, string} */
-    public function read(): array
+    /**
+     * Append consecutive DataRow bodies directly to the result, stopping for any
+     * message the session must handle, including notices between rows.
+     *
+     * @return array{string, string}
+     */
+    public function read(?RowSet $result = null): array
     {
-        if (($this->offset + 5) > strlen($this->buffer)) {
-            $this->fill(5);
-        }
         $offset = $this->offset;
-        $type = $this->buffer[$offset];
-        $length = unpack('N', $this->buffer, $offset + 1)[1] - 4;
-        if ($length < 0 || $length > 1_073_741_823) {
-            $this->fail('Invalid PostgreSQL frame length.');
+        while (true) {
+            if (($offset + 5) > strlen($this->buffer)) {
+                $this->offset = $offset;
+                $this->fill(5);
+                $offset = 0;
+            }
+            $type = $this->buffer[$offset];
+            // The description is already known when rebinding a named statement.
+            if ('2' === $type && null !== $result && "\0\0\0\x04" === substr($this->buffer, $offset + 1, 4)) {
+                $offset += 5;
+                continue;
+            }
+            $length = unpack('N', $this->buffer, $offset + 1)[1] - 4;
+            if ($length < 0 || $length > 1_073_741_823) {
+                $this->fail('Invalid PostgreSQL frame length.');
+            }
+            $offset += 5;
+            if (($offset + $length) > strlen($this->buffer)) {
+                $this->offset = $offset;
+                $this->fill($length);
+                $offset = 0;
+            }
+            $payload = substr($this->buffer, $offset, $length);
+            $offset += $length;
+            if (null === $result || 'D' !== $type) {
+                break;
+            }
+            $result->rows[] = $payload;
         }
-        $offset += 5;
-        if (($offset + $length) > strlen($this->buffer)) {
-            $this->offset = $offset;
-            $this->fill($length);
+
+        if ($offset === strlen($this->buffer)) {
+            $this->buffer = '';
             $offset = 0;
         }
-        $payload = substr($this->buffer, $offset, $length);
-        $this->offset = $offset + $length;
-        if ($this->offset === strlen($this->buffer)) {
-            $this->buffer = '';
-            $this->offset = 0;
-        }
+        $this->offset = $offset;
 
         return [$type, $payload];
     }

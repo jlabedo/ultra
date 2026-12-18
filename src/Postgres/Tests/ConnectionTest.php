@@ -176,6 +176,20 @@ final class ConnectionTest extends PostgresTestCase
         self::assertFalse($rows->fetchColumn());
     }
 
+    public function test_bulk_column_fetch_resumes_at_the_cursor_and_updates_bound_columns(): void
+    {
+        $statement = $this->db->prepare("VALUES (?::text), (NULL), (''), ('last')");
+        $statement->execute(['first']);
+        self::assertSame('first', $statement->fetchColumn());
+        self::assertSame([null, '', 'last'], $statement->fetchAll(Result::FETCH_COLUMN));
+        self::assertFalse($statement->fetchColumn());
+
+        $statement->bindColumn(1, $value);
+        $statement->execute(['again']);
+        self::assertSame(['again', null, '', 'last'], $statement->fetchAll(Result::FETCH_COLUMN));
+        self::assertSame('last', $value);
+    }
+
     public function test_repeated_sql_uses_the_current_column_types_and_preserves_earlier_results(): void
     {
         $this->db->exec('CREATE TEMP TABLE changing (value integer); INSERT INTO changing VALUES (42)');

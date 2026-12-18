@@ -10,6 +10,7 @@ use PDOStatement;
 use PhpBench\Attributes as Bench;
 use RuntimeException;
 use Ultra\Postgres\Connection;
+use Ultra\Postgres\Result;
 use Ultra\Postgres\Statement;
 use Ultra\Testing\PostgresConnectionSupport;
 
@@ -23,18 +24,25 @@ final class DriverBench
     private PDOStatement $pdoStatement;
     private array $batch = [];
     private array $values = [];
+    private array $expected = [];
 
     public function prepare(): void
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         $this->connection = new Connection($dsn);
         $this->statement = $this->connection->prepare('SELECT ?::integer');
-        foreach (range(1, 100) as $value) {
+        $this->expected = range(1, 100);
+        foreach ($this->expected as $value) {
             $this->batch[] = [$this->statement, [$value]];
         }
     }
 
     public function preparePdo(): void
+    {
+        $this->pdoStatement = $this->pdo()->prepare('SELECT ?::integer');
+    }
+
+    private function pdo(): PDO
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         $pdo = PostgresConnectionSupport::connection($dsn)->getNativeConnection();
@@ -42,7 +50,8 @@ final class DriverBench
             throw new RuntimeException('The PDO baseline requires a pdo-pgsql DSN.');
         }
         $pdo->setAttribute(Pgsql::ATTR_DISABLE_PREPARES, false);
-        $this->pdoStatement = $pdo->prepare('SELECT ?::integer');
+
+        return $pdo;
     }
 
     public function benchFirstExecution(): void
@@ -75,6 +84,39 @@ final class DriverBench
         $this->serial($this->pdoStatement);
     }
 
+    public function prepareRows(): void
+    {
+        $this->statement = $this->connection->prepare('SELECT generate_series(1, ?::integer)');
+        $this->expected = array_fill(0, 100, range(1, 32));
+    }
+
+    public function preparePdoRows(): void
+    {
+        $this->pdoStatement = $this->pdo()->prepare('SELECT generate_series(1, ?::integer)');
+        $this->expected = array_fill(0, 100, range(1, 32));
+    }
+
+    #[Bench\BeforeMethods('prepareRows')]
+    public function benchRows(): void
+    {
+        $this->rows($this->statement);
+    }
+
+    #[Bench\BeforeMethods('preparePdoRows')]
+    public function benchPdoRows(): void
+    {
+        $this->rows($this->pdoStatement);
+    }
+
+    private function rows(Statement|PDOStatement $statement): void
+    {
+        $this->values = [];
+        for ($i = 0; $i < 100; ++$i) {
+            $statement->execute([32]);
+            $this->values[] = $statement->fetchAll(Result::FETCH_COLUMN);
+        }
+    }
+
     public function benchPipeline(): void
     {
         $this->values = [];
@@ -85,8 +127,8 @@ final class DriverBench
 
     public function verify(): void
     {
-        if (range(1, 100) !== $this->values) {
-            throw new RuntimeException('Expected exactly 100 ordered integer results.');
+        if ($this->expected !== $this->values) {
+            throw new RuntimeException('Unexpected PostgreSQL benchmark results.');
         }
     }
 }
