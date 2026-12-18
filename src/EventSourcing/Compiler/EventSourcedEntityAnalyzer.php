@@ -37,6 +37,14 @@ final class EventSourcedEntityAnalyzer
         // Aliases match events like tags do; only the tags identify the entity.
         $matchableTags = [...$entityTags, ...array_keys($aliases)];
 
+        $scope = $this->normalizeTags($entityAttribute->scope);
+        if (count($scope) !== count($entityAttribute->scope) || [] !== array_intersect($scope, $matchableTags)) {
+            throw new \LogicException(sprintf(
+                'Scope tags of "%s" must be distinct from each other, tags and aliases.',
+                $entityClass,
+            ));
+        }
+
         /** @var array<string, array{tags: list<string>, eventNames: array<string, true>}> $criteriaGroups */
         $criteriaGroups = [];
 
@@ -72,6 +80,15 @@ final class EventSourcedEntityAnalyzer
             /** @var class-string $eventClass Non-builtin handler parameter types name the event class. */
             $eventClass = $parameterType->getName();
             $eventTags = $this->eventTags($eventClass);
+            $missing = array_diff($scope, $eventTags);
+            if ([] !== $missing) {
+                throw new \LogicException(sprintf(
+                    'Event "%s" must declare scope tags [%s] for "%s".',
+                    $eventClass,
+                    implode(', ', $missing),
+                    $entityClass,
+                ));
+            }
             $eventName = $this->eventName($eventClass);
             $intersection = $this->intersectTags($matchableTags, $eventTags);
 
@@ -89,6 +106,7 @@ final class EventSourcedEntityAnalyzer
             );
 
             foreach ($resolvedGroups as $groupTags) {
+                $groupTags = [...$scope, ...$groupTags];
                 $groupKey = implode("\0", $groupTags);
                 if (!isset($criteriaGroups[$groupKey])) {
                     $criteriaGroups[$groupKey] = [
@@ -152,7 +170,7 @@ final class EventSourcedEntityAnalyzer
 
         return new EventSourcedEntityDefinition(
             entityClass: $entityClass,
-            tags: $entityTags,
+            tags: [...$scope, ...$entityTags],
             aliases: $aliases,
             criteriaGroups: $compiledGroups,
             dispatchEntries: $compiledDispatch,

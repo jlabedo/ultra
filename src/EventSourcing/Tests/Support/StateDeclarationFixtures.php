@@ -160,3 +160,17 @@ final class CompilerSameDayMoveState
     #[MatchTag('previousRoomDay', 'roomDay')]
     public function onMoved(CompilerRoomDayMovedEvent $event): void {}
 }
+
+#[EventSourcedEntity(tags: ['course'], scope: ['organization'])]
+final class MissingEventScope
+{
+    #[EventSourcingHandler]
+    public function onEvent(CompilerSingleTagEvent $event): void {}
+}
+
+#[EventSourcedEntity(tags: ['course'], scope: ['course'])]
+final class OverlappingEventScope
+{
+    #[EventSourcingHandler]
+    public function onEvent(CompilerSingleTagEvent $event): void {}
+}

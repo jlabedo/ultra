@@ -70,6 +70,33 @@ A `#[MatchTag]` value must be one of the tags shared by the entity and the event
 rejects unnecessary tags on single-tag events, invalid tags outside that intersection, empty
 attributes, and `#[MatchTag]` on methods that are not also `#[EventSourcingHandler]` methods.
 
+## Scope tags
+
+Declare identifiers shared by every matching group once on the state.
+
+```php
+#[EventSourcedEntity(tags: ['product'], scope: ['organization'])]
+final class ProductHistory
+{
+    #[EventSourcingHandler]
+    public function renamed(ProductRenamed $event): void
+    {
+        // Apply the rename.
+    }
+}
+```
+
+The loader requires both identifiers. Every handled event must declare the scope
+tags with `#[DomainIdentifier]` as well as a matching business tag. Scope names
+must be unique and separate from tags and aliases. The compiler resolves
+`#[MatchTag]` among business tags and aliases, then adds every scope tag to
+each group. A single shared business tag needs no attribute.
+
+For example, independent `product` and `previousProduct` branches both require
+the same organization. This applies to replay, filtering shared batches and
+the append condition protecting a decision. A raw EventStore query remains
+the caller's responsibility. Existing history must carry the scope tags to match.
+
 ## Tag Aliases
 
 A domain identifier has one value per name, so an event that concerns two values of the same

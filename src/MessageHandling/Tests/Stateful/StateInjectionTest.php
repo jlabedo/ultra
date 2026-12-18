@@ -80,6 +80,28 @@ final class StateInjectionTest extends DecisionTestCase
         );
     }
 
+    public function test_scope_filters_every_alias_branch_even_when_another_state_loads_the_event(): void
+    {
+        $container = $this->multiTagApplication(InspectScopedCourses::class, StudentScopedCourses::class)->boot();
+        $events = [];
+        foreach (['ada', 'grace'] as $student) {
+            $events[] = new \Ultra\EventStore\Event(
+                'student.subscribed',
+                ['studentId' => $student, 'courseId' => 'c'],
+                ['course' => 'c', 'student' => $student],
+            );
+            foreach ([['c', 'd'], ['d', 'c']] as [$from, $to]) {
+                $events[] = new \Ultra\EventStore\Event(
+                    'student.transferred',
+                    ['studentId' => $student, 'previousCourseId' => $from, 'courseId' => $to],
+                    ['course' => $to, 'previousCourse' => $from, 'student' => $student],
+                );
+            }
+        }
+        $container->get(InMemoryEventStore::class)->append($events);
+        static::assertSame(3, $container->get('test.mediator')->send(new InspectScopedCourses('c', 'ada')));
+    }
+
     public static function multiTagHandlerOrganizations(): iterable
     {
         yield 'self handler' => [InspectMultiTagActivity::class];

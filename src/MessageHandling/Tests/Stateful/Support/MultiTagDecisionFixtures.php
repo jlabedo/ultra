@@ -37,6 +37,41 @@ final class CourseStudentPairState
     }
 }
 
+#[EventSourcedEntity(tags: ['course'], aliases: ['previousCourse' => 'course'], scope: ['student'])]
+final class StudentScopedCourses
+{
+    public int $changes = 0;
+
+    #[EventSourcingHandler]
+    public function onSubscribed(StudentSubscribed $event): void
+    {
+        ++$this->changes;
+    }
+
+    #[EventSourcingHandler]
+    #[MatchTag('course')]
+    #[MatchTag('previousCourse')]
+    public function onTransferred(StudentTransferred $event): void
+    {
+        ++$this->changes;
+    }
+}
+
+#[Command]
+final readonly class InspectScopedCourses
+{
+    public function __construct(
+        public string $courseId,
+        public string $studentId,
+    ) {}
+
+    #[Decision]
+    public function decide(StudentScopedCourses $courses, CourseStudentActivityState $activity): int
+    {
+        return $courses->changes;
+    }
+}
+
 #[Command]
 final readonly class InspectMultiTagActivity
 {
@@ -119,6 +154,27 @@ final readonly class InspectDependentMultiTagActivity
     public function decide(CourseStudentPairState $pair, DependentMemberState $member): int
     {
         return $pair->subscriptions;
+    }
+}
+
+#[Command]
+final readonly class SubscribeWhileScopedHistoryChanges
+{
+    public function __construct(
+        public string $courseId,
+        public string $studentId,
+        public string $otherStudent,
+    ) {}
+
+    #[Decision]
+    public function decide(StudentScopedCourses $courses, EventStore $store): StudentSubscribed
+    {
+        $store->append([new Event(
+            'student.transferred',
+            ['studentId' => $this->otherStudent, 'previousCourseId' => $this->courseId, 'courseId' => 'other'],
+            ['student' => $this->otherStudent, 'previousCourse' => $this->courseId, 'course' => 'other'],
+        )]);
+        return new StudentSubscribed($this->courseId, $this->studentId);
     }
 }
 

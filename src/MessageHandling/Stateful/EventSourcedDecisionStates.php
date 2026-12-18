@@ -108,7 +108,7 @@ final readonly class EventSourcedDecisionStates
             ));
         }
         $properties = [];
-        foreach ($entity->tags as $tag) {
+        foreach ([...$entity->scope, ...$entity->tags] as $tag) {
             $properties[$tag] = $tag . 'Id';
         }
 

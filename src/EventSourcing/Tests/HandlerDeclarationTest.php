@@ -68,6 +68,8 @@ final class HandlerDeclarationTest extends EventSourcedStateFunctionalTestCase
     /** @return iterable<string, array{class-string, class-string<\Throwable>, ?string}> */
     public static function invalidDeclarations(): iterable
     {
+        yield 'missing scope' => [Support\MissingEventScope::class, \LogicException::class, 'organization'];
+        yield 'scope duplicates a tag' => [Support\OverlappingEventScope::class, \LogicException::class, 'distinct'];
         yield 'no event tag overlap' => [CompilerNoOverlapState::class, NoTagOverlapError::class, null];
         yield 'ambiguous event tags' => [CompilerAmbiguousState::class, AmbiguousTagError::class, null];
         yield 'unnecessary match tag' => [

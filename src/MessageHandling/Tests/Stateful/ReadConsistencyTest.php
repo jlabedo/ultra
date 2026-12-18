@@ -142,6 +142,21 @@ final class ReadConsistencyTest extends DecisionTestCase
         }
     }
 
+    public function test_only_alias_changes_in_scope_invalidate_the_append(): void
+    {
+        $container = $this->multiTagApplication(
+            StudentScopedCourses::class,
+            SubscribeWhileScopedHistoryChanges::class,
+        )->boot();
+        $mediator = $container->get('test.mediator');
+        static::assertInstanceOf(
+            \Ultra\EventSourcedState\Tests\Example\Event\StudentSubscribed::class,
+            $mediator->send(new SubscribeWhileScopedHistoryChanges('c', 'ada', 'grace')),
+        );
+        $this->expectException(EventConcurrencyException::class);
+        $mediator->send(new SubscribeWhileScopedHistoryChanges('c', 'ada', 'ada'));
+    }
+
     #[DataProvider('multiTagChanges')]
     public function test_every_multi_tag_query_branch_guards_the_final_append(
         \Ultra\EventStore\Event $concurrent,
