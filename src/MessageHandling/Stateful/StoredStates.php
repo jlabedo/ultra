@@ -38,7 +38,7 @@ final readonly class StoredStates
 
                 return ['' => $states->get($class)->idProperty->getName()] + array_combine($scope, $scope);
             },
-            nullableStates: true,
+            optionalDependentIds: false,
         );
     }
 

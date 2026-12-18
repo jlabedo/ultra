@@ -15,6 +15,25 @@ use Ultra\StatefulMessageHandling\Violation;
 
 final class DependentStateLoadingTest extends DecisionTestCase
 {
+    public function test_a_missing_dependent_tag_skips_the_whole_state(): void
+    {
+        $container = $this->multiTagApplication(InspectDependentMultiTagActivity::class)->boot();
+        static::assertNull($container->get('test.mediator')->send(new InspectDependentMultiTagActivity(
+            'course',
+            'ada',
+        )));
+    }
+
+    public function test_reader_distinguishes_a_missing_dependent_id_from_an_empty_history(): void
+    {
+        $container = $this->dependentApplication(JoinDependentCompany::class, CountDependentSeats::class)->boot();
+        $mediator = $container->get('test.mediator');
+        $query = new CountDependentSeats('ada');
+        static::assertNull($mediator->send($query));
+        $mediator->send(new JoinDependentCompany('ada', 'acme'));
+        static::assertSame(0, $mediator->send($query));
+    }
+
     #[DataProvider('multiTagBindings')]
     public function test_each_tag_can_depend_on_a_loaded_state_even_when_parameters_are_reversed(string $commandClass): void
     {

@@ -27,7 +27,7 @@ final readonly class EventSourcedDecisionStates
             $ctx,
             self::isStateClass(...),
             self::getTagProperties(...),
-            nullableStates: false,
+            optionalDependentIds: true,
         );
     }
 

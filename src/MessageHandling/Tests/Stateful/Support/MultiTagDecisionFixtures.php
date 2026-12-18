@@ -164,15 +164,15 @@ final readonly class InspectDependentMultiTagActivity
         public string $memberId,
     ) {}
 
-    public function studentId(DependentMemberState $member): string
+    public function studentId(DependentMemberState $member): ?string
     {
-        return $member->companyId;
+        return '' === $member->companyId ? null : $member->companyId;
     }
 
     #[Decision]
-    public function decide(CourseStudentPairState $pair, DependentMemberState $member): int
+    public function decide(?CourseStudentPairState $pair, DependentMemberState $member): ?int
     {
-        return $pair->subscriptions;
+        return $pair?->subscriptions;
     }
 }
 

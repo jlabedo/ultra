@@ -625,6 +625,52 @@ final readonly class ChargeDependentMinutes
     }
 }
 
+#[Command]
+final readonly class RequireDependentSeatHolder
+{
+    public function __construct(
+        public string $memberId,
+    ) {}
+
+    public function companyMonthId(DependentMemberState $member): ?string
+    {
+        return '' === $member->companyId ? null : $member->companyId . '@2026-09';
+    }
+
+    public function holderId(DependentSeatsState $seats): string
+    {
+        return $seats->memberIds[0];
+    }
+
+    #[Decision]
+    public function decide(
+        DependentMemberState $member,
+        ?DependentSeatsState $seats,
+        #[BindTo(method: 'holderId')]
+        DependentMemberState $holder,
+    ): void {}
+}
+
+#[Query]
+final readonly class CountDependentSeats
+{
+    public function __construct(
+        public string $memberId,
+    ) {}
+
+    public function companyMonthId(DependentMemberState $member): ?string
+    {
+        return '' === $member->companyId ? null : $member->companyId . '@2026-09';
+    }
+
+    #[Handles]
+    #[StateReader]
+    public function read(DependentMemberState $member, ?DependentSeatsState $seats): ?int
+    {
+        return null === $seats ? null : count($seats->memberIds);
+    }
+}
+
 #[Query]
 final readonly class GetDependentUsage
 {

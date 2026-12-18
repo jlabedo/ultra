@@ -15,6 +15,7 @@ Both paths share the [consistency contract](stateful.md#consistency-responsibili
 Event-sourced state bindings accept `string|\Stringable` identifiers from properties or methods,
 including dependent methods. Values are converted before loading under the
 [domain identifier contract](../event-sourcing/event-store.md#domain-identifier-values).
+A [dependent method](#dependent-states) may also return `null` for a nullable state parameter.
 Other value types fail with `LogicException` identifying the state parameter and actual type.
 
 ## Attributes
@@ -120,15 +121,15 @@ final readonly class BookRoom
 {
     public function __construct(public string $memberId, public Slot $slot) {}
 
-    public function companyMonthId(MemberState $member): string
+    public function companyMonthId(MemberState $member): ?string
     {
-        return $member->companyId.'@'.$this->slot->month();
+        return null === $member->companyId ? null : $member->companyId.'@'.$this->slot->month();
     }
 
     #[Decision]
     public function decide(
         MemberState $member,
-        CompanyMonthUsageState $usage, // companyMonth tag: bound to companyMonthId() by convention
+        ?CompanyMonthUsageState $usage, // companyMonth tag: bound to companyMonthId() by convention
     ): RoomBooked { /* ... */ }
 }
 ```
@@ -138,10 +139,15 @@ final readonly class BookRoom
   properties or parameterless methods, then the states whose sources are all loaded. An unknown parameter name, a
   parameter that is not a state of the same flavor, a type mismatch, or a cycle fails the compilation. For a
   separate `#[Decision]` handler, the method belongs to the message class, not to the handler.
-- Event-sourced states: each round is one `load()`, and every round’s append condition guards the final append, so
+- For members without a company, `companyMonthId()` returns `null`. Ultra skips the load and passes `null` for
+  `$usage`. For a multi-tag state, one missing dependent tag skips the entire state. A valid ID with no matching
+  events still gives the initial state. Properties and parameterless methods must always supply a valid ID.
+- Any state depending on a nullable state must itself be nullable. When the source is `null`, Ultra skips the
+  dependent ID method and passes `null` for that state too.
+- Event-sourced states: each nonempty decision round is one `load()`, and every round’s append condition guards the final append, so
   a concurrent change to a source stream (the member moved company) makes the append fail.
 - State-store states: when a source state is missing (`null`), the dependent state is `null` too, without being
-  loaded or expected. A state depending on a nullable state must therefore be nullable itself. Every loaded state is
+  loaded or expected. Every loaded state is
   expected, and the expectation is checked at flush even if the state is not saved, so a concurrent change to a
   source row (the member moved company) makes the flush fail.
 - `#[StateReader]` uses the same binding and dependency rules for both kinds of state. See [reader consistency responsibilities](stateful.md#consistency-responsibilities).

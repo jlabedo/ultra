@@ -106,6 +106,10 @@ final class BindingDeclarationTest extends DecisionTestCase
             DependentBindingNoTargetCommand::class,
             '#[BindTo] requires exactly one of a property path or a method.',
         ];
+        yield 'required holder depends on optional event-sourced seats' => [
+            RequireDependentSeatHolder::class,
+            'state parameter "holder" depends on the nullable state parameter "seats"',
+        ];
         yield 'nonnullable dependent of nullable source' => [
             DependentOnNullableSourceCommand::class,
             'state parameter "company" depends on the nullable state parameter "member"',

@@ -19,7 +19,7 @@ use Ultra\StatefulMessageHandling\Attribute\BindTo;
  * a state can load. Dependencies are resolved at compile time into loading rounds: round 0 holds states that depend on no other
  * state, round n the states whose sources are all loaded in earlier rounds.
  *
- * @phpstan-type IdBinding array{property: ?string, method: ?string, sources: list<string>}
+ * @phpstan-type IdBinding array{property: ?string, method: ?string, optional: bool, sources: list<string>}
  * @phpstan-type Binding array{
  *     index: int,
  *     parameterName: string,
@@ -50,9 +50,6 @@ final class StateBindings
      * @param callable(class-string): bool   $isState              whether a parameter class is a state of this flavor
      * @param callable(class-string): array<array-key, string> $conventionalProperties identity names to message property paths;
      *                                                                           stored states use the empty name for the ID and property names for scope values
-     * @param bool                           $nullableStates       whether missing states are passed as null; a state
-     *                                                             depending on a nullable state is then null too, so
-     *                                                             it must be nullable itself
      *
      * @return Plan|null null when the handler has no state parameter of this flavor
      */
@@ -60,7 +57,7 @@ final class StateBindings
         HandlerMatchContext $ctx,
         callable $isState,
         callable $conventionalProperties,
-        bool $nullableStates,
+        bool $optionalDependentIds,
     ): ?array {
         $method = $ctx->method();
         $messageClass = $ctx->messageClass();
@@ -157,14 +154,7 @@ final class StateBindings
                     );
                 }
                 if (null !== $id['method']) {
-                    $id['sources'] = self::methodSources(
-                        $messageRef,
-                        $method,
-                        $state,
-                        $states,
-                        $nullableStates,
-                        $id['method'],
-                    );
+                    $id['sources'] = self::methodSources($messageRef, $method, $state, $states, $id['method']);
                 } elseif (null === $id['property'] || !MessagePropertyPath::exists($messageRef, $id['property'])) {
                     throw new \LogicException(sprintf(
                         'Message %s has no property path "%s" required for state parameter "%s" of %s::%s(). '
@@ -176,6 +166,7 @@ final class StateBindings
                         $method->getName(),
                     ));
                 }
+                $id['optional'] = $optionalDependentIds && $state['allowsNull'] && [] !== $id['sources'];
                 $binding['ids'][$tag] = $id;
                 $binding['sources'] = array_values(array_unique([...$binding['sources'], ...$id['sources']]));
             }
@@ -214,11 +205,21 @@ final class StateBindings
                     continue;
                 }
 
-                $ids[$position] = array_map(static fn(array $id): mixed => self::id(
-                    $message,
-                    $id,
-                    $loaded,
-                ), $binding['ids']);
+                $values = [];
+                foreach ($binding['ids'] as $tag => $id) {
+                    $value = self::id($message, $id, $loaded);
+                    if (null === $value && $id['optional']) {
+                        $loaded[$binding['parameterName']] = null;
+
+                        continue 2;
+                    }
+                    $values[$tag] = $value;
+                }
+                $ids[$position] = $values;
+            }
+
+            if ([] === $ids) {
+                continue;
             }
 
             foreach ($loadRound($ids) as $position => $state) {
@@ -342,7 +343,6 @@ final class StateBindings
         \ReflectionMethod $handler,
         array $state,
         array $states,
-        bool $nullableStates,
         string $methodName,
     ): array {
         $context = sprintf(
@@ -401,7 +401,7 @@ final class StateBindings
                 ));
             }
 
-            if ($nullableStates && $source['allowsNull'] && !$state['allowsNull']) {
+            if ($source['allowsNull'] && !$state['allowsNull']) {
                 throw new \LogicException(sprintf(
                     '%s: state parameter "%s" depends on the nullable state parameter "%s", so it is null whenever "%s" is missing and must be nullable too.',
                     $context,
