@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Postgres\Tests\Benchmark;
 
 use PDO;
+use Pdo\Pgsql;
 use PDOStatement;
 use PhpBench\Attributes as Bench;
 use RuntimeException;
@@ -40,7 +41,18 @@ final class DriverBench
         if (!$pdo instanceof PDO) {
             throw new RuntimeException('The PDO baseline requires a pdo-pgsql DSN.');
         }
+        $pdo->setAttribute(Pgsql::ATTR_DISABLE_PREPARES, false);
         $this->pdoStatement = $pdo->prepare('SELECT ?::integer');
+    }
+
+    public function benchFirstExecution(): void
+    {
+        $this->values = [];
+        foreach ($this->batch as [, $params]) {
+            $statement = $this->connection->prepare('SELECT ?::integer');
+            $statement->execute($params);
+            $this->values[] = $statement->fetchColumn();
+        }
     }
 
     public function benchSerial(): void

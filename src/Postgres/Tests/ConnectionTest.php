@@ -52,6 +52,58 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame(['n' => 3], $db->query('SELECT 3 AS n')->fetch());
     }
 
+    public function test_metadata_can_prepare_a_statement_before_execution_without_running_it(): void
+    {
+        $this->db->exec('CREATE TEMP SEQUENCE seen');
+        $statement = $this->db->prepare("SELECT nextval('seen') AS n, ?::int AS value");
+        $count = 'SELECT count(*) FROM pg_prepared_statements';
+        self::assertSame(0, $this->db->query($count)->fetchColumn());
+        self::assertSame(2, $statement->columnCount());
+        self::assertSame('value', $statement->getColumnMeta(1)['name']);
+        self::assertSame(1, $this->db->query($count)->fetchColumn());
+        self::assertSame(['n' => 1, 'value' => 42], $statement->executeQuery([42])->fetch());
+        self::assertSame(2, $statement->columnCount());
+    }
+
+    public function test_first_execution_can_be_retried_after_parse_and_bind_errors(): void
+    {
+        $statement = $this->db->prepare('SELECT n FROM pg_temp.retry WHERE n = ?');
+        try {
+            $statement->execute([1]);
+            self::fail('Expected missing table.');
+        } catch (PostgresException $error) {
+            self::assertSame('42P01', $error->sqlState);
+            self::assertSame('42P01', $statement->errorCode());
+        }
+
+        $this->db->exec('CREATE TEMP TABLE retry (n integer); INSERT INTO retry VALUES (1)');
+        try {
+            $statement->execute(['invalid']);
+            self::fail('Expected invalid integer.');
+        } catch (PostgresException $error) {
+            self::assertSame('22P02', $error->sqlState);
+        }
+
+        $statement->execute([1]);
+        self::assertSame(['n' => 1], $statement->fetch());
+        self::assertSame('00000', $statement->errorCode());
+        self::assertSame(1, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+    }
+
+    public function test_anonymous_statements_remain_independent_across_queries_and_pipelines(): void
+    {
+        $statement = $this->db->prepare('SELECT ?::integer AS n', named: false);
+        self::assertSame('n', $statement->getColumnMeta(0)['name']);
+        $this->db->query('SELECT ?::text', ['other']);
+        $statement->execute([1]);
+        self::assertSame(['n' => 1], $statement->fetch());
+        [$a, $b, $c] = $this->db->pipeline([[$statement, [2]], 'SELECT true', [$statement, [3]]]);
+        self::assertSame(['n' => 2], $a->fetch());
+        self::assertTrue($b->fetchColumn());
+        self::assertSame(['n' => 3], $c->fetch());
+        self::assertSame(0, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+    }
+
     public function test_prepared_bindings_keep_references_and_binary_values_separate_from_sql(): void
     {
         $statement = $this->db->prepare('SELECT :a::int + :a AS total, :b::bytea AS bytes, :c::text AS label');

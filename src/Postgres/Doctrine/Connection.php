@@ -38,7 +38,7 @@ final readonly class Connection implements DriverConnection
     public function prepare(string $sql): Statement
     {
         try {
-            return new Statement($this->client->prepare($sql));
+            return new Statement($this->client->prepare($sql, named: false));
         } catch (PostgresException $error) {
             throw new Exception($error);
         }

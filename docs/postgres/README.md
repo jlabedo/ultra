@@ -34,9 +34,17 @@ The driver handles trust or peer access, SCRAM-SHA-256, legacy MD5 and password 
 SCRAM uses the supplied password bytes directly. Supply normalized credentials for non-ASCII passwords.
 Channel binding, GSSAPI and multi-host failover are unsupported.
 
-Use `query($sql, $params)` for a one-off execution. `prepare()` parses a named statement on the server
-and caches its column description. Its executions reuse that statement and its metadata. Releasing it queues
-a protocol Close on the next exchange. Avoid manually deallocating live statements.
+Use `query($sql, $params)` for a one-off execution. Native `prepare()` checks parameter markers locally.
+The first `execute()` or `executeQuery()` sends Parse, Bind, Describe and Execute with a single Sync.
+PostgreSQL reports SQL errors at that point. Reading `columnCount()`, `getColumnMeta()` or `columns`
+before execution requests a separate server description and can surface those errors earlier.
+
+By default, the server retains a named statement and the client caches its column description.
+PostgreSQL decides whether to reuse a generic plan according to `plan_cache_mode`.
+Releasing a prepared name queues a protocol Close on the next exchange. Avoid manually deallocating
+live statements. Use `prepare($sql, named: false)` to parse an unnamed statement on each execution.
+Both modes send parameters separately from SQL.
+
 `exec()` returns the last command's affected row count. Simple queries without parameters can contain
 several commands. Use `nextRowset()` to advance through their results.
 
@@ -78,7 +86,9 @@ $values = [$before->fetchColumn(), $update->rowCount(), $after->fetchColumn()]; 
 Each item is a SQL string, a prepared statement from this connection, or a pair containing either
 one and its parameters. Each item runs one command. A bare statement uses its bound values.
 The client builds the batch before sending it. PostgreSQL receives extended-protocol commands with
-a single final Sync and executes them sequentially. There is no per-command round trip.
+a single final Sync and executes them sequentially. A named statement first used in the batch is
+parsed once, even when it appears multiple times. SQL strings use unnamed statements.
+There is no per-command round trip.
 Large writes drain incoming data concurrently. The call returns one independent result per item in order.
 The driver buffers wire rows and decodes them on fetch. Bound the batch size by both request and result
 volume. Use separate calls for dependent parameters or streaming COPY.
@@ -117,6 +127,10 @@ $dbal = Doctrine\DBAL\DriverManager::getConnection([
 ]);
 $results = $dbal->getNativeConnection()->pipeline(['SELECT 1', 'SELECT 2']);
 ```
+
+DBAL uses unnamed statements, including for repeated calls to a DBAL statement. Each parameterized
+execution takes one round trip and leaves no named statement to close. To reuse a named statement,
+call `$dbal->getNativeConnection()->prepare($sql)`.
 
 The native client shares DBAL's session. Let DBAL manage transaction boundaries and nesting.
 Native calls bypass DBAL middleware, value conversion and exception translation.
@@ -181,10 +195,13 @@ ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test?pe
 ## Verification and performance
 
 Use the [development setup](../development.md#tests) and the [driver guarantees](../../src/Postgres/Tests).
-The [benchmark](../../src/Postgres/Tests/Benchmark/DriverBench.php) compares 100 prepared integer
-reads per revolution. The serial and pipeline subjects use Ultra. The PDO baseline needs a
-`pdo-pgsql` URL and the PDO PostgreSQL extension. Setup, warmup and result validation are outside
-timed revolutions. Network latency and query cost determine how much pipelining helps.
+Each benchmark reads 100 integers per revolution. The [DBAL benchmark](../../src/Postgres/Tests/Benchmark/DbalBench.php)
+includes preparation in every parameterized `fetchOne()` with the default Ultra and PDO adapters.
+The [native benchmark](../../src/Postgres/Tests/Benchmark/DriverBench.php) measures fresh Ultra statements,
+serial reuse of a named statement with Ultra and PDO, and pipelined reuse with Ultra.
+Use a `pdo-pgsql` URL and the PDO PostgreSQL extension for the full comparison.
+Connection setup, warmup and result validation run outside timed revolutions.
+Network latency and query cost determine how much pipelining helps.
 
 ```bash
 bin/phpunit src/Postgres/Tests

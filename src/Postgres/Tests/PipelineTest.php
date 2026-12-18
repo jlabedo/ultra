@@ -52,6 +52,25 @@ final class PipelineTest extends PostgresTestCase
         self::assertSame([], $this->db->query('TABLE numbers')->fetchAll());
     }
 
+    public function test_only_statements_reached_before_a_pipeline_error_are_prepared(): void
+    {
+        $first = $this->db->prepare('SELECT 10 / ?::int AS quotient');
+        $last = $this->db->prepare('SELECT ?::int AS n');
+        try {
+            $this->db->pipeline([[$first, [0]], [$last, [2]]]);
+            self::fail('Expected division by zero.');
+        } catch (PostgresException $error) {
+            self::assertSame(0, $error->pipelineIndex);
+        }
+        self::assertSame(1, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+        [$a, $b, $c] = $this->db->pipeline([[$last, [3]], [$first, [2]], [$last, [4]]]);
+        self::assertSame(['n' => 3], $a->fetch());
+        self::assertSame(['quotient' => 5], $b->fetch());
+        self::assertSame(['n' => 4], $c->fetch());
+        self::assertSame('n', $last->getColumnMeta(0)['name']);
+        self::assertSame(6, $last->executeQuery([6])->fetchColumn());
+    }
+
     public function test_explicit_transaction_stays_aborted_until_rollback(): void
     {
         $this->db->beginTransaction();
@@ -69,11 +88,13 @@ final class PipelineTest extends PostgresTestCase
     public function test_client_binding_failure_sends_nothing(): void
     {
         $this->db->exec('CREATE TEMP SEQUENCE seen');
+        $statement = $this->db->prepare("SELECT nextval('seen')");
         try {
-            $this->db->pipeline(["SELECT nextval('seen')", ['SELECT ?::int', [1, 2]]]);
+            $this->db->pipeline([$statement, ['SELECT ?::int', [1, 2]]]);
             self::fail('Expected a binding error.');
         } catch (InvalidArgumentException) {
-            self::assertSame(1, $this->db->query("SELECT nextval('seen')")->fetchColumn());
+            self::assertSame(0, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+            self::assertSame(1, $statement->executeQuery()->fetchColumn());
         }
     }
 

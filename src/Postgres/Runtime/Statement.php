@@ -7,8 +7,10 @@ namespace Ultra\Postgres;
 use InvalidArgumentException;
 use Ultra\Postgres\Internal\Columns;
 use Ultra\Postgres\Internal\Parameters;
+use Ultra\Postgres\Internal\Preparation;
 use Ultra\Postgres\Internal\RowSet;
 use Ultra\Postgres\Internal\Session;
+use Ultra\Postgres\Internal\Wire;
 
 final class Statement extends Result
 {
@@ -29,20 +31,54 @@ final class Statement extends Result
     /** @internal */
     public function __construct(
         private readonly Session $session,
-        private readonly string $name,
+        /** @internal */
+        public readonly Preparation $preparation,
         private readonly Parameters $parameters,
-        public readonly Columns $columns,
         public readonly string $queryString,
         int $mode,
     ) {
-        parent::__construct(new RowSet($columns), $mode);
+        parent::__construct(new RowSet(), $mode);
     }
 
     private function __clone() {}
 
     public function __destruct()
     {
-        $this->session->release($this->name);
+        if ('' !== $this->preparation->name && $this->preparation->parsed) {
+            $this->session->release($this->preparation->name);
+        }
+    }
+
+    public Columns $columns {
+        get {
+            $preparation = $this->preparation;
+            if (null === $preparation->columns) {
+                $this->error = null;
+                $request =
+                    $preparation->parse($this->parameters->sql)
+                    . Wire::frame('D', "S{$preparation->name}\0")
+                    . Session::SYNC;
+                try {
+                    $this->session->run($request, [$preparation]);
+                } catch (PostgresException $exception) {
+                    $this->error = $exception;
+
+                    throw $exception;
+                }
+            }
+
+            return $preparation->columns ?? throw new PostgresException('Missing PostgreSQL statement description.');
+        }
+    }
+
+    public function columnCount(): int
+    {
+        return count($this->columns->names);
+    }
+
+    public function getColumnMeta(int $column): array|false
+    {
+        return $this->columns->metadata[$column] ?? false;
     }
 
     public function bindValue(int|string $param, mixed $value, ?int $type = null): bool
@@ -85,7 +121,7 @@ final class Statement extends Result
         try {
             $request = $this->request($this->session, $params);
 
-            return $this->session->run($request . Session::SYNC, [$this->columns])[0];
+            return $this->session->run($request . Session::SYNC, [$this->preparation])[0];
         } catch (PostgresException $exception) {
             $this->closeCursor();
             $this->error = $exception;
@@ -108,16 +144,34 @@ final class Statement extends Result
     /**
      * @internal
      * @param array<array-key, mixed>|null $params
+     * @param array<string, true>|null $pending Names already scheduled in this pipeline.
      */
-    public function request(Session $session, ?array $params): string
+    public function request(Session $session, ?array $params, ?array &$pending = null): string
     {
         if ($this->session !== $session) {
             throw new InvalidArgumentException('Prepared statement belongs to another connection.');
         }
-        if (null !== $params) {
-            return $this->parameters->bind($this->name, $params) . Session::EXECUTE;
+        $preparation = $this->preparation;
+        $name = $preparation->name;
+        $bind = null === $params
+            ? $this->parameters->bind($name, $this->boundValues(), true)
+            : $this->parameters->bind($name, $params);
+
+        if ('' !== $name) {
+            if (null !== $preparation->columns || isset($pending[$name])) {
+                return $bind . Session::EXECUTE;
+            }
+            if (null !== $pending) {
+                $pending[$name] = true;
+            }
         }
 
+        return $preparation->parse($this->parameters->sql) . $bind . Session::DESCRIBE . Session::EXECUTE;
+    }
+
+    /** @return array<int, mixed> */
+    private function boundValues(): array
+    {
         $values = [];
         foreach ($this->values as $index => $value) {
             if (null === $value) {
@@ -135,6 +189,6 @@ final class Statement extends Result
             };
         }
 
-        return $this->parameters->bind($this->name, $values, true) . Session::EXECUTE;
+        return $values;
     }
 }

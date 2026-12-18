@@ -7,9 +7,9 @@ namespace Ultra\Postgres;
 use Closure;
 use InvalidArgumentException;
 use LogicException;
-use Ultra\Postgres\Internal\Columns;
 use Ultra\Postgres\Internal\Parameters;
 use Ultra\Postgres\Internal\PersistentSessions;
+use Ultra\Postgres\Internal\Preparation;
 use Ultra\Postgres\Internal\Session;
 use Ultra\Postgres\Internal\Startup;
 use Ultra\Postgres\Internal\Wire;
@@ -119,17 +119,17 @@ final class Connection
         PersistentSessions::clear();
     }
 
-    public function prepare(string $sql): Statement
+    public function prepare(string $sql, bool $named = true): Statement
     {
         self::rejectCopy($sql);
-        $parameters = Parameters::parse($sql);
-        $name = 'ultra_' . ++$this->sequence;
-        $request = Wire::frame('P', $name . "\0" . $parameters->sql . "\0\0\0");
-        $results = $this->session->run($request . Wire::frame('D', "S{$name}\0") . Session::SYNC);
 
-        $columns = [] === $results ? new Columns() : $results[0]->columns;
-
-        return new Statement($this->session, $name, $parameters, $columns, $sql, $this->fetchMode);
+        return new Statement(
+            $this->session,
+            new Preparation($named ? 'ultra_' . ++$this->sequence : ''),
+            Parameters::parse($sql),
+            $sql,
+            $this->fetchMode,
+        );
     }
 
     /** @param array<array-key, mixed>|int $params Parameters or a Result::FETCH_* mode. */
@@ -174,20 +174,21 @@ final class Connection
         }
 
         $request = '';
-        $columns = [];
+        $preparations = [];
+        $pending = [];
         foreach ($queries as $item) {
             [$query, $params] = is_array($item) ? $item : [$item, null];
             if ($query instanceof Statement) {
-                $request .= $query->request($this->session, $params);
-                $columns[] = $query->columns;
+                $request .= $query->request($this->session, $params, $pending);
+                $preparations[] = $query->preparation;
             } else {
                 $request .= self::extended($query, $params ?? []);
-                $columns[] = null;
+                $preparations[] = null;
             }
         }
 
         $request .= Session::SYNC;
-        $results = $this->session->run($request, $columns, true);
+        $results = $this->session->run($request, $preparations, true);
         $mode = $this->fetchMode;
 
         return array_map(static fn($set): Result => new Result($set, $mode), $results);

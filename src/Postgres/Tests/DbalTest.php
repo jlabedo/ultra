@@ -42,6 +42,7 @@ final class DbalTest extends PostgresTestCase
         $statement = $dbal->prepare('SELECT :value::boolean AS flag');
         $statement->bindValue('value', false, ParameterType::BOOLEAN);
         $first = $statement->executeQuery();
+        self::assertSame(0, $dbal->fetchOne('SELECT count(*) FROM pg_prepared_statements'));
         $statement->bindValue('value', true, ParameterType::BOOLEAN);
         $second = $statement->executeQuery();
         self::assertSame([true], $second->fetchFirstColumn());

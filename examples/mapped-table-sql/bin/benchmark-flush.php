@@ -200,7 +200,7 @@ new SingleCommandApplication()
                 $timed->fetchOne('SHOW server_version'),
                 PHP_VERSION,
                 InstalledVersions::getPrettyVersion('doctrine/dbal'),
-                $timed->getParams()['driver'],
+                PostgresConnectionSupport::driverName($timed),
                 $samples,
             ));
             $output->writeln('workload            size    SQL    median ms         ops/s');

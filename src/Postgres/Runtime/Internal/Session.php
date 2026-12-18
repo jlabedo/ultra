@@ -148,11 +148,9 @@ final class Session
                 }
 
                 break;
-            case '1':
             case '2':
             case '3':
             case 't':
-            case 'n':
             case 'c':
                 break;
             default:
@@ -201,14 +199,14 @@ final class Session
     }
 
     /**
-     * @param list<Columns|null> $descriptions Cached descriptions in execution order.
+     * @param list<Preparation|null> $preparations Statements in execution order.
      * @param iterable<string>|null $input
      * @param (callable(string): void)|null $output
      * @return list<RowSet>
      */
     public function run(
         string $request,
-        array $descriptions = [],
+        array $preparations = [],
         bool $pipeline = false,
         ?iterable $input = null,
         ?callable $output = null,
@@ -221,6 +219,7 @@ final class Session
         $this->busy = true;
         $this->error = null;
         $results = [];
+        $preparation = $preparations[0] ?? null;
         $current = null;
         $failure = null;
         try {
@@ -229,25 +228,41 @@ final class Session
             while (true) {
                 [$type, $body] = $wire->read();
                 switch ($type) {
+                    case '1':
+                        if (null !== $preparation) {
+                            $preparation->parsed = true;
+                        }
+
+                        break;
+                    case 'n':
+                        if (null !== $preparation) {
+                            $preparation->columns = new Columns();
+                        }
+
+                        break;
                     case 'T':
                         $current = new RowSet(new Columns($body));
+                        if (null !== $preparation) {
+                            $preparation->columns = $current->columns;
+                        }
 
                         break;
                     case 'D':
-                        $current ??= new RowSet($descriptions[count($results)] ?? new Columns());
+                        $current ??= new RowSet($preparation->columns ?? new Columns());
                         $current->rows[] = $body;
 
                         break;
                     case 'C':
                     case 'I':
-                        $current ??= new RowSet($descriptions[count($results)] ?? new Columns());
+                        $current ??= new RowSet($preparation->columns ?? new Columns());
                         $current->command = rtrim($body, "\0");
                         $results[] = $current;
+                        $preparation = $preparations[count($results)] ?? null;
                         $current = null;
 
                         break;
                     case 'E':
-                        $index = $pipeline && count($results) < count($descriptions) ? count($results) : null;
+                        $index = $pipeline && count($results) < count($preparations) ? count($results) : null;
                         $this->error ??= PostgresException::server($body, $index);
                         if (in_array($this->error->fields['V'] ?? '', ['FATAL', 'PANIC'], true)) {
                             throw $this->error;
