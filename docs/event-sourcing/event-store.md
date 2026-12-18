@@ -80,6 +80,8 @@ An adapter that does not report sequences leaves the entire property null.
 pending events and can exceed that size.
 
 `append()` can validate zero, one, or many append conditions in the same write. That lets a store acquire locks once, validate every relevant stream snapshot, and insert once.
+Passing `append([], ...$conditions)` checks the conditions without inserting an event.
+With no events and no conditions, the call does nothing.
 Append conditions cannot use global queries such as `StreamQuery::all()`, because that would require serializing writes behind one global stream lock.
 
 ## Reading multiple streams
@@ -141,7 +143,7 @@ It gives read-your-own-writes semantics while still keeping optimistic concurren
 - Bounded replay (`to`) excludes pending events on every page.
 - `load()->checkpoint` stays the checkpoint from the wrapped store.
 - `flush()` forwards all buffered events in a single inner `append(...)` call.
-- Buffered append conditions are passed through unchanged.
+- Buffered conditions count as pending changes even on their own. Flush forwards them unchanged.
 - After a successful flush, events and append conditions leave the pending overlay. Reads then obtain those
   events from the wrapped store, without adding them a second time. Subsequent appends use new conditions.
   See the [flush lifecycle contract](../transactions/README.md#core-contract).

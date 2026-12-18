@@ -134,6 +134,25 @@ final class BufferedEventsTest extends StorageTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_flush_checks_conditions_even_without_events_to_insert(string $backend): void
+    {
+        $store = $this->fixture($backend)->store;
+        $uow = new EventStoreUnitOfWork($store);
+        $query = StreamQuery::forStream(new DomainIdentifier('course', 'c1'));
+        $condition = $uow->load($query)->appendCondition();
+        $uow->append([], $condition);
+        static::assertTrue($uow->hasPendingChanges());
+        $uow->flush();
+        static::assertFalse($uow->hasPendingChanges());
+        static::assertSame([], $store->load(StreamQuery::all())->events);
+
+        $uow->append([], $condition);
+        $store->append([self::event('created', ['course' => 'c1'])]);
+        $this->expectException(ConcurrencyException::class);
+        $uow->flush();
+    }
+
+    #[DataProvider('backends')]
     public function test_dependent_buffered_appends_flush_once_in_order_with_their_original_conditions(string $backend): void
     {
         $fixture = $this->fixture($backend);
@@ -145,7 +164,7 @@ final class BufferedEventsTest extends StorageTestCase
         $firstCondition = $uow->load($query)->appendCondition();
         static::assertFalse($uow->hasPendingChanges());
         $uow->flush();
-        $uow->append([], $firstCondition);
+        $uow->append([]);
         static::assertFalse($uow->hasPendingChanges());
         static::assertSame([], $recording->appendCalls);
         $uow->append([$first], $firstCondition);

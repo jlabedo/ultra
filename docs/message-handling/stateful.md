@@ -17,7 +17,7 @@ The signature can declare event-sourced states, stored states, or neither. An ev
 
 ## Consistency responsibilities
 
-For `#[Decision]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. The event batch, when there is one to append, is guarded by the append conditions from all event-sourced loading rounds. Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
+For `#[Decision]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. Append conditions from all event-sourced loading rounds guard the event batch or, when there is no batch, [returned commands](#commands-as-decision-effects). Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
 
 Enable [absence observations](../stored-state/mapped-table.md#table-policy) on tables whose missing states can
 remain check-only in the flush plan.
@@ -92,6 +92,17 @@ The command follows its usual route. A synchronous handler joins the active
 the command using the [configured sender](async.md#outbox-and-external-effects).
 Sending requires a mediator. A decision without state dependencies can return a command without
 an event registry, event bus or store.
+
+When a decision returns commands directly or through `Send` without appending events, its
+event-sourced reads still guard the dispatch. With a shared unit of work, Ultra checks
+those conditions at flush together with any child writes, even if the only pending
+effect is an enqueue. A conflict prevents the buffered command from reaching the queue.
+The worker makes a separate decision and must read any facts it needs at delivery.
+
+With a direct event store, Ultra checks the conditions before dispatch. Each synchronous
+child decision also checks them alongside its own conditions when it appends events or
+delegates again. Use a shared unit of work and transaction for atomicity across commands.
+Otherwise an earlier command can commit a change that invalidates a later one.
 
 The [shipment saga](sagas.md#check-the-reservation-at-delivery) uses the same argument
 to [schedule a command](async.md#schedule-a-command) when stock is reserved before payment.
@@ -176,10 +187,8 @@ microseconds and UTC offset. The stored event exposes the same instant in `Event
 Synchronous subscribers can read buffered changes in the same unit of work
 before flush and commit.
 
-Append requires an event store and a normalizer. Publication requires an event bus.
-Without event-sourced state reads, the batch is appended without automatic append conditions.
-Those conditions are checked only when there is a batch to append. Returning just a command
-does not check append conditions from the parent decision's event-sourced reads.
+Returning events for persistence requires an event store and a normalizer. Publication requires an event bus.
+A decision that neither appends events nor returns a command does not check event-sourced reads.
 
 For handlers producing external effects, follow the [asynchronous delivery and outbox contract](async.md#outbox-and-external-effects).
 

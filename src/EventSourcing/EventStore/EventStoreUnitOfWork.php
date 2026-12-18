@@ -64,17 +64,13 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWorkParticipant
 
     public function append(array $events, AppendCondition ...$appendConditions): void
     {
-        if ([] === $events) {
-            return;
-        }
-
         array_push($this->bufferedEvents, ...$events);
         array_push($this->appendConditions, ...$appendConditions);
     }
 
     public function flush(): void
     {
-        if ([] === $this->bufferedEvents) {
+        if (!$this->hasPendingChanges()) {
             return;
         }
 
@@ -84,7 +80,7 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWorkParticipant
 
     public function hasPendingChanges(): bool
     {
-        return [] !== $this->bufferedEvents;
+        return [] !== $this->bufferedEvents || [] !== $this->appendConditions;
     }
 
     public function clear(): void

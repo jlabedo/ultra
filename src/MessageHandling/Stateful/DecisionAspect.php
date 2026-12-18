@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Ultra\StatefulMessageHandling;
 
 use Ultra\Events\EventRegistryInterface;
+use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
+use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Attribute\Around;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
@@ -28,6 +30,8 @@ use Ultra\Time\Instant;
 /** @phpstan-import-type Plan from StateBindings */
 final readonly class DecisionAspect
 {
+    private const PARENT_CONDITIONS = 'ultra.decision.parent_conditions';
+
     /** @param array<class-string, class-string> $messageKinds */
     public function __construct(
         private ?StoredDecisionStates $storedStates,
@@ -76,6 +80,12 @@ final readonly class DecisionAspect
         if (null !== $config['stored']) {
             $stored = $this->storedStates ?? throw new \LogicException('Stored-state decisions require a state store.');
             $states = [...$states, ...$stored->load($config['stored'], $message)];
+        }
+
+        /** @var list<AppendCondition> $inherited */
+        $inherited = $context->local(self::PARENT_CONDITIONS, []);
+        if ([] !== $inherited) {
+            $appendConditions = [...$inherited, ...$appendConditions];
         }
 
         $result = $proceed(provided: $states);
@@ -144,8 +154,12 @@ final readonly class DecisionAspect
             $dispatches[] = [$effect, $context, false];
         }
 
-        if ([] !== $storedEvents && null === $this->eventStore) {
-            throw new \LogicException('Persisting returned events requires an event store.');
+        $guardSends = [] === $storedEvents && null !== $commandParent && [] !== $appendConditions;
+        $store = null;
+        if ([] !== $storedEvents || $guardSends) {
+            $store = $this->eventStore ?? throw new \LogicException(
+                'Persisting returned events requires an event store.',
+            );
         }
 
         foreach ($personalEffects as $effect) {
@@ -156,11 +170,13 @@ final readonly class DecisionAspect
         foreach ($returnedObjects as $effect) {
             $this->storedStates?->apply($effect);
         }
-        if ([] !== $storedEvents) {
-            $this->eventStore->append($storedEvents, ...$appendConditions);
-        }
+        $store?->append($storedEvents, ...$appendConditions);
         foreach ($dispatches as [$effect, $context, $send]) {
             if ($send) {
+                // A direct append can commit before dispatch. Recheck at the child decision's write.
+                if ($guardSends && !$store instanceof EventStoreUnitOfWork) {
+                    $context = $context->withLocal(self::PARENT_CONDITIONS, $appendConditions);
+                }
                 $this->mediator?->send($effect, $context);
             } else {
                 $this->eventBus?->publish($effect, $context);

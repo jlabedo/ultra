@@ -406,7 +406,7 @@ abstract class PostgresEventStore implements EventStore
 
     public function append(array $events, AppendCondition ...$appendConditions): void
     {
-        if ([] === $events) {
+        if ([] === $events && [] === $appendConditions) {
             return;
         }
         // A guarded append needs a fresh snapshot after any lock wait.
@@ -436,7 +436,9 @@ abstract class PostgresEventStore implements EventStore
                 $this->queryPredicate(...),
             );
 
-            $this->insertEvents($events);
+            if ([] !== $events) {
+                $this->insertEvents($events);
+            }
 
             if ($ownsTransaction) {
                 $this->connection->commit();

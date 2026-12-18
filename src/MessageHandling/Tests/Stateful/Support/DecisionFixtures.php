@@ -15,6 +15,7 @@ use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
 use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStore;
+use Ultra\EventStore\InMemoryEventStore;
 use Ultra\MappedTable\Attribute\MapTable;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
@@ -260,6 +261,38 @@ final readonly class TakeDependentSeat
         }
 
         return new DependentSeatTaken($this->companyMonthId($member), $this->memberId);
+    }
+}
+
+#[Command]
+final readonly class DelegateForMember
+{
+    /** @param object|list<object> $effects */
+    public function __construct(
+        public string $memberId,
+        public object|array $effects,
+    ) {}
+
+    #[Decision]
+    public function decide(DependentMemberState $member): object|array
+    {
+        return $this->effects;
+    }
+}
+
+#[Command]
+final readonly class ReserveWhileMemberMoves
+{
+    #[Decision]
+    public function decide(InMemoryEventStore $store): DependentSeatTaken
+    {
+        $store->append([new StoredEvent(
+            'dependent_binding.member_joined',
+            ['memberId' => 'ada', 'companyId' => 'globex'],
+            ['member' => 'ada'],
+        )]);
+
+        return new DependentSeatTaken('acme@2026-09', 'ada');
     }
 }
 

@@ -34,7 +34,7 @@ interface EventStore
     public function loadMany(array $reads, ?int $batchSize = null): array;
 
     /**
-     * Append events to the store.
+     * Append events to the store. An empty batch still checks any supplied conditions.
      *
      * If append conditions are provided, the store validates that no matching event has become visible after
      * each condition checkpoint. If not, a `ConcurrencyException` is thrown and nothing should be considered

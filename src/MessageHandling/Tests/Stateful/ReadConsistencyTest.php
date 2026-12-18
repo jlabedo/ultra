@@ -5,17 +5,123 @@ declare(strict_types=1);
 namespace Ultra\StatefulMessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Events\EventsExtension;
+use Ultra\EventSourcedState\EventSourcedStateExtension;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException as EventConcurrencyException;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MessageHandling\Async\InMemoryQueue;
+use Ultra\MessageHandling\Async\QueueWorker;
+use Ultra\MessageHandling\Attribute\Asynchronous;
+use Ultra\MessageHandling\Attribute\Handles;
+use Ultra\MessageHandling\EventBusInterface;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\StatefulMessageHandling\Delete;
+use Ultra\StatefulMessageHandling\Send;
+use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
+use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class ReadConsistencyTest extends DecisionTestCase
 {
+    /** @return \Ultra\Testing\UltraLight<\Ultra\Testing\UltraLightContainer> */
+    private function delegationApplication(): \Ultra\Testing\UltraLight
+    {
+        return $this
+            ->application([
+                DelegateForMember::class,
+                ReserveWhileMemberMoves::class,
+                DependentMemberState::class,
+                DependentMemberJoined::class,
+                DependentSeatTaken::class,
+                InMemoryEventStore::class,
+            ])
+            ->withBundle(new EventsExtension(), new EventSourcedStateExtension())
+            ->withService(new DecisionEventBus(), EventBusInterface::class)
+            ->withAlias('test.journal', InMemoryEventStore::class)
+            ->withAlias(EventStore::class, InMemoryEventStore::class);
+    }
+
+    #[DataProvider('dispatchModes')]
+    public function test_a_parent_read_guards_a_nested_command_append(bool $buffered): void
+    {
+        $app = $this->delegationApplication();
+        $container = ($buffered ? $app->withBundle(new UnitOfWorkExtension()) : $app)->boot();
+        $mediator = $container->get('test.mediator');
+        try {
+            $mediator->send(
+                new DelegateForMember('ada', new Send(new DelegateForMember('bob', new ReserveWhileMemberMoves()))),
+            );
+            static::fail('A change during the child decision must invalidate the parent read.');
+        } catch (EventConcurrencyException) {
+            $store = $container->get('test.journal');
+            static::assertSame(
+                ['dependent_binding.member_joined'],
+                array_column($store->load(StreamQuery::all())->events, 'eventType'),
+            );
+        }
+    }
+
+    public static function dispatchModes(): iterable
+    {
+        yield 'direct' => [false];
+        yield 'shared unit of work' => [true];
+    }
+
+    public function test_sibling_commands_can_update_the_parent_stream_in_one_flush(): void
+    {
+        $container = $this
+            ->delegationApplication()
+            ->withClass(JoinDependentCompany::class)
+            ->withBundle(new UnitOfWorkExtension())
+            ->boot();
+        $container->get('test.mediator')->send(new DelegateForMember('ada', [
+            new Send(new JoinDependentCompany('ada', 'acme')),
+            new JoinDependentCompany('ada', 'globex'),
+        ]));
+        $events = $container->get('test.journal')->load(StreamQuery::all())->events;
+        static::assertSame(['acme', 'globex'], array_column(array_column($events, 'payload'), 'companyId'));
+    }
+
+    public function test_a_parent_read_guards_enqueue_even_without_a_journal_write(): void
+    {
+        $handler = new class {
+            #[Handles]
+            #[Asynchronous('order.ship')]
+            public function ship(ShipOrder $command): void {}
+        };
+        $container = $this
+            ->delegationApplication()
+            ->withBundle(new UnitOfWorkExtension(), new QueueExtension())
+            ->withService($handler)
+            ->withClass(InMemoryQueue::class)
+            ->withAlias('test.work', UnitOfWork::class)
+            ->boot();
+        $decision = new DelegateForMember('ada', new Send(new ShipOrder('order')));
+        $mediator = $container->get('test.mediator');
+        $worker = $container->get(QueueWorker::class);
+        try {
+            $container->get('test.work')->run(function () use ($container, $mediator, $decision): void {
+                $mediator->send($decision);
+                $container->get('test.journal')->append([new \Ultra\EventStore\Event(
+                    'dependent_binding.member_joined',
+                    ['memberId' => 'ada', 'companyId' => 'globex'],
+                    ['member' => 'ada'],
+                )]);
+            });
+            static::fail('A change before flush must prevent enqueue.');
+        } catch (EventConcurrencyException) {
+            static::assertFalse($worker->processOne());
+        }
+        $mediator->send($decision);
+        static::assertSame(1, $worker->drain());
+    }
+
     public function test_a_change_to_a_multi_tag_identity_source_invalidates_the_final_append(): void
     {
         $container = $this->multiTagApplication(SubscribeDependentPairWhileMemberMoves::class)->boot();
