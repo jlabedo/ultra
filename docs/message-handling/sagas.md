@@ -20,7 +20,7 @@ records payment, reservation and whether the reservation expired.
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'shipment_progress')]
+#[State(tableId: 'shipment_progress')]
 final readonly class ShipmentProgress
 {
     public function __construct(

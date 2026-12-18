@@ -11,7 +11,7 @@ use Ultra\StateStore\Attribute\StateId;
 /**
  * Uniqueness boundary: one row per normalized email.
  */
-#[State(table: 'cw_ss_member_emails')]
+#[State(tableId: 'cw_ss_member_emails')]
 final readonly class EmailClaimState
 {
     public function __construct(

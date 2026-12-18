@@ -8,7 +8,7 @@ use IamExample\Domain\LocalId;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'iam_subjects')]
+#[State(tableId: 'iam_subjects')]
 final readonly class SubjectState
 {
     public function __construct(

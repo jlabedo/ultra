@@ -6,13 +6,15 @@ Read when changing state attributes, identifiers, embedded values or collections
 
 Mark state classes with `#[Ultra\StateStore\Attribute\State(...)]` and one identifier property with `#[Ultra\StateStore\Attribute\StateId]`.
 
-Use the stable Schema table ID in `#[State(table: ...)]` for both roots and collection items.
+Use the stable Schema table ID in `#[State(tableId: ...)]` for both roots and collection items.
 For example, a table declared with ID `orders` and SQL name `sales_orders` uses
-`#[MapTable('orders')]` and `#[State(table: 'orders')]`. Renaming the SQL table or changing
+`#[MapTable(tableId: 'orders')]` and `#[State(tableId: 'orders')]`. Renaming the SQL table or changing
 the row set's Symfony service ID leaves these declarations unchanged. Column mappings still
 refer to physical column names.
 
-When upgrading, replace physical table names that differ from their IDs and rebuild the container.
+When upgrading, rename the named argument `table:` to `tableId:` on both attributes.
+Positional calls such as `#[State('orders')]` and `#[MapTable('orders')]` keep the same syntax.
+Replace physical table names that differ from their IDs and rebuild the container.
 For manual assembly, key `StateRowSets` by table ID and regenerate serialized state and collection
 metadata, which now use `tableId` in place of `tableName`. See the [IAM assembly](../../examples/iam/src/Infrastructure/Runtime.php).
 
@@ -27,7 +29,7 @@ use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderState
 {
     public function __construct(
@@ -55,7 +57,7 @@ For owner deletion and collection cleanup, use the [deletion contract](README.md
 ```php
 use Ultra\StateStore\Attribute\StateCollection;
 
-#[State(table: 'order_lines')]
+#[State(tableId: 'order_lines')]
 final readonly class OrderLineState
 {
     public function __construct(
@@ -66,7 +68,7 @@ final readonly class OrderLineState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderWithLinesState
 {
     /**
@@ -95,7 +97,7 @@ final readonly class AcceptanceId
     ) {}
 }
 
-#[State(table: 'terms_acceptances')]
+#[State(tableId: 'terms_acceptances')]
 final readonly class AcceptanceState
 {
     public function __construct(
@@ -135,7 +137,7 @@ final readonly class Address
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderState
 {
     public function __construct(

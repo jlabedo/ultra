@@ -9,7 +9,7 @@ use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
 use Ultra\Time\Instant;
 
-#[State(table: 'iam_audit')]
+#[State(tableId: 'iam_audit')]
 final readonly class AuditEntry
 {
     public function __construct(

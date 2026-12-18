@@ -10,7 +10,7 @@ use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
 use Ultra\Time\Instant;
 
-#[State(table: 'cw_ss_bookings')]
+#[State(tableId: 'cw_ss_bookings')]
 final readonly class BookingState
 {
     public const string CONFIRMED = 'confirmed';

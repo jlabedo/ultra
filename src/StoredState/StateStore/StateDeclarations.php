@@ -38,7 +38,7 @@ final class StateDeclarations
     {
         $state = $this->get($class);
         if (!isset($this->scopes[$class])) {
-            $columns = $mappedColumns ?? $this->declaredScope($state->table);
+            $columns = $mappedColumns ?? $this->declaredScope($state->tableId);
 
             return $this->scopes[$class] = StateDeclaration::resolveScope($class, $state->propertyColumns, $columns);
         }
@@ -48,7 +48,7 @@ final class StateDeclarations
             $columns = array_values($this->scopes[$class]);
             sort($columns, SORT_STRING);
             if ($columns !== $mappedColumns) {
-                throw new \LogicException(sprintf('Scope of table "%s" changed during compilation.', $state->table));
+                throw new \LogicException(sprintf('Scope of table "%s" changed during compilation.', $state->tableId));
             }
         }
 
@@ -56,10 +56,10 @@ final class StateDeclarations
     }
 
     /** @return list<string> */
-    private function declaredScope(string $table): array
+    private function declaredScope(string $tableId): array
     {
         $this->tableScopes ??= null === $this->readTableScopes ? [] : ($this->readTableScopes)();
 
-        return $this->tableScopes[$table] ?? [];
+        return $this->tableScopes[$tableId] ?? [];
     }
 }

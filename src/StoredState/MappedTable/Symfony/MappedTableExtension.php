@@ -30,8 +30,8 @@ final readonly class MappedTableExtension implements ContainerExtension
                 \ReflectionClass|\ReflectionMethod $reflector,
             ): void {
                 $definition->addTag(MappedRowSetCompilerPass::TABLE_TAG, [
-                    'id' => $attribute->serviceId ?? $attribute->table,
-                    'table' => $attribute->table,
+                    'id' => $attribute->serviceId ?? $attribute->tableId,
+                    'table' => $attribute->tableId,
                     'singleWriter' => $attribute->singleWriter,
                     'scope' => $attribute->scope,
                 ]);

@@ -23,7 +23,7 @@ final readonly class StateDeclaration
      */
     private function __construct(
         public string $stateClass,
-        public string $table,
+        public string $tableId,
         public \ReflectionProperty $idProperty,
         public array $propertyColumns,
         public array $optimisticPropertyColumns,
@@ -107,7 +107,7 @@ final readonly class StateDeclaration
 
         return new self(
             $stateClass,
-            $state->table,
+            $state->tableId,
             $idProperty,
             $propertyColumns,
             $optimisticPropertyColumns,

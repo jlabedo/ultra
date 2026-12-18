@@ -10,7 +10,7 @@ use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
 use Ultra\Time\Instant;
 
-#[State(table: 'iam_bindings')]
+#[State(tableId: 'iam_bindings')]
 final readonly class BindingState
 {
     public function __construct(

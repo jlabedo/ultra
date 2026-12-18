@@ -35,7 +35,7 @@ Map each scope column to a regular property on every root state for that table.
 Use property names in the store, even with a custom column name.
 
 ```php
-#[State(table: 'products')]
+#[State(tableId: 'products')]
 final readonly class Product
 {
     public function __construct(

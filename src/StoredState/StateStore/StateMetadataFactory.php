@@ -70,7 +70,7 @@ final readonly class StateMetadataFactory
 
         return new StateMetadata(
             stateClass: $stateClass,
-            tableId: $declaration->table,
+            tableId: $declaration->tableId,
             idProperty: $idProperty->getName(),
             idType: $idType,
             idScalar: $idScalar,

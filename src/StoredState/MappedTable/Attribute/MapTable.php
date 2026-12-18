@@ -10,7 +10,7 @@ final readonly class MapTable
 {
     /** @param list<string> $scope */
     public function __construct(
-        public string $table,
+        public string $tableId,
         public ?string $serviceId = null,
         public bool $singleWriter = false,
         public array $scope = [],

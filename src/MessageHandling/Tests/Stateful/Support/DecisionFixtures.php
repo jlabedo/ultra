@@ -82,7 +82,7 @@ final readonly class DeliveryScheduled
     ) {}
 }
 
-#[State(table: DecisionSchema::DELIVERIES)]
+#[State(tableId: DecisionSchema::DELIVERIES)]
 final readonly class DeliveryState
 {
     /** @param Reference<array{street: string}> $address */
@@ -540,7 +540,7 @@ final readonly class DependentBindingNoTargetCommand
     }
 }
 
-#[State(table: 'dependent_members')]
+#[State(tableId: 'dependent_members')]
 final readonly class DependentMemberRow
 {
     public function __construct(
@@ -551,7 +551,7 @@ final readonly class DependentMemberRow
     ) {}
 }
 
-#[State(table: 'dependent_companies')]
+#[State(tableId: 'dependent_companies')]
 final readonly class DependentCompanyRow
 {
     public function __construct(
@@ -562,7 +562,7 @@ final readonly class DependentCompanyRow
     ) {}
 }
 
-#[State(table: 'dependent_usages')]
+#[State(tableId: 'dependent_usages')]
 final readonly class DependentUsageRow
 {
     public function __construct(
@@ -671,7 +671,7 @@ final readonly class DependentOnNullableSourceCommand
     }
 }
 
-#[State(table: 'decision_orders')]
+#[State(tableId: 'decision_orders')]
 final readonly class DecisionOrderState
 {
     public function __construct(
@@ -759,7 +759,7 @@ final readonly class DecisionAcceptanceId
     ) {}
 }
 
-#[State(table: 'decision_acceptances')]
+#[State(tableId: 'decision_acceptances')]
 final readonly class DecisionAcceptanceState
 {
     public function __construct(
@@ -769,7 +769,7 @@ final readonly class DecisionAcceptanceState
     ) {}
 }
 
-#[State(table: 'decision_terms')]
+#[State(tableId: 'decision_terms')]
 final readonly class DecisionTermsState
 {
     public function __construct(
@@ -1064,7 +1064,7 @@ final readonly class InspectMixedDecision
     }
 }
 
-#[State(table: 'product_catalog')]
+#[State(tableId: 'product_catalog')]
 final readonly class ScopedProduct
 {
     public function __construct(
@@ -1148,7 +1148,7 @@ final class DecisionSchema
 
     #[DefineSchema]
     #[MapTable(self::ORDERS)]
-    #[MapTable('product_catalog', serviceId: 'product_rows', scope: ['tenant'])]
+    #[MapTable(tableId: 'product_catalog', serviceId: 'product_rows', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([

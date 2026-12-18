@@ -9,7 +9,7 @@ use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateEmbedded;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'user_terms_of_use_acceptance')]
+#[State(tableId: 'user_terms_of_use_acceptance')]
 final readonly class UserTermsOfUseAcceptanceState
 {
     public function __construct(

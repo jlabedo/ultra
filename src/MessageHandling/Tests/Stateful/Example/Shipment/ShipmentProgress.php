@@ -7,7 +7,7 @@ namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'shipment_progress')]
+#[State(tableId: 'shipment_progress')]
 final readonly class ShipmentProgress
 {
     public function __construct(

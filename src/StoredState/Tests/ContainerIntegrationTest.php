@@ -48,7 +48,7 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleOrderState
 {
     public function __construct(
@@ -66,7 +66,7 @@ final readonly class BundleOrderState
     }
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleOrderStatusView
 {
     public function __construct(
@@ -82,7 +82,7 @@ final readonly class BundleOrderStatusView
     }
 }
 
-#[State(table: 'projects')]
+#[State(tableId: 'projects')]
 final readonly class BundleScopedView
 {
     public function __construct(
@@ -101,7 +101,7 @@ final readonly class BundleOrderValue
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleValueOrderState
 {
     public function __construct(
@@ -724,7 +724,7 @@ final readonly class BundleConflictingGuardRepository
     ) {}
 }
 
-#[State(table: 'project_tasks')]
+#[State(tableId: 'project_tasks')]
 final readonly class BundlePhysicalTableState
 {
     public function __construct(
@@ -733,7 +733,7 @@ final readonly class BundlePhysicalTableState
     ) {}
 }
 
-#[State(table: 'missing_orders')]
+#[State(tableId: 'missing_orders')]
 final readonly class BundleUnmappedState
 {
     public function __construct(
@@ -742,7 +742,7 @@ final readonly class BundleUnmappedState
     ) {}
 }
 
-#[State(table: 'order_lines')]
+#[State(tableId: 'order_lines')]
 final readonly class BundleWrongKeyState
 {
     public function __construct(
@@ -751,7 +751,7 @@ final readonly class BundleWrongKeyState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleAlternateOrderKey
 {
     public function __construct(
@@ -760,7 +760,7 @@ final readonly class BundleAlternateOrderKey
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleWrongKeyTypeState
 {
     public function __construct(
@@ -769,7 +769,7 @@ final readonly class BundleWrongKeyTypeState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleUnknownEmbeddedColumnState
 {
     public function __construct(
@@ -787,7 +787,7 @@ final readonly class BundleEmbeddedValue
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleWrongNullabilityState
 {
     public function __construct(
@@ -797,7 +797,7 @@ final readonly class BundleWrongNullabilityState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleWrongCollectionType
 {
     /** @param list<BundleEmbeddedValue> $lines */
@@ -815,7 +815,7 @@ enum BundleStatus: string
     case Shipped = 'shipped';
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class BundleOrderEnumView
 {
     public function __construct(

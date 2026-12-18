@@ -47,7 +47,7 @@ final readonly class GuardRoleLabel
     ) {}
 }
 
-#[State(table: 'guard_permissions')]
+#[State(tableId: 'guard_permissions')]
 final readonly class GuardPermission
 {
     public function __construct(
@@ -57,7 +57,7 @@ final readonly class GuardPermission
     ) {}
 }
 
-#[State(table: 'guard_roles')]
+#[State(tableId: 'guard_roles')]
 final readonly class GuardRole
 {
     /** @param list<GuardPermission> $permissions */

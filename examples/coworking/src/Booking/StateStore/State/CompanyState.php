@@ -8,7 +8,7 @@ use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'cw_ss_companies')]
+#[State(tableId: 'cw_ss_companies')]
 final readonly class CompanyState
 {
     public function __construct(

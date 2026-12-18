@@ -7,7 +7,7 @@ namespace App\Booking\StateStoreDirect\State;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'cw_direct_rooms')]
+#[State(tableId: 'cw_direct_rooms')]
 final readonly class Room
 {
     public function __construct(

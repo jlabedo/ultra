@@ -65,7 +65,7 @@ final readonly class DestinationChanged
     ) {}
 }
 
-#[State(table: 'deliveries')]
+#[State(tableId: 'deliveries')]
 final readonly class DeliveryState
 {
     /**

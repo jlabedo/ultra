@@ -9,7 +9,7 @@ use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateCollection;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'iam_roles')]
+#[State(tableId: 'iam_roles')]
 final readonly class RoleState
 {
     /** @param list<PermissionState> $permissions */

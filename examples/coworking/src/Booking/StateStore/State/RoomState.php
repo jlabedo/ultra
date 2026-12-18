@@ -8,7 +8,7 @@ use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'cw_ss_rooms')]
+#[State(tableId: 'cw_ss_rooms')]
 final readonly class RoomState
 {
     public function __construct(

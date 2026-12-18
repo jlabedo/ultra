@@ -10,7 +10,7 @@ use Ultra\StateStore\Attribute\StateColumn;
 use Ultra\StateStore\Attribute\StateEmbedded;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderState
 {
     public function __construct(
@@ -28,7 +28,7 @@ final readonly class OrderState
     }
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderIdentityState
 {
     public function __construct(
@@ -37,7 +37,7 @@ final readonly class OrderIdentityState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderUnwatchedState
 {
     public function __construct(
@@ -48,7 +48,7 @@ final readonly class OrderUnwatchedState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderStatusView
 {
     public function __construct(
@@ -64,7 +64,7 @@ final readonly class OrderStatusView
     }
 }
 
-#[State(table: 'order_lines')]
+#[State(tableId: 'order_lines')]
 final readonly class OrderLineState
 {
     public function __construct(
@@ -77,7 +77,7 @@ final readonly class OrderLineState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderWithLinesState
 {
     /**
@@ -110,7 +110,7 @@ final readonly class AcceptanceId
     ) {}
 }
 
-#[State(table: 'terms_acceptances')]
+#[State(tableId: 'terms_acceptances')]
 final readonly class TermsAcceptanceState
 {
     public function __construct(
@@ -120,7 +120,7 @@ final readonly class TermsAcceptanceState
     ) {}
 }
 
-#[State(table: 'default_terms_acceptances')]
+#[State(tableId: 'default_terms_acceptances')]
 final readonly class ConventionTermsAcceptanceState
 {
     public function __construct(
@@ -137,7 +137,7 @@ final readonly class ConventionAddress
     ) {}
 }
 
-#[State(table: 'conventional_names')]
+#[State(tableId: 'conventional_names')]
 final readonly class ConventionState
 {
     public function __construct(
@@ -167,7 +167,7 @@ final readonly class CompositeLineId
     ) {}
 }
 
-#[State(table: 'composite_order_lines')]
+#[State(tableId: 'composite_order_lines')]
 final readonly class CompositeLineState
 {
     public function __construct(
@@ -177,7 +177,7 @@ final readonly class CompositeLineState
     ) {}
 }
 
-#[State(table: 'composite_orders')]
+#[State(tableId: 'composite_orders')]
 final readonly class CompositeOrderState
 {
     /** @param list<CompositeLineState> $lines */
@@ -189,7 +189,7 @@ final readonly class CompositeOrderState
     ) {}
 }
 
-#[State(table: 'orders')]
+#[State(tableId: 'orders')]
 final readonly class OrderWithShippingAddressState
 {
     public function __construct(
@@ -200,7 +200,7 @@ final readonly class OrderWithShippingAddressState
     ) {}
 }
 
-#[State(table: 'counters')]
+#[State(tableId: 'counters')]
 final readonly class CounterState
 {
     public function __construct(
@@ -210,7 +210,7 @@ final readonly class CounterState
     ) {}
 }
 
-#[State(table: 'archived_counters')]
+#[State(tableId: 'archived_counters')]
 final readonly class ArchivedCounterState
 {
     public function __construct(
@@ -220,7 +220,7 @@ final readonly class ArchivedCounterState
     ) {}
 }
 
-#[State(table: 'projects')]
+#[State(tableId: 'projects')]
 final readonly class ProjectState
 {
     /** @param list<TaskState> $tasks */
@@ -235,7 +235,7 @@ final readonly class ProjectState
     ) {}
 }
 
-#[State(table: 'tasks')]
+#[State(tableId: 'tasks')]
 final readonly class TaskState
 {
     public function __construct(
@@ -245,7 +245,7 @@ final readonly class TaskState
     ) {}
 }
 
-#[State(table: 'projects')]
+#[State(tableId: 'projects')]
 final readonly class IncompleteProject
 {
     public function __construct(

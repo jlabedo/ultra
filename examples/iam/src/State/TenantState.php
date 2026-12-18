@@ -7,7 +7,7 @@ namespace IamExample\State;
 use Ultra\StateStore\Attribute\State;
 use Ultra\StateStore\Attribute\StateId;
 
-#[State(table: 'iam_tenants')]
+#[State(tableId: 'iam_tenants')]
 final readonly class TenantState
 {
     public function __construct(

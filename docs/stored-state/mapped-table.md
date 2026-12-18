@@ -70,7 +70,8 @@ final class DocumentSchema
 }
 ```
 
-`#[MapTable]` is repeatable and accepts the stable table ID. Use it on an autoconfigured class
+`#[MapTable]` is repeatable. Pass the stable Schema table ID as the first argument or by name
+with `tableId:`, as in [state mappings](mapping.md#mapping). Use it on an autoconfigured class
 to activate a table supplied by another Schema fragment. The compiler discovers the attributes
 after assembling the schema. UltraBundle registers `MappedTableExtension` when Mapped Table is
 installed. Register the extension explicitly when assembling a standalone Symfony container.
@@ -107,7 +108,7 @@ When an ID is globally unique but access also requires an organization, keep the
 and declare the additional **physical** columns once on the mapped table.
 
 ```php
-#[MapTable('products', scope: ['organization_id'])]
+#[MapTable(tableId: 'products', scope: ['organization_id'])]
 ```
 
 For manual assembly, use `$adapter->compileRowSet($table, scope: ['organization_id'])`.
