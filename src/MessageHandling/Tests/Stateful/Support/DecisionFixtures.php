@@ -1117,12 +1117,13 @@ final class DecisionSchema
 
     #[DefineSchema]
     #[MapTable(self::ORDERS)]
-    #[MapTable('decision_products', scope: ['tenant'])]
+    #[MapTable('product_catalog', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
             new TableDefinition(
-                'decision_products',
+                'product_catalog',
+                name: 'decision_products',
                 columns: [
                     new ColumnDefinition('id', type: ColumnType::Text),
                     new ColumnDefinition('tenant', type: ColumnType::Text),

@@ -41,16 +41,9 @@ final class StateStoreExtension implements ContainerExtension
                 new Reference(UltraNormalizer::class),
             ]);
 
-        // Read activations only after attribute autoconfiguration, whichever compiler asks first.
-        $declarations = new StateDeclarations(static function () use ($container): array {
-            $scopes = [];
-            foreach (MappedRowSetCompilerPass::configured($container) as $table) {
-                $scopes[$table['table']] = $table['scope'] ?? [];
-            }
-
-            return $scopes;
-        });
-        $container->set(StateDeclarations::class, $declarations);
+        $container->set(StateDeclarations::class, new StateDeclarations(
+            static fn(): array => MappedRowSetCompilerPass::scopesByTableName($container),
+        ));
         $container->addCompilerPass(new StateStoreCompilerPass(), priority: -10);
         $container->addCompilerPass(new class implements CompilerPassInterface {
             public function process(ContainerBuilder $container): void

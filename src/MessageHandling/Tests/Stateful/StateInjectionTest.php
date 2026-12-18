@@ -438,7 +438,7 @@ final class StateInjectionTest extends DecisionTestCase
                 foreach ($container->findTaggedServiceIds($tag) as $id => $tables) {
                     $definition = $container->getDefinition($id)->clearTag($tag);
                     foreach ($tables as $table) {
-                        if ('decision_products' === $table['table']) {
+                        if ('product_catalog' === $table['table']) {
                             $table['scope'] = [];
                         }
                         $definition->addTag($tag, $table);

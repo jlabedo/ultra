@@ -90,7 +90,8 @@ and matcher without requiring `#[Command]`, `#[Query]` or an event registration.
 as a second compiler pass after routing. It validates the default declarations and builds
 the command and query index used by decisions.
 
-For custom Symfony compiler passes, routing runs at priority `0`. Default declarations
+For custom Symfony compiler passes, routing runs at priority `0` after
+[schema discovery](../schema/README.md#symfony-discovery). Default declarations
 and queue collection follow at `-1`. Routing and stored state compilation share the
 same state declarations, so either can run first. Register table activations and
 state resources before either pass reads them. Decisions and readers validate
