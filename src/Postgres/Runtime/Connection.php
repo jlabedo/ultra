@@ -191,10 +191,12 @@ final class Connection
         }
 
         $request .= Session::SYNC;
-        $results = $this->session->run($request, $preparations, true);
-        $mode = $this->fetchMode;
+        $results = [];
+        foreach ($this->session->run($request, pipeline: $preparations) as $set) {
+            $results[] = new Result($set, $this->fetchMode);
+        }
 
-        return array_map(static fn($set): Result => new Result($set, $mode), $results);
+        return $results;
     }
 
     private static function simple(string $sql): string

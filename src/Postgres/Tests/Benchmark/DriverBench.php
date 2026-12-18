@@ -19,6 +19,8 @@ use Ultra\Testing\PostgresConnectionSupport;
 #[Bench\Warmup(2)]
 final class DriverBench
 {
+    private const string SELECT_COLUMNS = 'SELECT n::text, n, n + 1, n + 2, n + 3 FROM generate_series(1, ?::integer) n';
+
     private Connection $connection;
     private Statement $statement;
     private PDOStatement $pdoStatement;
@@ -99,21 +101,47 @@ final class DriverBench
     #[Bench\BeforeMethods('prepareRows')]
     public function benchRows(): void
     {
-        $this->rows($this->statement);
+        $this->rows($this->statement, Result::FETCH_COLUMN);
     }
 
     #[Bench\BeforeMethods('preparePdoRows')]
     public function benchPdoRows(): void
     {
+        $this->rows($this->pdoStatement, Result::FETCH_COLUMN);
+    }
+
+    public function prepareSelectedColumn(): void
+    {
+        $this->statement = $this->connection->prepare(self::SELECT_COLUMNS);
+        $this->statement->setFetchMode(Result::FETCH_COLUMN, 1);
+        $this->expected = array_fill(0, 100, range(1, 32));
+    }
+
+    public function preparePdoSelectedColumn(): void
+    {
+        $this->pdoStatement = $this->pdo()->prepare(self::SELECT_COLUMNS);
+        $this->pdoStatement->setFetchMode(PDO::FETCH_COLUMN, 1);
+        $this->expected = array_fill(0, 100, range(1, 32));
+    }
+
+    #[Bench\BeforeMethods('prepareSelectedColumn')]
+    public function benchSelectedColumn(): void
+    {
+        $this->rows($this->statement);
+    }
+
+    #[Bench\BeforeMethods('preparePdoSelectedColumn')]
+    public function benchPdoSelectedColumn(): void
+    {
         $this->rows($this->pdoStatement);
     }
 
-    private function rows(Statement|PDOStatement $statement): void
+    private function rows(Statement|PDOStatement $statement, int $mode = 0): void
     {
         $this->values = [];
         for ($i = 0; $i < 100; ++$i) {
             $statement->execute([32]);
-            $this->values[] = $statement->fetchAll(Result::FETCH_COLUMN);
+            $this->values[] = $statement->fetchAll($mode);
         }
     }
 

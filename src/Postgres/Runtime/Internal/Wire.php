@@ -7,6 +7,8 @@ namespace Ultra\Postgres\Internal;
 use InvalidArgumentException;
 use Ultra\Postgres\PostgresException;
 
+use function is_resource;
+use function rtrim;
 use function strlen;
 use function substr;
 use function unpack;
@@ -14,6 +16,10 @@ use function unpack;
 /** @internal Buffered PostgreSQL v3 message transport. */
 final class Wire
 {
+    private const string BIND_COMPLETE = "2\0\0\0\x04";
+    private const string PARSE_BIND_COMPLETE = "1\0\0\0\x04" . self::BIND_COMPLETE;
+    private const string READY_HEADER = "Z\0\0\0\x05";
+
     private string $buffer = '';
     private int $offset = 0;
 
@@ -189,6 +195,8 @@ final class Wire
     /**
      * Append consecutive DataRow bodies directly to the result, stopping for any
      * message the session must handle, including notices between rows.
+     * Consume an adjacent BindComplete with ParseComplete and fold a final
+     * CommandComplete into the result when ReadyForQuery is already buffered.
      *
      * @return array{string, string}
      */
@@ -202,10 +210,20 @@ final class Wire
                 $offset = 0;
             }
             $type = $this->buffer[$offset];
-            // The description is already known when rebinding a named statement.
-            if ('2' === $type && null !== $result && "\0\0\0\x04" === substr($this->buffer, $offset + 1, 4)) {
+            // Skip BindComplete if the next header and the statement description are available.
+            if (
+                '2' === $type
+                && null !== $result
+                && ($offset + 10) <= strlen($this->buffer)
+                && self::BIND_COMPLETE === substr($this->buffer, $offset, 5)
+            ) {
                 $offset += 5;
-                continue;
+                $type = $this->buffer[$offset];
+            } elseif ('1' === $type && self::PARSE_BIND_COMPLETE === substr($this->buffer, $offset, 10)) {
+                $offset += 10;
+                $payload = '';
+
+                break;
             }
             $length = unpack('N', $this->buffer, $offset + 1)[1] - 4;
             if ($length < 0 || $length > 1_073_741_823) {
@@ -225,6 +243,17 @@ final class Wire
             $result->rows[] = $payload;
         }
 
+        if (
+            'C' === $type
+            && null !== $result
+            && ($offset + 6) === strlen($this->buffer)
+            && self::READY_HEADER === substr($this->buffer, $offset, 5)
+        ) {
+            $result->command = rtrim($payload, "\0");
+            $type = 'Z';
+            $payload = $this->buffer[$offset + 5];
+            $offset += 6;
+        }
         if ($offset === strlen($this->buffer)) {
             $this->buffer = '';
             $offset = 0;

@@ -200,6 +200,8 @@ includes preparation in every parameterized `fetchOne()` with the default Ultra 
 The [native benchmark](../../src/Postgres/Tests/Benchmark/DriverBench.php) measures fresh Ultra statements,
 serial reuse of a named statement with Ultra and PDO, and pipelined reuse with Ultra.
 The two `Rows` subjects fetch 32 integers per execution with `fetchAll(FETCH_COLUMN)`.
+The two `SelectedColumn` subjects return five columns per row and use `setFetchMode(FETCH_COLUMN, 1)`
+to read the second column across 32 rows with `fetchAll()`.
 The other subjects fetch one integer per query.
 Use a `pdo-pgsql` URL and the PDO PostgreSQL extension for the full comparison.
 Connection setup, warmup and result validation run outside timed revolutions.

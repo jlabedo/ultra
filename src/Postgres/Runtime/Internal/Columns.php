@@ -93,6 +93,30 @@ final class Columns
         return 0xffff_ffff === $length ? null : self::value($this->types[$column], substr($row, $offset + 4, $length));
     }
 
+    /**
+     * @param list<string> $rows
+     * @return list<null|bool|int|float|string>
+     */
+    public function decodeColumnValues(array $rows, int $position, int $column): array
+    {
+        $values = [];
+        if (0 === $column && 1 === count($this->types)) {
+            $oid = $this->types[0];
+            for (; isset($rows[$position]); ++$position) {
+                $row = $rows[$position];
+                $values[] = "\xff" === $row[2] ? null : self::value($oid, substr($row, 6));
+            }
+
+            return $values;
+        }
+
+        for (; isset($rows[$position]); ++$position) {
+            $values[] = $this->decodeColumn($rows[$position], $column);
+        }
+
+        return $values;
+    }
+
     private static function value(int $oid, string $text): bool|int|float|string
     {
         return match ($oid) {

@@ -190,6 +190,23 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame('last', $value);
     }
 
+    public function test_default_column_fetch_preserves_the_selected_index_and_explicit_overrides(): void
+    {
+        $statement = $this->db->prepare("VALUES (1, true, 'a'), (2, false, 'b'), (3, NULL, 'c')");
+        $statement->setFetchMode(Result::FETCH_COLUMN, 1);
+        $statement->execute();
+        self::assertTrue($statement->fetch());
+        self::assertSame([false, null], $statement->fetchAll());
+        self::assertFalse($statement->fetch());
+
+        $statement->execute();
+        self::assertSame(['a', 'b', 'c'], $statement->fetchAll(Result::FETCH_COLUMN, 2));
+        $statement->bindColumn(1, $id);
+        $statement->execute();
+        self::assertSame([true, false, null], $statement->fetchAll());
+        self::assertSame(3, $id);
+    }
+
     public function test_repeated_sql_uses_the_current_column_types_and_preserves_earlier_results(): void
     {
         $this->db->exec('CREATE TEMP TABLE changing (value integer); INSERT INTO changing VALUES (42)');
@@ -224,6 +241,25 @@ final class ConnectionTest extends PostgresTestCase
         $statement->execute(['b']);
         self::assertSame('00000', $statement->errorCode());
         self::assertSame(2, $this->db->exec('DELETE FROM items'));
+    }
+
+    public function test_notifications_at_commit_preserve_the_command_count_and_transaction_status(): void
+    {
+        $channel = 'done_' . $this->db->getPid();
+        $this->db->exec("LISTEN {$channel}");
+        $this->db->exec('CREATE TEMP TABLE events (id int)');
+        $statement = $this->db->prepare('INSERT INTO events SELECT n FROM generate_series(1, ?) AS n');
+        self::assertSame(0, $statement->columnCount());
+        [$notify, $insert] = $this->db->pipeline([
+            ['SELECT pg_notify(?, ?)', [$channel, 'done']],
+            [$statement, [3]],
+        ]);
+
+        self::assertSame(1, $notify->columnCount());
+        self::assertSame(3, $insert->rowCount());
+        self::assertSame('done', $this->db->getNotify()['payload']);
+        self::assertFalse($this->db->inTransaction());
+        self::assertSame(0, $statement->executeQuery([0])->rowCount());
     }
 
     public function test_notifications_are_received_both_during_and_between_queries(): void

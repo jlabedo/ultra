@@ -86,6 +86,28 @@ final class PipelineTest extends PostgresTestCase
         self::assertSame([3, 4, 6, 12], $statement->fetchAll(Result::FETCH_COLUMN, 1));
     }
 
+    public function test_deferred_failure_at_sync_has_no_command_index_and_preserves_prepared_names(): void
+    {
+        $this->db->exec('CREATE TEMP TABLE pending (n int UNIQUE DEFERRABLE INITIALLY DEFERRED)');
+        $insert = $this->db->prepare('INSERT INTO pending VALUES (?)');
+        try {
+            $this->db->pipeline([[$insert, [1]], [$insert, [1]]]);
+            self::fail('Expected unique violation at Sync.');
+        } catch (PostgresException $error) {
+            self::assertSame('23505', $error->sqlState);
+            self::assertNull($error->pipelineIndex);
+        }
+
+        self::assertFalse($this->db->inTransaction());
+        self::assertSame([], $this->db->query('TABLE pending')->fetchAll());
+        $this->db->beginTransaction();
+        [$first, $second] = $this->db->pipeline([[$insert, [1]], [$insert, [2]]]);
+        self::assertTrue($this->db->inTransaction());
+        self::assertSame(1, $first->rowCount());
+        self::assertSame(1, $second->rowCount());
+        $this->db->rollBack();
+    }
+
     public function test_explicit_transaction_stays_aborted_until_rollback(): void
     {
         $this->db->beginTransaction();

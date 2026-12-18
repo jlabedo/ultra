@@ -10,6 +10,10 @@ use stdClass;
 use Traversable;
 use Ultra\Postgres\Internal\RowSet;
 
+use function count;
+use function strrpos;
+use function substr;
+
 /** @implements IteratorAggregate<int, mixed> */
 class Result implements IteratorAggregate
 {
@@ -91,6 +95,11 @@ class Result implements IteratorAggregate
             return false;
         }
 
+        $mode = 0 === $mode ? $this->mode : $mode;
+        if (self::FETCH_COLUMN === $mode && [] === $this->bindings) {
+            return $this->set->columns->decodeColumn($this->set->rows[$this->position++], $this->column);
+        }
+
         $values = $this->set->columns->decode($this->set->rows[$this->position++]);
         $names = $this->set->columns->names;
         foreach ($this->bindings as $key => &$variable) {
@@ -98,7 +107,7 @@ class Result implements IteratorAggregate
             $variable = false === $index ? null : $values[$index] ?? null;
         }
 
-        return match (0 === $mode ? $this->mode : $mode) {
+        return match ($mode) {
             self::FETCH_NUM => $values,
             self::FETCH_ASSOC => array_combine($names, $values),
             self::FETCH_BOTH => $values + array_combine($names, $values),
@@ -136,17 +145,17 @@ class Result implements IteratorAggregate
      */
     public function fetchAll(int $mode = 0, int $column = 0): array
     {
-        $rows = [];
+        if (0 === $mode && self::FETCH_COLUMN === $this->mode) {
+            $mode = self::FETCH_COLUMN;
+            $column = $this->column;
+        }
         if (self::FETCH_COLUMN === $mode && [] === $this->bindings) {
-            $columns = $this->set->columns;
-            $data = $this->set->rows;
-            for ($i = $this->position; isset($data[$i]); ++$i) {
-                $rows[] = $columns->decodeColumn($data[$i], $column);
-            }
-            $this->position = $i;
+            $rows = $this->set->columns->decodeColumnValues($this->set->rows, $this->position, $column);
+            $this->position = count($this->set->rows);
 
             return $rows;
         }
+        $rows = [];
         while (isset($this->set->rows[$this->position])) {
             if (self::FETCH_KEY_PAIR === $mode) {
                 if (2 !== $this->columnCount()) {

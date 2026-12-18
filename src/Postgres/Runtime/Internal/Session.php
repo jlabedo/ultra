@@ -10,6 +10,7 @@ use Throwable;
 use Ultra\Postgres\PostgresException;
 
 use function count;
+use function rtrim;
 use function strlen;
 
 /** @internal One protocol cycle lasts until ReadyForQuery, including after ErrorResponse. */
@@ -222,15 +223,15 @@ final class Session
     }
 
     /**
-     * @param list<Preparation|null> $preparations Statements in execution order.
+     * @param list<Preparation|null> $pipeline Statements in execution order for a pipeline.
      * @param iterable<string>|null $input
      * @param (callable(string): void)|null $output
      * @return list<RowSet>
      */
     public function run(
         string $request,
-        array $preparations = [],
-        bool $pipeline = false,
+        ?Preparation $preparation = null,
+        array $pipeline = [],
         ?iterable $input = null,
         ?callable $output = null,
     ): array {
@@ -242,7 +243,7 @@ final class Session
         $this->busy = true;
         $this->error = null;
         $results = [];
-        $preparation = $preparations[0] ?? null;
+        $preparation ??= $pipeline[0] ?? null;
         $current = $preparation?->rowSet();
         $failure = null;
         try {
@@ -261,8 +262,10 @@ final class Session
 
                         break;
                     case 'n':
+                        static $noColumns = new Columns();
+                        $current = new RowSet($noColumns);
                         if (null !== $preparation) {
-                            $preparation->columns = new Columns();
+                            $preparation->columns = $noColumns;
                         }
 
                         break;
@@ -284,12 +287,12 @@ final class Session
                         $current ??= new RowSet($preparation->columns ?? new Columns());
                         $current->command = rtrim($body, "\0");
                         $results[] = $current;
-                        $preparation = $preparations[count($results)] ?? null;
+                        $preparation = $pipeline[count($results)] ?? null;
                         $current = $preparation?->rowSet();
 
                         break;
                     case 'E':
-                        $index = $pipeline && count($results) < count($preparations) ? count($results) : null;
+                        $index = count($results) < count($pipeline) ? count($results) : null;
                         $this->error ??= PostgresException::server($body, $index);
                         if (in_array($this->error->fields['V'] ?? '', ['FATAL', 'PANIC'], true)) {
                             throw $this->error;
@@ -299,7 +302,7 @@ final class Session
                     case 'Z':
                         $this->transaction = $body;
                         if (null !== $current) {
-                            // Describe of a named statement has no CommandComplete.
+                            // A completed result or a standalone statement description.
                             $results[] = $current;
                         }
 

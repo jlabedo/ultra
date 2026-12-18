@@ -54,22 +54,28 @@ final class Statement extends Result
     public Columns $columns {
         get {
             $preparation = $this->preparation;
-            if (null === $preparation->columns) {
-                $this->error = null;
-                $request =
-                    $preparation->parse($this->parameters->sql)
-                    . Wire::frame('D', "S{$preparation->name}\0")
-                    . Session::SYNC;
-                try {
-                    $this->session->run($request, [$preparation]);
-                } catch (PostgresException $exception) {
-                    $this->error = $exception;
-
-                    throw $exception;
-                }
+            if (null !== $preparation->columns) {
+                return $preparation->columns;
             }
 
-            return $preparation->columns ?? throw new PostgresException('Missing PostgreSQL statement description.');
+            $this->error = null;
+            $request =
+                $preparation->parse($this->parameters->sql)
+                . Wire::frame('D', "S{$preparation->name}\0")
+                . Session::SYNC;
+            try {
+                $results = $this->session->run($request, $preparation);
+
+                if ([] === $results) {
+                    throw new PostgresException('Missing PostgreSQL statement description.');
+                }
+
+                return $results[0]->columns;
+            } catch (PostgresException $exception) {
+                $this->error = $exception;
+
+                throw $exception;
+            }
         }
     }
 
@@ -123,7 +129,7 @@ final class Statement extends Result
         try {
             $request = $this->request($this->session, $params);
 
-            return $this->session->run($request . Session::SYNC, [$this->preparation])[0];
+            return $this->session->run($request, $this->preparation)[0];
         } catch (PostgresException $exception) {
             $this->closeCursor();
             $this->error = $exception;
@@ -146,7 +152,7 @@ final class Statement extends Result
     /**
      * @internal
      * @param array<array-key, mixed>|null $params
-     * @param array<string, true>|null $pending Names already scheduled in this pipeline.
+     * @param array<string, true>|null $pending Names scheduled in the pipeline, or null to include Sync.
      */
     public function request(Session $session, ?array $params, ?array &$pending = null): string
     {
@@ -159,15 +165,16 @@ final class Statement extends Result
             ? $this->parameters->bind($this->bindHeader, $this->values, $this->types)
             : $this->parameters->bind($this->bindHeader, $params);
 
+        $execute = null === $pending ? Session::EXECUTE . Session::SYNC : Session::EXECUTE;
         if ('' !== $name) {
             if (null !== $preparation->columns || isset($pending[$name])) {
-                return $bind . Session::EXECUTE;
+                return $bind . $execute;
             }
             if (null !== $pending) {
                 $pending[$name] = true;
             }
         }
 
-        return $preparation->parse($this->parameters->sql) . $bind . Session::DESCRIBE . Session::EXECUTE;
+        return $preparation->parse($this->parameters->sql) . $bind . Session::DESCRIBE . $execute;
     }
 }
