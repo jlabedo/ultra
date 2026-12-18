@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_Compiler;
 
+use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\TagNames;
@@ -12,13 +13,13 @@ use Ultra\Messages\Attribute\Command;
 use Ultra\Messages\Attribute\Query;
 
 /** Validate Ultra's default declarations and index commands and queries for decision effects. */
-final class DefaultMessageDeclarations
+final readonly class DefaultMessageDeclarations implements CompilerPassInterface
 {
-    /**
-     * @param list<HandlerDescriptor> $handlers
-     * @param array<string, string> $routes Handler key to generated service ID.
-     */
-    public static function compile(ContainerBuilder $container, array $handlers, array $routes): void
+    public function __construct(
+        private MessageRouterCompilerPass $routing,
+    ) {}
+
+    public function process(ContainerBuilder $container): void
     {
         $events = [];
         foreach ($container->findTaggedResourceIds(TagNames::EVENT) as $id => $_) {
@@ -34,7 +35,7 @@ final class DefaultMessageDeclarations
         foreach ($container->findTaggedResourceIds(TagNames::MESSAGE) as $id => $_) {
             $classes[$container->getDefinition($id)->getClass() ?? $id] = true;
         }
-        foreach ($handlers as $handler) {
+        foreach ($this->routing->handlers as $handler) {
             $classes[$handler->messageClass] = true;
             if (HandlerDescriptor::SELF_SERVICE_ID === $handler->serviceId && isset($handler->depServiceIds[0])) {
                 $classes[$handler->depServiceIds[0]] = true;
@@ -59,7 +60,7 @@ final class DefaultMessageDeclarations
         }
 
         $known = $kinds + $events;
-        foreach ($handlers as $handler) {
+        foreach ($this->routing->handlers as $handler) {
             if ([] === $handler->method->getAttributes(Handles::class, \ReflectionAttribute::IS_INSTANCEOF)) {
                 continue;
             }
@@ -75,7 +76,7 @@ final class DefaultMessageDeclarations
                 }
             }
 
-            if (!isset($known[$handler->messageClass]) && !isset($routes[$handler->key()])) {
+            if (!isset($known[$handler->messageClass]) && !$this->routing->hasRoute($handler)) {
                 throw new \LogicException(sprintf(
                     'No router matches %s::%s for "%s".',
                     $handler->className,

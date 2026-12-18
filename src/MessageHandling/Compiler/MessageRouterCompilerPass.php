@@ -58,16 +58,27 @@ use Ultra\Time\SystemClock;
  *  5. For each router, generate per-handler service classes,
  *     generate thin router class, register services.
  */
-final readonly class MessageRouterCompilerPass implements CompilerPassInterface
+final class MessageRouterCompilerPass implements CompilerPassInterface
 {
-    /** @param null|\Closure(ContainerBuilder, list<HandlerDescriptor>, array<string, string>): void $afterRouting */
+    /** @var list<HandlerDescriptor> */
+    public private(set) array $handlers = [];
+
+    /** @var array<string, string> Handler key to generated service ID. */
+    private array $generatedHandlers = [];
+
     public function __construct(
-        private string $outputDir,
-        private ?\Closure $afterRouting = null,
+        private readonly string $outputDir,
     ) {}
+
+    public function hasRoute(HandlerDescriptor $handler): bool
+    {
+        return isset($this->generatedHandlers[$handler->key()]);
+    }
 
     public function process(ContainerBuilder $container): void
     {
+        $this->handlers = [];
+        $this->generatedHandlers = [];
         $this->ensureMessageContextPropagator($container);
         $asyncSenderChannels = QueueExtension::senderChannels($container);
 
@@ -126,7 +137,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         // ── Steps 3 + 5: Match handlers, generate per-handler services + router ──
         $adviceCollector = new AdviceCollector($this->collectAdviceDefinitions($container));
         $descriptorFactory = new HandlerDescriptorFactory($adviceCollector);
-        $handlerPool = $this->buildHandlerPool($container, $descriptorFactory);
+        $this->handlers = $this->buildHandlerPool($container, $descriptorFactory);
         $expressionResolvers = [$resolver, new Handler\MessageContextDependencyResolver()];
         $handlerClassGenerator = new HandlerClassGenerator(renderer: new DispatchPlanRenderer($expressionResolvers));
         $routerGenerator = new MessageRouterGenerator();
@@ -134,8 +145,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
         // Generate shared contextual wrapper classes file
         $wrappersFilePath = $this->generateWrappersFile($routerGenerator, $interfaceDescriptors);
 
-        // A handler shared by several routers has a single execution route.
-        $generatedHandlers = [];
         $asyncMessages = [];
         foreach ($routers as $serviceId => [
             'descriptor' => $descriptor,
@@ -151,8 +160,8 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             }
 
             $routes = $descriptor->isSingleDispatch
-                ? $this->matchSingleDispatch($descriptor, $handlerPool, $container)
-                : $this->matchMultiDispatch($descriptor, $handlerPool, $container);
+                ? $this->matchSingleDispatch($descriptor, $container)
+                : $this->matchMultiDispatch($descriptor, $container);
 
             // Generate per-handler service classes and build simplified route map
             $handlerOutputDir = $routerOutputDir . '/handlers';
@@ -170,8 +179,9 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
                         $asyncMessages[$messageClass] = $handler->async->route;
                     }
 
+                    // A handler shared by several routers has a single execution route.
                     $handlerKey = $handler->key();
-                    $generatedHandlers[$handlerKey] ??= $this->generateHandlerService(
+                    $this->generatedHandlers[$handlerKey] ??= $this->generateHandlerService(
                         $handler,
                         $handlerClassGenerator,
                         $adviceCollector,
@@ -181,7 +191,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
                         $container,
                         $asyncSenderChannels,
                     );
-                    $id = $generatedHandlers[$handlerKey];
+                    $id = $this->generatedHandlers[$handlerKey];
                     $handlerServiceIds[] = $id;
                     $routerLocatorRefs[$id] ??= new Reference($id);
                 }
@@ -202,10 +212,6 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             ]);
             $routerDef->setFile($filePath)->setPublic(true);
             $container->setDefinition($serviceId, $routerDef);
-        }
-
-        if (null !== $this->afterRouting) {
-            ($this->afterRouting)($container, $handlerPool, $generatedHandlers);
         }
 
         if ($container->hasDefinition(QueueExtension::MESSAGE_TYPES)) {
@@ -584,19 +590,14 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
     /**
      * Match handlers for SingleDispatch routers.
      *
-     * @param list<HandlerDescriptor> $handlerPool
-     *
      * @return array<class-string, array{0: HandlerDescriptor}>
      */
-    private function matchSingleDispatch(
-        RouterDescriptor $descriptor,
-        array $handlerPool,
-        ContainerBuilder $container,
-    ): array {
+    private function matchSingleDispatch(RouterDescriptor $descriptor, ContainerBuilder $container): array
+    {
         /** @var array<class-string, array{0: HandlerDescriptor}> $handlers */
         $handlers = [];
 
-        foreach ($handlerPool as $handler) {
+        foreach ($this->handlers as $handler) {
             $message = $container->getReflectionClass($handler->messageClass);
             assert(null !== $message, 'Routed messages must be reflectable.');
             $match = ($descriptor->matcher)($handler->method, $message);
@@ -623,15 +624,10 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
     /**
      * Match handlers for MultiDispatch routers using is_a() polymorphic routing.
      *
-     * @param list<HandlerDescriptor> $handlerPool
-     *
      * @return array<class-string, list<HandlerDescriptor>>
      */
-    private function matchMultiDispatch(
-        RouterDescriptor $descriptor,
-        array $handlerPool,
-        ContainerBuilder $container,
-    ): array {
+    private function matchMultiDispatch(RouterDescriptor $descriptor, ContainerBuilder $container): array
+    {
         /** @var array<class-string, list<HandlerDescriptor>> $routes */
         $routes = [];
 
@@ -646,7 +642,7 @@ final readonly class MessageRouterCompilerPass implements CompilerPassInterface
             $message = $container->getReflectionClass($messageClass);
             assert(null !== $message, 'Tagged messages must be reflectable.');
             $messageClass = $message->name;
-            foreach ($handlerPool as $handler) {
+            foreach ($this->handlers as $handler) {
                 if (!is_a($messageClass, $handler->messageClass, true)) {
                     continue;
                 }

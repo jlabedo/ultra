@@ -86,8 +86,9 @@ with a build directory and tag the router and handlers yourself.
 Tag a message resource with `TagNames::SELF_HANDLER` and `['method' => 'fetch']`
 to invoke that method on the message itself. The standalone compiler uses the tags
 and matcher without requiring `#[Command]`, `#[Query]` or an event registration.
-`MessageHandlingExtension` adds the default declaration checks and the command and
-query index used by decisions.
+`MessageHandlingExtension` registers [`DefaultMessageDeclarations`](../../src/MessageHandling/Compiler/DefaultMessageDeclarations.php)
+as a second compiler pass after routing. It validates the default declarations and builds
+the command and query index used by decisions.
 
 ## Message context
 
