@@ -254,7 +254,20 @@ final class Session
             while (true) {
                 $body = $wire->read($current, null === $preparation ? $this->descriptions : null);
                 $type = $wire->type;
+                // After buffered rows the usual next message is ReadyForQuery or CommandComplete.
                 switch ($type) {
+                    case 'Z':
+                        $this->transaction = $body;
+                        break 2;
+                    case 'C':
+                    case 'I':
+                        $current ??= new RowSet($preparation->columns ?? new Columns());
+                        $current->command = rtrim($body, "\0");
+                        $results[] = $current;
+                        $preparation = $pipeline[count($results)] ?? null;
+                        $current = $preparation?->rowSet();
+
+                        break;
                     case '2':
                     case '3':
                         break;
@@ -278,15 +291,6 @@ final class Session
                         $current->rows[] = $body;
 
                         break;
-                    case 'C':
-                    case 'I':
-                        $current ??= new RowSet($preparation->columns ?? new Columns());
-                        $current->command = rtrim($body, "\0");
-                        $results[] = $current;
-                        $preparation = $pipeline[count($results)] ?? null;
-                        $current = $preparation?->rowSet();
-
-                        break;
                     case 'E':
                         $index = null !== $pipeline && count($results) < count($pipeline) ? count($results) : null;
                         $this->error ??= PostgresException::server(
@@ -301,9 +305,6 @@ final class Session
                         }
 
                         break;
-                    case 'Z':
-                        $this->transaction = $body;
-                        break 2;
                     case 'N':
                         try {
                             $this->event($type, $body);

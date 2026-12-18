@@ -6,13 +6,27 @@ namespace Ultra\Postgres\Internal;
 
 use Ultra\Postgres\PostgresException;
 
+use function array_combine;
+use function array_key_first;
 use function count;
+use function floatval;
+use function hex2bin;
+use function str_starts_with;
+use function stripcslashes;
+use function strlen;
+use function strpos;
 use function substr;
 use function unpack;
 
 /** @internal Shared across executions of a prepared statement. */
 final class Columns
 {
+    private const int TEXT = 0;
+    private const int INTEGER = 1;
+    private const int BOOLEAN = 2;
+    private const int FLOAT = 3;
+    private const int BYTEA = 4;
+
     /** @var list<string> */
     public private(set) array $names = [];
 
@@ -21,6 +35,12 @@ final class Columns
 
     /** @var list<array<string, int|string>> */
     public private(set) array $metadata = [];
+
+    /** @var list<int> */
+    private array $decoders = [];
+
+    /** @var array<array-key, int>|null */
+    private ?array $namedDecoders = [];
 
     public function __construct(string $description = '')
     {
@@ -40,6 +60,13 @@ final class Columns
             $field = unpack('Ntable/ncolumn/Ntype/nsize/Nmodifier/nformat', $description, $end + 1);
             $this->names[] = $name;
             $this->types[] = $field['type'];
+            $this->decoders[] = match ($field['type']) {
+                16 => self::BOOLEAN,
+                20, 21, 23, 26 => self::INTEGER,
+                700, 701 => self::FLOAT,
+                17 => self::BYTEA,
+                default => self::TEXT,
+            };
             $this->metadata[] = [
                 'name' => $name,
                 'pgsql:oid' => $field['type'],
@@ -49,24 +76,43 @@ final class Columns
             ];
             $offset = $end + 19;
         }
+
+        // Build the associative layout once per description, keeping the wire order.
+        $named = array_combine($this->names, $this->decoders);
+        $this->namedDecoders = count($named) === $count ? $named : null;
     }
 
-    /** @return list<null|bool|int|float|string> */
-    public function decode(string $row): array
+    /** @return ($associative is true ? array<array-key, null|bool|int|float|string> : list<null|bool|int|float|string>) */
+    public function decode(string $row, bool $associative = false): array
     {
+        $decoders = $associative ? $this->namedDecoders : $this->decoders;
+        if (null === $decoders) {
+            // Duplicate aliases still consume a field each. The last occurrence wins.
+            return array_combine($this->names, $this->decode($row));
+        }
+
+        if (1 === count($decoders)) {
+            return [array_key_first($decoders) => $this->decodeColumn($row, 0)];
+        }
+
         $offset = 2;
         $values = [];
-        foreach ($this->types as $oid) {
+        foreach ($decoders as $key => $decoder) {
             $length = unpack('N', $row, $offset)[1];
             $offset += 4;
             if (0xffff_ffff === $length) {
-                $values[] = null;
+                $values[$key] = null;
                 continue;
             }
 
             $text = substr($row, $offset, $length);
             $offset += $length;
-            $values[] = self::value($oid, $text);
+            $values[$key] = match ($decoder) {
+                self::TEXT => $text,
+                self::INTEGER => (int) $text,
+                self::BOOLEAN => 't' === $text,
+                default => self::value($decoder, $text),
+            };
         }
 
         return $values;
@@ -75,12 +121,12 @@ final class Columns
     /** Read a single field without materializing the other columns. */
     public function decodeColumn(string $row, int $column): bool|int|float|string|null
     {
-        if (!isset($this->types[$column])) {
+        if (!isset($this->decoders[$column])) {
             return null;
         }
         // A sole field occupies the rest of the DataRow. Its length is -1 for NULL.
-        if (1 === count($this->types)) {
-            return "\xff" === $row[2] ? null : self::value($this->types[0], substr($row, 6));
+        if (1 === count($this->decoders)) {
+            return "\xff" === $row[2] ? null : self::value($this->decoders[0], substr($row, 6));
         }
 
         $offset = 2;
@@ -90,7 +136,9 @@ final class Columns
         }
         $length = unpack('N', $row, $offset)[1];
 
-        return 0xffff_ffff === $length ? null : self::value($this->types[$column], substr($row, $offset + 4, $length));
+        return 0xffff_ffff === $length
+            ? null
+            : self::value($this->decoders[$column], substr($row, $offset + 4, $length));
     }
 
     /**
@@ -100,11 +148,24 @@ final class Columns
     public function decodeColumnValues(array $rows, int $position, int $column): array
     {
         $values = [];
-        if (0 === $column && 1 === count($this->types)) {
-            $oid = $this->types[0];
-            for (; isset($rows[$position]); ++$position) {
-                $row = $rows[$position];
-                $values[] = "\xff" === $row[2] ? null : self::value($oid, substr($row, 6));
+        if (0 === $column && 1 === count($this->decoders)) {
+            $decoder = $this->decoders[0];
+            // The field starts at byte six. Only a NULL length (-1) starts with 0xff.
+            if (self::INTEGER === $decoder) {
+                for (; isset($rows[$position]); ++$position) {
+                    $row = $rows[$position];
+                    $values[] = "\xff" === $row[2] ? null : (int) substr($row, 6);
+                }
+            } elseif (self::TEXT === $decoder) {
+                for (; isset($rows[$position]); ++$position) {
+                    $row = $rows[$position];
+                    $values[] = "\xff" === $row[2] ? null : substr($row, 6);
+                }
+            } else {
+                for (; isset($rows[$position]); ++$position) {
+                    $row = $rows[$position];
+                    $values[] = "\xff" === $row[2] ? null : self::value($decoder, substr($row, 6));
+                }
             }
 
             return $values;
@@ -117,18 +178,18 @@ final class Columns
         return $values;
     }
 
-    private static function value(int $oid, string $text): bool|int|float|string
+    private static function value(int $decoder, string $text): bool|int|float|string
     {
-        return match ($oid) {
-            16 => 't' === $text,
-            20, 21, 23, 26 => (int) $text,
-            700, 701 => match ($text) {
+        return match ($decoder) {
+            self::BOOLEAN => 't' === $text,
+            self::INTEGER => (int) $text,
+            self::FLOAT => match ($text) {
                 'Infinity' => INF,
                 '-Infinity' => -INF,
                 'NaN' => NAN,
                 default => floatval($text),
             },
-            17 => str_starts_with($text, '\\x') ? hex2bin(substr($text, 2)) : stripcslashes($text),
+            self::BYTEA => str_starts_with($text, '\\x') ? hex2bin(substr($text, 2)) : stripcslashes($text),
             default => $text,
         };
     }

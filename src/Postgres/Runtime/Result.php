@@ -89,12 +89,19 @@ class Result implements IteratorAggregate
         }
 
         $mode = 0 === $mode ? $this->mode : $mode;
-        if (self::FETCH_COLUMN === $mode && [] === $this->bindings) {
-            return $this->set->columns->decodeColumn($this->set->rows[$this->position++], $this->column);
+        $row = $this->set->rows[$this->position++];
+        $columns = $this->set->columns;
+        if ([] === $this->bindings) {
+            if (self::FETCH_COLUMN === $mode) {
+                return $columns->decodeColumn($row, $this->column);
+            }
+            if (self::FETCH_ASSOC === $mode || self::FETCH_NUM === $mode) {
+                return $columns->decode($row, self::FETCH_ASSOC === $mode);
+            }
         }
 
-        $values = $this->set->columns->decode($this->set->rows[$this->position++]);
-        $names = $this->set->columns->names;
+        $values = $columns->decode($row);
+        $names = $columns->names;
         foreach ($this->bindings as $key => &$variable) {
             $index = is_int($key) ? $key - 1 : array_search($key, $names, true);
             $variable = false === $index ? null : $values[$index] ?? null;
@@ -138,15 +145,29 @@ class Result implements IteratorAggregate
      */
     public function fetchAll(int $mode = 0, int $column = 0): array
     {
-        if (0 === $mode && self::FETCH_COLUMN === $this->mode) {
-            $mode = self::FETCH_COLUMN;
+        if (0 === $mode) {
+            $mode = $this->mode;
             $column = $this->column;
         }
-        if (self::FETCH_COLUMN === $mode && [] === $this->bindings) {
-            $rows = $this->set->columns->decodeColumnValues($this->set->rows, $this->position, $column);
-            $this->position = count($this->set->rows);
+        if ([] === $this->bindings) {
+            $columns = $this->set->columns;
+            $data = $this->set->rows;
+            if (self::FETCH_COLUMN === $mode) {
+                $rows = $columns->decodeColumnValues($data, $this->position, $column);
+                $this->position = count($data);
 
-            return $rows;
+                return $rows;
+            }
+            if (self::FETCH_ASSOC === $mode || self::FETCH_NUM === $mode) {
+                $associative = self::FETCH_ASSOC === $mode;
+                $rows = [];
+                for ($i = $this->position; isset($data[$i]); ++$i) {
+                    $rows[] = $columns->decode($data[$i], $associative);
+                }
+                $this->position = $i;
+
+                return $rows;
+            }
         }
         $rows = [];
         while (isset($this->set->rows[$this->position])) {

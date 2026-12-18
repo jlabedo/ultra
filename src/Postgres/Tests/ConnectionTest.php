@@ -169,6 +169,57 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame([false, true, null], iterator_to_array($bools));
     }
 
+    public function test_associative_fetch_consumes_duplicate_aliases_and_preserves_bound_positions(): void
+    {
+        $statement = $this->db->prepare(<<<'SQL'
+            SELECT n AS id, n + 1 AS "0", NULLIF(n, 2)::text AS id, n % 2 = 0 AS active
+            FROM generate_series(1, 3) AS n
+            SQL);
+        $statement->execute();
+        self::assertSame(['id' => '1', 0 => 2, 'active' => false], $statement->fetch());
+        $remaining = [
+            ['id' => null, 0 => 3, 'active' => true],
+            ['id' => '3', 0 => 4, 'active' => false],
+        ];
+        self::assertSame($remaining, $statement->fetchAll());
+        self::assertSame([], $statement->fetchAll());
+
+        $statement->bindColumn(1, $first);
+        $statement->bindColumn(3, $third);
+        $statement->execute();
+        self::assertSame([1, 2, '1', false], $statement->fetch(Result::FETCH_NUM));
+        self::assertSame($remaining, $statement->fetchAll(Result::FETCH_ASSOC));
+        self::assertSame(3, $first);
+        self::assertSame('3', $third);
+    }
+
+    public function test_bulk_column_decoders_preserve_nulls_and_native_types_across_rowsets(): void
+    {
+        $result = $this->db->query(<<<'SQL'
+            VALUES (1::bigint), (NULL), (-9223372036854775807), (0);
+            VALUES (true), (false), (NULL);
+            VALUES ('Infinity'::float8), ('-Infinity'), ('NaN'), (NULL);
+            VALUES (decode('00ff', 'hex')), (NULL), (decode('', 'hex'));
+            VALUES (1.250::numeric), (NULL), (0.000)
+            SQL);
+        $result->setFetchMode(Result::FETCH_COLUMN);
+        self::assertSame(1, $result->fetchColumn());
+        self::assertSame([null, -9223372036854775807, 0], $result->fetchAll());
+        self::assertTrue($result->nextRowset());
+        self::assertSame([true, false, null], $result->fetchAll());
+        self::assertTrue($result->nextRowset());
+        [$positive, $negative, $nan, $null] = $result->fetchAll();
+        self::assertSame(INF, $positive);
+        self::assertSame(-INF, $negative);
+        self::assertNan($nan);
+        self::assertNull($null);
+        self::assertTrue($result->nextRowset());
+        self::assertSame(["\0\xff", null, ''], $result->fetchAll());
+        self::assertTrue($result->nextRowset());
+        self::assertSame(['1.250', null, '0.000'], $result->fetchAll());
+        self::assertFalse($result->nextRowset());
+    }
+
     public function test_fetch_column_skips_other_fields_and_still_updates_bindings(): void
     {
         $rows = $this->db->query(<<<'SQL'

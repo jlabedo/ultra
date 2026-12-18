@@ -107,6 +107,45 @@ final class DbalTest extends PostgresTestCase
         self::assertSame([], $dbal->fetchFirstColumn($integers, [0]));
     }
 
+    public function test_bulk_fetch_resumes_after_partial_reads_and_keeps_each_result_layout(): void
+    {
+        $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
+        $sql = <<<'SQL'
+            SELECT n AS id, NULLIF(n, 2)::text AS label, n % 2 = 0 AS active,
+                   2.5::float8 AS ratio, decode('00ff', 'hex') AS payload, 1.230::numeric AS price
+            FROM generate_series(1, ?::integer) AS n
+            SQL;
+        $first = $dbal->executeQuery($sql, [3]);
+        self::assertSame([1, '1', false, 2.5, "\0\xff", '1.230'], $first->fetchNumeric());
+        $second = $dbal->executeQuery($sql, [2]);
+        self::assertSame(1, $second->fetchAssociative()['id']);
+        self::assertSame([[2, null, true, 2.5, "\0\xff", '1.230']], $second->fetchAllNumeric());
+        self::assertSame(
+            [
+                [
+                    'id' => 2,
+                    'label' => null,
+                    'active' => true,
+                    'ratio' => 2.5,
+                    'payload' => "\0\xff",
+                    'price' => '1.230',
+                ],
+                [
+                    'id' => 3,
+                    'label' => '3',
+                    'active' => false,
+                    'ratio' => 2.5,
+                    'payload' => "\0\xff",
+                    'price' => '1.230',
+                ],
+            ],
+            $first->fetchAllAssociative(),
+        );
+        self::assertFalse($first->fetchAssociative());
+        self::assertSame([], $second->fetchAllNumeric());
+        self::assertSame([], $dbal->fetchAllAssociative($sql, [0]));
+    }
+
     public function test_reexecuting_a_prepared_statement_preserves_earlier_results(): void
     {
         $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);

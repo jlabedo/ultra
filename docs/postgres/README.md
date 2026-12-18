@@ -217,7 +217,10 @@ ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test?pe
 
 Use the [development setup](../development.md#tests) and the [driver guarantees](../../src/Postgres/Tests).
 Each benchmark runs 100 queries per revolution. The [DBAL benchmark](../../src/Postgres/Tests/Benchmark/DbalBench.php)
-includes preparation in every parameterized `fetchOne()` with the default Ultra and PDO adapters.
+includes preparation on each call with the default Ultra and PDO adapters.
+The `Associative` and `Numeric` subjects read the same 32 rows of six columns with
+`fetchAllAssociative()` and `fetchAllNumeric()`. They verify column order, keys and PHP types,
+including booleans, nulls and exact decimals.
 The [native benchmark](../../src/Postgres/Tests/Benchmark/DriverBench.php) measures fresh Ultra statements,
 serial reuse of a named statement with Ultra and PDO, and pipelined reuse with Ultra.
 The two `Rows` subjects fetch 32 integers per execution with `fetchAll(FETCH_COLUMN)`.
