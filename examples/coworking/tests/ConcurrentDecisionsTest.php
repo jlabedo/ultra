@@ -147,7 +147,7 @@ final class ConcurrentDecisionsTest extends CoworkingKernelTestCase
         }
         self::assertCount(3, $reads);
         self::assertSame($reads[0], $reads[2], 'The guarded ID query must be replayed at flush.');
-        self::assertStringContainsString(' UNION ALL ', $reads[1]);
+        self::assertStringContainsString(' = ANY(?::text[])', $reads[1]);
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('stateStoreFlavors')]

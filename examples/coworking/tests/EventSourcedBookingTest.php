@@ -44,7 +44,12 @@ final class EventSourcedBookingTest extends BookingScenarioTestCase
                 $states->delete(EmailRegistrationState::class, $email);
             });
         self::assertNull($states->load(EmailRegistrationState::class, $email));
-        self::assertEquals($before, $events->load(StreamQuery::all()));
+        // Deleting the claim advances the PostgreSQL snapshot even when the journal is unchanged.
+        $after = $events->load(StreamQuery::all());
+        self::assertEquals($before->events, $after->events);
+        self::assertSame($before->sequences, $after->sequences);
+        self::assertSame($before->transactionIds, $after->transactionIds);
+        self::assertFalse($after->hasMore);
 
         $driver->registerMember('m2', 'acme', $email);
         self::assertSame('m2', $states->load(EmailRegistrationState::class, $email)->memberId);
