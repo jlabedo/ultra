@@ -24,7 +24,7 @@ final class ScopeTest extends RowSetTestCase
         $fixture = $this->fixture(
             $backend,
             columnTypes: ['tenant' => new ColumnDefinition('tenant', type: 'text')],
-            allowAbsentObservations: true,
+            protectAbsentKeys: true,
         );
         $rows = $fixture->newRows(scope: ['tenant']);
         foreach (['x', 'y'] as $id) {

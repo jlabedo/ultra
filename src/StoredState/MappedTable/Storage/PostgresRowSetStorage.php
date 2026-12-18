@@ -8,7 +8,6 @@ use Doctrine\DBAL\Connection;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
@@ -34,7 +33,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         private array $keyColumns,
         private PostgresRowSetSql $sql,
         private MappedRowSetMetadata $mapping,
-        private MappedTablePolicy $policy = new MappedTablePolicy(),
     ) {}
 
     public function keyColumns(): array
@@ -229,7 +227,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function check(RowSetUpdatePlan $plan): void
     {
-        $this->policy->assertSupported($plan, $this->tableName);
+        $this->mapping->assertAbsenceChecksSupported($plan);
 
         $checks = [];
         foreach ($plan->rowUpdates as $update) {
@@ -781,7 +779,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      */
     private function lockAbsentKeys(array $updates): void
     {
-        if ($this->mapping->singleWriter || !$this->policy->allowAbsentObservations) {
+        if ($this->mapping->singleWriter || !$this->mapping->protectAbsentKeys) {
             return;
         }
 

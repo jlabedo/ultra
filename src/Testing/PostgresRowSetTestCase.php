@@ -6,9 +6,9 @@ namespace Ultra\Testing;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -18,7 +18,7 @@ use Ultra\Schema\TableDefinition;
 
 abstract class PostgresRowSetTestCase extends TestCase
 {
-    protected function withMappedRowSet(callable $callback, ?MappedTablePolicy $tablePolicy = null): void
+    protected function withMappedRowSet(callable $callback, RowMapping $mapping = new RowMapping()): void
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
@@ -40,10 +40,7 @@ abstract class PostgresRowSetTestCase extends TestCase
                     expires_on DATE NULL
                 )', $connection->quoteSingleIdentifier($tableName)));
 
-            $adapter = new PostgresMappedTableAdapter(
-                $connection,
-                tablePolicies: null === $tablePolicy ? [] : [$tableName => $tablePolicy],
-            );
+            $adapter = new PostgresMappedTableAdapter($connection);
             $schema = new SchemaDefinition([
                 new TableDefinition(
                     $tableName,
@@ -58,6 +55,7 @@ abstract class PostgresRowSetTestCase extends TestCase
                         new ColumnDefinition('expires_on', type: SqlType::fromSql('date'), nullable: true),
                     ],
                     primaryKey: ['id'],
+                    attributes: [$mapping],
                 ),
             ]);
             $rows = $adapter->compileRowSet($schema->table($tableName))();

@@ -80,7 +80,7 @@ final class MembershipReconciliationTest extends RowSetTestCase
 
     public function test_successive_memberships_supersede_writes_and_duplicate_keys_merge_in_input_order(): void
     {
-        $fixture = $this->fixture(allowAbsentObservations: true);
+        $fixture = $this->fixture(protectAbsentKeys: true);
         $fixture->seed(['id' => 'existing', 'status' => 'old']);
         $rows = $fixture->rows;
         $rows->withKey('discarded')->expectAbsent();
@@ -120,7 +120,7 @@ final class MembershipReconciliationTest extends RowSetTestCase
 
     public function test_explicit_operations_override_saved_membership_and_local_absence(): void
     {
-        $fixture = $this->fixture(allowAbsentObservations: true);
+        $fixture = $this->fixture(protectAbsentKeys: true);
         $fixture->seed(['id' => 'removed', 'status' => 'old']);
         $rows = $fixture->rows;
         $rows->withKey('removed')->expectColumnValue('status', 'old');
@@ -273,7 +273,7 @@ final class MembershipReconciliationTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_owner_reconciliation_can_retain_an_unchanged_item_and_cancel_an_insert(string $backend): void
     {
-        [$fixture, $rows] = $this->ownedRows($backend, allowAbsentObservations: true);
+        [$fixture, $rows] = $this->ownedRows($backend, protectAbsentKeys: true);
         $owner = new MappedKey(['tenant' => 'one', 'owner' => 'order']);
         $kept = $owner->mergedWith(new MappedKey(['id' => 'kept']));
         $cancelled = $owner->mergedWith(new MappedKey(['id' => 'cancelled']));

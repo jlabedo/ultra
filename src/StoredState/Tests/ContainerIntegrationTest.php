@@ -868,6 +868,10 @@ final class UnmappedStateStoreSchema
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
-        return new SchemaDefinition([StateStoreSchema::schema()->table(StateStoreSchema::ORDERS)]);
+        $orders = StateStoreSchema::schema()->table(StateStoreSchema::ORDERS);
+
+        return new SchemaDefinition([
+            new TableDefinition($orders->id, columns: $orders->columns, primaryKey: $orders->primaryKey),
+        ]);
     }
 }

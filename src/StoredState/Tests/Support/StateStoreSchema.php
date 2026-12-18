@@ -40,7 +40,7 @@ final class StateStoreSchema
                     new ColumnDefinition('title', type: ColumnType::Text),
                 ],
                 primaryKey: ['project_id'],
-                attributes: [new RowMapping(scope: ['tenant'])],
+                attributes: [new RowMapping(scope: ['tenant'], protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 'tasks',
@@ -67,7 +67,7 @@ final class StateStoreSchema
                     new ColumnDefinition('shipping_zip', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
-                attributes: $withOrderLinesOwner ? [] : [new RowMapping()],
+                attributes: [new RowMapping(protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 self::ORDER_LINES,

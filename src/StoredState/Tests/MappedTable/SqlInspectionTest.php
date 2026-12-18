@@ -18,7 +18,6 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -128,9 +127,7 @@ final class SqlInspectionTest extends TestCase
     {
         $this->connection->executeStatement('CREATE TEMP TABLE single_writer_rows (id TEXT PRIMARY KEY, status TEXT)');
         $this->connection->insert('single_writer_rows', ['id' => 'present', 'status' => 'ready']);
-        $adapter = new PostgresMappedTableAdapter($this->connection, [
-            'single_writer_rows' => new MappedTablePolicy(allowAbsentObservations: true),
-        ]);
+        $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'single_writer_rows',
@@ -139,7 +136,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(singleWriter: $singleWriter)],
+                attributes: [new RowMapping(singleWriter: $singleWriter, protectAbsentKeys: true)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);

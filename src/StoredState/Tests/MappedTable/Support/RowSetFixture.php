@@ -10,7 +10,6 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
@@ -48,7 +47,7 @@ final class RowSetFixture
         public readonly string $tableName,
         private readonly array $keyColumns = ['id'],
         array $columnTypes = [],
-        bool $allowAbsentObservations = false,
+        private readonly bool $protectAbsentKeys = false,
         ?MappedTableAdapter $adapter = null,
     ) {
         $types = array_replace(
@@ -73,16 +72,13 @@ final class RowSetFixture
         }
         $this->definition = new TableDefinition($tableName, columns: $columns, primaryKey: $keyColumns);
 
-        $tablePolicies = $allowAbsentObservations
-            ? [$tableName => new MappedTablePolicy(allowAbsentObservations: true)]
-            : [];
         if ($storage instanceof Connection) {
             foreach (new PostgresSqlGenerator()->generate([new CreateTable($this->definition)]) as $sql) {
                 $storage->executeStatement($sql);
             }
-            $this->adapter = $adapter ?? new PostgresMappedTableAdapter($storage, $tablePolicies);
+            $this->adapter = $adapter ?? new PostgresMappedTableAdapter($storage);
         } else {
-            $this->adapter = $adapter ?? new InMemoryMappedTableAdapter($storage, $tablePolicies);
+            $this->adapter = $adapter ?? new InMemoryMappedTableAdapter($storage);
         }
         $this->units = new \WeakMap();
     }
@@ -97,7 +93,11 @@ final class RowSetFixture
             $this->tableName,
             columns: $this->definition->columns,
             primaryKey: $this->keyColumns,
-            attributes: [new RowMapping(scope: $scope, singleWriter: $singleWriter)],
+            attributes: [new RowMapping(
+                scope: $scope,
+                singleWriter: $singleWriter,
+                protectAbsentKeys: $this->protectAbsentKeys,
+            )],
         );
 
         return ($adapter ?? $this->adapter)->compileRowSet($table)();

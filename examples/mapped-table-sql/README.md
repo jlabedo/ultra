@@ -88,8 +88,9 @@ dedicated connection. Reads and decisions run before the flush transaction; succ
 rolls back through `UnitOfWork`. Cleanup drops the temporary table and closes the
 connection. The example addresses one row set with the default `id` key. For different keys, owner
 collections or column codecs, reuse the collector below in a PHP script assembling the corresponding row set.
-Use the scenario's `tablePolicy` to enable
-[check-only absence observations](../../docs/stored-state/mapped-table.md#table-policy).
+Pass `mapping: new RowMapping(protectAbsentKeys: true)` to `Scenario` for
+[absence checks without a write](../../docs/stored-state/mapped-table.md#protecting-absent-keys),
+as in [check-only](scenarios/check-only.php).
 
 ## Reuse the collector
 

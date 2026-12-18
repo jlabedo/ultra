@@ -135,6 +135,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->singleWriter,
                 $mapping->scopeColumns,
                 $mapping->foreignKeyTargets,
+                $mapping->protectAbsentKeys,
             ]);
             $rowSet = $postgres
                 ? $this->postgresRowSet($container, $mapping, $metadata)

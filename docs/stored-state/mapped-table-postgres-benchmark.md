@@ -24,12 +24,13 @@ Select individual workloads by passing their names, for example `php "$benchmark
 
 ### Compare revisions
 
-To repeat the before-and-after comparison, copy the same [driver script](../../examples/mapped-table-sql/bin/benchmark-flush.php)
-to the baseline revision and run it against the same database with the same settings.
+Run the [driver script](../../examples/mapped-table-sql/bin/benchmark-flush.php) against the same database
+with the same settings in both revisions. The historical baselines below predate `RowMapping`.
+Use the driver from `cd8ebb5f` for those baselines to keep absence protection enabled through their adapter API.
 
 ```bash
 git worktree add --detach /tmp/ultra-flush-before 7ec9fb7
-cp "$benchmark" "/tmp/ultra-flush-before/$benchmark"
+git show "cd8ebb5f:$benchmark" > "/tmp/ultra-flush-before/$benchmark"
 cp composer.lock /tmp/ultra-flush-before/
 (cd /tmp/ultra-flush-before && composer install && php "$benchmark" update update-alternating delete checks insert --rows=10,100,1000 --samples=21)
 php "$benchmark" update update-alternating delete checks insert --rows=10,100,1000 --samples=21
@@ -44,7 +45,8 @@ workload size by the median duration of 21 samples after five warm-ups. A separa
 counts SQL executions through the DBAL driver. This count excludes transaction calls and may differ from the
 number of network round trips for a particular driver.
 
-The workloads use a text primary key and two text columns with absence observations enabled. `update`
+The single-key workloads use a text primary key and two text columns with
+[`protectAbsentKeys: true`](mapped-table.md#protecting-absent-keys). `update`
 changes one column with an expectation on its old value. `delete` checks the same expectation before
 deletion. `update-alternating` changes a different column on every other key in flush order. `checks`
 alternates present and absent observations in equal proportions for even sizes. `insert` uses a single column

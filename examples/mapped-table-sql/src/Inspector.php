@@ -28,10 +28,7 @@ final readonly class Inspector
         $this->trace->clear();
         $tableName = 'ultra_sql_' . bin2hex(random_bytes(8));
         $quoted = $this->connection->quoteSingleIdentifier($tableName);
-        $adapter = new PostgresMappedTableAdapter(
-            $this->connection,
-            tablePolicies: null === $scenario->tablePolicy ? [] : [$tableName => $scenario->tablePolicy],
-        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
         $schema = new SchemaDefinition([
             new TableDefinition(
                 $tableName,
@@ -42,6 +39,7 @@ final readonly class Inspector
                     ...$scenario->extraColumns,
                 ],
                 primaryKey: ['id'],
+                attributes: [$scenario->mapping],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table($tableName))();

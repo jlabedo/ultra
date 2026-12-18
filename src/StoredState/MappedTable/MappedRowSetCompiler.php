@@ -102,6 +102,7 @@ final class MappedRowSetCompiler
             $mapping->singleWriter,
             $mapping->scope,
             array_keys($targets),
+            $mapping->protectAbsentKeys,
         );
     }
 }

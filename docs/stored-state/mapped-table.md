@@ -7,7 +7,7 @@ orders and flushes its row sets through one adapter on one storage resource.
 | --- | --- | --- |
 | Map a table | [Schema compilation](#compile-row-sets-from-schema) or [manual assembly](#manual-assembly-and-whole-table-membership) | Declare the full immutable key and [column codecs](#column-codecs). |
 | Reconcile a collection | [Owner keys](#defined-row-sets-and-owner-collections) | Observe membership if concurrent inserts or deletions must invalidate the decision. |
-| Protect a read | [Row observations](#reading-and-observing-rows) or [query guards](query-guards.md) | Enable [absence checks](#table-policy) for missing keys that may remain check-only. |
+| Protect a read | [Row observations](#reading-and-observing-rows) or [query guards](query-guards.md) | Enable [absence checks](#protecting-absent-keys) for missing keys that may remain check-only. |
 | Compose writes | [Increments](#incrementing-integer-columns), [JSONB](#updating-jsonb-objects) or [conditions](#conditional-column-writes) | Check missing-row behavior and operation order. |
 | Implement storage | [Adapter contract](#adapter-contract) and [coordinated flush](#coordinated-flush) | Keep checks and writes in the same transaction. |
 | Investigate PostgreSQL | [Key requirements](#postgresql-adapter), [batches](#statement-batching) and [SQL inspection](#sql-inspection) | Verify the actual statements and rollback path. |
@@ -134,6 +134,11 @@ Move `owner` or `ownerColumns` from `TableDefinition` into the same object. Keep
 `foreignKeys` on the table. Replace any custom `serviceId` with a Symfony alias
 and rebuild the container. These changes require no database migration.
 
+For each table previously configured with `allowAbsentObservations: true`, set
+[`protectAbsentKeys: true`](#protecting-absent-keys) on its `RowMapping`. Remove the
+`tablePolicies` argument from both adapter constructors. The adapters now take only the
+connection or in-memory database.
+
 ## Row scope
 
 When an ID is globally unique but access also requires an organization, keep the primary key
@@ -168,7 +173,7 @@ $names = $products->getMany($ids, ['name'], scope: $scope);
 The complete mapped key contains the primary key and scope. You can also supply both
 in one named key. Every addressed row requires all of them. A row outside the supplied
 scope reads as missing, including in the buffer. A check-only absence protects that
-combination under the [table policy](#table-policy). The ID can still be taken in another
+combination when [absent key protection](#protecting-absent-keys) is enabled. The ID can still be taken in another
 organization. Inserting that ID or upserting it under a different scope raises
 `ConcurrencyException` at flush. While a write is pending, attempting another write to that primary
 key in a different scope raises `ConcurrencyException` immediately. Cancelling an
@@ -528,35 +533,41 @@ The caller opens and completes the transaction on the adapter's resource.
 For locally constructed projection row sets, see the
 [projection persistence](../projections/README.md#projection-persistence).
 
-### Table policy
+### Protecting absent keys
 
-`MappedTablePolicy` defines the operations a table supports, independently of its storage backend.
-Both included adapters accept `tablePolicies`, keyed by table name, and apply each policy to manual and
-compiled row sets. Check-only absence observations require explicit activation on each table.
+Set `protectAbsentKeys: true` when a decision depends on a row staying absent and may finish
+without creating it. For example, an order can proceed only if the customer has no entry in
+`blocked_customers`. Declare the option on that table's `RowMapping`.
 
 ```php
-use Ultra\MappedTable\InMemoryMappedTableAdapter;
-use Ultra\MappedTable\MappedTablePolicy;
-use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowMapping;
+use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 
-$tablePolicies = [
-    'course_names' => new MappedTablePolicy(allowAbsentObservations: true),
-];
-$postgres = new PostgresMappedTableAdapter($connection, tablePolicies: $tablePolicies);
-$memory = new InMemoryMappedTableAdapter($database, tablePolicies: $tablePolicies);
+new TableDefinition(
+    'blocked_customers',
+    columns: [new ColumnDefinition('customer_id', type: 'text')],
+    primaryKey: ['customer_id'],
+    attributes: [new RowMapping(protectAbsentKeys: true)],
+);
 ```
 
-Only the adapters receive the policy. `MappedRowSet` buffers expectations and mutations, and `updatePlan()`
-remains an inspectable snapshot without lock instructions or policy validation. At flush, both adapters
-validate the final plan through the policy before checking that table or applying row writes. With the default
-policy, a check-only absence expectation throws `LogicException` at flush. This includes an absence recorded by
-`observe()` and an insertion cancelled by `expectAbsent()->insert()->delete()`. A final insertion enforces its own
-absence expectation through the primary key and works with the default policy.
+The final plan for each key determines whether the option is required.
 
-All adapters accessing the same physical table must use the same policy across processes. An adapter's
-concurrency protocol relies on every writer participating when absence observations
-are allowed. The application configures the policy.
-Each backend owns the mechanisms needed to enforce the permitted expectations and writes.
+| Operation on a missing key | Requires `protectAbsentKeys: true`? |
+| --- | --- |
+| `get()` | No. A plain read registers no expectation. |
+| `expectAbsent()->insert()` | No. The primary key enforces the insertion's absence requirement. |
+| `expectAbsent()` or `observe()` without a subsequent write | Yes. The adapter must check absence at flush. |
+| `expectAbsent()->insert()->delete()` | Yes. Cancelling the insertion leaves the explicit expectation in place. |
+
+With the default `false`, both included adapters throw `LogicException` at flush if the final plan
+contains a check-only absence. With `true`, they check the key and throw `ConcurrencyException` if
+the row has appeared. You can inspect `updatePlan()` before validation in either case.
+
+Manual assembly and Symfony compile the same setting. Use it consistently across processes for
+each physical table. When PostgreSQL writers can overlap, every writer that can create a row must
+participate in the [locking protocol](#check-only-expectations), even if it never checks absence itself.
 
 ## Included In-Memory Adapter
 
@@ -628,7 +639,7 @@ triggers once per statement and chooses the order in which a statement visits it
 Present rows with check-only expectations are checked in one `SELECT ... FOR SHARE` per table and stay locked
 against concurrent writers until the transaction ends.
 
-With [absence observations](#table-policy) enabled, check-only absence expectations take a shared
+With [`protectAbsentKeys: true`](#protecting-absent-keys), check-only absence expectations take a shared
 transaction-scoped advisory lock on the key. Writes that can create a previously absent row take an
 exclusive advisory lock on the same key. Multiple transactions can check the same absence concurrently,
 and a creation waits for the checks to finish. The adapter acquires these locks in one statement per table,
@@ -636,7 +647,7 @@ ordered by hash, before checking absence.
 Use `READ COMMITTED` so the check sees inserts committed while it waited for the lock. A later flush that creates
 a previously checked key in the same transaction upgrades its lock, which can deadlock with another upgrade.
 
-With the default policy, writes skip these advisory locks.
+With `protectAbsentKeys: false`, writes skip these advisory locks.
 
 `MappedRowSet` buffers row mutations and optimistic expectations. `updatePlan()` exposes a detached snapshot
 for inspection. Defined row sets in a coordinated unit of work can participate in
@@ -659,7 +670,7 @@ separate flushes in the same transaction. The coordinator applies the usual pare
 
 Check-only row expectations use ordinary reads. Membership checks omit advisory locks and SQL ordering, and
 the adapter skips advisory locks for absent keys. Explicit row and membership expectations validate against
-storage. Check-only absence uses the [table policy](#table-policy). Explicitly configured
+storage. Check-only absence still requires [`protectAbsentKeys: true`](#protecting-absent-keys). Explicitly configured
 [query guards](query-guards.md#mappedtable-query-guards) apply, and the flush requires an active transaction.
 In-memory row sets accept the same definition and use their usual execution path.
 
@@ -797,12 +808,12 @@ same scenario exercises the in-memory and Postgres adapters.
 | --- | --- | --- |
 | Scoped access preserves global primary-key uniqueness | [ScopeTest](../../src/StoredState/Tests/MappedTable/ScopeTest.php) | Buffered visibility, scoped absence, immutable columns, conflicting writes and rollback. |
 | Definitions compile to shared, adapter-backed row sets with inferred representations | [DefinedRowSetsTest](../../src/StoredState/Tests/MappedTable/DefinedRowSetsTest.php) | Dumped container, shared adapter and schema-derived SQL. |
-| Symfony and manual assembly select mapped Schema tables and their owners | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Static fragments, service aliases, owner activation, duplicate mappings and invalid key declarations. |
+| Symfony and manual assembly select mapped Schema tables and their owners | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Static fragments, service aliases, owner activation, per-table absence checks, duplicate mappings and invalid key declarations. |
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |
 | Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, shared owner and direct overlays, check-only observations. |
 | Writes have distinct insert, update, upsert, replacement and deletion semantics | [WriteSemanticsTest](../../src/StoredState/Tests/MappedTable/WriteSemanticsTest.php) | Preservation of unspecified values, conflicts, multiple deletions, replacement expectations, cancellation and merging. |
-| Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, final-plan table policies, concurrent insertions/deletions and first-expectation retention. |
+| Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions and first-expectation retention. |
 | Saved membership supersedes earlier membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |
 | Declared query guards protect decisions against affected coordinated writes | [QueryGuardTest](../../src/StoredState/Tests/MappedTable/QueryGuardTest.php) | Direct writes, changing guard values, empty reconciliations, consolidation, strict replay and PostgreSQL participation. |
 | Coordinated flush orders explicit child deletions and parent creation atomically | [FlushCoordinationTest](../../src/StoredState/Tests/MappedTable/FlushCoordinationTest.php) | Composite owner keys, immediate foreign keys, checks before writes, rollback and reuse, one active transaction. |

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\MappedTable\Plan\RowSetUpdatePlan;
+use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\Schema\Codec\IntegerCodec;
 
 /** @internal Immutable metadata validated by the row set definition. */
@@ -42,6 +44,7 @@ readonly class MappedRowSetMetadata
         public bool $singleWriter,
         public array $scopeColumns = [],
         public array $foreignKeyTargets = [],
+        public bool $protectAbsentKeys = false,
     ) {
         $this->scopeColumnSet = array_fill_keys($scopeColumns, true);
         $this->primaryKey = [] === $scopeColumns ? $keyColumns : array_values(array_diff($keyColumns, $scopeColumns));
@@ -53,6 +56,23 @@ readonly class MappedRowSetMetadata
             }
         }
         $this->incrementableColumns = $incrementable;
+    }
+
+    /** Validate the final plan before the adapter checks storage or applies writes. */
+    public function assertAbsenceChecksSupported(RowSetUpdatePlan $plan): void
+    {
+        if ($this->protectAbsentKeys) {
+            return;
+        }
+
+        foreach ($plan->rowUpdates as $update) {
+            if (!$update->writes() && RowUpdatePlan::EXPECTED_ABSENT === $update->expectedPresence) {
+                throw new \LogicException(sprintf(
+                    'Check-only absence observations are disabled for table "%s". Set protectAbsentKeys: true on its RowMapping.',
+                    $this->table,
+                ));
+            }
+        }
     }
 
     /** @param array<array-key, mixed>|MappedKey $values */

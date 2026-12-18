@@ -8,7 +8,6 @@ use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
@@ -113,10 +112,9 @@ final class StateStoreFixture
         Connection|InMemoryRowDatabase|null $storage = null,
     ): array {
         $storage ??= $this->storage;
-        $tablePolicies = array_fill_keys(['orders', 'projects'], new MappedTablePolicy(allowAbsentObservations: true));
         $factory = $storage instanceof Connection
-            ? new PostgresMappedTableAdapter($storage, tablePolicies: $tablePolicies)
-            : new InMemoryMappedTableAdapter($storage, tablePolicies: $tablePolicies);
+            ? new PostgresMappedTableAdapter($storage)
+            : new InMemoryMappedTableAdapter($storage);
 
         $required = $this->requiredTables($stateClasses);
         $rowSets = [];

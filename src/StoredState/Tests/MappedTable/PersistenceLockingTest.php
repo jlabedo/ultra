@@ -10,7 +10,6 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
@@ -67,12 +66,10 @@ final class PersistenceLockingTest extends RowSetTestCase
 
     public function test_two_transactions_can_flush_an_absence_check_for_the_same_key(): void
     {
-        $fixture = $this->fixture('postgres', allowAbsentObservations: true);
+        $fixture = $this->fixture('postgres', protectAbsentKeys: true);
         $connection = $fixture->connection();
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
-        $adapter = new PostgresMappedTableAdapter($other, tablePolicies: [
-            $fixture->tableName => new MappedTablePolicy(allowAbsentObservations: true),
-        ]);
+        $adapter = new PostgresMappedTableAdapter($other);
         $rows = $fixture->newRows($adapter);
         $reader = new MappedTableUnitOfWork([$fixture->tableName => $rows], $adapter);
         $fixture->rows->withKey('missing')->expectAbsent();
@@ -108,9 +105,9 @@ final class PersistenceLockingTest extends RowSetTestCase
     public function test_a_flushed_observation_blocks_competing_writes_until_its_transaction_ends(
         string $expectation,
         string $operation,
-        bool $allowAbsentObservations,
+        bool $protectAbsentKeys,
     ): void {
-        $fixture = $this->fixture('postgres', allowAbsentObservations: $allowAbsentObservations);
+        $fixture = $this->fixture('postgres', protectAbsentKeys: $protectAbsentKeys);
         $connection = $fixture->connection();
         if ('present' === $expectation) {
             $fixture->seed(['id' => 'row', 'status' => 'pending']);
@@ -119,9 +116,7 @@ final class PersistenceLockingTest extends RowSetTestCase
             $fixture->rows->withKey('row')->expectAbsent();
         }
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
-        $adapter = new PostgresMappedTableAdapter($other, tablePolicies: [
-            $fixture->tableName => new MappedTablePolicy($allowAbsentObservations),
-        ]);
+        $adapter = new PostgresMappedTableAdapter($other);
         $competing = $fixture->newRows($adapter);
         $writer = new MappedTableUnitOfWork([$fixture->tableName => $competing], $adapter);
         if ('update' === $operation) {
@@ -159,7 +154,7 @@ final class PersistenceLockingTest extends RowSetTestCase
     }
 
     /** @return iterable<string, array{bool, string}> */
-    public static function absenceProtectionPolicies(): iterable
+    public static function creationLockCases(): iterable
     {
         foreach ([true, false] as $protected) {
             foreach (['insert', 'upsert'] as $operation) {
@@ -168,10 +163,10 @@ final class PersistenceLockingTest extends RowSetTestCase
         }
     }
 
-    #[DataProvider('absenceProtectionPolicies')]
-    public function test_table_policy_controls_creation_locks(bool $protected, string $operation): void
+    #[DataProvider('creationLockCases')]
+    public function test_row_mapping_controls_creation_locks(bool $protected, string $operation): void
     {
-        $fixture = $this->fixture('postgres', ['tenant', 'id'], allowAbsentObservations: $protected);
+        $fixture = $this->fixture('postgres', ['tenant', 'id'], protectAbsentKeys: $protected);
         $connection = $fixture->connection();
         foreach (['first', 'second'] as $id) {
             $row = $fixture->rows->withKey(new MappedKey(['tenant' => 'tenant-1', 'id' => $id]));
@@ -367,7 +362,7 @@ final class PersistenceLockingTest extends RowSetTestCase
     #[DataProvider('transactionScopedObservations')]
     public function test_postgres_observation_locks_require_an_active_transaction(string $expectation): void
     {
-        $fixture = $this->fixture('postgres', allowAbsentObservations: 'absence' === $expectation);
+        $fixture = $this->fixture('postgres', protectAbsentKeys: 'absence' === $expectation);
         if ('absence' === $expectation) {
             $fixture->rows->withKey('row')->expectAbsent();
         } else {

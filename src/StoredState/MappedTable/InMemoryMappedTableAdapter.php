@@ -8,10 +8,8 @@ use Ultra\MappedTable\Storage\InMemoryRowSetStorage;
 
 final class InMemoryMappedTableAdapter extends MappedTableAdapter
 {
-    /** @param array<string, MappedTablePolicy> $tablePolicies */
     public function __construct(
         private readonly InMemoryRowDatabase $database,
-        private readonly array $tablePolicies = [],
     ) {}
 
     public function assertActiveTransaction(): void
@@ -25,13 +23,6 @@ final class InMemoryMappedTableAdapter extends MappedTableAdapter
 
     public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet
     {
-        return $this->bind(
-            $mapping,
-            new InMemoryRowSetStorage(
-                $this->database,
-                $mapping,
-                policy: $this->tablePolicies[$mapping->table] ?? new MappedTablePolicy(),
-            ),
-        );
+        return $this->bind($mapping, new InMemoryRowSetStorage($this->database, $mapping));
     }
 }

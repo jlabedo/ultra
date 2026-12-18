@@ -14,7 +14,6 @@ use Symfony\Component\Console\SingleCommandApplication;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
@@ -39,9 +38,7 @@ function create_fixture(Connection $connection, bool $owned): array
             ? 'CREATE TEMP TABLE mapped_flush_owned_bench (owner TEXT, id TEXT, status TEXT, note TEXT, PRIMARY KEY (owner, id))'
             : 'CREATE TEMP TABLE mapped_flush_bench (id TEXT PRIMARY KEY, status TEXT, note TEXT)',
     );
-    $adapter = new PostgresMappedTableAdapter($connection, tablePolicies: [
-        'mapped_flush_bench' => new MappedTablePolicy(allowAbsentObservations: true),
-    ]);
+    $adapter = new PostgresMappedTableAdapter($connection);
     $rows = $adapter->compileRowSet(new TableDefinition(
         $table,
         columns: [
@@ -51,7 +48,7 @@ function create_fixture(Connection $connection, bool $owned): array
             new ColumnDefinition('note', type: 'text', nullable: true),
         ],
         primaryKey: $owned ? ['owner', 'id'] : ['id'],
-        attributes: [new RowMapping(ownerColumns: $owned ? ['owner'] : [])],
+        attributes: [$owned ? new RowMapping(ownerColumns: ['owner']) : new RowMapping(protectAbsentKeys: true)],
     ))();
 
     return [$rows, new MappedTableUnitOfWork([$table => $rows], $adapter)];

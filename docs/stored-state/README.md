@@ -13,7 +13,7 @@
 Inside a [unit of work](../transactions/README.md#unitofwork), ship the
 [example order](../../src/StoredState/Tests/Support/States.php) only if it exists.
 For an absent order, the observation still needs a check at flush.
-Enable [absence checks](mapped-table.md#table-policy) on the orders table.
+Set [`protectAbsentKeys: true`](mapped-table.md#protecting-absent-keys) on the orders table's `RowMapping`.
 
 ```php
 $state = $stateStore->observe(OrderState::class, 'order-123');
@@ -99,8 +99,8 @@ pending work, are checked at flush even without a save, and are consumed by a su
 expectations against storage. The caller still handles
 a null result and chooses any manual guards required for set-based rules.
 
-When a missing row stays an absence check in the final plan, enable
-[absence observations for its table](mapped-table.md#table-policy).
+If the decision can leave the row absent, enable
+[absent key protection](mapped-table.md#protecting-absent-keys) on its table.
 
 ## Save Semantics
 

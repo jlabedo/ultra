@@ -6,7 +6,7 @@ namespace MappedTableSqlExample;
 
 use Doctrine\DBAL\Connection;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedTablePolicy;
+use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnDefinition;
 
 /** A normal PHP callback and its isolated initial data. */
@@ -23,6 +23,6 @@ final readonly class Scenario
         public array $initialRows = [],
         public ?\Closure $prepare = null,
         public array $extraColumns = [],
-        public ?MappedTablePolicy $tablePolicy = null,
+        public RowMapping $mapping = new RowMapping(),
     ) {}
 }

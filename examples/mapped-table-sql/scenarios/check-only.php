@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use MappedTableSqlExample\Scenario;
 use Ultra\MappedTable\MappedRowSet;
-use Ultra\MappedTable\MappedTablePolicy;
+use Ultra\MappedTable\RowMapping;
 
 return new Scenario(
     static function (MappedRowSet $rows): void {
@@ -21,5 +21,5 @@ return new Scenario(
         ['id' => 'a', 'status' => 'active'],
         ['id' => 'b', 'status' => 'pending'],
     ],
-    tablePolicy: new MappedTablePolicy(allowAbsentObservations: true),
+    mapping: new RowMapping(protectAbsentKeys: true),
 );

@@ -15,12 +15,14 @@ final readonly class RowMapping
      * @param list<string> $scope Physical column names required alongside the primary key.
      * @param ?string $owner Foreign key name defining a collection and its persistence dependency.
      * @param list<string> $ownerColumns Column IDs for a collection without a persistence dependency.
+     * @param bool $protectAbsentKeys Allow absence checks at flush even when the key has no pending write.
      */
     public function __construct(
         public array $scope = [],
         public ?string $owner = null,
         public array $ownerColumns = [],
         public bool $singleWriter = false,
+        public bool $protectAbsentKeys = false,
     ) {
         if (null !== $owner && [] !== $ownerColumns) {
             throw new \InvalidArgumentException('Choose a foreign-key owner or owner columns for a table.');

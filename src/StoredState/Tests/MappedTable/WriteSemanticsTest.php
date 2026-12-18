@@ -408,9 +408,9 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('creationBackends')]
     public function test_insert_and_upsert_create_rows_and_updates_preserve_unspecified_columns(
         string $backend,
-        bool $allowAbsentObservations,
+        bool $protectAbsentKeys,
     ): void {
-        $fixture = $this->fixture($backend, allowAbsentObservations: $allowAbsentObservations);
+        $fixture = $this->fixture($backend, protectAbsentKeys: $protectAbsentKeys);
         $rows = $fixture->rows;
         $rows->withKey('inserted')->insert()->setColumn('status', 'first');
         $rows->withKey('inserted')->setColumn('note', 'preserved');
@@ -470,9 +470,9 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('creationBackends')]
     public function test_insert_rejects_an_existing_row_without_overwriting_it(
         string $backend,
-        bool $allowAbsentObservations,
+        bool $protectAbsentKeys,
     ): void {
-        $fixture = $this->fixture($backend, allowAbsentObservations: $allowAbsentObservations);
+        $fixture = $this->fixture($backend, protectAbsentKeys: $protectAbsentKeys);
         $fixture->seed(['id' => 'existing', 'status' => 'original']);
         $fixture->rows->withKey('another')->insert()->setColumn('note', 'rolled back');
         $fixture->rows->withKey('existing')->insert()->setColumn('status', 'replacement');
@@ -623,7 +623,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_deleting_expected_absent_rows_only_checks_absence(string $backend): void
     {
-        $fixture = $this->fixture($backend, allowAbsentObservations: true);
+        $fixture = $this->fixture($backend, protectAbsentKeys: true);
         $fixture->rows->withKey('absent')->expectAbsent()->delete();
         $fixture->flush();
         static::assertFalse($fixture->stored('absent'));

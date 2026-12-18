@@ -34,7 +34,7 @@ abstract class RowSetTestCase extends TestCase
         string $backend = 'memory',
         array $keyColumns = ['id'],
         array $columnTypes = [],
-        bool $allowAbsentObservations = false,
+        bool $protectAbsentKeys = false,
         Connection|InMemoryRowDatabase|null $storage = null,
         ?MappedTableAdapter $adapter = null,
     ): RowSetFixture {
@@ -51,7 +51,7 @@ abstract class RowSetTestCase extends TestCase
             'ultra_guarantees_' . bin2hex(random_bytes(4)),
             $keyColumns,
             $columnTypes,
-            $allowAbsentObservations,
+            $protectAbsentKeys,
             $adapter,
         );
         $this->fixtures[] = $fixture;
@@ -59,10 +59,10 @@ abstract class RowSetTestCase extends TestCase
     }
 
     /** @return array{RowSetFixture, MappedRowSet} */
-    protected function ownedRows(string $backend, bool $allowAbsentObservations = false): array
+    protected function ownedRows(string $backend, bool $protectAbsentKeys = false): array
     {
         $keys = ['tenant', 'owner', 'id'];
-        $fixture = $this->fixture($backend, $keys, allowAbsentObservations: $allowAbsentObservations);
+        $fixture = $this->fixture($backend, $keys);
 
         $schema = new SchemaDefinition([
             new TableDefinition(
@@ -75,7 +75,7 @@ abstract class RowSetTestCase extends TestCase
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: $keys,
-                attributes: [new RowMapping(ownerColumns: ['tenant', 'owner'])],
+                attributes: [new RowMapping(ownerColumns: ['tenant', 'owner'], protectAbsentKeys: $protectAbsentKeys)],
             ),
         ]);
         $rows = $fixture->adapter->compileRowSet($schema->table($fixture->tableName))();
@@ -83,7 +83,7 @@ abstract class RowSetTestCase extends TestCase
         return [$fixture, $rows];
     }
 
-    protected function stock(string $backend, bool $allowAbsentObservations = false): RowSetFixture
+    protected function stock(string $backend, bool $protectAbsentKeys = false): RowSetFixture
     {
         return $this->fixture(
             $backend,
@@ -91,7 +91,7 @@ abstract class RowSetTestCase extends TestCase
                 'units' => new ColumnDefinition('units', type: ColumnType::Int32),
                 'event_count' => new ColumnDefinition('event_count', type: ColumnType::Int64),
             ],
-            allowAbsentObservations: $allowAbsentObservations,
+            protectAbsentKeys: $protectAbsentKeys,
         );
     }
 

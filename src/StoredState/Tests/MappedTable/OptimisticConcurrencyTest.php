@@ -118,7 +118,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         string $backend,
         bool $cancel,
     ): void {
-        $fixture = $this->stock($backend, allowAbsentObservations: $cancel);
+        $fixture = $this->stock($backend, protectAbsentKeys: $cancel);
         $row = $fixture->rows->withKey('new')->upsert()->incrementColumn('units', 6)->incrementColumn('event_count', 1);
         static::assertSame([['units' => 6]], $fixture->rows->observeMany(['new'], ['units']));
         if ($cancel) {
@@ -148,7 +148,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_grouped_observation_preserves_order_and_the_buffered_view(string $backend): void
     {
-        [$fixture, $rows] = $this->ownedRows($backend, allowAbsentObservations: true);
+        [$fixture, $rows] = $this->ownedRows($backend, protectAbsentKeys: true);
         $a = ['tenant' => 'shop', 'owner' => 'a', 'id' => 'same'];
         $b = ['tenant' => 'shop', 'owner' => 'b', 'id' => 'same'];
         $created = ['tenant' => 'shop', 'owner' => 'a', 'id' => 'new'];
@@ -198,7 +198,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     #[DataProvider('concurrentGroupChanges')]
     public function test_grouped_observation_guards_stored_null_and_absence(string $backend, bool $create): void
     {
-        $fixture = $this->fixture($backend, allowAbsentObservations: true);
+        $fixture = $this->fixture($backend, protectAbsentKeys: true);
         $fixture->seed(['id' => 'present', 'note' => null]);
         static::assertSame([null, ['note' => null]], $fixture->rows->observeMany(['missing', 'present'], ['note']));
         $fixture->seed(['id' => $create ? 'missing' : 'present', 'note' => 'concurrent']);
@@ -248,7 +248,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     }
 
     #[DataProvider('unsupportedAbsenceChecks')]
-    public function test_default_policy_rejects_final_absence_observations_before_writing(
+    public function test_default_mapping_rejects_final_absence_observations_before_writing(
         string $backend,
         string $operation,
     ): void {
@@ -272,7 +272,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         static::assertCount(2, $fixture->rows->updatePlan()->rowUpdates);
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Check-only absence observations are disabled');
+        $this->expectExceptionMessage('Set protectAbsentKeys: true on its RowMapping.');
         $fixture->storage->beginTransaction();
         try {
             $fixture->unit()->flush();
@@ -305,7 +305,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         bool $observe,
         bool $singleWriter,
     ): void {
-        $fixture = $this->fixture($backend, allowAbsentObservations: 'absent' === $expectation);
+        $fixture = $this->fixture($backend, protectAbsentKeys: 'absent' === $expectation);
         $rows = $fixture->newRows(singleWriter: $singleWriter);
         if ('absent' !== $expectation) {
             $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => null]);
@@ -576,7 +576,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     #[DataProvider('conditionalWrites')]
     public function test_optional_writes_still_require_observed_absence(string $backend, string $operation): void
     {
-        $fixture = $this->fixture($backend, allowAbsentObservations: true);
+        $fixture = $this->fixture($backend, protectAbsentKeys: true);
         $row = $fixture->rows->withKey('row');
         if ('delete' === $operation) {
             static::assertNull($row->observe([]));
@@ -823,7 +823,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_membership_observation_keeps_the_absence_check_of_a_cancelled_insert(string $backend): void
     {
-        [$fixture, $rows] = $this->ownedRows($backend, allowAbsentObservations: true);
+        [$fixture, $rows] = $this->ownedRows($backend, protectAbsentKeys: true);
         $owner = ['tenant' => 'tenant', 'owner' => 'order'];
         $key = new MappedKey([...$owner, 'id' => 'line']);
         $row = $rows->withKey($key)->insert();

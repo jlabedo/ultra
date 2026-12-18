@@ -8,7 +8,6 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
-use Ultra\MappedTable\MappedTablePolicy;
 use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
@@ -21,7 +20,6 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
     public function __construct(
         private InMemoryRowDatabase $database,
         private MappedRowSetMetadata $mapping,
-        private MappedTablePolicy $policy = new MappedTablePolicy(),
     ) {}
 
     public function keyColumns(): array
@@ -57,7 +55,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     public function check(RowSetUpdatePlan $plan): void
     {
-        $this->policy->assertSupported($plan, $this->mapping->table);
+        $this->mapping->assertAbsenceChecksSupported($plan);
 
         foreach ($plan->rowUpdates as $update) {
             $this->assertKey($update->key);

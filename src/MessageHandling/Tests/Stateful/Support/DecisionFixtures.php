@@ -1214,7 +1214,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
-                attributes: [new RowMapping()],
+                attributes: [new RowMapping(protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 self::DELIVERIES,

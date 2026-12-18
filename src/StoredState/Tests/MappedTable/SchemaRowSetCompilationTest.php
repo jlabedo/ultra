@@ -148,14 +148,7 @@ final class SchemaRowSetCompilationTest extends TestCase
 
     public function test_symfony_discovers_the_row_set_and_its_owners_in_the_same_coordinator(): void
     {
-        $container = self::container(MappedCollectionsSchema::class);
-        foreach (['test.children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
-            $container->setAlias('public.' . $id, $id)->setPublic(true);
-        }
-        $container->compile();
-        $database = new InMemoryRowDatabase();
-        $container->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter($database));
-
+        [$container, $database] = self::compiledCollections();
         $children = $container->get('public.test.children');
         $parents = $container->get('public.test.parents');
         $roots = $container->get('public.test.roots');
@@ -169,6 +162,21 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertSame(1, $parents->rowsForOwner(['root' => 1])[0]->key->value('root'));
         self::assertSame(3, $children->rowsForOwner(['root' => 1, 'parent' => 2])[0]->key->value('id'));
         self::assertFalse($container->has('test.entries'));
+    }
+
+    public function test_symfony_enables_absence_checks_only_for_the_declared_table(): void
+    {
+        [$container, $database] = self::compiledCollections();
+        $unit = $container->get('public.' . MappedTableUnitOfWork::class);
+
+        $container->get('public.test.parents')->withKey(['root' => 1, 'id' => 2])->expectAbsent();
+        $database->transactional($unit->flush(...));
+        self::assertFalse($unit->hasPendingChanges());
+
+        $container->get('public.test.roots')->withKey(1)->expectAbsent();
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('test.roots');
+        $database->transactional($unit->flush(...));
     }
 
     public function test_discovery_rejects_two_activations_of_the_same_table_in_one_coordinator(): void
@@ -221,6 +229,20 @@ final class SchemaRowSetCompilationTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Unknown owner foreign key "parent" on schema table "items".');
         $adapter->compileRowSet($table);
+    }
+
+    /** @return array{ContainerBuilder, InMemoryRowDatabase} */
+    private static function compiledCollections(): array
+    {
+        $container = self::container(MappedCollectionsSchema::class);
+        foreach (['test.children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
+            $container->setAlias('public.' . $id, $id)->setPublic(true);
+        }
+        $container->compile();
+        $database = new InMemoryRowDatabase();
+        $container->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter($database));
+
+        return [$container, $database];
     }
 
     /** @param class-string $schema */
@@ -281,7 +303,7 @@ final class MappedCollectionsSchema
                 ],
                 primaryKey: ['root', 'id'],
                 foreignKeys: ['root_reference' => new ForeignKeyDefinition('test.roots', ['root' => 'id'])],
-                attributes: [new RowMapping(owner: 'root_reference')],
+                attributes: [new RowMapping(owner: 'root_reference', protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 'test.children',

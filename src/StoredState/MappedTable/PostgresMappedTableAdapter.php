@@ -12,10 +12,8 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
 {
     private const int MAX_GUARD_LOCK_BATCH_SIZE = 1000;
 
-    /** @param array<string, MappedTablePolicy> $tablePolicies */
     public function __construct(
         private readonly Connection $connection,
-        private readonly array $tablePolicies = [],
     ) {}
 
     public function assertActiveTransaction(): void
@@ -81,14 +79,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
 
         return $this->bind(
             $mapping,
-            new PostgresRowSetStorage(
-                $this->connection,
-                $mapping->table,
-                $mapping->keyColumns,
-                $sql,
-                $mapping,
-                policy: $this->tablePolicies[$mapping->table] ?? new MappedTablePolicy(),
-            ),
+            new PostgresRowSetStorage($this->connection, $mapping->table, $mapping->keyColumns, $sql, $mapping),
             sortPlans: !$mapping->singleWriter,
         );
     }

@@ -23,6 +23,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         bool $singleWriter = false,
         array $scope = [],
         array $foreignKeyTargets = [],
+        bool $protectAbsentKeys = false,
     ) {
         if ('' === $table) {
             throw new \InvalidArgumentException('A mapped table name cannot be empty.');
@@ -99,6 +100,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             $singleWriter,
             $scope,
             $foreignKeyTargets,
+            $protectAbsentKeys,
         );
     }
 }
