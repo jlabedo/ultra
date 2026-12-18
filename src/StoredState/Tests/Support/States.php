@@ -70,9 +70,8 @@ final readonly class OrderLineState
     public function __construct(
         #[StateId]
         public string $lineId,
-        #[StateColumn]
+        #[StateColumn(optimistic: false)]
         public string $sku,
-        #[StateColumn]
         public int $quantity,
     ) {}
 }

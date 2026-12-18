@@ -7,7 +7,7 @@
 | --- | --- | --- |
 | Display only | `load()` or `exists()` | None |
 | Root presence | `observeExists()` | Creation or deletion |
-| State values and collection membership | `observe()` or `observeMany()` | Optimistic root columns and item keys |
+| State values and collection membership | `observe()` or `observeMany()` | Item keys and optimistic columns of the root and each item |
 | Rows selected by a predicate | [Query guard](query-guards.md) | Replay under cooperative locks |
 
 Inside a [unit of work](../transactions/README.md#unitofwork), ship the
@@ -71,16 +71,16 @@ and supply the intended scope on returned effects.
 `exists(StateClass::class, $id)` checks only the root row's presence in that view, without expectations,
 hydration or collection reads. It selects identifier columns and sees buffered inserts and deletions.
 Use it for informational reads; use an observation when the result must protect a later decision.
-`observe(StateClass::class, $id)` returns the same typed state or null and automatically registers:
-
-- a presence observation and expectations on the optimistic columns read from storage when the state exists.
-  Collection observations record item keys;
-- `expectMissing(StateClass::class, $id)` when it is absent: a later save is an insert, and a competing creation
-  causes a concurrency conflict.
+`observe(StateClass::class, $id)` returns the same typed state or null. For an existing state it observes
+root presence, the complete set of item keys in each collection and the optimistic columns read from
+storage on the root and each item. A concurrent change to an observed item value causes a
+`ConcurrencyException` at flush even if the collection still has the same keys.
+For a missing state it registers `expectMissing(StateClass::class, $id)`. A later save is an insert,
+and a competing creation causes a concurrency conflict.
 
 `observeMany(StateClass::class, $ids)` reads the root rows of one state class together and returns typed
-states or nulls in input order. It applies the same optimistic column selection and collection membership
-observations as `observe()`. Collections are loaded separately for each present root.
+states or nulls in input order. It applies the same checks as `observe()`. Collections are loaded
+separately for each present root.
 
 `observeExists(StateClass::class, $id)` returns a boolean and observes only the root row's
 presence or absence. It selects the identifier columns, without hydrating the state or loading
@@ -105,10 +105,10 @@ When a missing row stays an absence check in the final plan, enable
 ## Save Semantics
 
 - `save($state)` buffers an upsert for the mapped row
-- `expect($loadedState)` buffers optimistic expectations for that mapped row without writing anything by itself; they are checked at flush even if the state is never saved, so a state that is only read still guards the decision
+- `expect($loadedState)` registers the supplied state's root presence, collection membership and optimistic root and item values. Flush checks them even if the state is never saved.
 - `expectMissing(StateClass::class, $id)` buffers an optimistic expectation that the mapped row is still absent, also checked at flush
 - a later `save(...)` against the same mapped row uses the buffered expectation automatically
-- collection expectations use the loaded item id set to reject concurrent inserts or deletes in the collection
+- [Collection expectations](mapping.md#owner-collections) survive subsequent saves, including removal of an observed item.
 - the [MappedTable coordinator](mapped-table.md#coordinated-flush) flushes compiled state mappings and direct row-set writes together
 
 State classes targeting the same physical table and complete key mapping share the container's
@@ -132,10 +132,10 @@ When you have a mapped instance, `deleteState($state)` uses its normalized ident
 operation. A [decision can return `new Delete($state)`](../message-handling/stateful.md#deleting-stored-states).
 
 Deletion retains all previously registered expectations, including those registered through another state view
-of the same mapped row. Use `observe()`, or `load()` followed by `expect()`, before deletion to protect root values
-and collection membership. Without these expectations, deletion only requires the root to exist at flush; changed
-root values and collection members added before flush are deleted too. Collection observations guard membership,
-as for saves, without comparing item values. A missing or concurrently deleted root causes `ConcurrencyException`.
+of the same mapped row. Use `observe()`, or `load()` followed by `expect()`, before deletion to protect
+collection membership and optimistic values on the root and its items. Without these expectations,
+deletion only requires the root to exist at flush. It also removes items added or changed before flush.
+A missing or concurrently deleted root causes `ConcurrencyException`.
 When absence was already expected, deletion only checks that absence; it also cancels a buffered insertion made
 after that expectation while retaining the check against competing creation.
 
@@ -174,7 +174,7 @@ Each file owns a guarantee; providers express alternative mappings, observation 
 | State representations and embedded values preserve their physical mapping; deletion needs a valid identifier but no hydratable representation | [StateMappingTest](../../src/StoredState/Tests/StateMappingTest.php) |
 | State views share buffered writes and deletions, preserve original expectations and start fresh after clear | [BufferedStateViewTest](../../src/StoredState/Tests/BufferedStateViewTest.php) |
 | Value, presence and absence observations protect the dependency actually read, including across deletion and shared views | [StateObservationTest](../../src/StoredState/Tests/StateObservationTest.php) |
-| Collection hydration, reconciliation and owner cleanup respect identities, membership expectations and atomic rollback with immediate foreign keys | [CollectionOwnershipTest](../../src/StoredState/Tests/CollectionOwnershipTest.php) |
+| Collection hydration, reconciliation and owner cleanup respect identities, membership, optimistic item values and atomic rollback with immediate foreign keys | [CollectionOwnershipTest](../../src/StoredState/Tests/CollectionOwnershipTest.php) |
 | Recorded queries replay before writes, compare strictly and reject mutable expected values | [QueryReplayTest](../../src/StoredState/Tests/QueryReplayTest.php) |
 | Guarded decision reads reject affected pending changes before executing or queuing a query | [QueryReadOrderingTest](../../src/StoredState/Tests/QueryReadOrderingTest.php) |
 | Mapped dependencies enroll object and direct writers, including collection reconciliation | [QueryDependencyTest](../../src/StoredState/Tests/QueryDependencyTest.php) |

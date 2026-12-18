@@ -33,15 +33,27 @@ final readonly class StateRowSets
     }
 
     /** @return list<MappedRow> */
-    public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner): array
+    public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): array
     {
-        return $this->tables[$collection->tableId]->rowsForOwner($owner, $collection->readColumns);
+        $table = $this->tables[$collection->tableId];
+        return $observe
+            ? $table->observeProjectedRowsForOwner($owner, $collection->readColumns, $collection->optimisticColumnSet)
+            : $table->rowsForOwner($owner, $collection->readColumns);
     }
 
-    /** @param list<MappedKey> $keys */
-    public function expectCollection(StateCollectionMetadata $collection, MappedKey $owner, array $keys): void
+    /** @param iterable<MappedRow> $rows */
+    public function expectCollection(StateCollectionMetadata $collection, MappedKey $owner, iterable $rows): void
     {
-        $this->tables[$collection->tableId]->expectSameRowKeysForOwner($owner, $keys);
+        $table = $this->tables[$collection->tableId];
+        $keys = [];
+        foreach ($rows as $row) {
+            $keys[] = $row->key;
+            $values = array_intersect_key($row->columns, $collection->optimisticColumnSet);
+            if ([] !== $values) {
+                $table->withKey($row->key)->expectColumnValues($values);
+            }
+        }
+        $table->expectSameRowKeysForOwner($owner, $keys);
     }
 
     /** @param iterable<MappedRow> $rows */

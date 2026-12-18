@@ -13,6 +13,8 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**
  * Logical row set that buffers conditional row changes for MappedTableUnitOfWork.
+ *
+ * @phpstan-type RowView array{values: array<string, mixed>, storedValues: array<string, mixed>, initializedColumns: array<string, true>}
  */
 final class MappedRowSet
 {
@@ -230,12 +232,7 @@ final class MappedRowSet
                 : null;
             $results[$fingerprint] = $row['values'] ?? null;
             if ($observe) {
-                $updates[$fingerprint] = $this->observedUpdate(
-                    $key,
-                    $pending,
-                    $row['storedValues'] ?? null,
-                    $row['initializedColumns'] ?? [],
-                );
+                $updates[$fingerprint] = $this->observedUpdate($key, $pending, $row);
             }
         }
         foreach ($updates as $fingerprint => $update) {
@@ -245,18 +242,11 @@ final class MappedRowSet
         return array_map(static fn(string $fingerprint): ?array => $results[$fingerprint], $order);
     }
 
-    /**
-     * @param array<string, mixed>|null $storedValues
-     * @param array<string, true> $initializedColumns
-     */
-    private function observedUpdate(
-        MappedKey $key,
-        ?BufferedRowUpdate $pending,
-        ?array $storedValues,
-        array $initializedColumns,
-    ): BufferedRowUpdate {
+    /** @param RowView|null $view */
+    private function observedUpdate(MappedKey $key, ?BufferedRowUpdate $pending, ?array $view): BufferedRowUpdate
+    {
         $candidate = null === $pending ? $this->newUpdate($key) : clone $pending;
-        $candidate->applyObservation($storedValues, $initializedColumns);
+        $candidate->applyObservation($view['storedValues'] ?? null, $view['initializedColumns'] ?? []);
 
         return $candidate;
     }
@@ -386,12 +376,7 @@ final class MappedRowSet
             );
         }
         if ($observe) {
-            $this->updates[$fingerprint] = $this->observedUpdate(
-                $key,
-                $update,
-                $row['storedValues'] ?? null,
-                $row['initializedColumns'] ?? [],
-            );
+            $this->updates[$fingerprint] = $this->observedUpdate($key, $update, $row);
         }
 
         return $row['values'] ?? null;
@@ -411,6 +396,17 @@ final class MappedRowSet
     }
 
     /**
+     * @internal Observe membership and the storage inputs of the selected optimistic columns in one read.
+     * @param list<string> $columns
+     * @param array<string, true> $observedColumns
+     * @return list<MappedRow>
+     */
+    public function observeProjectedRowsForOwner(MappedKey $owner, array $columns, array $observedColumns): array
+    {
+        return $this->readOwnerRows($this->normalizeOwner($owner), $columns, $observedColumns);
+    }
+
+    /**
      * Reads the complete item keys visible for this owner and observes their membership.
      *
      * @param MappedKey|array<string, mixed> $owner
@@ -419,7 +415,7 @@ final class MappedRowSet
     public function observeKeysForOwner(MappedKey|array $owner): array
     {
         $owner = $this->normalizeOwner($owner);
-        $keys = array_map(static fn(MappedRow $row): MappedKey => $row->key, $this->readOwnerRows($owner, []));
+        $keys = array_column($this->readOwnerRows($owner, []), 'key');
         $this->expectKeys($owner, $keys);
 
         return $keys;
@@ -427,11 +423,14 @@ final class MappedRowSet
 
     /**
      * @param list<string>|null $columns
+     * @param array<string, true>|null $observedColumns Null reads without expectations, an empty set observes keys only.
      * @return list<MappedRow>
      */
-    private function readOwnerRows(MappedKey $owner, ?array $columns): array
+    private function readOwnerRows(MappedKey $owner, ?array $columns, ?array $observedColumns = null): array
     {
         $projection = $this->selectedColumns($columns);
+        $observeValues = null !== $observedColumns && [] !== $observedColumns;
+        $updates = [];
         $rows = [];
         foreach ($this->storedOwnerRows($owner, $projection) as $row) {
             $storedKey = $this->mapping->key($row->key);
@@ -442,9 +441,12 @@ final class MappedRowSet
             }
 
             $key = true === $update?->writes() ? $update->key : $storedKey;
-            $view = $this->overlayRow($key, $row->columns, $update, $projection);
+            $view = $this->overlayRow($key, $row->columns, $update, $projection, $observeValues, $observedColumns);
             assert(null !== $view, 'A visible stored row remains present.');
             $rows[$fingerprint] = new MappedRow($key, $view['values']);
+            if ($observeValues) {
+                $updates[$fingerprint] = $this->observedUpdate($key, $update, $view);
+            }
         }
 
         foreach ($this->updates as $fingerprint => $update) {
@@ -456,12 +458,21 @@ final class MappedRowSet
                 continue;
             }
 
-            $view = $this->overlayRow($update->key, false, $update, $projection);
+            $view = $this->overlayRow($update->key, false, $update, $projection, $observeValues, $observedColumns);
             if (null !== $view) {
                 $rows[$fingerprint] = new MappedRow($update->key, $view['values']);
+                if ($observeValues) {
+                    $updates[$fingerprint] = $this->observedUpdate($update->key, $update, $view);
+                }
             }
         }
         ksort($rows, SORT_STRING);
+        if (null !== $observedColumns) {
+            $this->expectKeys($owner, array_column($rows, 'key'));
+            foreach ($updates as $fingerprint => $update) {
+                $this->updates[$fingerprint] = $update;
+            }
+        }
 
         return array_values($rows);
     }
@@ -554,7 +565,7 @@ final class MappedRowSet
      * @param array<string, mixed>|false $stored False indicates no stored row.
      * @param list<string> $projection
      * @param array<string, true>|null $observedColumns
-     * @return array{values: array<string, mixed>, storedValues: array<string, mixed>, initializedColumns: array<string, true>}|null
+     * @return RowView|null
      */
     private function overlayRow(
         MappedKey $key,

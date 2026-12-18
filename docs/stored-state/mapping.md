@@ -48,14 +48,16 @@ Map a collection to a separate row set with `#[Ultra\StateStore\Attribute\StateC
 StateStore maps collection items to keyed rows and delegates their reconciliation to `MappedRowSet`.
 The parent state key is combined with each item's own key. Owner columns inherit the parent's physical key mapping by default and can be overridden with `ownerColumns`. Item identities are relative to their owner. Load items through the parent state.
 
-Saving a collection buffers its desired membership without reading storage. At flush, existing expectations
-are checked before applying writes and removing other rows for that owner. Without expectations, the saved
-collection takes precedence over rows added to storage before the flush deletion. Use `observe()`, or `load()`
-followed by `expect()` before changes, to protect the original membership; `load()` alone registers no expectation.
+Saving a collection buffers its desired membership and mapped values without reading storage.
+At flush, reconciliation writes those values and removes other rows for that owner.
+Use `observe()`, `observeMany()` or `load()` followed by `expect()` before changes to protect the
+original membership and optimistic item values. With `load()` alone, a save can overwrite
+concurrent edits and remove newly added items.
 For owner deletion and collection cleanup, use the [deletion contract](README.md#deletion).
 
 ```php
 use Ultra\StateStore\Attribute\StateCollection;
+use Ultra\StateStore\Attribute\StateColumn;
 
 #[State(tableId: 'order_lines')]
 final readonly class OrderLineState
@@ -63,6 +65,7 @@ final readonly class OrderLineState
     public function __construct(
         #[StateId]
         public string $lineId,
+        #[StateColumn(optimistic: false)]
         public string $sku,
         public int $quantity,
     ) {}
@@ -85,6 +88,14 @@ final readonly class OrderWithLinesState
     ) {}
 }
 ```
+
+In this example, a concurrent change to `quantity` invalidates the observation even when the caller
+only changes the order's status. A change to `sku` alone passes the check. The column remains
+readable and writable, so saving the order can overwrite a concurrent SKU change. If every item
+column is excluded or the item has only an identifier, the collection check covers membership alone.
+
+When upgrading, rebuild the Symfony container or regenerate manually cached collection metadata
+to include the item's `optimisticColumnSet`.
 
 An identifier remains one logical value even when it spans several columns:
 

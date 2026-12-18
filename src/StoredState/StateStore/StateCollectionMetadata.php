@@ -18,6 +18,7 @@ use Ultra\MappedTable\MappedRow;
  *     itemIdScalar: bool,
  *     itemIdPropertyColumns: array<string, string>,
  *     itemPropertyColumns: array<string, string>,
+ *     optimisticColumnSet: array<string, true>,
  *     completeKey?: list<string>,
  *     readColumns?: list<string>
  * }
@@ -35,6 +36,7 @@ final readonly class StateCollectionMetadata
      * @param array<string, string> $ownerPropertyColumns
      * @param array<string, string> $itemIdPropertyColumns
      * @param array<string, string> $itemPropertyColumns
+     * @param array<string, true>   $optimisticColumnSet
      * @param list<string>|null $completeKey
      * @param list<string>|null $readColumns
      */
@@ -48,6 +50,7 @@ final readonly class StateCollectionMetadata
         public bool $itemIdScalar,
         public array $itemIdPropertyColumns,
         public array $itemPropertyColumns,
+        public array $optimisticColumnSet,
         ?array $completeKey = null,
         ?array $readColumns = null,
     ) {
@@ -79,6 +82,7 @@ final readonly class StateCollectionMetadata
             'itemIdScalar' => $this->itemIdScalar,
             'itemIdPropertyColumns' => $this->itemIdPropertyColumns,
             'itemPropertyColumns' => $this->itemPropertyColumns,
+            'optimisticColumnSet' => $this->optimisticColumnSet,
             'completeKey' => $this->completeKey,
             'readColumns' => $this->readColumns,
         ];

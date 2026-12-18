@@ -219,6 +219,62 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         static::assertSame([], $store->load(OrderWithLinesState::class, 'order-123')->lines);
     }
 
+    public static function itemValueDecisions(): iterable
+    {
+        foreach (self::backends() as $name => [$backend]) {
+            yield $name . ' observe then save' => [$backend, 'observe', true, true];
+            yield $name . ' explicit expectation then save' => [$backend, 'expect', true, true];
+            yield $name . ' read-only batch' => [$backend, 'observeMany', false, true];
+            yield $name . ' excluded column after observation' => [$backend, 'observe', false, false];
+            yield $name . ' excluded column after explicit expectation' => [$backend, 'expect', false, false];
+        }
+    }
+
+    #[DataProvider('itemValueDecisions')]
+    public function test_collection_observations_protect_only_optimistic_item_values(
+        string $backend,
+        string $read,
+        bool $save,
+        bool $changeQuantity,
+    ): void {
+        $fixture = $this->stateFixture($backend, [OrderWithLinesState::class]);
+        $store = $fixture->store;
+        $initial = new OrderWithLinesState('one', 'pending', [new OrderLineState('line', 'SKU', 1)]);
+        $store->save($initial);
+        $fixture->flush();
+
+        $order = match ($read) {
+            'observe' => $store->observe(OrderWithLinesState::class, 'one'),
+            'observeMany' => $store->observeMany(OrderWithLinesState::class, ['one'])[0],
+            'expect' => $store->load(OrderWithLinesState::class, 'one'),
+        };
+        static::assertEquals($initial, $order);
+        if ('expect' === $read) {
+            static::assertFalse($fixture->unitOfWork->hasPendingChanges());
+            $store->expect($order);
+        }
+
+        [$competitor, $registry] = $fixture->newStore([OrderWithLinesState::class]);
+        $changed = new OrderWithLinesState('one', 'pending', [
+            $changeQuantity ? new OrderLineState('line', 'SKU', 2) : new OrderLineState('line', 'NEW', 1),
+        ]);
+        $competitor->save($changed);
+        $fixture->flush($registry);
+
+        if ($save) {
+            $store->save(new OrderWithLinesState('one', 'shipped', $order->lines));
+        }
+        if ($changeQuantity) {
+            $this->expectException(ConcurrencyException::class);
+        }
+        try {
+            $fixture->flush();
+        } finally {
+            $fixture->unitOfWork->clear();
+            static::assertEquals($changed, $store->load(OrderWithLinesState::class, 'one'));
+        }
+    }
+
     public static function identifiers(): iterable
     {
         foreach (self::backends() as $name => [$backend]) {
@@ -300,6 +356,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
                 'collection addition',
                 'empty collection addition',
                 'collection removal',
+                'item value change',
                 'missing row',
             ] as $change) {
                 yield $name . ' ' . $change => [$backend, 'observe', $change, true];
@@ -311,7 +368,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
                 'root and collection change',
                 false,
             ];
-            yield $name . ' membership ignores item values' => [$backend, 'observe', 'item value change', false];
+            yield $name . ' excluded item column' => [$backend, 'observe', 'excluded item change', false];
         }
     }
 
@@ -362,8 +419,13 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             )),
             'item value change' => $competitor->save(new OrderWithLinesState('one', 'pending', [new OrderLineState(
                 'line',
-                'CHANGED',
+                'SKU',
                 2,
+            )])),
+            'excluded item change' => $competitor->save(new OrderWithLinesState('one', 'pending', [new OrderLineState(
+                'line',
+                'CHANGED',
+                1,
             )])),
             default => null,
         };

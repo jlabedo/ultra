@@ -124,7 +124,8 @@ final readonly class StateStore
         $payload = $metadata->payloadFromRow($normalizedId, $row);
         foreach ($metadata->collections as $collection) {
             $owner = $collection->ownerKey($normalizedId, $metadata->scopeFromNormalized($payload));
-            $payload[$collection->property] = $this->loadCollection($collection, $owner, $observe);
+            $rows = $this->rowSets->rowsForCollection($collection, $owner, $observe);
+            $payload[$collection->property] = array_map($collection->payloadFromRow(...), $rows);
         }
 
         return $this->normalizer->fromScalar($payload, $stateClass);
@@ -250,10 +251,7 @@ final readonly class StateStore
         foreach ($metadata->collections as $collection) {
             $items = $this->normalizedCollectionItems($metadata, $normalizedState, $collection);
             $owner = $collection->ownerKey($normalizedId, $scope);
-            $this->rowSets->expectCollection($collection, $owner, array_map(
-                static fn(array $item) => $collection->itemKey($item, $owner),
-                $items,
-            ));
+            $this->rowSets->expectCollection($collection, $owner, $this->collectionRows($collection, $owner, $items));
         }
     }
 
@@ -338,17 +336,6 @@ final readonly class StateStore
         }
 
         return [$metadata, $normalizedState];
-    }
-
-    /** @return list<array<string, mixed>> */
-    private function loadCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): array
-    {
-        $rows = $this->rowSets->rowsForCollection($collection, $owner);
-        if ($observe) {
-            $this->rowSets->expectCollection($collection, $owner, array_column($rows, 'key'));
-        }
-
-        return array_map($collection->payloadFromRow(...), $rows);
     }
 
     /**

@@ -242,6 +242,7 @@ final readonly class StateMetadataFactory
             itemIdScalar: $itemMetadata->idScalar,
             itemIdPropertyColumns: $itemMetadata->idPropertyColumns,
             itemPropertyColumns: $itemMetadata->propertyColumns,
+            optimisticColumnSet: $itemMetadata->optimisticColumnSet,
         );
     }
 

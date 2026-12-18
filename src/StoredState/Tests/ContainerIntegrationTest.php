@@ -262,6 +262,25 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $store->load(OrderLineState::class, 'one');
     }
 
+    public function test_collection_observation_accepts_a_quantity_initialized_by_a_buffered_upsert(): void
+    {
+        $container = $this->createContainer();
+        $database = $container->get(InMemoryRowDatabase::class);
+        $store = $container->get('test.state_store');
+        $database->seedRow('orders', 'order_id', ['order_id' => 'order', 'status' => 'open']);
+        $container
+            ->get('test.lines')
+            ->withKey(['order_id' => 'order', 'line_id' => 'line'])
+            ->upsert()
+            ->setColumn('sku', 'SKU')
+            ->incrementColumn('quantity', 2);
+
+        $order = $store->observe(OrderWithLinesState::class, 'order');
+        static::assertSame(2, $order->lines[0]->quantity);
+        $this->flush($database, $container->get(UnitOfWork::class));
+        static::assertEquals($order, $store->load(OrderWithLinesState::class, 'order'));
+    }
+
     public function test_mapper_value_tag_drives_both_identifier_and_column_representation(): void
     {
         $builder = $this->stateStoreContainer();
@@ -459,9 +478,17 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         static::assertFalse($unitOfWork->hasPendingChanges());
         static::assertEquals($state, $store->observe(OrderWithLinesState::class, 'order'));
 
-        // Observing a state collection protects the membership while permitting item value changes.
-        $database->executeStatement("UPDATE order_lines SET quantity = 2 WHERE line_id = 'line'");
+        $database->executeStatement("UPDATE order_lines SET sku = 'NEW' WHERE line_id = 'line'");
         $database->transactional(static fn() => $unitOfWork->flush());
+        $store->observe(OrderWithLinesState::class, 'order');
+        $database->executeStatement("UPDATE order_lines SET quantity = 2 WHERE line_id = 'line'");
+        try {
+            $database->transactional(static fn() => $unitOfWork->flush());
+            static::fail('Concurrent quantity changes must invalidate the observation.');
+        } catch (ConcurrencyException) {
+            $unitOfWork->clear();
+        }
+
         $store->observe(OrderWithLinesState::class, 'order');
         $database->executeStatement("INSERT INTO order_lines VALUES ('order', 'other', 'SKU', 3)");
         $store->delete(OrderWithLinesState::class, 'order');

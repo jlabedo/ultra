@@ -67,6 +67,30 @@ final class BufferedStateViewTest extends StateStoreTestCase
         );
     }
 
+    public function test_observing_a_buffered_quantity_keeps_the_original_item_expectation(): void
+    {
+        $fixture = $this->stateFixture('memory', [OrderWithLinesState::class]);
+        $store = $fixture->store;
+        $store->save(new OrderWithLinesState('one', 'pending', [new OrderLineState('line', 'SKU', 1)]));
+        $fixture->flush();
+
+        $original = $store->observe(OrderWithLinesState::class, 'one');
+        $edited = new OrderWithLinesState('one', 'pending', [new OrderLineState('line', 'SKU', 2)]);
+        $store->save($edited);
+        static::assertEquals($edited, $store->observe(OrderWithLinesState::class, 'one'));
+        try {
+            $store->expect($original);
+            static::fail('A stale quantity must conflict with the buffered value.');
+        } catch (ConcurrencyException) {
+        }
+
+        [$competitor, $registry] = $fixture->newStore([OrderWithLinesState::class]);
+        $competitor->save($edited);
+        $fixture->flush($registry);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
     public function test_expectations_registered_before_own_writes_still_reject_a_concurrent_change(): void
     {
         [$database, , $store, $registry] = $this->newStore([OrderState::class]);
