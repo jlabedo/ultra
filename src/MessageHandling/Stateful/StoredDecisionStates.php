@@ -34,9 +34,9 @@ final readonly class StoredDecisionStates
      * @param Plan $config
      * @return list<?object>
      */
-    public function load(array $config, object $message): array
+    public function load(array $config, object $message, bool $expect = true): array
     {
-        return StateBindings::load($config, $message, function (array $ids) use ($config): array {
+        return StateBindings::load($config, $message, function (array $ids) use ($config, $expect): array {
             $states = [];
             foreach ($ids as $position => $values) {
                 $id = $values[''];
@@ -50,8 +50,10 @@ final readonly class StoredDecisionStates
                         throw new StateNotFoundException($stateClass, $id);
                     }
 
-                    $this->stateStore->expectMissing($stateClass, $id);
-                } else {
+                    if ($expect) {
+                        $this->stateStore->expectMissing($stateClass, $id);
+                    }
+                } elseif ($expect) {
                     $this->stateStore->expect($state);
                 }
 

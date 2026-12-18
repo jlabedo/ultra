@@ -22,7 +22,28 @@ For `#[Decision]`, the signature identifies injected states whose reads receive 
 Enable [absence observations](../stored-state/mapped-table.md#table-policy) on tables whose missing states can
 remain check-only in the flush plan.
 
-`#[StateReader]` resolves bindings and loads stored states without registering the decision handler's optimistic expectations. Enroll those dependencies explicitly when a reader participates in a decision.
+Use `#[StateReader]` on a `#[Handles]` method to read event-sourced states, stored states, or both.
+The reader uses the same [identifier bindings](decisions.md#dependent-states) as a decision.
+It [replays each event-sourced state across pages](../event-sourcing/states.md#replay-across-pages)
+and returns the handler result directly. It registers no stored-state expectations and passes no
+append conditions to commands. Enroll those dependencies explicitly when a reader participates in a decision.
+
+For example, a query can bind `courseId` to the `course` tag without installing a stored-state backend.
+
+```php
+#[Query]
+final readonly class IsCourseFull
+{
+    public function __construct(public string $courseId) {}
+
+    #[Handles]
+    #[StateReader]
+    public function read(CourseCapacityState $course): bool
+    {
+        return $course->isFull();
+    }
+}
+```
 
 This is only part of a decision's consistency boundary. The caller is responsible for additional dependencies, including reads performed by services and queries that need explicit expectations or query guards. Use [row observations](../stored-state/README.md#reads-and-observations) or [query guards](../stored-state/query-guards.md) for those dependencies.
 
@@ -207,7 +228,7 @@ A concurrency conflict is distinct from a business invariant violation. Retry po
 - [DecisionAspect](../../src/MessageHandling/Stateful/DecisionAspect.php)
 - [EventSourcedDecisionStates](../../src/MessageHandling/Stateful/EventSourcedDecisionStates.php)
 - [StoredDecisionStates](../../src/MessageHandling/Stateful/StoredDecisionStates.php)
-- [StateStoreReadAspect](../../src/MessageHandling/Stateful/StateStoreReadAspect.php)
+- [StateReaderAspect](../../src/MessageHandling/Stateful/StateReaderAspect.php)
 - [EventStoreUnitOfWork](../../src/EventSourcing/EventStore/EventStoreUnitOfWork.php)
 - [AsyncQueueUnitOfWork](../../src/MessageHandling/Runtime/Async/AsyncQueueUnitOfWork.php)
 - [PostgresAsyncQueue](../../src/MessageHandling/PostgresQueue/PostgresAsyncQueue.php)

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\StatefulMessageHandling;
 
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
+use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
 
 /**
@@ -31,6 +32,17 @@ use Ultra\StatefulMessageHandling\Attribute\BindTo;
  */
 final class StateBindings
 {
+    public static function matchHandler(HandlerMatchContext $ctx): MatchResult
+    {
+        $eventSourced = EventSourcedDecisionStates::bindings($ctx);
+        $stored = StoredDecisionStates::bindings($ctx);
+
+        return MatchResult::apply(config: ['eventSourced' => $eventSourced, 'stored' => $stored], provides: [
+            ...array_column($eventSourced['bindings'] ?? [], 'index'),
+            ...array_column($stored['bindings'] ?? [], 'index'),
+        ]);
+    }
+
     /**
      * Compile time: analyzes the state parameters of a handler. Throws when a binding cannot be resolved.
      *

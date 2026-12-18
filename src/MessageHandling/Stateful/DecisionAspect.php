@@ -59,13 +59,7 @@ final readonly class DecisionAspect
             throw new \LogicException(sprintf('Query "%s" cannot be handled by a decision.', $ctx->messageClass()));
         }
 
-        $eventSourced = EventSourcedDecisionStates::bindings($ctx);
-        $stored = StoredDecisionStates::bindings($ctx);
-
-        return MatchResult::apply(config: ['eventSourced' => $eventSourced, 'stored' => $stored], provides: [
-            ...array_column($eventSourced['bindings'] ?? [], 'index'),
-            ...array_column($stored['bindings'] ?? [], 'index'),
-        ]);
+        return StateBindings::matchHandler($ctx);
     })]
     public function around(callable $proceed, object $message, MessageContext $context, array $config): ProceedResult
     {

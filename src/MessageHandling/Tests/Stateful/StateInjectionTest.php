@@ -7,6 +7,7 @@ namespace Ultra\StatefulMessageHandling\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
 use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
+use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
@@ -320,6 +321,45 @@ final class StateInjectionTest extends DecisionTestCase
         $this->flush($container);
         static::assertSame('pending', $mediator->send(new GetDecisionOrderStatusQuery('order')));
         static::assertFalse($container->get('test.state_tables')->hasPendingChanges());
+    }
+
+    public function test_reader_replays_only_the_requested_course_without_a_state_store(): void
+    {
+        $container = $this->courseApplication(IsCourseFull::class)->boot();
+        $mediator = $container->get('test.mediator');
+        $mediator->send(new CreateCourseCommand('course', 'Math', 1000));
+        $events = [];
+        for ($index = 0; $index < 1000; ++$index) {
+            $events[] = new \Ultra\EventStore\Event(
+                'student.subscribed',
+                ['courseId' => 'course', 'studentId' => (string) $index],
+                ['course' => 'course', 'student' => (string) $index],
+            );
+        }
+        $container->get(InMemoryEventStore::class)->append($events);
+
+        static::assertTrue($mediator->send(new IsCourseFull('course')));
+        static::assertFalse($mediator->send(new IsCourseFull('other')));
+    }
+
+    public function test_reader_injects_stored_and_event_sourced_states_in_signature_order(): void
+    {
+        $database = new InMemoryRowDatabase();
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'order', 'status' => 'paid']);
+        $container = $this->application(
+            [
+                DecisionOrderState::class,
+                CourseCapacityState::class,
+                CreateCourseCommand::class,
+                ReadOrderForCourse::class,
+            ],
+            [CourseCreated::class],
+            $database,
+        )->boot();
+        $mediator = $container->get('test.mediator');
+        $mediator->send(new CreateCourseCommand('course', 'Math', 12));
+
+        static::assertSame('paid', $mediator->send(new ReadOrderForCourse('order', 'course')));
     }
 
     public function test_stored_states_bind_by_state_id_without_considering_the_bare_property(): void
