@@ -25,6 +25,8 @@ final class StateStoreSchema
 
     #[DefineSchema]
     #[MapTable(self::ORDER_LINES)]
+    #[MapTable('projects', scope: ['tenant'])]
+    #[MapTable('tasks', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return self::schema();
@@ -33,6 +35,29 @@ final class StateStoreSchema
     public static function schema(bool $withOrderLinesOwner = true): SchemaDefinition
     {
         return new SchemaDefinition([
+            new TableDefinition(
+                'projects',
+                columns: [
+                    new ColumnDefinition('project_id', type: ColumnType::Text),
+                    new ColumnDefinition('tenant', type: ColumnType::Text),
+                    new ColumnDefinition('title', type: ColumnType::Text),
+                ],
+                primaryKey: ['project_id'],
+            ),
+            new TableDefinition(
+                'tasks',
+                columns: [
+                    new ColumnDefinition('project_id', type: ColumnType::Text),
+                    new ColumnDefinition('task_id', type: ColumnType::Text),
+                    new ColumnDefinition('tenant', type: ColumnType::Text),
+                    new ColumnDefinition('title', type: ColumnType::Text),
+                ],
+                primaryKey: ['project_id', 'task_id'],
+                owner: 'owner',
+                foreignKeys: [
+                    'owner' => new ForeignKeyDefinition('projects', ['project_id' => 'project_id']),
+                ],
+            ),
             new TableDefinition(
                 self::ORDERS,
                 columns: [

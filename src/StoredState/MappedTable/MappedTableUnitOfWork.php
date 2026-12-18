@@ -188,7 +188,7 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
                 $absent,
                 $retainedByMembership,
             ): void {
-                $parentKey = $owner->parentKey($childKey);
+                $parentKey = $parent->key($owner->parentKey($childKey));
                 $fingerprint = $parentKey->fingerprint();
                 $removed = isset($absent[$owner->definition][$fingerprint]);
                 $parentMemberships = $retainedByMembership[$owner->definition] ?? [];
@@ -198,7 +198,7 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
                     $removed = $removed || null !== $retained && !isset($retained[$fingerprint]);
                 }
 
-                if ($removed || $parentRows->hasPendingDeletion($parentKey)) {
+                if ($removed || $parentRows->hasPendingDeletion($fingerprint)) {
                     throw new \LogicException(sprintf(
                         'Cannot retain mapped row %s because the flush leaves its parent %s absent from "%s".',
                         $childKey,

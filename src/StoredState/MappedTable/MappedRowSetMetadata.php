@@ -9,12 +9,19 @@ use Ultra\Schema\Codec\IntegerCodec;
 /** @internal Immutable metadata validated by the row set definition. */
 readonly class MappedRowSetMetadata
 {
+    /** @var array<string, true> */
+    public array $scopeColumnSet;
+
+    /** @var list<string> Physical uniqueness, independent of the scope used to address a row. */
+    public array $primaryKey;
+
     /** @var array<string, MappedColumn> */
     public array $incrementableColumns;
 
     /**
      * @param array<string, MappedColumn> $columns
-     * @param list<string> $keyColumns Canonical column order.
+     * @param list<string> $scopeColumns
+     * @param list<string> $keyColumns Primary key and immutable scope columns in canonical order.
      * @param list<string> $ownerColumns Canonical column order.
      * @param list<string> $columnNames
      * @param list<string> $nonKeyColumns
@@ -32,7 +39,10 @@ readonly class MappedRowSetMetadata
         public array $keyColumnSet,
         public array $ownerColumnSet,
         public bool $singleWriter,
+        public array $scopeColumns = [],
     ) {
+        $this->scopeColumnSet = array_fill_keys($scopeColumns, true);
+        $this->primaryKey = [] === $scopeColumns ? $keyColumns : array_values(array_diff($keyColumns, $scopeColumns));
         $incrementable = [];
         foreach ($nonKeyColumns as $name) {
             $column = $columns[$name];
@@ -73,10 +83,11 @@ readonly class MappedRowSetMetadata
             }
             $key[$name] = $this->keyValue($name, $value);
         }
-        $mapped = new MappedKey($key);
+        // An existing key is already sorted. Reuse it if the codecs preserved every value.
+        $mapped = $values instanceof MappedKey && $input === $key ? $values : new MappedKey($key);
         $mapped->assertColumns($columns);
 
-        return $values instanceof MappedKey && $values->values === $mapped->values ? $values : $mapped;
+        return $mapped;
     }
 
     /** @internal Apply the same column identity to row keys, owner keys and key expectations. */
@@ -91,6 +102,11 @@ readonly class MappedRowSetMetadata
                 previous: $exception,
             );
         }
+    }
+
+    public function physicalKey(MappedKey $key): MappedKey
+    {
+        return [] === $this->scopeColumns ? $key : new MappedKey(array_diff_key($key->values, $this->scopeColumnSet));
     }
 
     public function ownerKey(MappedKey $key): MappedKey

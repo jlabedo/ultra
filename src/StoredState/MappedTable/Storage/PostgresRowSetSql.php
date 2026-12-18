@@ -34,6 +34,8 @@ final readonly class PostgresRowSetSql
         public string $rowColumns,
         public string $rowSetColumns,
         public string $absentRowLockNamespace,
+        public string $conflictKey,
+        public string $scopePredicate,
     ) {}
 
     public static function compile(MappedRowSetMetadata $mapping): self
@@ -81,6 +83,11 @@ final readonly class PostgresRowSetSql
             implode(', ', array_map($identifier, $mapping->columnNames)),
             $rowSetColumns,
             $mapping->table . ':row',
+            implode(', ', array_map($identifier, $mapping->primaryKey)),
+            implode(' AND ', array_map(
+                static fn(string $column): string => 'mapped_target.' . $columns[$column]['excluded'],
+                $mapping->scopeColumns,
+            )),
         );
     }
 }

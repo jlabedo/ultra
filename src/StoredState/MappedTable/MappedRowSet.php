@@ -9,6 +9,7 @@ use Ultra\MappedTable\Buffer\BufferedRowUpdate;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**
  * Logical row set that buffers conditional row changes for MappedTableUnitOfWork.
@@ -17,6 +18,9 @@ final class MappedRowSet
 {
     /** @var array<string, BufferedRowUpdate> */
     private array $updates = [];
+
+    /** @var array<string, string>|null Physical key to the last write candidate on scoped tables. */
+    private ?array $scopedWriters;
 
     /** @var array<string, true> Keys with conditional dependencies to check at the next owner read. */
     private array $conditionalKeys = [];
@@ -35,28 +39,62 @@ final class MappedRowSet
         private readonly MappedTableAdapter $adapter,
         private readonly MappedRowSetMetadata $mapping,
         private readonly bool $sortPlans = true,
-    ) {}
-
-    /** Resolve a single-column key value or a complete key by column name through the column codecs. */
-    public function withKey(mixed $key): MappedRowHandle
-    {
-        return new MappedRowHandle($this, $this->normalizeKey($key), $this->generation);
+    ) {
+        $this->scopedWriters = [] === $mapping->scopeColumns ? null : [];
     }
 
-    /** @internal True when a buffered deletion, cancellation or reconciliation removes the row. */
-    public function hasPendingDeletion(MappedKey $key): bool
+    /**
+     * Resolve a single-column primary key or a complete named key through the column codecs.
+     * @param array<string, mixed> $scope Physical column names and values shared by this row handle.
+     */
+    public function withKey(mixed $key, array $scope = []): MappedRowHandle
     {
-        $update = $this->updates[$this->mapping->key($key)->fingerprint()] ?? null;
+        return new MappedRowHandle($this, $this->normalizeKey($key, $scope), $this->generation);
+    }
+
+    /** @internal Receives a canonical row fingerprint. */
+    public function hasPendingDeletion(string $fingerprint): bool
+    {
+        $update = $this->updates[$fingerprint] ?? null;
 
         return $update?->isDeleted() ?? false;
     }
 
     /** @internal */
-    public function updateForHandle(MappedKey $key, int $generation): BufferedRowUpdate
-    {
+    public function updateForHandle(
+        MappedKey $key,
+        string $fingerprint,
+        int $generation,
+        bool $write,
+    ): BufferedRowUpdate {
         $this->assertHandleGeneration($generation);
+        if (null !== $this->scopedWriters && $write) {
+            $this->claimWrite($key, $fingerprint);
+        }
 
-        return $this->updates[$key->fingerprint()] ??= $this->newUpdate($key);
+        return $this->updates[$fingerprint] ??= $this->newUpdate($key);
+    }
+
+    private function claimWrite(MappedKey $key, string $fingerprint): void
+    {
+        if (($this->updates[$fingerprint] ?? null)?->hasWriteIntent()) {
+            return;
+        }
+
+        $physical = $this->mapping->physicalKey($key)->fingerprint();
+        $previous = $this->scopedWriters[$physical] ?? null;
+        // An insertion can be cancelled and reconciliation can discard an earlier write.
+        if (
+            null !== $previous
+            && $previous !== $fingerprint
+            && ($this->updates[$previous] ?? null)?->hasWriteIntent()
+        ) {
+            throw new ConcurrencyException(sprintf(
+                'Conflicting scopes for the same primary key in "%s".',
+                $this->mapping->table,
+            ));
+        }
+        $this->scopedWriters[$physical] = $fingerprint;
     }
 
     /** @internal */
@@ -69,6 +107,9 @@ final class MappedRowSet
 
     private function newUpdate(MappedKey $key): BufferedRowUpdate
     {
+        if ([] === $this->memberships) {
+            return new BufferedRowUpdate($key, $this->mapping);
+        }
         $reconciled = $this->membershipFor($key)?->reconciled;
 
         return new BufferedRowUpdate(
@@ -82,50 +123,63 @@ final class MappedRowSet
      * Read known keys as a group without registering expectations, returning one result per key in input order.
      *
      * @param iterable<mixed> $keys
+     * @param array<string, mixed> $scope
      * @param list<string>|null $columns
      * @return list<array<string, mixed>|null>
      */
-    public function getMany(iterable $keys, ?array $columns = null): array
+    public function getMany(iterable $keys, ?array $columns = null, array $scope = []): array
     {
-        return $this->readMany($keys, $columns, observe: false);
+        return $this->readMany($keys, $columns, observe: false, scope: $scope);
     }
 
     /**
      * Observe known keys as a group, returning one result per requested key in input order.
      *
      * @param iterable<mixed> $keys
+     * @param array<string, mixed> $scope
      * @param list<string>|null $columns
      * @return list<array<string, mixed>|null>
      */
-    public function observeMany(iterable $keys, ?array $columns = null): array
+    public function observeMany(iterable $keys, ?array $columns = null, array $scope = []): array
     {
-        return $this->observeManyProjectedColumns($keys, $columns, null);
+        return $this->observeManyProjectedColumns($keys, $columns, null, $scope);
     }
 
     /**
      * @internal Allows object views to hydrate additional columns outside their optimistic mapping.
      * @param iterable<mixed> $keys
+     * @param array<string, mixed> $scope
      * @param list<string>|null $columns
      * @param array<string, true>|null $observedColumns
      * @return list<array<string, mixed>|null>
      */
-    public function observeManyProjectedColumns(iterable $keys, ?array $columns, ?array $observedColumns): array
-    {
-        return $this->readMany($keys, $columns, observe: true, observedColumns: $observedColumns);
+    public function observeManyProjectedColumns(
+        iterable $keys,
+        ?array $columns,
+        ?array $observedColumns,
+        array $scope = [],
+    ): array {
+        return $this->readMany($keys, $columns, observe: true, observedColumns: $observedColumns, scope: $scope);
     }
 
     /**
      * @param iterable<mixed> $keys
+     * @param array<string, mixed> $scope
      * @param list<string>|null $columns
      * @param array<string, true>|null $observedColumns
      * @return list<array<string, mixed>|null>
      */
-    private function readMany(iterable $keys, ?array $columns, bool $observe, ?array $observedColumns = null): array
-    {
+    private function readMany(
+        iterable $keys,
+        ?array $columns,
+        bool $observe,
+        ?array $observedColumns = null,
+        array $scope = [],
+    ): array {
         $order = [];
         $requested = [];
         foreach ($keys as $key) {
-            $key = $this->normalizeKey($key);
+            $key = $this->normalizeKey($key, $scope);
             $fingerprint = $key->fingerprint();
             $order[] = $fingerprint;
             $requested[$fingerprint] ??= $key;
@@ -240,6 +294,9 @@ final class MappedRowSet
 
         foreach ($desiredColumns as $fingerprint => $values) {
             ($this->updates[$fingerprint] ?? null)?->assertCanUpsert($values);
+            if (null !== $this->scopedWriters) {
+                $this->claimWrite($desiredKeys[$fingerprint], $fingerprint);
+            }
         }
         foreach ($desiredKeys as $fingerprint => $key) {
             $update = $this->updates[$fingerprint] ?? $this->newUpdate($key);
@@ -640,12 +697,18 @@ final class MappedRowSet
     {
         ++$this->generation;
         $this->updates = [];
+        if (null !== $this->scopedWriters) {
+            $this->scopedWriters = [];
+        }
         $this->conditionalKeys = [];
         $this->memberships = [];
     }
 
     private function assertWholeTableMembership(): void
     {
+        if ([] !== $this->mapping->scopeColumns) {
+            throw new \LogicException('Whole-table membership is unavailable on scoped tables.');
+        }
         if ([] !== $this->mapping->ownerColumns) {
             throw new \LogicException('Row sets with owner columns require membership operations by owner.');
         }
@@ -671,7 +734,7 @@ final class MappedRowSet
 
     private function membershipFor(MappedKey $key): ?BufferedMembership
     {
-        return [] === $this->memberships ? null : $this->memberships[$this->membershipIdForRow($key)] ?? null;
+        return $this->memberships[$this->membershipIdForRow($key)] ?? null;
     }
 
     private function membershipIdForRow(MappedKey $key): string
@@ -686,7 +749,7 @@ final class MappedRowSet
         if (true === $update?->isDeleted()) {
             return false;
         }
-        if (true === $update?->hasWriteIntent()) {
+        if ([] === $this->memberships || true === $update?->hasWriteIntent()) {
             return true;
         }
 
@@ -717,8 +780,29 @@ final class MappedRowSet
         return $columns;
     }
 
-    private function normalizeKey(mixed $key): MappedKey
+    /** @param array<string, mixed> $scope */
+    private function normalizeKey(mixed $key, array $scope = []): MappedKey
     {
+        if ([] !== $scope) {
+            $columns = $this->mapping->primaryKey;
+            $values = $key instanceof MappedKey ? $key->values : $key;
+            if (!is_array($values)) {
+                $values = [$columns[0] => $values];
+            }
+            if (
+                count($values) !== count($columns)
+                || count($scope) !== count($this->mapping->scopeColumns)
+                || [] !== array_diff_key($scope, $this->mapping->scopeColumnSet)
+            ) {
+                throw new \InvalidArgumentException(sprintf(
+                    'Table "%s" requires primary key [%s] and scope [%s].',
+                    $this->mapping->table,
+                    implode(', ', $columns),
+                    implode(', ', $this->mapping->scopeColumns),
+                ));
+            }
+            return $this->mapping->key($values + $scope);
+        }
         if ($key instanceof MappedKey || is_array($key)) {
             return $this->mapping->key($key);
         }

@@ -34,7 +34,7 @@ final readonly class DecisionAspect
 
     /** @param array<class-string, class-string> $messageKinds */
     public function __construct(
-        private ?StoredDecisionStates $storedStates,
+        private ?StoredStates $storedStates,
         private ?EventSourcedDecisionStates $eventSourcedStates,
         private ?EventRegistryInterface $eventRegistry,
         private MessageContextPropagatorInterface $contextPropagator,
@@ -50,7 +50,7 @@ final readonly class DecisionAspect
      * @param array{eventSourced: ?Plan, stored: ?Plan} $config
      * @param callable(mixed ...): ProceedResult $proceed
      */
-    #[Around(static function (HandlerMatchContext $ctx): ?MatchResult {
+    #[Around(static function (HandlerMatchContext $ctx, array $scopes = []): ?MatchResult {
         if ([] === $ctx->method()->getAttributes(Decision::class)) {
             return null;
         }
@@ -60,7 +60,7 @@ final readonly class DecisionAspect
         }
 
         $eventSourced = EventSourcedDecisionStates::bindings($ctx);
-        $stored = StoredDecisionStates::bindings($ctx);
+        $stored = StoredStates::bindings($ctx, $scopes);
 
         return MatchResult::apply(config: ['eventSourced' => $eventSourced, 'stored' => $stored], provides: [
             ...array_column($eventSourced['bindings'] ?? [], 'index'),
@@ -79,7 +79,7 @@ final readonly class DecisionAspect
         }
         if (null !== $config['stored']) {
             $stored = $this->storedStates ?? throw new \LogicException('Stored-state decisions require a state store.');
-            $states = [...$states, ...$stored->load($config['stored'], $message)];
+            $states = [...$states, ...$stored->load($config['stored'], $message, observe: true)];
         }
 
         /** @var list<AppendCondition> $inherited */

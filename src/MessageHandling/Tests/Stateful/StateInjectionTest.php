@@ -344,6 +344,44 @@ final class StateInjectionTest extends DecisionTestCase
         static::assertFalse($container->get('test.state_tables')->hasPendingChanges());
     }
 
+    public function test_decisions_and_readers_bind_the_mapped_scope_and_share_pending_changes(): void
+    {
+        $container = $this->storedApplication(
+            ScopedProduct::class,
+            RenameScopedProduct::class,
+            ReadScopedProduct::class,
+        )->boot();
+        $store = $container->get('test.state_store');
+        $mediator = $container->get('test.mediator');
+        $store->save(new ScopedProduct('p', 'one', 'before'));
+        $this->flush($container);
+        static::assertNull($mediator->send(new ReadScopedProduct('p', 'two')));
+        static::assertFalse($container->get('test.state_tables')->hasPendingChanges());
+        $mediator->send(new RenameScopedProduct('p', 'one', 'after'));
+        static::assertSame('after', $mediator->send(new ReadScopedProduct('p', 'one')));
+        static::assertNull($mediator->send(new ReadScopedProduct('p', 'two')));
+        $this->flush($container);
+        static::assertSame('after', $mediator->send(new ReadScopedProduct('p', 'one')));
+        $this->expectException(StateNotFoundException::class);
+        $mediator->send(new RenameScopedProduct('p', 'two', 'wrong'));
+    }
+
+    public function test_explicit_scope_binding_preserves_the_unqualified_id_override(): void
+    {
+        $container = $this->storedApplication(ScopedProduct::class, ReadProductByReference::class)->boot();
+        $container->get('test.state_store')->save(new ScopedProduct('p', 'one', 'selected'));
+        $mediator = $container->get('test.mediator');
+        static::assertSame('selected', $mediator->send(new ReadProductByReference('p', 'one')));
+        static::assertNull($mediator->send(new ReadProductByReference('p', 'two')));
+    }
+
+    public function test_missing_scope_fails_when_compiling_decisions(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('organizationId');
+        $this->storedApplication(ScopedProduct::class, MissingProductScope::class)->boot();
+    }
+
     public function test_stored_states_bind_by_state_id_without_considering_the_bare_property(): void
     {
         $container = $this->storedApplication(ReadOrderByStateIdConvention::class)->boot();
@@ -360,8 +398,12 @@ final class StateInjectionTest extends DecisionTestCase
     public function test_missing_required_stored_states_fail_before_the_decision(): void
     {
         $container = $this->storedApplication(ShipDecisionOrderCommand::class)->boot();
-        $this->expectException(StateNotFoundException::class);
-        $container->get('test.mediator')->send(new ShipDecisionOrderCommand('missing'));
+        try {
+            $container->get('test.mediator')->send(new ShipDecisionOrderCommand('missing'));
+            static::fail('A required state must exist.');
+        } catch (StateNotFoundException) {
+            static::assertFalse($container->get('test.state_tables')->hasPendingChanges());
+        }
     }
 
     #[DataProvider('persistenceFamilies')]

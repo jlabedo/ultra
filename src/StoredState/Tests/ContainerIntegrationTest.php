@@ -82,6 +82,18 @@ final readonly class BundleOrderStatusView
     }
 }
 
+#[State(table: 'projects')]
+final readonly class BundleScopedView
+{
+    public function __construct(
+        #[StateId]
+        public string $projectId,
+        #[StateColumn('tenant')]
+        public BundleOrderValue $organizationId,
+        public string $title,
+    ) {}
+}
+
 final readonly class BundleOrderValue
 {
     public function __construct(
@@ -244,8 +256,9 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $builder = $this->stateStoreContainer();
         new SchemaExtension()->build($builder);
         new MappedTableExtension()->build($builder);
-        $builder->register(BundleOrdersSchema::class)->setAutoconfigured(true);
+        $builder->register(StateStoreSchema::class)->setAutoconfigured(true);
         $builder->register(BundleValueOrderState::class)->setAutoconfigured(true);
+        $builder->register(BundleScopedView::class)->setAutoconfigured(true);
         $builder->register(
             BundleOrderValue::class,
             BundleOrderValue::class,
@@ -262,6 +275,13 @@ final class ContainerIntegrationTest extends StateStoreTestCase
             'note' => null,
         ]);
         $id = new BundleOrderValue('one');
+        $store = $container->get('test.state_store');
+        $view = new BundleScopedView('p', $id, 'title');
+        $store->save($view);
+        static::assertEquals($view, $store->observe(BundleScopedView::class, 'p', scope: ['organizationId' => $id]));
+        static::assertNull($store->load(BundleScopedView::class, 'p', scope: [
+            'organizationId' => new BundleOrderValue('two'),
+        ]));
         self::assertEquals(
             new BundleValueOrderState($id, new BundleOrderValue('pending')),
             $container->get('test.state_store')->load(BundleValueOrderState::class, $id),
@@ -394,6 +414,20 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         );
     }
 
+    public function test_postgres_compiles_the_same_scope_for_the_owner_and_its_collection(): void
+    {
+        $fixture = $this->stateFixture('postgres', [ProjectState::class]);
+        $database = $fixture->storage;
+        static::assertInstanceOf(Connection::class, $database);
+        $container = $this->createContainer(extraStates: [ProjectState::class], postgres: $database);
+        $store = $container->get('test.state_store');
+        $project = new ProjectState('p', 'one', 'title', [new TaskState('task', 'first')]);
+        $store->save($project);
+        $database->transactional($container->get(UnitOfWork::class)->flush(...));
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', scope: ['organizationId' => 'one']));
+        static::assertNull($store->load(ProjectState::class, 'p', scope: ['organizationId' => 'two']));
+    }
+
     public function test_postgres_orders_owner_writes_and_shares_collection_expectations(): void
     {
         $fixture = $this->stateFixture('postgres', [OrderWithLinesState::class]);
@@ -439,6 +473,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
     /** @return iterable<string, array{class-string, string}> */
     public static function invalidBindings(): iterable
     {
+        yield 'missing scope' => [IncompleteProject::class, 'must map every scope column'];
         yield 'missing definition' => [BundleUnmappedState::class, 'needs a mapped row set definition'];
         yield 'incomplete key' => [BundleWrongKeyState::class, 'must map the complete key'];
         yield 'alternate key for the same table' => [BundleAlternateOrderKey::class, 'must map the complete key'];

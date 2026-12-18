@@ -52,6 +52,24 @@ The mediator returns the original decision result.
 For mixed results, check [personal data buffering](stateful.md#personal-data-effects) and
 [effect ordering](stateful.md#event-publication-and-commit) for append, publication and command dispatch.
 
+### Stored state scope
+
+For a [scoped state](../stored-state/README.md#scoped-states), decisions and
+`#[StateReader]` handlers bind both the ID and every scope property by name.
+For example, a command with `productId` and `organizationId` can declare
+`decide(Product $product)` directly. Missing or ambiguous sources fail compilation.
+A row belonging to a different organization produces `null` for a nullable parameter
+and `StateNotFoundException` for a required one. A failed required lookup leaves
+no absence expectation for that row.
+
+An unqualified `#[BindTo]` still targets the stored ID. Use the scope property
+name in `tag` to override a scope binding, for example
+`#[BindTo('actor.organizationId', tag: 'organizationId')]`.
+All dependencies participate in the same loading rounds.
+
+Event-sourced [scope tags](../event-sourcing/states.md#scope-tags) use the
+same message conventions as other event-sourced tags.
+
 ### Multi-tag states
 
 Each event-sourced tag has its own binding. For a state declaring `tags: ['course', 'student']`,

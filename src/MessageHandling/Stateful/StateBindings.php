@@ -36,7 +36,7 @@ final class StateBindings
      *
      * @param callable(class-string): bool   $isState              whether a parameter class is a state of this flavor
      * @param callable(class-string): array<array-key, string> $conventionalProperties identity names to message property paths;
-     *                                                                           stored states use the empty identity name
+     *                                                                           stored states use the empty name for the ID and property names for scope values
      * @param bool                           $nullableStates       whether missing states are passed as null; a state
      *                                                             depending on a nullable state is then null too, so
      *                                                             it must be nullable itself
@@ -100,7 +100,7 @@ final class StateBindings
             foreach ($state['bindTo'] as $bindTo) {
                 $tag = $bindTo->tag;
                 if (null === $tag) {
-                    if (1 !== count($properties)) {
+                    if (!isset($properties['']) && 1 !== count($properties)) {
                         throw new \LogicException(sprintf(
                             'Binding state parameter "%s" of %s::%s() requires an explicit tag in #[BindTo] for a multi-tag state.',
                             $state['parameterName'],
@@ -108,7 +108,7 @@ final class StateBindings
                             $method->getName(),
                         ));
                     }
-                    $tag = array_key_first($properties);
+                    $tag = isset($properties['']) ? '' : array_key_first($properties);
                 }
                 if (!array_key_exists($tag, $properties)) {
                     throw new \LogicException(sprintf(
@@ -255,7 +255,7 @@ final class StateBindings
 
     /**
      * Without #[BindTo], choose exactly one conventional property or public instance method.
-     * Event-sourced tags also accept their own name as a property. Stored states have no tag.
+     * Event-sourced tags also accept their own name as a property. Stored state scope bindings use the exact property name.
      * Reject multiple candidates so adding a property cannot silently change the loaded identity.
      *
      * @param array{index: int, parameterName: string, stateClass: class-string, allowsNull: bool, bindTo: list<BindTo>} $state

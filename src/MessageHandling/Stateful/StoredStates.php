@@ -12,20 +12,25 @@ use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
 
 /** @phpstan-import-type Plan from StateBindings */
-final readonly class StoredDecisionStates
+final readonly class StoredStates
 {
     public function __construct(
         private StateStore $stateStore,
         private StateMetadataRegistry $metadataRegistry,
     ) {}
 
-    /** @return Plan|null */
-    public static function bindings(HandlerMatchContext $ctx): ?array
+    /**
+     * @param array<array-key, mixed> $scopes
+     * @return Plan|null
+     */
+    public static function bindings(HandlerMatchContext $ctx, array $scopes = []): ?array
     {
+        /** @var array<class-string, list<string>> $scopes Compiled by StateStoreCompilerPass. */
         return StateBindings::analyze(
             $ctx,
             self::isStateClass(...),
-            self::getStateIdProperties(...),
+            /** @param class-string $class */
+            static fn(string $class): array => self::getStateIdProperties($class, $scopes[$class] ?? []),
             nullableStates: true,
         );
     }
@@ -34,25 +39,26 @@ final readonly class StoredDecisionStates
      * @param Plan $config
      * @return list<?object>
      */
-    public function load(array $config, object $message): array
+    public function load(array $config, object $message, bool $observe): array
     {
-        return StateBindings::load($config, $message, function (array $ids) use ($config): array {
+        return StateBindings::load($config, $message, function (array $ids) use ($config, $observe): array {
             $states = [];
             foreach ($ids as $position => $values) {
-                $id = $values[''];
                 $binding = $config['bindings'][$position];
                 $stateClass = $binding['stateClass'];
-                $id = self::stateId($binding['parameterName'], $id);
-
-                $state = $this->stateStore->load($stateClass, $id);
-                if (null === $state) {
-                    if (true !== $binding['allowsNull']) {
-                        throw new StateNotFoundException($stateClass, $id);
+                $id = self::stateId($binding['parameterName'], $values['']);
+                /** @var array<string, mixed> $scope */
+                $scope = 1 === count($values) ? [] : array_diff_key($values, ['' => true]);
+                $state = $this->stateStore->load($stateClass, $id, $scope);
+                if (null === $state && !$binding['allowsNull']) {
+                    throw new StateNotFoundException($stateClass, $id);
+                }
+                if ($observe) {
+                    if (null === $state) {
+                        $this->stateStore->expectMissing($stateClass, $id, $scope);
+                    } else {
+                        $this->stateStore->expect($state);
                     }
-
-                    $this->stateStore->expectMissing($stateClass, $id);
-                } else {
-                    $this->stateStore->expect($state);
                 }
 
                 $states[$position] = $state;
@@ -98,14 +104,15 @@ final readonly class StoredDecisionStates
 
     /**
      * @param class-string $stateClass
-     * @return array{'': string}
+     * @param list<string> $scope
+     * @return array<string, string>
      */
-    private static function getStateIdProperties(string $stateClass): array
+    private static function getStateIdProperties(string $stateClass, array $scope): array
     {
         $reflection = new \ReflectionClass($stateClass);
         foreach ($reflection->getProperties() as $property) {
             if ([] !== $property->getAttributes(StateId::class)) {
-                return ['' => $property->getName()];
+                return ['' => $property->getName()] + array_combine($scope, $scope);
             }
         }
 

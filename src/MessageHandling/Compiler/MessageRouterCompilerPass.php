@@ -12,6 +12,8 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MessageHandling\Async\AsyncHandlerProxy;
 use Ultra\MessageHandling\Attribute\Advice;
 use Ultra\MessageHandling\Attribute\AdvicePhase;
+use Ultra\MessageHandling\Attribute\HandlerMatchContext;
+use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\MessageHandling\Attribute\MultiDispatch;
 use Ultra\MessageHandling\Attribute\SingleDispatch;
 use Ultra\MessageHandling\MessageContext;
@@ -418,13 +420,28 @@ final class MessageRouterCompilerPass implements CompilerPassInterface
                     $advice = $attr->newInstance();
                     $adviceType = AdviceType::fromAttribute($advice);
                     $returnsContextPatch = $this->assertValidAdviceMethod($class, $methodRef, $adviceType);
+                    $matcher = $advice->matcher;
+                    $parameter = $tags[0]['matcherConfig'] ?? null;
+                    if (is_string($parameter) && $container->hasParameter($parameter)) {
+                        $config = $container->getParameter($parameter);
+                        if (!is_array($config)) {
+                            throw new \LogicException(sprintf(
+                                'Matcher configuration "%s" must be an array.',
+                                $parameter,
+                            ));
+                        }
+                        $matcher = static fn(HandlerMatchContext $context): ?MatchResult => ($advice->matcher)(
+                            $context,
+                            $config,
+                        );
+                    }
                     $adviceDefinitions[] = new AdviceDefinition(
                         $adviceType,
                         $advice->priority,
                         $class,
                         $methodRef->getName(),
                         $aspectServiceId,
-                        $advice->matcher,
+                        $matcher,
                         $returnsContextPatch,
                     );
                 }

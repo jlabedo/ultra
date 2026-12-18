@@ -82,6 +82,13 @@ final class RowSetDependencies
         MappedRowSetOwner $owner,
         MappedRowSetMetadata $parent,
     ): void {
+        if ($child->scopeColumns !== $parent->scopeColumns) {
+            throw new \LogicException(sprintf(
+                'Child "%s" must declare the same scope as owner "%s".',
+                $child->table,
+                $parent->table,
+            ));
+        }
         $columns = array_values($owner->columns);
         sort($columns, SORT_STRING);
         if ($columns !== $parent->keyColumns) {

@@ -528,7 +528,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $this->sql->table,
                 implode(', ', array_map($this->quoteColumn(...), $columns)),
                 implode(', ', $tuples),
-                $this->sql->keyList,
+                $this->sql->conflictKey,
             ),
             $params,
         );
@@ -568,17 +568,28 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $assignments[] = $name . ' = mapped_target.' . $name . ' + EXCLUDED.' . $name;
         }
         $action = [] === $assignments ? 'DO NOTHING' : 'DO UPDATE SET ' . implode(', ', $assignments);
-        $this->connection->executeStatement(
+        $scoped = '' !== $this->sql->scopePredicate;
+        if ($scoped) {
+            // Even a key-only upsert must distinguish a matching row from an occupied ID.
+            if ([] === $assignments) {
+                $action = 'DO UPDATE SET ' . $this->conflictAssignment($this->mapping->primaryKey[0]);
+            }
+            $action .= ' WHERE ' . $this->sql->scopePredicate;
+        }
+        $affected = $this->connection->executeStatement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) %s',
-                $this->sql->table . ([] === $first->increments ? '' : ' AS mapped_target'),
+                $this->sql->table . ([] === $first->increments && !$scoped ? '' : ' AS mapped_target'),
                 implode(', ', array_map($this->quoteColumn(...), $columns)),
                 implode(', ', array_fill(0, count($updates), $rowPlaceholder)),
-                $this->sql->keyList,
+                $this->sql->conflictKey,
                 $action,
             ),
             $params,
         );
+        if ($scoped && count($updates) !== $affected) {
+            throw new ConcurrencyException(sprintf('Scoped upsert failed for table "%s".', $this->tableName));
+        }
     }
 
     /** @return array{list<string>, list<string>, list<string>} Incoming names, typed placeholders and join predicates. */
@@ -940,7 +951,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $this->sql->table,
                 implode(', ', array_map($this->quoteColumn(...), $columns)),
                 implode(', ', array_fill(0, count($columns), '?')),
-                $this->sql->keyList,
+                $this->sql->conflictKey,
             ),
             $params,
         );

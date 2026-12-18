@@ -24,7 +24,10 @@ namespace Ultra\MessageHandling\Attribute;
 abstract class Advice
 {
     /**
-     * @param \Closure(HandlerMatchContext): ?MatchResult $matcher
+     * An aspect tagged with matcherConfig can receive the named container parameter
+     * as an optional second argument during compilation.
+     *
+     * @param \Closure(HandlerMatchContext, array=): ?MatchResult $matcher
      */
     public function __construct(
         public readonly \Closure $matcher = Pointcut::all(...),

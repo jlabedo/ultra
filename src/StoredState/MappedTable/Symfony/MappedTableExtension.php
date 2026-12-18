@@ -33,6 +33,7 @@ final readonly class MappedTableExtension implements ContainerExtension
                     'id' => $attribute->serviceId ?? $attribute->table,
                     'table' => $attribute->table,
                     'singleWriter' => $attribute->singleWriter,
+                    'scope' => $attribute->scope,
                 ]);
             });
             $container->addCompilerPass(new MappedRowSetCompilerPass(), priority: -5);

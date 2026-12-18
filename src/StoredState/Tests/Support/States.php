@@ -219,3 +219,37 @@ final readonly class ArchivedCounterState
         public int $count,
     ) {}
 }
+
+#[State(table: 'projects')]
+final readonly class ProjectState
+{
+    /** @param list<TaskState> $tasks */
+    public function __construct(
+        #[StateId]
+        public string $projectId,
+        #[StateColumn('tenant')]
+        public string $organizationId,
+        public string $title,
+        #[StateCollection(itemClass: TaskState::class)]
+        public array $tasks,
+    ) {}
+}
+
+#[State(table: 'tasks')]
+final readonly class TaskState
+{
+    public function __construct(
+        #[StateId]
+        public string $taskId,
+        public string $title,
+    ) {}
+}
+
+#[State(table: 'projects')]
+final readonly class IncompleteProject
+{
+    public function __construct(
+        #[StateId]
+        public string $projectId,
+    ) {}
+}

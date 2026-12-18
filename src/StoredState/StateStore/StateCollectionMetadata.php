@@ -90,9 +90,11 @@ final readonly class StateCollectionMetadata
         return $this->completeKey;
     }
 
-    public function ownerKey(mixed $normalizedOwnerId): MappedKey
+    /** @param array<string, mixed> $scope */
+    public function ownerKey(mixed $normalizedOwnerId, array $scope = []): MappedKey
     {
-        return $this->keyFromNormalized($normalizedOwnerId, $this->ownerScalar, $this->ownerPropertyColumns, 'owner');
+        $key = $this->keyFromNormalized($normalizedOwnerId, $this->ownerScalar, $this->ownerPropertyColumns, 'owner');
+        return [] === $scope ? $key : $key->mergedWith(new MappedKey($scope));
     }
 
     /** @param array<array-key, mixed> $normalizedItem */

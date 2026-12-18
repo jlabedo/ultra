@@ -9,14 +9,19 @@ use Ultra\StateStore\Exception\UnknownStateException;
 /** @phpstan-import-type StateMetadataDefinition from StateMetadata */
 final readonly class StateMetadataRegistry
 {
+    /** @internal Compile-time property names used by state injection. */
+    public const string SCOPE_PROPERTIES = 'ultra.state_store.scope_properties';
+
     /** @var array<class-string, StateMetadata> */
     private array $metadata;
 
     /**
      * @param array<class-string, StateMetadataDefinition|StateMetadata> $metadata
      */
-    public function __construct(array $metadata)
-    {
+    public function __construct(
+        array $metadata,
+        private bool $scopesCompiled = false,
+    ) {
         $resolved = [];
 
         foreach ($metadata as $stateClass => $definition) {
@@ -26,6 +31,24 @@ final readonly class StateMetadataRegistry
         }
 
         $this->metadata = $resolved;
+    }
+
+    /** @internal Bind object views to their physical tables once, including for manual assembly. */
+    public function forRowSets(StateRowSets $rows): self
+    {
+        if ($this->scopesCompiled) {
+            return $this;
+        }
+
+        $metadata = $this->metadata;
+        foreach ($metadata as $class => $state) {
+            $columns = $rows->scopeColumns($state);
+            if ([] !== $columns && [] === $state->scopePropertyColumns) {
+                $metadata[$class] = $state->withScope($columns);
+            }
+        }
+
+        return $metadata === $this->metadata ? $this : clone($this, ['metadata' => $metadata]);
     }
 
     /**

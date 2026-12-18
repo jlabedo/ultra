@@ -1033,6 +1033,78 @@ final readonly class InspectMixedDecision
     }
 }
 
+#[State(table: 'decision_products')]
+final readonly class ScopedProduct
+{
+    public function __construct(
+        #[StateId(column: 'id')]
+        public string $productId,
+        #[StateColumn('tenant')]
+        public string $organizationId,
+        public string $name,
+    ) {}
+}
+
+#[Command]
+final readonly class RenameScopedProduct
+{
+    public function __construct(
+        public string $productId,
+        public string $organizationId,
+        public string $name,
+    ) {}
+
+    #[Decision]
+    public function decide(ScopedProduct $product): ScopedProduct
+    {
+        return new ScopedProduct($product->productId, $product->organizationId, $this->name);
+    }
+}
+
+#[Query]
+final readonly class ReadScopedProduct
+{
+    public function __construct(
+        public string $productId,
+        public string $organizationId,
+    ) {}
+
+    #[Handles]
+    #[StateReader]
+    public function handle(?ScopedProduct $product): ?string
+    {
+        return $product?->name;
+    }
+}
+
+#[Query]
+final readonly class ReadProductByReference
+{
+    public function __construct(
+        public string $reference,
+        public string $tenant,
+    ) {}
+
+    #[Handles]
+    #[StateReader]
+    public function handle(#[BindTo('reference')]
+        #[BindTo('tenant', tag: 'organizationId')] ?ScopedProduct $product): ?string
+    {
+        return $product?->name;
+    }
+}
+
+#[Command]
+final readonly class MissingProductScope
+{
+    public function __construct(
+        public string $productId,
+    ) {}
+
+    #[Decision]
+    public function decide(ScopedProduct $product): void {}
+}
+
 final class DecisionSchema
 {
     public const string ORDERS = 'decision_orders';
@@ -1045,9 +1117,19 @@ final class DecisionSchema
 
     #[DefineSchema]
     #[MapTable(self::ORDERS)]
+    #[MapTable('decision_products', scope: ['tenant'])]
     public static function definition(): SchemaDefinition
     {
         return new SchemaDefinition([
+            new TableDefinition(
+                'decision_products',
+                columns: [
+                    new ColumnDefinition('id', type: ColumnType::Text),
+                    new ColumnDefinition('tenant', type: ColumnType::Text),
+                    new ColumnDefinition('name', type: ColumnType::Text),
+                ],
+                primaryKey: ['id'],
+            ),
             new TableDefinition(
                 self::ORDERS,
                 columns: [

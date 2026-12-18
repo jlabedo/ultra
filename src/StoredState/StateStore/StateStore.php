@@ -10,22 +10,27 @@ use Ultra\Mapper\UltraNormalizer;
 
 final readonly class StateStore
 {
+    private StateMetadataRegistry $metadataRegistry;
+
     public function __construct(
-        private StateMetadataRegistry $metadataRegistry,
+        StateMetadataRegistry $metadataRegistry,
         private StateRowSets $rowSets,
         private UltraNormalizer $normalizer,
-    ) {}
+    ) {
+        $this->metadataRegistry = $metadataRegistry->forRowSets($rowSets);
+    }
 
     /**
      * @template T of object
      *
      * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
      *
      * @return T|null
      */
-    public function load(string $stateClass, int|string|object $id): ?object
+    public function load(string $stateClass, int|string|object $id, array $scope = []): ?object
     {
-        return $this->read($stateClass, $id, observe: false);
+        return $this->read($stateClass, $id, $scope, observe: false);
     }
 
     /**
@@ -34,11 +39,12 @@ final readonly class StateStore
      *
      * @template T of object
      * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
      * @return T|null
      */
-    public function observe(string $stateClass, int|string|object $id): ?object
+    public function observe(string $stateClass, int|string|object $id, array $scope = []): ?object
     {
-        return $this->read($stateClass, $id, observe: true);
+        return $this->read($stateClass, $id, $scope, observe: true);
     }
 
     /**
@@ -46,10 +52,11 @@ final readonly class StateStore
      *
      * @template T of object
      * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
      * @param iterable<int|string|object> $ids
      * @return list<T|null>
      */
-    public function observeMany(string $stateClass, iterable $ids): array
+    public function observeMany(string $stateClass, iterable $ids, array $scope = []): array
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $normalizedIds = [];
@@ -68,6 +75,7 @@ final readonly class StateStore
             $keys,
             $metadata->selectedColumns(),
             $metadata->optimisticColumnSet,
+            $this->scopeColumns($metadata, $scope),
         );
         $states = [];
         foreach ($rows as $index => $row) {
@@ -82,15 +90,16 @@ final readonly class StateStore
     /**
      * @template T of object
      * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
      * @return T|null
      */
-    private function read(string $stateClass, int|string|object $id, bool $observe): ?object
+    private function read(string $stateClass, int|string|object $id, array $scope, bool $observe): ?object
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
         $key = $metadata->keyFromNormalizedId($normalizedId);
-        $handle = $this->rowSets->tableFor($metadata)->withKey($key);
+        $handle = $this->rowSets->tableFor($metadata)->withKey($key, $this->scopeColumns($metadata, $scope));
         $columns = $metadata->selectedColumns();
         $row = $observe
             ? $handle->observeProjectedColumns($columns, $metadata->optimisticColumnSet)
@@ -114,7 +123,8 @@ final readonly class StateStore
     ): object {
         $payload = $metadata->payloadFromRow($normalizedId, $row);
         foreach ($metadata->collections as $collection) {
-            $payload[$collection->property] = $this->loadCollection($collection, $normalizedId, $observe);
+            $owner = $collection->ownerKey($normalizedId, $metadata->scopeFromNormalized($payload));
+            $payload[$collection->property] = $this->loadCollection($collection, $owner, $observe);
         }
 
         return $this->normalizer->fromScalar($payload, $stateClass);
@@ -125,15 +135,19 @@ final readonly class StateStore
      * Includes this unit of work's buffered inserts and deletions.
      *
      * @param class-string $stateClass
+     * @param array<string, mixed> $scope
      */
-    public function exists(string $stateClass, int|string|object $id): bool
+    public function exists(string $stateClass, int|string|object $id, array $scope = []): bool
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
         $key = $metadata->keyFromNormalizedId($normalizedId);
 
-        return null !== $this->rowSets->tableFor($metadata)->withKey($key)->get([]);
+        return null !== $this->rowSets
+            ->tableFor($metadata)
+            ->withKey($key, $this->scopeColumns($metadata, $scope))
+            ->get([]);
     }
 
     /**
@@ -142,32 +156,33 @@ final readonly class StateStore
      * Presence or absence is checked at flush; column values and collections are not expected.
      *
      * @param class-string $stateClass
+     * @param array<string, mixed> $scope
      */
-    public function observeExists(string $stateClass, int|string|object $id): bool
+    public function observeExists(string $stateClass, int|string|object $id, array $scope = []): bool
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
         $key = $metadata->keyFromNormalizedId($normalizedId);
 
-        return null !== $this->rowSets->tableFor($metadata)->withKey($key)->observe([]);
+        return null !== $this->rowSets
+            ->tableFor($metadata)
+            ->withKey($key, $this->scopeColumns($metadata, $scope))
+            ->observe([]);
     }
 
     public function save(object $state): void
     {
         [$metadata, $normalizedState] = $this->normalizeState($state);
         $key = $metadata->keyFromNormalizedState($normalizedState);
-        $this->rowSets->assertCanSave($metadata, $key);
+        $scope = $metadata->scopeFromNormalized($normalizedState);
+        $columns = $metadata->columnsFromNormalized($normalizedState);
         $normalizedId = $normalizedState[$metadata->idProperty];
 
-        $this->rowSets
-            ->tableFor($metadata)
-            ->withKey($key)
-            ->upsert()
-            ->setColumns($metadata->columnsFromNormalized($normalizedState));
+        $this->rowSets->forSave($metadata, $key, $scope)->upsert()->setColumns($columns);
 
         foreach ($metadata->collections as $collection) {
-            $owner = $collection->ownerKey($normalizedId);
+            $owner = $collection->ownerKey($normalizedId, $scope);
             $this->rowSets->reconcileCollection(
                 $collection,
                 $owner,
@@ -184,7 +199,11 @@ final readonly class StateStore
     public function deleteState(object $state): void
     {
         [$metadata, $normalizedState] = $this->normalizeState($state);
-        $this->rowSets->delete($metadata, $normalizedState[$metadata->idProperty]);
+        $this->rowSets->delete(
+            $metadata,
+            $normalizedState[$metadata->idProperty],
+            $metadata->scopeFromNormalized($normalizedState),
+        );
     }
 
     /**
@@ -192,13 +211,14 @@ final readonly class StateStore
      * Existing optimistic expectations are retained; no state or collection is read here.
      *
      * @param class-string $stateClass
+     * @param array<string, mixed> $scope
      */
-    public function delete(string $stateClass, int|string|object $id): void
+    public function delete(string $stateClass, int|string|object $id, array $scope = []): void
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
-        $this->rowSets->delete($metadata, $normalizedId);
+        $this->rowSets->delete($metadata, $normalizedId, $this->scopeColumns($metadata, $scope));
     }
 
     /**
@@ -208,7 +228,9 @@ final readonly class StateStore
     public function lock(object $state): void
     {
         [$metadata, $normalizedState] = $this->normalizeState($state);
-        $this->rowSets->lock($metadata->tableName, $metadata->keyFromNormalizedState($normalizedState));
+        $key = $metadata->keyFromNormalizedState($normalizedState);
+        $scope = $metadata->scopeFromNormalized($normalizedState);
+        $this->rowSets->lock($metadata->tableName, [] === $scope ? $key : $key->mergedWith(new MappedKey($scope)));
     }
 
     public function expect(object $state): void
@@ -218,11 +240,16 @@ final readonly class StateStore
         $normalizedId = $normalizedState[$metadata->idProperty];
         $expectedColumns = $metadata->optimisticColumnsFromNormalized($normalizedState);
 
-        $this->rowSets->tableFor($metadata)->withKey($key)->expectPresent()->expectColumnValues($expectedColumns);
+        $scope = $metadata->scopeFromNormalized($normalizedState);
+        $this->rowSets
+            ->tableFor($metadata)
+            ->withKey($key, $scope)
+            ->expectPresent()
+            ->expectColumnValues($expectedColumns);
 
         foreach ($metadata->collections as $collection) {
             $items = $this->normalizedCollectionItems($metadata, $normalizedState, $collection);
-            $owner = $collection->ownerKey($normalizedId);
+            $owner = $collection->ownerKey($normalizedId, $scope);
             $this->rowSets->expectCollection($collection, $owner, array_map(
                 static fn(array $item) => $collection->itemKey($item, $owner),
                 $items,
@@ -264,14 +291,39 @@ final readonly class StateStore
      * @template T of object
      *
      * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
      */
-    public function expectMissing(string $stateClass, int|string|object $id): void
+    public function expectMissing(string $stateClass, int|string|object $id, array $scope = []): void
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
 
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
-        $this->rowSets->tableFor($metadata)->withKey($metadata->keyFromNormalizedId($normalizedId))->expectAbsent();
+        $this->rowSets
+            ->tableFor($metadata)
+            ->withKey($metadata->keyFromNormalizedId($normalizedId), $this->scopeColumns($metadata, $scope))
+            ->expectAbsent();
+    }
+
+    /**
+     * @param array<string, mixed> $scope
+     * @return array<string, mixed>
+     */
+    private function scopeColumns(StateMetadata $metadata, array $scope): array
+    {
+        if ([] === $scope) {
+            return [];
+        }
+
+        $columns = [];
+        foreach ($scope as $property => $value) {
+            $column = $metadata->scopePropertyColumns[$property] ?? throw new \InvalidArgumentException(sprintf(
+                'Unknown scope property "%s".',
+                $property,
+            ));
+            $columns[$column] = is_object($value) ? $this->normalizer->toScalar($value) : $value;
+        }
+        return $columns;
     }
 
     /**
@@ -289,9 +341,8 @@ final readonly class StateStore
     }
 
     /** @return list<array<string, mixed>> */
-    private function loadCollection(StateCollectionMetadata $collection, mixed $normalizedOwnerId, bool $observe): array
+    private function loadCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): array
     {
-        $owner = $collection->ownerKey($normalizedOwnerId);
         $rows = $this->rowSets->rowsForCollection($collection, $owner);
         if ($observe) {
             $this->rowSets->expectCollection($collection, $owner, array_column($rows, 'key'));

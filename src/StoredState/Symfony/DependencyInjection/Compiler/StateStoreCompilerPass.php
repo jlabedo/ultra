@@ -73,10 +73,6 @@ final class StateStoreCompilerPass implements CompilerPassInterface
         }
 
         $rootMetadata = array_diff_key($allMetadata, $itemClasses);
-        $container->setDefinition(StateMetadataRegistry::class, new Definition(StateMetadataRegistry::class, [
-            array_map(static fn($metadata): array => $metadata->toArray(), $rootMetadata),
-        ]));
-
         $bindings = [];
         if ([] !== $rootMetadata) {
             if (!$container->hasParameter(MappedRowSetCompilerPass::MAPPINGS)) {
@@ -86,7 +82,23 @@ final class StateStoreCompilerPass implements CompilerPassInterface
             $mappings = $container->getParameter(MappedRowSetCompilerPass::MAPPINGS);
             $rowSets = new StateRowSetBindings($mappings, $identityShapes, $normalizers, $asValue);
             $bindings = $rowSets->compile($rootMetadata);
+            $scopes = [];
+            foreach ($rootMetadata as $class => $metadata) {
+                $mapping = $mappings[$bindings[$metadata->tableName]];
+                if ([] !== $mapping->scopeColumns) {
+                    $rootMetadata[$class] = $metadata->withScope($mapping->scopeColumns);
+                    $scopes[$class] = array_keys($rootMetadata[$class]->scopePropertyColumns);
+                }
+            }
+            if ([] !== $scopes) {
+                $container->setParameter(StateMetadataRegistry::SCOPE_PROPERTIES, $scopes);
+            }
         }
+        $container->setDefinition(StateMetadataRegistry::class, new Definition(StateMetadataRegistry::class, [
+            array_map(static fn($metadata): array => $metadata->toArray(), $rootMetadata),
+            true, // Scope bindings are already compiled into every root view.
+        ]));
+
         if (!$container->has(MappedTableUnitOfWork::class) && $container->has(MappedTableAdapter::class)) {
             // A StateStore used solely for manual query expectations still participates in the flush.
             $container

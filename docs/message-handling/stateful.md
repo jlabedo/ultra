@@ -206,7 +206,7 @@ A concurrency conflict is distinct from a business invariant violation. Retry po
 
 - [DecisionAspect](../../src/MessageHandling/Stateful/DecisionAspect.php)
 - [EventSourcedDecisionStates](../../src/MessageHandling/Stateful/EventSourcedDecisionStates.php)
-- [StoredDecisionStates](../../src/MessageHandling/Stateful/StoredDecisionStates.php)
+- [StoredStates](../../src/MessageHandling/Stateful/StoredStates.php)
 - [StateStoreReadAspect](../../src/MessageHandling/Stateful/StateStoreReadAspect.php)
 - [EventStoreUnitOfWork](../../src/EventSourcing/EventStore/EventStoreUnitOfWork.php)
 - [AsyncQueueUnitOfWork](../../src/MessageHandling/Runtime/Async/AsyncQueueUnitOfWork.php)

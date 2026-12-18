@@ -101,6 +101,53 @@ the bound row set inside its unit of work.
 The [Symfony workshop example](../../examples/mapped-table-symfony/README.md) generates the
 PostgreSQL DDL and compiles the reservation and workshop row sets from one schema.
 
+## Row scope
+
+When an ID is globally unique but access also requires an organization, keep the primary key
+and declare the additional **physical** columns once on the mapped table.
+
+```php
+#[MapTable('products', scope: ['organization_id'])]
+```
+
+For manual assembly, use `$adapter->compileRowSet($table, scope: ['organization_id'])`.
+Every scope column must be distinct, non-null, outside the primary key and support the
+same codecs as keys. No additional unique index is required.
+
+```php
+$scope = ['organization_id' => $organizationId];
+$product = $products->withKey($productId, scope: $scope);
+$row = $product->observe(['name']);
+if (null !== $row) {
+    $product->setColumn('name', $newName);
+}
+$names = $products->getMany($ids, ['name'], scope: $scope);
+```
+
+The complete mapped key contains the primary key and scope. You can also supply both
+in one named key. Every addressed row requires all of them. A row outside the supplied
+scope reads as missing, including in the buffer. A check-only absence protects that
+combination under the [table policy](#table-policy). The ID can still be taken in another
+organization. Inserting that ID or upserting it under a different scope raises
+`ConcurrencyException` at flush. While a write is pending, attempting another write to that primary
+key in a different scope raises `ConcurrencyException` immediately. Cancelling an
+insertion frees the ID. Separate observations of absence can coexist.
+
+Inserts take the scope from the key. Column writes cannot change it. PostgreSQL uses
+the primary key as its conflict target and checks the scope on the conflicting row.
+Even an upsert with only key columns may fire update triggers on a matching row.
+Updates and deletes include the scope in their predicates. The optional
+`updateIfPresent()` and `deleteIfPresent()` skip rows outside the scope.
+
+Whole-table reconciliation and membership checks are unavailable on scoped tables.
+For a collection, explicitly activate both tables with the same scope column names.
+Include those columns in direct owner and item keys. The owner foreign key still
+references the physical primary key. Applications writing child tables directly must
+ensure the referenced parent belongs to the same scope.
+
+The application authorizes the scope values and applies its own filters to manual SQL.
+See [StateStore scope](README.md#scoped-states) for object access.
+
 ## Coordinated flush
 
 An owner dependency maps the complete parent key to immutable child key columns of the same PHP
@@ -697,6 +744,7 @@ same scenario exercises the in-memory and Postgres adapters.
 
 | Guarantee | Suite | Cases |
 | --- | --- | --- |
+| Scoped access preserves global primary-key uniqueness | [ScopeTest](../../src/StoredState/Tests/MappedTable/ScopeTest.php) | Buffered visibility, scoped absence, immutable columns, conflicting writes and rollback. |
 | Definitions compile to shared, adapter-backed row sets with inferred representations | [DefinedRowSetsTest](../../src/StoredState/Tests/MappedTable/DefinedRowSetsTest.php) | Dumped container, shared adapter and schema-derived SQL. |
 | Symfony discovers mapped Schema tables and activates their owners | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Attribute discovery, an overridden service ID, transitive owner activation, duplicate activations and invalid key declarations. |
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |

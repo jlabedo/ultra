@@ -86,9 +86,17 @@ final class RowSetFixture
         $this->units = new \WeakMap();
     }
 
-    public function newRows(?MappedTableAdapter $adapter = null, bool $singleWriter = false): MappedRowSet
-    {
-        return ($adapter ?? $this->adapter)->compileRowSet($this->definition, singleWriter: $singleWriter)();
+    /** @param list<string> $scope */
+    public function newRows(
+        ?MappedTableAdapter $adapter = null,
+        bool $singleWriter = false,
+        array $scope = [],
+    ): MappedRowSet {
+        return ($adapter ?? $this->adapter)->compileRowSet(
+            $this->definition,
+            singleWriter: $singleWriter,
+            scope: $scope,
+        )();
     }
 
     /** @param array<string, mixed> $row */

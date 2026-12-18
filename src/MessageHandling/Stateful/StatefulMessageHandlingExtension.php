@@ -39,35 +39,32 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                 }
 
                 $stored = null;
+                $matcher = [];
                 if ($container->has(StateStore::class)) {
-                    $stored = new Definition(StoredDecisionStates::class, [
+                    $matcher = ['matcherConfig' => StateMetadataRegistry::SCOPE_PROPERTIES];
+                    $stored = new Reference(StoredStates::class);
+                    $container->setDefinition(StoredStates::class, new Definition(StoredStates::class, [
                         new Reference(StateStore::class),
                         new Reference(StateMetadataRegistry::class),
-                    ]);
+                    ]));
 
-                    $container->setDefinition(
-                        StateStoreReadAspect::class,
-                        new Definition(StateStoreReadAspect::class, [
-                            new Reference(StateStore::class),
-                        ])->addTag(MessageHandlingTagNames::ASPECT),
-                    );
+                    $container->setDefinition(StateStoreReadAspect::class, new Definition(StateStoreReadAspect::class, [
+                        $stored,
+                    ])->addTag(MessageHandlingTagNames::ASPECT, $matcher));
                 }
 
-                $container->setDefinition(
-                    DecisionAspect::class,
-                    new Definition(DecisionAspect::class, [
-                        $stored,
-                        $eventSourced,
-                        new Reference(EventRegistryInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        new Reference(MessageContextPropagatorInterface::class),
-                        new Reference(EventBusInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        new Reference(EventStore::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        new Reference(UltraNormalizer::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        new Reference(MediatorInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        new Reference(PersonalData::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
-                        '%' . MessageHandlingTagNames::MESSAGE_KINDS . '%',
-                    ])->addTag(MessageHandlingTagNames::ASPECT),
-                );
+                $container->setDefinition(DecisionAspect::class, new Definition(DecisionAspect::class, [
+                    $stored,
+                    $eventSourced,
+                    new Reference(EventRegistryInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                    new Reference(MessageContextPropagatorInterface::class),
+                    new Reference(EventBusInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                    new Reference(EventStore::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                    new Reference(UltraNormalizer::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                    new Reference(MediatorInterface::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                    new Reference(PersonalData::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+                    '%' . MessageHandlingTagNames::MESSAGE_KINDS . '%',
+                ])->addTag(MessageHandlingTagNames::ASPECT, $matcher));
             }
         }, priority: 40);
     }

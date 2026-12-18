@@ -31,6 +31,71 @@ final class StateObservationTest extends StateStoreTestCase
         static::assertFalse($fixture->store->exists(OrderWithLinesState::class, 'one'));
     }
 
+    #[DataProvider('backends')]
+    public function test_scoped_roots_and_collections_share_visibility_and_deletion(string $backend): void
+    {
+        $fixture = $this->stateFixture($backend, [ProjectState::class]);
+        $store = $fixture->store;
+        $a = ['organizationId' => 'a'];
+        $b = ['organizationId' => 'b'];
+        $project = new ProjectState('p', 'a', 'title', [new TaskState('t', 'first')]);
+        $store->expectMissing(ProjectState::class, 'p', $a);
+        $store->save($project);
+        static::assertTrue($store->exists(ProjectState::class, 'p', $a));
+        static::assertFalse($store->observeExists(ProjectState::class, 'p', $b));
+        $fixture->flush();
+        static::assertEquals([$project, $project], $store->observeMany(ProjectState::class, ['p', 'p'], $a));
+        static::assertSame([null], $store->observeMany(ProjectState::class, ['p'], $b));
+        $store->expect($project);
+        $fixture->flush();
+        $store->delete(ProjectState::class, 'p', $b);
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a));
+        try {
+            $fixture->flush();
+            static::fail('A different scope cannot delete the project.');
+        } catch (ConcurrencyException) {
+            $fixture->unitOfWork->clear();
+        }
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a));
+        $store->deleteState($project);
+        $fixture->flush();
+        static::assertFalse($store->exists(ProjectState::class, 'p', $a));
+    }
+
+    public function test_collection_reconciliation_rejects_competing_scopes_for_the_same_item(): void
+    {
+        $fixture = $this->stateFixture('memory', [ProjectState::class]);
+        $project = new ProjectState('p', 'a', 'title', [new TaskState('t', 'first')]);
+        $fixture->store->save($project);
+        $collection = $fixture->metadata->metadataFor(ProjectState::class)->collections['tasks'];
+        $owner = $collection->ownerKey('p', ['tenant' => 'b']);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->rowSets->reconcileCollection($collection, $owner, [new \Ultra\MappedTable\MappedRow(
+            $collection->itemKey(['taskId' => 't'], $owner),
+            ['title' => 'second'],
+        )]);
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_scoped_miss_does_not_make_another_organizations_id_available(string $backend): void
+    {
+        $fixture = $this->stateFixture($backend, [ProjectState::class]);
+        $store = $fixture->store;
+        $first = new ProjectState('p', 'a', 'original', [new TaskState('task', 'first')]);
+        $store->save($first);
+        $fixture->flush();
+        static::assertNull($store->observe(ProjectState::class, 'p', scope: ['organizationId' => 'b']));
+        $store->save(new ProjectState('p', 'b', 'other', []));
+        try {
+            $fixture->flush();
+            static::fail('An insertion must respect the global primary key.');
+        } catch (ConcurrencyException) {
+            $fixture->unitOfWork->clear();
+        }
+        static::assertEquals($first, $store->load(ProjectState::class, 'p', scope: ['organizationId' => 'a']));
+        static::assertNull($store->load(ProjectState::class, 'p', scope: ['organizationId' => 'b']));
+    }
+
     public function test_expectation_from_one_state_class_can_guard_save_of_another_on_same_row(): void
     {
         [$database, , $store, $unitOfWork] = $this->newStore([OrderState::class, OrderStatusView::class]);

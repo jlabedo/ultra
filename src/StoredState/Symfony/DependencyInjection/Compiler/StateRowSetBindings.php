@@ -97,7 +97,13 @@ final readonly class StateRowSetBindings
                 $bindings[$collection->tableName] = $child;
                 $childMapping = $this->mappings[$child];
                 $owner = $childMapping->owner;
-                $ownerColumns = [];
+                if ([] !== array_intersect($collection->itemPropertyColumns, $mapping->scopeColumns)) {
+                    throw new InvalidStateConfigurationException(sprintf(
+                        '%s inherits its scope from the owner.',
+                        $collectionContext,
+                    ));
+                }
+                $ownerColumns = array_combine($mapping->scopeColumns, $mapping->scopeColumns);
                 foreach ($collection->ownerPropertyColumns as $field => $column) {
                     $ownerColumns[$column] = $state->idPropertyColumns[$field];
                 }
@@ -141,12 +147,12 @@ final readonly class StateRowSetBindings
             $context,
             $table,
         ));
-        if ($this->mappings[$definition]->keyColumns !== $keys) {
+        if ($this->mappings[$definition]->primaryKey !== $keys) {
             throw new InvalidStateConfigurationException(sprintf(
                 '%s must map the complete key of table "%s" [%s].',
                 $context,
                 $table,
-                implode(', ', $this->mappings[$definition]->keyColumns),
+                implode(', ', $this->mappings[$definition]->primaryKey),
             ));
         }
 

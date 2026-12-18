@@ -90,6 +90,12 @@ and matcher without requiring `#[Command]`, `#[Query]` or an event registration.
 as a second compiler pass after routing. It validates the default declarations and builds
 the command and query index used by decisions.
 
+For custom Symfony compiler passes, routing runs at priority `-11`, after stored
+state mappings at `-10`. Default declarations and queue collection run at `-12`.
+This order lets decisions and readers validate [scope bindings](decisions.md#stored-state-scope)
+during compilation. A standalone router that uses these bindings must also run
+after state mapping.
+
 ## Message context
 
 [MessageContext](../../src/MessageHandling/Runtime/MessageContext.php) is immutable.

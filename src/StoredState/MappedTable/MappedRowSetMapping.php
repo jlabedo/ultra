@@ -9,6 +9,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
 {
     /**
      * @param array<array-key, mixed> $columns
+     * @param list<string> $scope
      * @param list<string> $keyColumns
      * @param list<string> $ownerColumns Owner columns for collections without a declared persistence dependency.
      */
@@ -19,6 +20,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         array $ownerColumns = [],
         ?MappedRowSetOwner $owner = null,
         bool $singleWriter = false,
+        array $scope = [],
     ) {
         if ('' === $table) {
             throw new \InvalidArgumentException('A mapped table name cannot be empty.');
@@ -33,6 +35,11 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
 
         if ([] === $keyColumns || count(array_unique($keyColumns)) !== count($keyColumns)) {
             throw new \InvalidArgumentException('A mapped key must have non-empty, distinct columns.');
+        }
+        sort($scope, SORT_STRING);
+        $keyColumns = [...$keyColumns, ...$scope];
+        if (count($keyColumns) !== count(array_unique($keyColumns))) {
+            throw new \InvalidArgumentException('Scope columns must be distinct and outside the primary key.');
         }
         foreach ($keyColumns as $name) {
             $column = $columns[$name] ?? null;
@@ -58,6 +65,12 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             }
             $ownerColumns = $referenceColumns;
         }
+        if ([] !== $ownerColumns && [] !== $scope) {
+            $ownerColumns = [...$ownerColumns, ...$scope];
+            if (null !== $owner) {
+                $owner = new MappedRowSetOwner($owner->definition, $owner->columns + array_combine($scope, $scope));
+            }
+        }
         if (
             [] !== array_diff($ownerColumns, $keyColumns)
             || count(array_unique($ownerColumns)) !== count($ownerColumns)
@@ -82,6 +95,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             array_fill_keys($keyColumns, true),
             array_fill_keys($ownerColumns, true),
             $singleWriter,
+            $scope,
         );
     }
 }

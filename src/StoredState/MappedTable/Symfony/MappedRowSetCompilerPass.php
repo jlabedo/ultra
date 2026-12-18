@@ -38,7 +38,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
     {
         $configured = [];
         foreach ($container->findTaggedServiceIds(self::TABLE_TAG, throwOnAbstract: true) as $tags) {
-            /** @var list<array{id: string, table: string, singleWriter: bool}> $tags */
+            /** @var list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> $tags */
             array_push($configured, ...$tags);
         }
         if ([] === $configured) {
@@ -89,6 +89,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $selection['singleWriter'],
                 $services,
                 $selection['owner'],
+                $selection['scope'],
             );
             $mappings[$id] = $mapping;
             $rowSets[$id] = new Reference($id);
@@ -117,6 +118,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->keyColumnSet,
                 $mapping->ownerColumnSet,
                 $mapping->singleWriter,
+                $mapping->scopeColumns,
             ]);
             $rowSet = $postgres
                 ? $this->postgresRowSet($container, $mapping, $metadata)
@@ -145,8 +147,8 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
     }
 
     /**
-     * @param list<array{id: string, table: string, singleWriter: bool}> $configured
-     * @return array<string, array{table: string, singleWriter: bool, owner: ?string}>
+     * @param list<array{id: string, table: string, singleWriter: bool, scope?: list<string>}> $configured
+     * @return array<string, array{table: string, singleWriter: bool, scope: list<string>, owner: ?string}>
      */
     private function selectWithOwners(array $configured, SchemaDefinition $schema): array
     {
@@ -168,6 +170,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             $selections[$id] = [
                 'table' => $table,
                 'singleWriter' => $singleWriter,
+                'scope' => $selection['scope'] ?? [],
                 'owner' => null,
             ];
             $byTable[$table] = $id;
@@ -196,6 +199,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $selections[$owner] = [
                     'table' => $parent,
                     'singleWriter' => false,
+                    'scope' => [],
                     'owner' => null,
                 ];
                 $byTable[$parent] = $owner;
@@ -248,6 +252,8 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $sql->rowColumns,
                 $sql->rowSetColumns,
                 $sql->absentRowLockNamespace,
+                $sql->conflictKey,
+                $sql->scopePredicate,
             ],
         ));
 

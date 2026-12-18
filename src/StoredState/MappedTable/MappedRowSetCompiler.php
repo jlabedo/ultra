@@ -13,6 +13,7 @@ use Ultra\Schema\TableDefinition;
 final class MappedRowSetCompiler
 {
     /**
+     * @param list<string> $scope
      * @param array<string, class-string<ColumnCodec>> $codecServices
      */
     public static function compile(
@@ -21,6 +22,7 @@ final class MappedRowSetCompiler
         bool $singleWriter = false,
         array $codecServices = [],
         ?string $ownerService = null,
+        array $scope = [],
     ): MappedRowSetMapping {
         if ([] === $table->primaryKey) {
             throw new \InvalidArgumentException(sprintf(
@@ -81,7 +83,7 @@ final class MappedRowSetCompiler
             $owner = new MappedRowSetOwner($ownerService ?? $parent->id, $reference->physicalColumns($table, $parent));
         }
 
-        return new MappedRowSetMapping($table->name, $columns, $key, $ownerColumns, $owner, $singleWriter);
+        return new MappedRowSetMapping($table->name, $columns, $key, $ownerColumns, $owner, $singleWriter, $scope);
     }
 
     public static function ownerReference(TableDefinition $table): ?ForeignKeyDefinition

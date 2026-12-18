@@ -87,6 +87,8 @@ final class StateStoreFixture
         )));
         if ($storage instanceof Connection) {
             $statements = [
+                'projects' => 'CREATE TABLE projects (project_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, title TEXT NOT NULL)',
+                'tasks' => 'CREATE TABLE tasks (project_id TEXT REFERENCES projects (project_id), task_id TEXT, tenant TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY (project_id, task_id))',
                 'orders' => 'CREATE TABLE orders (order_id TEXT PRIMARY KEY, status TEXT, note TEXT, shipping_street TEXT, shipping_zip TEXT)',
                 'order_lines' => 'CREATE TABLE order_lines (order_id TEXT REFERENCES orders (order_id), line_id TEXT, sku TEXT, quantity INT, PRIMARY KEY (order_id, line_id))',
                 'composite_orders' => 'CREATE TABLE composite_orders (tenant_id TEXT, order_number TEXT, PRIMARY KEY (tenant_id, order_number))',
@@ -111,7 +113,7 @@ final class StateStoreFixture
         Connection|InMemoryRowDatabase|null $storage = null,
     ): array {
         $storage ??= $this->storage;
-        $tablePolicies = ['orders' => new MappedTablePolicy(allowAbsentObservations: true)];
+        $tablePolicies = array_fill_keys(['orders', 'projects'], new MappedTablePolicy(allowAbsentObservations: true));
         $factory = $storage instanceof Connection
             ? new PostgresMappedTableAdapter($storage, tablePolicies: $tablePolicies)
             : new InMemoryMappedTableAdapter($storage, tablePolicies: $tablePolicies);
@@ -124,7 +126,8 @@ final class StateStoreFixture
             if (!isset($required[$table->name])) {
                 continue;
             }
-            $rowSet = $factory->compileRowSet($table, schema: $schema)();
+            $scope = in_array($table->name, ['projects', 'tasks'], true) ? ['tenant'] : [];
+            $rowSet = $factory->compileRowSet($table, schema: $schema, scope: $scope)();
             $rowSets[$table->id] = $rowSet;
             $tables[$table->name] = $rowSet;
         }

@@ -320,6 +320,60 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
         self::fail('The query guard should block this competing flush.');
     }
 
+    public function test_scoped_state_locks_share_the_canonical_row_identity(): void
+    {
+        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+            $other = PostgresConnectionSupport::sharedConnection(
+                (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
+                self::class,
+            );
+            $adapter = new PostgresMappedTableAdapter($connection);
+            $rows = $adapter->compileRowSet(
+                new TableDefinition(
+                    $tableName,
+                    columns: [
+                        new ColumnDefinition('id', type: 'uuid'),
+                        new ColumnDefinition('status', type: 'uuid'),
+                    ],
+                    primaryKey: ['id'],
+                ),
+                scope: ['status'],
+            )();
+            $registry = new MappedTableUnitOfWork([$tableName => $rows], $adapter);
+            $metadata = new StateMetadata(
+                ManualQueryState::class,
+                $tableName,
+                'id',
+                'string',
+                true,
+                ['id' => 'id'],
+                ['status' => 'status'],
+                ['status' => 'status'],
+            );
+            $store = new StateStore(
+                new StateMetadataRegistry([ManualQueryState::class => $metadata]),
+                new StateRowSets([$tableName => $rows], $registry),
+                new UltraNormalizer(),
+            );
+            $id = 'aaaa0000-0000-0000-0000-000000000001';
+            $scope = 'bbbb0000-0000-0000-0000-000000000002';
+            $competitor = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($other));
+            try {
+                $store->lock(new ManualQueryState(strtoupper($id), strtoupper($scope)));
+                $connection->beginTransaction();
+                $registry->flush();
+                $competitor->lockRow($tableName, new MappedKey(['id' => $id, 'status' => $id]));
+                $this->flushWithTimeout($other, $competitor);
+                $competitor->lockRow($tableName, new MappedKey(['id' => $id, 'status' => $scope]));
+                $this->assertGuardBlocks($other, $competitor);
+                $connection->commit();
+                $this->flushWithTimeout($other, $competitor);
+            } finally {
+                PostgresConnectionSupport::resetSharedConnection($other);
+            }
+        });
+    }
+
     public function test_manual_locks_are_deferred_and_held_until_the_transaction_ends(): void
     {
         $this->withMappedRowSet(static function (Connection $connection, MappedRowSet $table, string $tableName): void {

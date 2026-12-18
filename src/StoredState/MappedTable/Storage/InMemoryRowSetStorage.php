@@ -156,7 +156,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyInsert(RowUpdatePlan $update): void
     {
-        if (false !== $this->database->rowByKey($this->mapping->table, $update->key)) {
+        if (false !== $this->database->rowByKey($this->mapping->table, $this->mapping->physicalKey($update->key))) {
             throw $this->concurrency('Insert failed because the row already exists', $update);
         }
 
@@ -165,17 +165,25 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyReplace(RowUpdatePlan $update): void
     {
-        $this->matchingRow($update, 'Conditional replace failed');
+        if (false === $this->matchingRow($update, 'Conditional replace failed')) {
+            $this->applyInsert($update);
+            return;
+        }
         $this->writeValues($update, []);
     }
 
     private function applyUpsert(RowUpdatePlan $update): void
     {
-        $row = $this->database->rowByKey($this->mapping->table, $update->key);
+        $row = $this->database->rowByKey($this->mapping->table, $this->mapping->physicalKey($update->key));
         if (false === $row) {
             $this->writeValues($update, []);
 
             return;
+        }
+        foreach ($this->mapping->scopeColumns as $column) {
+            if ($row[$column] !== $update->key->value($column)) {
+                throw $this->concurrency('Scoped upsert failed', $update);
+            }
         }
 
         // The insert candidate must also fit the declared integer range on conflict.

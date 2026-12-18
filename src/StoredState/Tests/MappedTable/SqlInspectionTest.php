@@ -64,6 +64,44 @@ final class SqlInspectionTest extends TestCase
         }
     }
 
+    public function test_scoped_reads_and_upserts_keep_one_statement_per_batch_with_the_physical_conflict_key(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE scoped_products (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, region INT NOT NULL, name TEXT)',
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'scoped_products',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('tenant', type: 'text'),
+                    new ColumnDefinition('region', type: 'integer'),
+                    new ColumnDefinition('name', type: 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+            ),
+            scope: ['tenant', 'region'],
+        )();
+        $unit = new MappedTableUnitOfWork(['products' => $rows], $adapter);
+        $scope = ['tenant' => 'a', 'region' => 1];
+        $this->trace->clear();
+        foreach (['x', 'y'] as $id) {
+            $rows->withKey($id, $scope)->upsert()->setColumn('name', $id);
+        }
+        $this->connection->transactional($unit->flush(...));
+        static::assertSame([['name' => 'x'], ['name' => 'y'], null], $rows->getMany(['x', 'y', 'z'], ['name'], $scope));
+        static::assertNull($rows->withKey('x', ['tenant' => 'a', 'region' => 2])->get());
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(3, $sql);
+        static::assertStringContainsString('ON CONFLICT ("id") DO UPDATE', $sql[0]);
+        static::assertStringContainsString('mapped_target."tenant" = EXCLUDED."tenant"', $sql[0]);
+        static::assertStringContainsString('mapped_target."region" = EXCLUDED."region"', $sql[0]);
+        static::assertStringContainsString('mapped_target."region" = incoming.key_1', $sql[1]);
+        static::assertStringContainsString('mapped_target."tenant" = incoming.key_2', $sql[1]);
+        static::assertStringContainsString('WHERE "id" = ? AND "region" = ? AND "tenant" = ?', $sql[2]);
+    }
+
     #[TestWith([false], 'default')]
     #[TestWith([true], 'single writer')]
     public function test_single_writer_flush_skips_lock_ordering_and_observation_locks(bool $singleWriter): void

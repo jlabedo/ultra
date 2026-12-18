@@ -6,6 +6,7 @@ namespace Ultra\StateStore;
 
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\MappedRowHandle;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
@@ -18,6 +19,13 @@ final readonly class StateRowSets
         private array $tables,
         private ?MappedTableUnitOfWork $unitOfWork,
     ) {}
+
+    /** @return list<string> */
+    public function scopeColumns(StateMetadata $metadata): array
+    {
+        $table = $this->tables[$metadata->tableName] ?? null;
+        return $table?->mappingForCoordination()->scopeColumns ?? [];
+    }
 
     public function tableFor(StateMetadata $metadata): MappedRowSet
     {
@@ -42,28 +50,32 @@ final readonly class StateRowSets
         $this->tables[$collection->tableName]->reconcileForOwner($owner, $rows);
     }
 
-    public function assertCanSave(StateMetadata $metadata, MappedKey $key): void
+    /** @param array<string, mixed> $scope */
+    public function forSave(StateMetadata $metadata, MappedKey $key, array $scope): MappedRowHandle
     {
-        if ($this->tableFor($metadata)->hasPendingDeletion($key)) {
+        $handle = $this->tableFor($metadata)->withKey($key, $scope);
+        if ($handle->hasPendingDeletion()) {
             throw new ConcurrencyException(sprintf(
                 'Cannot save state "%s", row "%s" because it is deleted in this unit of work.',
                 $metadata->stateClass,
                 (string) $key,
             ));
         }
+        return $handle;
     }
 
-    public function delete(StateMetadata $metadata, mixed $normalizedId): void
+    /** @param array<string, mixed> $scope */
+    public function delete(StateMetadata $metadata, mixed $normalizedId, array $scope): void
     {
-        $this->tableFor($metadata)->withKey($metadata->keyFromNormalizedId($normalizedId))->delete();
+        $this->tableFor($metadata)->withKey($metadata->keyFromNormalizedId($normalizedId), $scope)->delete();
         foreach ($metadata->collections as $collection) {
-            $this->reconcileCollection($collection, $collection->ownerKey($normalizedId), []);
+            $this->reconcileCollection($collection, $collection->ownerKey($normalizedId, $scope), []);
         }
     }
 
     public function lock(string $table, MappedKey $key): void
     {
-        $this->coordinator()->lockRow($table, $key);
+        $this->coordinator()->lockRow($table, $this->tables[$table]->mappingForCoordination()->key($key));
     }
 
     /** @param callable(): mixed $query */

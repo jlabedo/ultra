@@ -19,6 +19,7 @@ use Ultra\MappedTable\MappedKey;
  *     idPropertyColumns: array<string, string>,
  *     propertyColumns: array<string, string>,
  *     optimisticPropertyColumns: array<string, string>,
+ *     scopePropertyColumns?: array<string, string>,
  *     completeKey?: list<string>,
  *     readColumns?: list<string>,
  *     optimisticColumnSet?: array<string, true>,
@@ -28,6 +29,9 @@ use Ultra\MappedTable\MappedKey;
  */
 final readonly class StateMetadata
 {
+    /** @var array<string, string> */
+    private array $writablePropertyColumns;
+
     /** @var list<string> */
     private array $completeKey;
 
@@ -45,6 +49,7 @@ final readonly class StateMetadata
      * @param array<string, StateEmbeddedMetadata>    $embedded
      * @param array<string, StateCollectionMetadata>  $collections
      * @param 'int'|'string'|class-string $idType
+     * @param array<string, string>                   $scopePropertyColumns
      * @param list<string>|null                      $completeKey
      * @param list<string>|null                      $readColumns
      * @param array<string, true>|null                $optimisticColumnSet
@@ -63,6 +68,7 @@ final readonly class StateMetadata
         ?array $completeKey = null,
         ?array $readColumns = null,
         ?array $optimisticColumnSet = null,
+        public array $scopePropertyColumns = [],
     ) {
         if (null === $completeKey) {
             $completeKey = array_values($idPropertyColumns);
@@ -80,6 +86,9 @@ final readonly class StateMetadata
                 $optimisticColumnSet += array_fill_keys(array_values($part->optimisticPropertyColumns), true);
             }
         }
+        $this->writablePropertyColumns = [] === $scopePropertyColumns
+            ? $propertyColumns
+            : array_diff_key($propertyColumns, $scopePropertyColumns);
         $this->completeKey = $completeKey;
         $this->readColumns = $readColumns;
         $this->optimisticColumnSet = $optimisticColumnSet;
@@ -102,6 +111,7 @@ final readonly class StateMetadata
             completeKey: $definition['completeKey'] ?? null,
             readColumns: $definition['readColumns'] ?? null,
             optimisticColumnSet: $definition['optimisticColumnSet'] ?? null,
+            scopePropertyColumns: $definition['scopePropertyColumns'] ?? [],
         );
     }
 
@@ -120,6 +130,7 @@ final readonly class StateMetadata
             'completeKey' => $this->completeKey,
             'readColumns' => $this->readColumns,
             'optimisticColumnSet' => $this->optimisticColumnSet,
+            'scopePropertyColumns' => $this->scopePropertyColumns,
             'embedded' => array_map(
                 static fn(StateEmbeddedMetadata $embedded): array => $embedded->toArray(),
                 $this->embedded,
@@ -135,6 +146,43 @@ final readonly class StateMetadata
     public function keyColumns(): array
     {
         return $this->completeKey;
+    }
+
+    /** @param list<string> $columns */
+    public function withScope(array $columns): self
+    {
+        $scope = array_intersect($this->propertyColumns, $columns);
+        if (count($scope) !== count($columns)) {
+            throw new Exception\InvalidStateConfigurationException(sprintf(
+                'State "%s" must map every scope column [%s] as a property.',
+                $this->stateClass,
+                implode(', ', $columns),
+            ));
+        }
+
+        return clone($this, [
+            'scopePropertyColumns' => $scope,
+            'writablePropertyColumns' => array_diff_key($this->propertyColumns, $scope),
+            'optimisticPropertyColumns' => array_diff_key($this->optimisticPropertyColumns, $scope),
+            'optimisticColumnSet' => array_diff_key($this->optimisticColumnSet, array_flip($scope)),
+        ]);
+    }
+
+    /**
+     * @param array<array-key, mixed> $state
+     * @return array<string, mixed>
+     */
+    public function scopeFromNormalized(array $state): array
+    {
+        if ([] === $this->scopePropertyColumns) {
+            return [];
+        }
+
+        $scope = [];
+        foreach ($this->scopePropertyColumns as $property => $column) {
+            $scope[$column] = $this->requireNormalizedValue($state, $property);
+        }
+        return $scope;
     }
 
     /** @return list<string> */
@@ -237,7 +285,7 @@ final readonly class StateMetadata
     public function columnsFromNormalized(array $normalizedState): array
     {
         $columns = [];
-        foreach ($this->propertyColumns as $property => $column) {
+        foreach ($this->writablePropertyColumns as $property => $column) {
             $columns[$column] = $this->requireNormalizedValue($normalizedState, $property);
         }
         foreach ($this->embedded as $embedded) {

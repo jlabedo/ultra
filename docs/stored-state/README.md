@@ -28,6 +28,42 @@ if (null !== $state) {
 - For adapter plans and row-level reconciliation, read [MappedTable](mapped-table.md).
 - For service discovery and container compilation, read [Symfony integration](symfony.md).
 
+## Scoped states
+
+For a [scoped table](mapped-table.md#row-scope), keep `#[StateId]` on the global ID.
+Map each scope column to a regular property on every root state for that table.
+Use property names in the store, even with a custom column name.
+
+```php
+#[State(table: 'products')]
+final readonly class Product
+{
+    public function __construct(
+        #[StateId(column: 'id')] public string $productId,
+        public string $organizationId,
+        public string $name,
+    ) {}
+}
+
+$scope = ['organizationId' => $organizationId];
+$product = $store->observe(Product::class, $productId, scope: $scope);
+```
+
+Pass the same argument to `load()`, `exists()`, `observeExists()`, `observeMany()`,
+`expectMissing()` and `delete()`. A batch can share one scope. Mapper normalizes
+value objects. A missing result means there is no visible row in this organization.
+The primary key may already exist elsewhere.
+
+`save()`, `expect()`, `lock()` and `deleteState()` take the scope from the state.
+The lock uses the same canonical ID and scope as the row lookup, including for UUIDs.
+Scope matching always applies, including for properties with `optimistic: false`.
+Collection items inherit the scope from their owner. Map the scope on both tables
+and leave the inherited columns out of the item properties.
+
+[Decisions and readers](../message-handling/decisions.md#stored-state-scope) obtain
+the scope from the message. The application must authorize the requested organization
+and supply the intended scope on returned effects.
+
 ## Reads and observations
 
 `load(StateClass::class, $id)` returns the unit of work's current view without registering expectations.

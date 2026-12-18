@@ -11,6 +11,9 @@ use Ultra\MappedTable\Buffer\BufferedRowUpdate;
  */
 final readonly class MappedRowHandle
 {
+    /** Reuse the canonical buffer index across chained expectations and writes. */
+    private string $fingerprint;
+
     /** @internal Obtain through MappedRowSet::withKey(). */
     public function __construct(
         private MappedRowSet $rowSet,
@@ -59,9 +62,20 @@ final readonly class MappedRowHandle
         );
     }
 
-    private function update(): BufferedRowUpdate
+    /** @internal Check the same canonical row that will be written. */
+    public function hasPendingDeletion(): bool
     {
-        return $this->rowSet->updateForHandle($this->key, $this->generation);
+        return $this->rowSet->hasPendingDeletion($this->fingerprint ??= $this->key->fingerprint());
+    }
+
+    private function update(bool $write = true): BufferedRowUpdate
+    {
+        return $this->rowSet->updateForHandle(
+            $this->key,
+            $this->fingerprint ??= $this->key->fingerprint(),
+            $this->generation,
+            $write,
+        );
     }
 
     public function insert(): self
@@ -78,7 +92,7 @@ final readonly class MappedRowHandle
      */
     public function expectAbsent(): self
     {
-        $this->update()->expectAbsent();
+        $this->update(write: false)->expectAbsent();
 
         return $this;
     }
@@ -89,7 +103,7 @@ final readonly class MappedRowHandle
      */
     public function expectPresent(): self
     {
-        $this->update()->expectPresent();
+        $this->update(write: false)->expectPresent();
 
         return $this;
     }
@@ -128,7 +142,7 @@ final readonly class MappedRowHandle
      */
     public function expectColumnValue(string $column, mixed $value): self
     {
-        $this->update()->expectColumnValue($column, $value);
+        $this->update(write: false)->expectColumnValue($column, $value);
 
         return $this;
     }
@@ -139,7 +153,7 @@ final readonly class MappedRowHandle
     public function expectColumnValues(array $expectedValues): self
     {
         if ([] !== $expectedValues) {
-            $this->update()->expectColumnValues($expectedValues);
+            $this->update(write: false)->expectColumnValues($expectedValues);
         }
 
         return $this;
