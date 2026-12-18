@@ -168,6 +168,17 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         new StateStoreCompilerPass()->process($container);
     }
 
+    public function test_guard_rejects_a_value_that_identifies_different_keys_across_dependencies(): void
+    {
+        $container = $this->createContainer(extraGuardRepository: BundleMixedGuardRepository::class);
+        $guard = $container->get(BundleMixedGuardRepository::class)->guard;
+        $guard->lock('1');
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Query guard "mixed" has conflicting value keys');
+        $guard->lock('01');
+    }
+
     public function test_unknown_guard_columns_are_rejected_during_compilation(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -651,6 +662,17 @@ final readonly class BundleGuardedRepository
             fn(): string => $this->database->row('orders', 'order_id', $id)['status'],
         );
     }
+}
+
+final readonly class BundleMixedGuardRepository
+{
+    public function __construct(
+        #[DefineQueryGuard('mixed', [
+            new QueryGuardDependency(StateStoreSchema::ORDERS, 'order_id'),
+            new QueryGuardDependency(StateStoreSchema::ORDER_LINES, 'quantity'),
+        ])]
+        public QueryGuard $guard,
+    ) {}
 }
 
 final readonly class BundleInvalidGuardRepository

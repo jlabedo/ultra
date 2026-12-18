@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Guard;
 
 use Ultra\MappedTable\MappedKey;
+use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\Schema\Codec\IntegerCodec;
@@ -22,14 +23,14 @@ final readonly class QueryGuardRule
     ) {}
 
     /** @return iterable<array{value: string, key: MappedKey}> */
-    public function affectedValues(RowSetUpdatePlan $plan): iterable
+    public function affectedValues(RowSetUpdatePlan $plan, MappedRowSetMetadata $mapping): iterable
     {
         foreach ($plan->rowUpdates as $row) {
             if (!$row->writes() || !$this->affectsQuery($row)) {
                 continue;
             }
 
-            foreach ($this->rowValues($row) as $value) {
+            foreach ($this->rowValues($row, $mapping) as $value) {
                 yield ['value' => $value, 'key' => $row->key];
             }
         }
@@ -72,7 +73,7 @@ final readonly class QueryGuardRule
     }
 
     /** @return iterable<string> */
-    private function rowValues(RowUpdatePlan $row): iterable
+    private function rowValues(RowUpdatePlan $row, MappedRowSetMetadata $mapping): iterable
     {
         if ($this->valueInKey) {
             yield (string) $row->key->value($this->valueColumn);
@@ -92,14 +93,14 @@ final readonly class QueryGuardRule
                 ));
             }
 
-            yield $this->lockValue($before);
+            yield $this->lockValue($mapping, $before);
         }
 
         if (RowUpdatePlan::MODE_DELETE !== $row->mode) {
             $createsRow = RowUpdatePlan::MODE_INSERT === $row->mode || RowUpdatePlan::MODE_REPLACE === $row->mode;
             $after = $this->valueAfterWrite($row, $column, $createsRow ? null : $before);
             if (null === $before || $before !== $after) {
-                yield $this->lockValue($after);
+                yield $this->lockValue($mapping, $after);
             }
         }
     }
@@ -124,7 +125,7 @@ final readonly class QueryGuardRule
             : $row->setColumns[$column] ?? $before;
     }
 
-    private function lockValue(mixed $value): string
+    public function lockValue(MappedRowSetMetadata $mapping, mixed $value): string
     {
         if (!is_int($value) && !is_string($value)) {
             throw new \LogicException(sprintf(
@@ -134,6 +135,11 @@ final readonly class QueryGuardRule
             ));
         }
 
-        return (string) $value;
+        $column = $mapping->column($this->valueColumn);
+        if (!$column->codec::supportsKeys()) {
+            return (string) $value;
+        }
+
+        return (string) $column->key('string' === $column->type ? (string) $value : $value);
     }
 }

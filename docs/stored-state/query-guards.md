@@ -64,6 +64,12 @@ a row always participates. A move acquires both the old and new guard values. An
 non-key value column needs an explicit previous-value expectation for an existing row. A blind upsert with
 such a value is rejected. An explicit insert must supply the value.
 
+When a value column supports keys, readers and writers use its canonical key for pending changes and locks.
+For example, upper- and lowercase spellings of a UUID share one guard, including when the column is a scope.
+For other columns the guard uses the string form of the value. Choose dependencies with compatible key
+semantics. If they produce different keys for a supplied value, `lock()` and `observe()` reject it before
+the query runs. External writers must use the same canonical spelling.
+
 A relative increment participates when its column is watched. When it changes the guard value,
 the previous-value expectation also determines the new guard value. An observation of the
 [incremented column](mapped-table.md#incrementing-integer-columns) can supply the previous value.

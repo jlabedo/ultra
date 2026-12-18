@@ -36,6 +36,40 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class QueryGuardTest extends RowSetTestCase
 {
+    public static function tenantColumns(): iterable
+    {
+        yield 'scoped key' => [true, 'AAAAAAAA-0000-0000-0000-000000000001'];
+        yield 'writable column' => [false, 'aaaaaaaa-0000-0000-0000-000000000001'];
+    }
+
+    #[DataProvider('tenantColumns')]
+    public function test_guard_rejects_pending_writes_for_equivalent_uuid_spellings(bool $scoped, string $reader): void
+    {
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+        $table = new TableDefinition(
+            'products',
+            columns: [
+                new ColumnDefinition('id', type: ColumnType::Text),
+                new ColumnDefinition('tenant', type: ColumnType::Uuid),
+            ],
+            primaryKey: ['id'],
+        );
+        $rows = $adapter->compileRowSet($table, scope: $scoped ? ['tenant'] : [])();
+        $unit = new MappedTableUnitOfWork(['products' => $rows], $adapter, queryGuards: [
+            new QueryGuardDefinition('usage', [new QueryGuardDependency('products', 'tenant')]),
+        ]);
+
+        $tenant = 'AAAAAAAA-0000-0000-0000-000000000001';
+        if ($scoped) {
+            $rows->withKey('product', ['tenant' => $tenant])->insert();
+        } else {
+            $rows->withKey('product')->insert()->setColumn('tenant', $tenant);
+        }
+
+        $this->expectException(PendingQueryChangesException::class);
+        $unit->queryGuard('usage')->observe($reader, static fn(): never => static::fail('Query must not run.'));
+    }
+
     /** @return iterable<string, array{?RowCondition}> */
     public static function incrementConditions(): iterable
     {

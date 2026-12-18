@@ -46,7 +46,25 @@ final class QueryGuardWork
     public function lock(string $name, int|string $value): void
     {
         $this->assertCollecting();
-        $this->locks[$name][(string) $value] = GuardLockMode::SHARED;
+        $this->locks[$name][$this->fingerprint($name, $value)] = GuardLockMode::SHARED;
+    }
+
+    private function fingerprint(string $name, int|string $value): string
+    {
+        $fingerprint = null;
+        foreach ($this->rules->byName[$name] as $definition => $indexes) {
+            $mapping = $this->rowSets[$definition]->mappingForCoordination();
+            foreach ($indexes as $index) {
+                $rule = $this->rules->rules[$index];
+                $key = $rule->lockValue($mapping, $value);
+                if (null !== $fingerprint && $fingerprint !== $key) {
+                    throw new \LogicException(sprintf('Query guard "%s" has conflicting value keys.', $name));
+                }
+                $fingerprint = $key;
+            }
+        }
+
+        return $fingerprint ?? throw new UnknownQueryGuardException($name);
     }
 
     /**
@@ -57,7 +75,7 @@ final class QueryGuardWork
     public function observe(string $name, int|string $value, callable $query): mixed
     {
         $this->assertCollecting();
-        $fingerprint = (string) $value;
+        $fingerprint = $this->fingerprint($name, $value);
         foreach ($this->rules->byName[$name] as $definition => $indexes) {
             $rowSet = $this->rowSets[$definition];
             if (!$rowSet->hasPendingChanges()) {
@@ -65,8 +83,10 @@ final class QueryGuardWork
             }
 
             $plan = $rowSet->updatePlan();
+            $mapping = $rowSet->mappingForCoordination();
             foreach ($indexes as $index) {
-                foreach ($this->rules->rules[$index]->affectedValues($plan) as $request) {
+                $rule = $this->rules->rules[$index];
+                foreach ($rule->affectedValues($plan, $mapping) as $request) {
                     if ($request['value'] === $fingerprint) {
                         throw new PendingQueryChangesException($name, $value, $definition, $request['key']);
                     }
@@ -105,7 +125,8 @@ final class QueryGuardWork
         foreach ($plans as $definition => $plan) {
             foreach ($this->rules->byRowSet[$definition] ?? [] as $index) {
                 $rule = $this->rules->rules[$index];
-                foreach ($rule->affectedValues($plan) as $request) {
+                $mapping = $this->rowSets[$definition]->mappingForCoordination();
+                foreach ($rule->affectedValues($plan, $mapping) as $request) {
                     $requests[$rule->name][$request['value']] = GuardLockMode::EXCLUSIVE;
                 }
             }

@@ -320,6 +320,46 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
         self::fail('The query guard should block this competing flush.');
     }
 
+    public function test_guard_on_a_uuid_scope_excludes_a_writer_until_commit(): void
+    {
+        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+            $connection->executeStatement("ALTER TABLE {$tableName} ADD tenant uuid NOT NULL");
+            $definition = new TableDefinition(
+                $tableName,
+                columns: [
+                    new ColumnDefinition('id', type: ColumnType::Text),
+                    new ColumnDefinition('tenant', type: ColumnType::Uuid),
+                ],
+                primaryKey: ['id'],
+            );
+            $guard = new QueryGuardDefinition('usage', [new QueryGuardDependency($tableName, 'tenant')]);
+            $other = PostgresConnectionSupport::sharedConnection(
+                (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
+                self::class,
+            );
+            try {
+                $readAdapter = new PostgresMappedTableAdapter($connection);
+                $writeAdapter = new PostgresMappedTableAdapter($other);
+                $readRows = $readAdapter->compileRowSet($definition, scope: ['tenant'])();
+                $writeRows = $writeAdapter->compileRowSet($definition, scope: ['tenant'])();
+                $reader = new MappedTableUnitOfWork([$tableName => $readRows], $readAdapter, queryGuards: [$guard]);
+                $writer = new MappedTableUnitOfWork([$tableName => $writeRows], $writeAdapter, queryGuards: [$guard]);
+
+                $tenant = 'AAAAAAAA-0000-0000-0000-000000000001';
+                $reader->queryGuard('usage')->lock($tenant);
+                $connection->beginTransaction();
+                $reader->flush();
+                $writeRows->withKey('one', ['tenant' => $tenant])->insert();
+                $this->assertGuardBlocks($other, $writer);
+                $connection->commit();
+                $this->flushWithTimeout($other, $writer);
+                static::assertSame(strtolower($tenant), $connection->fetchOne("SELECT tenant FROM {$tableName}"));
+            } finally {
+                PostgresConnectionSupport::resetSharedConnection($other);
+            }
+        });
+    }
+
     public function test_scoped_state_locks_share_the_canonical_row_identity(): void
     {
         $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
