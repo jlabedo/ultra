@@ -55,6 +55,27 @@ final class OptimisticAppendTest extends StorageTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_scoped_alternatives_guard_only_matching_events_in_the_shared_organization(string $backend): void
+    {
+        $store = $this->fixture($backend)->store;
+        $org = new DomainIdentifier('org', 'one');
+        $query = StreamQuery::anyOf(
+            StreamQuery::forStream($org, new DomainIdentifier('product', 'a')),
+            StreamQuery::forStream($org, new DomainIdentifier('product', 'b')),
+        )->ofTypes('sold');
+        $condition = $store->load($query)->appendCondition();
+        $store->append([
+            self::event('sold', ['org' => 'two', 'product' => 'b']),
+            self::event('sold', ['org' => 'one', 'product' => 'c']),
+            self::event('returned', ['org' => 'one', 'product' => 'a']),
+        ]);
+        $store->append([self::event('sold', ['org' => 'one', 'product' => 'b'])], $condition);
+
+        $this->expectException(ConcurrencyException::class);
+        $store->append([], $condition);
+    }
+
+    #[DataProvider('backends')]
     public function test_every_condition_is_validated_before_any_event_is_inserted(string $backend): void
     {
         $store = $this->fixture($backend)->store;

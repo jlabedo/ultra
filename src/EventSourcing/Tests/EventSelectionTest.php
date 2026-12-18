@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore\Tests;
 
+use Doctrine\DBAL\Configuration;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Uid\Uuid;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\StreamQueryBranch;
+use Ultra\EventStore\StreamRead;
 use Ultra\EventStore\Tests\Support\MutableDomainId;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Testing\SqlTrace;
+use Ultra\Testing\SqlTraceMiddleware;
 
 /** @internal */
 #[CoversNamespace('Ultra\EventStore')]
@@ -193,6 +197,66 @@ final class EventSelectionTest extends StorageTestCase
                 'slot',
             ),
         );
+    }
+
+    #[DataProvider('backends')]
+    public function test_scoped_alternatives_preserve_exact_values_order_and_branch_correlations(string $backend): void
+    {
+        $store = $this->fixture($backend)->store;
+        $escaped = 'élément,{"\\}';
+        $ids = static fn(string $value, string $org = '1'): array => ['org' => $org, 'sku' => $value, 'zone' => 'eu'];
+        $store->append([
+            self::event('sold', $ids('NULL', '01'), ['slot' => 1]),
+            self::event('sold', $ids(''), ['slot' => 2]),
+            self::event('sold', $ids($escaped), ['slot' => 3]),
+            self::event('sold', $ids($escaped, '01'), ['slot' => 4]),
+            self::event('sold', $ids('NULL'), ['slot' => 5]),
+            self::event('sold', ['org' => '1', 'sku' => 'NULL'], ['slot' => 6]),
+            self::event('returned', $ids('NULL'), ['slot' => 7]),
+        ]);
+        $empty = new StreamQueryBranch($ids(''), ['sold']);
+        $special = new StreamQueryBranch($ids($escaped), ['sold']);
+        $literal = new StreamQueryBranch($ids('NULL'), ['sold']);
+        $query = new StreamQuery([$empty, $empty, $special, $literal]);
+        $result = $store->load($query);
+        static::assertSame([2, 3, 5], array_column(array_column($result->events, 'payload'), 'slot'));
+        $first = $store->load($query, to: $result->checkpoint, batchSize: 2);
+        static::assertTrue($first->hasMore);
+        static::assertEquals([$result->events[2]], $store->load($query, from: $first->checkpoint)->events);
+
+        $mixed = [$special, new StreamQueryBranch($ids('NULL', '01'), ['sold'])];
+        $events = $store->load(new StreamQuery($mixed))->events;
+        static::assertSame([1, 3], array_column(array_column($events, 'payload'), 'slot'));
+        $reads = array_map(
+            static fn(StreamQueryBranch $branch): StreamRead => new StreamRead(new StreamQuery([$branch])),
+            $mixed,
+        );
+        $pages = $store->loadMany($reads);
+        static::assertEquals([$events[1]], $pages[0]->events);
+        static::assertEquals([$events[0]], $pages[1]->events);
+    }
+
+    public function test_query_streams_keeps_the_parameter_count_constant_as_scoped_alternatives_grow(): void
+    {
+        $trace = new SqlTrace();
+        $config = new Configuration();
+        $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $store = $this->fixture('query-streams', $config)->store;
+        $store->append([
+            self::event('sold', ['org' => 'one', 'product' => '2']),
+            self::event('sold', ['org' => 'two', 'product' => '512']),
+            self::event('sold', ['org' => 'one', 'product' => '512']),
+        ]);
+        $branches = [];
+        for ($i = 1; $i <= 512; ++$i) {
+            $branches[] = new StreamQueryBranch(['org' => 'one', 'product' => (string) $i]);
+        }
+
+        $trace->clear();
+        static::assertSame([1], $store->load(new StreamQuery(array_slice($branches, 0, 2)))->sequences);
+        static::assertSame([1, 3], $store->load(new StreamQuery($branches))->sequences);
+        [$small, $large] = $trace->entries();
+        static::assertCount(count($small->parameters), $large->parameters);
     }
 
     public function test_query_builders_preserve_the_original_and_normalize_named_type_arguments(): void

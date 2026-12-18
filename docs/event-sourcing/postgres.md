@@ -39,13 +39,17 @@ retains both observations until one covers the other. Bounded replay restricts
 the saved observations to the page boundary. Optimistic append checks use the
 same unseen-event predicate as catch-up.
 
-For [multi-stream reads](event-store.md#reading-multiple-streams) by one exact identifier
-on the same dimension with identical event type filters and at most one snapshot
-per input, both stores use one statement. Nearby cursors share a scan for late
-commits. A large gap between cursors can split the scan into independent queries
-combined with `UNION ALL` under the same snapshot. Each input retains its own
-visibility check and page limit. QueryStreams scans the identifier index in
-sequence order for the shared tail queries. HStore uses containment on the journal.
+For [multi-stream reads](event-store.md#reading-multiple-streams), both stores use one
+statement when each input has one exact identifier on the same dimension, identical
+event type filters and at most one snapshot, subject to the PostgreSQL parameter limit.
+QueryStreams also accepts additional exact identifiers shared by all inputs when
+one dimension varies. For example, ten product streams in the same organization can
+share the statement while retaining independent checkpoints, page limits and result keys.
+
+Nearby cursors share a scan for late commits. A large gap between cursors can split
+the scan into independent queries combined with `UNION ALL` under the same snapshot.
+QueryStreams applies the common identifiers to both late commits and the ordered
+identifier index scan before limiting each page. HStore uses containment on the journal.
 Mixed query shapes and compound snapshots use `UNION ALL` in groups of up to 256
 reads, split earlier if needed for the parameter limit.
 
@@ -174,6 +178,21 @@ QueryStreams checks for an identifier row with the requested name and sequence.
 The `bucket` lock strategy for optimistic writes is independent of projection routing.
 QueryStreams indexes domain identifiers directly.
 
+### Common identifiers in QueryStreams
+
+For one `StreamQuery::anyOf()` with the same event types and exact identifier names
+in every branch, QueryStreams can factor out the shared identifiers when one
+dimension varies. It binds that dimension's values as one PostgreSQL text array
+with `ANY`. A query for `(organization A, product 1)` or `(organization A, product 2)`
+checks the organization once and accepts either product. This applies to replay
+and optimistic append checks. Locks still protect the original branches.
+
+When multiple dimensions vary, the store keeps the original combinations.
+For example, asking for `(A, 1)` or `(B, 2)` must never include `(A, 2)`.
+Branches with different type filters or identifier presence tests also keep
+their own predicates. These optimizations require no schema change and apply
+equally to [scoped states](states.md#scope-tags) and direct event-store queries.
+
 ## Benchmarks
 
 [PostgresEventStoreBench](../../src/EventSourcing/Tests/Benchmark/PostgresEventStoreBench.php) exercises the public
@@ -205,6 +224,33 @@ Read subjects warm the cache. Write subjects advance through streams round-robin
 until the next iteration; a stream is revisited only after a full round. Use more revolutions than streams to
 exercise growing guarded histories. Write warmup also adds events to that history. These sequential measurements
 cover lock overhead; measuring contention requires concurrent producers.
+
+### QueryStreams reads with shared identifiers
+
+The following comparison uses `5ad21b28` as the baseline. PHP 8.5.13 and PostgreSQL 18.6
+communicated over the [direct Docker network](../development.md#direct-postgresql-benchmarks)
+with `pdo_pgsql`. Each journal held 120,000 events of a single type, in ten rounds of
+12,000 products. One organization held 6,000 products and 100 others held 60 each.
+The local-ID variant reused the same 60 product IDs in every small organization and
+in the large one. The control journal omitted the organization identifier entirely.
+
+Each call read ten products and returned 100 events. The table shows median milliseconds
+from the PHP call through hydration, after `VACUUM ANALYZE`. The client alternated
+revisions, warmed each scenario twice per run and verified the returned sequences and
+page completion outside the timer. There were 42 samples per version with shared
+identifiers and 228 per version for the control.
+
+| Product IDs | Organization | `load(anyOf(...))` before → after | `loadMany()` before → after |
+| --- | --- | ---: | ---: |
+| Global | Large | 221.26 → 1.09 | 3.76 → 1.51 |
+| Global | Small | 42.84 → 0.98 | 3.97 → 1.49 |
+| Local | Large | 291.48 → 7.18 | 33.20 → 17.03 |
+| Local | Small | 51.16 → 2.00 | 5.36 → 2.52 |
+| Global | No organization | 0.87 → 0.85 | 1.32 → 1.28 |
+
+The previous plan evaluated separate identifier checks for every scoped alternative.
+The size of the gain depends on identifier selectivity and the query plan.
+Treat small differences in the control as measurement noise.
 
 ### Append condition batches
 

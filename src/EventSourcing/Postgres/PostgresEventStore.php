@@ -48,6 +48,12 @@ abstract class PostgresEventStore implements EventStore
     /** SQL selecting journal rows for one exact identifier from the current input row. */
     abstract protected function identifierSource(): string;
 
+    /** @return array{string, string}|null Predicates for one shared identifier in the late scan and ordered tail. */
+    protected function sharedIdentifierPredicates(): ?array
+    {
+        return null;
+    }
+
     public function __construct(
         protected readonly Connection $connection,
         protected readonly string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
@@ -106,24 +112,13 @@ abstract class PostgresEventStore implements EventStore
      */
     private function identifierPages(array $reads, int $limit): ?array
     {
-        $first = $reads[0]->query->branches[0] ?? null;
-        if (null === $first || [] === $first->domainIdentifiers) {
-            return null;
-        }
-        $name = array_key_first($first->domainIdentifiers);
+        $branches = [];
         $positions = [];
         foreach ($reads as $read) {
-            $branch = $read->query->branches[0] ?? null;
-            if (
-                null === $branch
-                || 1 !== count($read->query->branches)
-                || null !== $branch->requiredDimension
-                || 1 !== count($branch->domainIdentifiers)
-                || !isset($branch->domainIdentifiers[$name])
-                || $first->eventTypes !== $branch->eventTypes
-            ) {
+            if (1 !== count($read->query->branches)) {
                 return null;
             }
+            $branches[] = $read->query->branches[0];
             $snapshots = $read->from->snapshots ?? [];
             if (count($snapshots) > 1) {
                 return null;
@@ -131,6 +126,16 @@ abstract class PostgresEventStore implements EventStore
             $positions[] = [] === $snapshots ? 0 : $snapshots[0]->through;
         }
 
+        $partition = IdentifierPartition::detect($branches);
+        if (null === $partition) {
+            return null;
+        }
+
+        $filters = $this->identifierFilters($partition);
+        if (null === $filters) {
+            return null;
+        }
+        $name = $partition->name;
         $queries = [];
         $params = [];
         $types = [];
@@ -141,17 +146,14 @@ abstract class PostgresEventStore implements EventStore
                 $read = $reads[$slot];
                 [$sql, $values, $bindings] = $this->captureQuery($read->query, $read->from, $limit, $slot);
             } else {
-                [$sql, $values, $bindings] = $this->identifierQuery($reads, $slots, $name, $first->eventTypes, $limit);
+                [$sql, $values, $bindings] = $this->identifierQuery($reads, $slots, $name, $filters, $limit);
             }
             if ((count($params) + count($values)) > 65_535) {
-                // Keep one statement even for very large event type filters.
-                [$sql, $params, $types] = $this->identifierQuery(
-                    $reads,
-                    array_keys($reads),
-                    $name,
-                    $first->eventTypes,
-                    $limit,
-                );
+                // Try one cursor group before falling back to separately bounded statements.
+                [$sql, $params, $types] = $this->identifierQuery($reads, array_keys($reads), $name, $filters, $limit);
+                if (count($params) > 65_535) {
+                    return null;
+                }
                 $queries = [$sql];
                 break;
             }
@@ -161,6 +163,31 @@ abstract class PostgresEventStore implements EventStore
         }
         $this->readPages($queries, $params, $types, $rows);
         return $rows;
+    }
+
+    /** @return array{string, string, list<string>}|null */
+    private function identifierFilters(IdentifierPartition $partition): ?array
+    {
+        $params = $partition->eventTypes;
+        $late = [] === $params
+            ? ''
+            : ' AND e.event_type IN (' . implode(', ', array_fill(0, count($params), '?')) . ')';
+        $tail = $late;
+        if ([] !== $partition->common) {
+            $predicates = $this->sharedIdentifierPredicates();
+            if (null === $predicates) {
+                return null;
+            }
+            [$latePredicate, $tailPredicate] = $predicates;
+            foreach ($partition->common as $key => $value) {
+                $late .= ' AND ' . $latePredicate;
+                $tail .= ' AND ' . $tailPredicate;
+                $params[] = (string) $key;
+                $params[] = $value;
+            }
+        }
+
+        return [$late, $tail, $params];
     }
 
     /**
@@ -198,11 +225,12 @@ abstract class PostgresEventStore implements EventStore
     /**
      * @param non-empty-list<StreamRead> $reads
      * @param non-empty-list<int> $slots
-     * @param list<string> $eventTypes
+     * @param array{string, string, list<string>} $filters
      * @return array{string, list<int|string>, list<ParameterType>}
      */
-    private function identifierQuery(array $reads, array $slots, int|string $name, array $eventTypes, int $limit): array
+    private function identifierQuery(array $reads, array $slots, string $name, array $filters, int $limit): array
     {
+        [$late, $tail, $filterParams] = $filters;
         $inputs = [];
         $minXmax = PHP_INT_MAX;
         $maxThrough = 0;
@@ -229,9 +257,6 @@ abstract class PostgresEventStore implements EventStore
                 'identifier' => $branch->domainIdentifiers[$name],
             ];
         }
-        $filter = [] === $eventTypes
-            ? ''
-            : ' AND e.event_type IN (' . implode(', ', array_fill(0, count($eventTypes), '?')) . ')';
         $source = $this->identifierSource();
         $sequence = static::IDENTIFIER_SEQUENCE;
         $domain = static::DOMAIN_COLUMNS;
@@ -250,7 +275,7 @@ abstract class PostgresEventStore implements EventStore
                 SELECT r.slot, e.*
                 FROM (
                     SELECT * FROM {$table} e
-                    WHERE e.sequence <= ? AND (e.xid >= ?::xid8 OR e.xid = ANY(?::xid8[])) {$filter}
+                    WHERE e.sequence <= ? AND (e.xid >= ?::xid8 OR e.xid = ANY(?::xid8[])) {$late}
                     OFFSET 0
                 ) e
                 JOIN inputs r ON {$identifier} = r.identifier
@@ -263,7 +288,7 @@ abstract class PostgresEventStore implements EventStore
                 (SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id,
                         e.correlation_id, e.causation_id, {$domain}, e.occurred_at
                  FROM {$source}
-                   AND {$sequence} > ? AND {$sequence} > r.through {$filter}
+                   AND {$sequence} > ? AND {$sequence} > r.through {$tail}
                  ORDER BY {$sequence} LIMIT ?)
                 UNION ALL
                 (SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id,
@@ -279,11 +304,11 @@ abstract class PostgresEventStore implements EventStore
             $maxThrough,
             (string) $minXmax,
             $this->transactionArrayLiteral(array_values($active)),
-            ...$eventTypes,
+            ...$filterParams,
             $name,
             $name,
             $minAfter,
-            ...$eventTypes,
+            ...$filterParams,
             $limit + 1,
             $limit + 1,
             $limit + 1,

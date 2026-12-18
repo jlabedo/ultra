@@ -6,6 +6,7 @@ namespace Ultra\EventStore_Postgres;
 
 use Doctrine\DBAL\ParameterType;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Schema\Codec\ArrayCodec;
 
 /**
  * PostgreSQL event store implementation backed by a normalized domain-identifier index.
@@ -29,6 +30,20 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
             $this->eventDomainIdsTable(),
             $this->eventsTable(),
         );
+    }
+
+    protected function sharedIdentifierPredicates(): array
+    {
+        // Match the index sequence before looking up the journal row for each tail candidate.
+        return [$this->identifierPredicate('e.sequence'), $this->identifierPredicate('d.sequence')];
+    }
+
+    private function identifierPredicate(string $sequence, bool $many = false): string
+    {
+        $comparison = $many ? '= ANY(?::text[])' : '= ?';
+
+        return "EXISTS (SELECT 1 FROM {$this->eventDomainIdsTable()} s
+                WHERE s.sequence = {$sequence} AND s.identifier_name = ? AND s.identifier_value {$comparison})";
     }
 
     protected function domainIdsExpression(array $values): array
@@ -87,17 +102,8 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
                     )', $this->eventDomainIdsTable());
             }
 
-            // Exact domain identifier predicates
-            $domainIdentifiers = $branch->domainIdentifiers;
-            ksort($domainIdentifiers);
-            foreach ($domainIdentifiers as $name => $value) {
-                $identifierClauses[] = sprintf('EXISTS (
-                        SELECT 1
-                        FROM %s d
-                        WHERE d.sequence = e.sequence
-                          AND d.identifier_name = ?
-                          AND d.identifier_value = ?
-                    )', $this->eventDomainIdsTable());
+            foreach ($branch->domainIdentifiers as $name => $value) {
+                $identifierClauses[] = $this->identifierPredicate('e.sequence');
                 $branchParams[] = $name;
                 $branchTypes[] = ParameterType::STRING;
                 $branchParams[] = $value;
@@ -123,42 +129,35 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
         return [implode(' OR ', $clauses), $params, $types];
     }
 
-    /** Collapse homogeneous alternatives into one semi-join against the identifier index.
-     * @return null|array{string, list<string>, list<ParameterType>}
+    /**
+     * Match common identifiers once and bind the varying values as one PostgreSQL array.
+     * @return null|array{string, list<int|string>, list<ParameterType>}
      */
     private function partitionPredicate(StreamQuery $query): ?array
     {
-        $first = $query->branches[0];
-        $name = array_key_first($first->domainIdentifiers);
-        if (null === $name) {
+        $partition = IdentifierPartition::detect($query->branches);
+        if (null === $partition) {
             return null;
         }
         $values = [];
         foreach ($query->branches as $branch) {
-            if (
-                null !== $branch->requiredDimension
-                || $first->eventTypes !== $branch->eventTypes
-                || 1 !== count($branch->domainIdentifiers)
-                || !isset($branch->domainIdentifiers[$name])
-            ) {
-                return null;
-            }
-            $values[] = $branch->domainIdentifiers[$name];
+            $values[] = $branch->domainIdentifiers[$partition->name];
         }
-        $types = $first->eventTypes;
-        $filter = [] === $types
-            ? ''
-            : 'e.event_type IN (' . implode(', ', array_fill(0, count($types), '?')) . ') AND ';
-        $sql = sprintf(
-            '%sEXISTS (
-            SELECT 1 FROM %s d WHERE d.sequence = e.sequence
-              AND d.identifier_name = ? AND d.identifier_value IN (%s)
-        )',
-            $filter,
-            $this->eventDomainIdsTable(),
-            implode(', ', array_fill(0, count($values), '?')),
-        );
-        $params = [...$types, $name, ...$values];
-        return [$sql, $params, array_fill(0, count($params), ParameterType::STRING)];
+
+        $params = $partition->eventTypes;
+        $filters = [];
+        if ([] !== $params) {
+            $filters[] = 'e.event_type IN (' . implode(', ', array_fill(0, count($params), '?')) . ')';
+        }
+        foreach ($partition->common as $name => $value) {
+            $filters[] = $this->identifierPredicate('e.sequence');
+            $params[] = $name;
+            $params[] = $value;
+        }
+        $filters[] = $this->identifierPredicate('e.sequence', many: true);
+        $params[] = $partition->name;
+        $params[] = new ArrayCodec()->encode($values);
+
+        return [implode(' AND ', $filters), $params, array_fill(0, count($params), ParameterType::STRING)];
     }
 }

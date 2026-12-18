@@ -7,10 +7,12 @@ namespace Ultra\EventStore\Tests;
 use Doctrine\DBAL\Configuration;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamQuery;
+use Ultra\EventStore\StreamQueryBranch;
 use Ultra\EventStore\StreamRead;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
 use Ultra\EventStore\TransactionSnapshot;
@@ -40,13 +42,16 @@ final class CheckpointReplayTest extends StorageTestCase
             $a->beginTransaction();
             $early->append([self::event('replanned', ['visit' => '1'])]);
             $b->beginTransaction();
-            $late->append([self::event('created', ['task' => 'manual']), self::event('updated', ['task' => 'manual'])]);
+            $late->append([
+                self::event('created', ['task' => 'manual', 'tenant' => 'other']),
+                self::event('updated', ['task' => 'manual', 'tenant' => 'one']),
+            ]);
             $early->append([self::event('created', ['task' => 'auto'])]);
             $a->commit();
             $first = $reader->load($query);
             static::assertSame([4], $first->sequences);
             $saved = Checkpoint::deserialize($first->checkpoint->serialize());
-            $reader->append([self::event('updated', ['task' => 'auto'])]);
+            $reader->append([self::event('updated', ['task' => 'auto', 'tenant' => 'other'])]);
             $second = $reader->load($query, $saved);
             static::assertSame([5], $second->sequences);
             $guard = $reader
@@ -71,6 +76,17 @@ final class CheckpointReplayTest extends StorageTestCase
             static::assertSame([3], $pages[0]->sequences);
             static::assertSame([5], $pages[1]->sequences);
             static::assertSame([], $pages[2]->sequences);
+            $scoped = static fn(string $task): StreamQuery => StreamQuery::forStream(
+                new DomainIdentifier('task', $task),
+                new DomainIdentifier('tenant', 'one'),
+            );
+            $scopedPages = $reader->loadMany([
+                new StreamRead($scoped('manual'), $saved),
+                new StreamRead($scoped('auto'), $saved),
+                new StreamRead($scoped('manual'), $bound),
+            ], batchSize: 1);
+            static::assertSame([[3], [], []], array_column($scopedPages, 'sequences'));
+            static::assertFalse($scopedPages[0]->hasMore);
             foreach ([$read, new StreamRead($query, $saved)] as $other) {
                 static::assertSame([2, 3], $reader->loadMany([$read, $other])[0]->sequences);
             }
@@ -231,6 +247,59 @@ final class CheckpointReplayTest extends StorageTestCase
             static::assertSame([$key + 1], $page->sequences);
             static::assertFalse($page->hasMore);
         }
+    }
+
+    #[Group('slow')]
+    public function test_scoped_reads_can_split_when_repeating_the_type_filter_exceeds_the_bind_limit(): void
+    {
+        $store = $this->fixture('query-streams')->store;
+        $store->append([
+            self::event('created', ['org' => 'one', 'product' => 'a']),
+            self::event('created', ['org' => 'two', 'product' => 'b']),
+        ]);
+        // Each separate read fits. The shared statement binds the types for both late commits and the tail.
+        $types = ['created', ...array_map(strval(...), range(1, 32_761))];
+        $reads = [];
+        foreach (['a', 'b'] as $product) {
+            $branch = new StreamQueryBranch(['org' => 'one', 'product' => $product], $types);
+            $reads[] = new StreamRead(new StreamQuery([$branch]));
+        }
+
+        static::assertSame([[1], []], array_column($store->loadMany($reads), 'sequences'));
+    }
+
+    public function test_query_streams_shares_one_snapshot_for_more_than_256_scoped_reads(): void
+    {
+        $trace = new SqlTrace();
+        $config = new Configuration();
+        $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $store = $this->fixture('query-streams', $config)->store;
+        $store->append([
+            self::event('created', ['org' => '01', 'product' => '0', 'region' => 'eu']),
+            self::event('created', ['org' => '1', 'product' => '0', 'region' => 'us']),
+            self::event('renamed', ['org' => '1', 'product' => '0', 'region' => 'eu']),
+            self::event('created', ['org' => '1', 'product' => '0', 'region' => 'eu']),
+            self::event('created', ['org' => '1', 'product' => '0', 'region' => 'eu']),
+            self::event('created', ['org' => '1', 'product' => '256', 'region' => 'eu']),
+        ]);
+        $reads = [];
+        for ($i = 0; $i <= 256; ++$i) {
+            $reads['product-' . $i] = new StreamRead(StreamQuery::forStream(
+                new DomainIdentifier('org', '1'),
+                new DomainIdentifier('region', 'eu'),
+                new DomainIdentifier('product', (string) $i),
+            )->ofTypes('created'));
+        }
+
+        $trace->clear();
+        $pages = $store->loadMany($reads, batchSize: 1);
+        static::assertCount(1, $trace->entries());
+        static::assertSame(array_keys($reads), array_keys($pages));
+        static::assertSame([4], $pages['product-0']->sequences);
+        static::assertTrue($pages['product-0']->hasMore);
+        static::assertSame([], $pages['product-1']->sequences);
+        static::assertSame([6], $pages['product-256']->sequences);
+        static::assertFalse($pages['product-256']->hasMore);
     }
 
     #[DataProvider('postgresBackends')]
