@@ -49,7 +49,9 @@ final class MappedRowSet
      */
     public function withKey(mixed $key, array $scope = []): MappedRowHandle
     {
-        return new MappedRowHandle($this, $this->normalizeKey($key, $scope), $this->generation);
+        $key = [] === $scope ? $this->normalizeKey($key) : $this->scopedKey($key, $this->mapping->scope($scope));
+
+        return new MappedRowHandle($this, $key, $this->generation);
     }
 
     /** @internal Receives a canonical row fingerprint. */
@@ -178,8 +180,11 @@ final class MappedRowSet
     ): array {
         $order = [];
         $requested = [];
+        $normalizedScope = null;
         foreach ($keys as $key) {
-            $key = $this->normalizeKey($key, $scope);
+            $key = [] === $scope
+                ? $this->normalizeKey($key)
+                : $this->scopedKey($key, $normalizedScope ??= $this->mapping->scope($scope));
             $fingerprint = $key->fingerprint();
             $order[] = $fingerprint;
             $requested[$fingerprint] ??= $key;
@@ -780,29 +785,29 @@ final class MappedRowSet
         return $columns;
     }
 
-    /** @param array<string, mixed> $scope */
-    private function normalizeKey(mixed $key, array $scope = []): MappedKey
+    private function scopedKey(mixed $key, MappedKey $scope): MappedKey
     {
-        if ([] !== $scope) {
-            $columns = $this->mapping->primaryKey;
-            $values = $key instanceof MappedKey ? $key->values : $key;
-            if (!is_array($values)) {
-                $values = [$columns[0] => $values];
-            }
-            if (
-                count($values) !== count($columns)
-                || count($scope) !== count($this->mapping->scopeColumns)
-                || [] !== array_diff_key($scope, $this->mapping->scopeColumnSet)
-            ) {
-                throw new \InvalidArgumentException(sprintf(
-                    'Table "%s" requires primary key [%s] and scope [%s].',
-                    $this->mapping->table,
-                    implode(', ', $columns),
-                    implode(', ', $this->mapping->scopeColumns),
-                ));
-            }
-            return $this->mapping->key($values + $scope);
+        $columns = $this->mapping->primaryKey;
+        $values = $key instanceof MappedKey ? $key->values : $key;
+        if (!is_array($values)) {
+            $values = [$columns[0] => $values];
         }
+        if (count($values) !== count($columns)) {
+            throw new \InvalidArgumentException('Mapped key columns must match the declared primary key.');
+        }
+        $normalized = $scope->values;
+        foreach ($columns as $column) {
+            if (!array_key_exists($column, $values)) {
+                throw new \InvalidArgumentException(sprintf('Missing primary key column "%s".', $column));
+            }
+            $normalized[$column] = $this->mapping->keyValue($column, $values[$column]);
+        }
+
+        return new MappedKey($normalized);
+    }
+
+    private function normalizeKey(mixed $key): MappedKey
+    {
         if ($key instanceof MappedKey || is_array($key)) {
             return $this->mapping->key($key);
         }

@@ -114,6 +114,42 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertSame([['status' => 'saved']], $rows->getMany([WarehouseKey::North], ['status']));
     }
 
+    #[TestWith(['text'])]
+    #[TestWith(['varchar(32)'])]
+    public function test_postgres_grouped_reads_preserve_literal_text_keys_and_projection_order(string $type): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => $type]);
+        $ids = ['', 'NULL', 'null', '1', '01', 'a,b', '{x}', 'a"b', 'a\\b', " \nété\t "];
+        $expected = [];
+        foreach ($ids as $index => $id) {
+            $row = ['status' => (string) $index, 'id' => $id];
+            $fixture->seed($row);
+            $expected[] = $row;
+        }
+
+        static::assertSame(array_reverse($expected), $fixture->rows->getMany(array_reverse($ids), ['status', 'id']));
+        static::assertSame(
+            [['status' => '5'], null, ['status' => '1'], ['status' => '5']],
+            $fixture->rows->getMany(['a,b', 'missing', 'NULL', 'a,b'], ['status']),
+        );
+    }
+
+    #[TestWith(['integer', 2147483647])]
+    #[TestWith(['bigint', PHP_INT_MAX])]
+    public function test_postgres_grouped_reads_match_canonical_integers_across_the_key_range(
+        string $type,
+        int $max,
+    ): void {
+        $fixture = $this->fixture('postgres', columnTypes: ['id' => $type]);
+        $fixture->seed(['id' => $max]);
+        $fixture->seed(['id' => -1]);
+
+        static::assertSame(
+            [['id' => -1], null, ['id' => $max], ['id' => -1]],
+            $fixture->rows->getMany(['-01', 0, (string) $max, -1], []),
+        );
+    }
+
     public function test_postgres_integer_aliases_share_the_buffer_and_plan(): void
     {
         $fixture = $this->fixture('postgres', columnTypes: ['id' => 'integer']);
@@ -154,7 +190,10 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertSame(['id' => '2026-03-07'], $updates[0]->key->values);
         $fixture->flush($rows);
         $rows->clear();
-        static::assertSame([['id' => '2026-03-07', 'status' => 'saved']], $rows->getMany([$date], ['id', 'status']));
+        static::assertSame(
+            [['id' => '2026-03-07', 'status' => 'saved'], null],
+            $rows->getMany([$date, '2026-3-8'], ['id', 'status']),
+        );
     }
 
     #[TestWith(['2025-02-29'])]

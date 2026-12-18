@@ -224,6 +224,12 @@ depend on existence alone.
 is a list in input order, including repeated keys and `null` for each missing row. An empty input
 returns an empty list without reading storage.
 
+For grouped reads, the row set normalizes an explicit [scope](#row-scope) once per batch.
+When all keys sent to PostgreSQL share the same scope, each scope value is bound once
+in the query. PostgreSQL uses equality for one distinct key. For multiple keys
+with one remaining key column, it binds a typed array with `ANY`. A `VALUES`
+join preserves each tuple for composite keys and batches spanning several scopes.
+
 `observeMany($keys, $columns)` performs the same grouped read and applies the observation rules of
 `observe()` to the supplied keys. A conflict while preparing the group leaves its new expectations
 unapplied.

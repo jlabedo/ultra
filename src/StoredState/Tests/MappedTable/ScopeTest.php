@@ -46,6 +46,38 @@ final class ScopeTest extends RowSetTestCase
         $fixture->flush($rows);
     }
 
+    #[DataProvider('backends')]
+    public function test_a_batch_normalizes_its_shared_scope_once_and_keeps_composite_keys_distinct(string $backend): void
+    {
+        $fixture = $this->fixture(
+            $backend,
+            keyColumns: ['warehouse', 'id'],
+            columnTypes: [
+                'tenant' => new ColumnDefinition('tenant', type: 'uuid'),
+            ],
+        );
+        $rows = $fixture->newRows(scope: ['tenant']);
+        $tenant = new class implements \Stringable {
+            public int $calls = 0;
+
+            public function __toString(): string
+            {
+                ++$this->calls;
+                return 'AAAAAAAA-0000-0000-0000-000000000001';
+            }
+        };
+        $north = ['warehouse' => 'north', 'id' => 'x'];
+        $south = ['warehouse' => 'south', 'id' => 'x'];
+        $fixture->seed($north + ['tenant' => 'aaaaaaaa-0000-0000-0000-000000000001', 'status' => 'open']);
+        $fixture->seed($south + ['tenant' => 'bbbbbbbb-0000-0000-0000-000000000002', 'status' => 'hidden']);
+
+        static::assertSame(
+            [['status' => 'open'], null, ['status' => 'open']],
+            $rows->getMany([$north, $south, $north], ['status'], ['tenant' => $tenant]),
+        );
+        static::assertSame(1, $tenant->calls);
+    }
+
     public static function writes(): iterable
     {
         foreach (self::backends() as [$backend]) {

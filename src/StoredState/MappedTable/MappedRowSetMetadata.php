@@ -59,6 +59,12 @@ readonly class MappedRowSetMetadata
         return $this->canonicalKey($values, $this->keyColumns);
     }
 
+    /** @param array<string, mixed> $values */
+    public function scope(array $values): MappedKey
+    {
+        return $this->canonicalKey($values, $this->scopeColumns);
+    }
+
     /** @param array<array-key, mixed>|MappedKey $values */
     public function owner(array|MappedKey $values): MappedKey
     {

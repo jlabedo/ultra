@@ -13,6 +13,9 @@ use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\Schema\Codec\ArrayCodec;
+use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\TextCodec;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -88,15 +91,38 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function rowsByKeys(array $keys, array $columns): array
     {
-        $columns = array_values(array_unique($columns));
-        $fingerprints = array_keys($keys);
-        $params = [];
-        foreach ($keys as $key) {
-            array_push($params, ...$this->encodedKeyValues($key));
+        if (1 === count($keys)) {
+            $fingerprint = array_key_first($keys);
+            $row = $this->row($keys[$fingerprint], $columns);
+
+            return false === $row ? [] : [$fingerprint => $row];
         }
 
-        // Preserve request positions independently of the result order.
-        $sql = $this->selectKeys(count($keys), $columns);
+        $columns = array_values(array_unique($columns));
+        $scope = [] === $this->mapping->scopeColumns ? [] : $this->sharedScope($keys);
+        $keyColumns = [] === $scope ? $this->keyColumns : $this->mapping->primaryKey;
+        $filters = [];
+        $scopeParams = [];
+        foreach ($scope as $column => $value) {
+            $filters[] = 'mapped_target.' . $this->sql->columns[$column]['assign'];
+            $scopeParams[] = $this->encodeColumnValue($column, $value);
+        }
+
+        if (1 === count($keyColumns)) {
+            return $this->rowsByIds($keys, $columns, $keyColumns[0], $filters, $scopeParams);
+        }
+
+        // Composite keys and mixed scopes must keep the values in each tuple paired.
+        $params = [];
+        foreach ($keys as $key) {
+            foreach ($keyColumns as $column) {
+                $params[] = $this->encodeColumnValue($column, $key->value($column));
+            }
+        }
+        array_push($params, ...$scopeParams);
+
+        $sql = $this->selectTuples(count($keys), $columns, $keyColumns, $filters);
+        $fingerprints = array_keys($keys);
         $mapped = [];
         foreach ($this->connection->fetchAllNumeric($sql, $params) as $row) {
             $index = (int) array_shift($row);
@@ -106,22 +132,78 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         return $mapped;
     }
 
-    /** @param list<string> $columns */
-    private function selectKeys(int $count, array $columns): string
+    /**
+     * @param non-empty-array<string, MappedKey> $keys
+     * @param list<string> $columns
+     * @param list<string> $filters
+     * @param list<mixed> $scopeParams
+     * @return array<string, array<string, mixed>>
+     */
+    private function rowsByIds(array $keys, array $columns, string $id, array $filters, array $scopeParams): array
     {
-        $projection = array_map($this->quoteColumn(...), $columns);
-        if ($count <= 2) {
-            // One or two point lookups cost less to plan than a join.
-            $suffix = sprintf(
-                ', %s FROM %s WHERE %s',
-                implode(', ', $projection),
-                $this->sql->table,
-                $this->sql->keyPredicate,
-            );
-            return 'SELECT 0' . $suffix . (1 === $count ? '' : ' UNION ALL SELECT 1' . $suffix);
+        $ids = [];
+        $fingerprints = [];
+        foreach ($keys as $fingerprint => $key) {
+            $value = $key->value($id);
+            $ids[] = $value;
+            $fingerprints[$value] = $fingerprint;
         }
 
-        [$aliases, $placeholders, $predicates] = $this->batchKeyColumns();
+        // Key codecs already canonicalized UUIDs and dates to strings.
+        $codec = $this->mapping->column($id)->codec;
+        $array = new ArrayCodec($codec instanceof IntegerCodec ? $codec : new TextCodec());
+        $column = $this->sql->columns[$id];
+        $filters[] = 'mapped_target.' . $column['identifier'] . ' = ANY(' . $column['parameter'] . '[])';
+
+        // ANY returns no ordinal. Reuse a projected ID or fetch it just for matching.
+        $position = array_search($id, $columns, true);
+        $projection = array_map($this->quoteColumn(...), $columns);
+        if (false === $position) {
+            $projection[] = $column['identifier'];
+        }
+        $sql = sprintf(
+            'SELECT %s FROM %s AS mapped_target WHERE %s',
+            implode(', ', $projection),
+            $this->sql->table,
+            implode(' AND ', $filters),
+        );
+        $mapped = [];
+        foreach ($this->connection->fetchAllNumeric($sql, [...$scopeParams, $array->encode($ids)]) as $row) {
+            $value = false === $position ? array_pop($row) : $row[$position];
+            $mapped[$fingerprints[$value]] = $this->decodeRow(array_combine($columns, $row));
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * Complete named keys may mix scopes. In that case keep every column in the join.
+     *
+     * @param non-empty-array<string, MappedKey> $keys
+     * @return array<string, int|string>
+     */
+    private function sharedScope(array $keys): array
+    {
+        $first = $keys[array_key_first($keys)];
+        $scope = new MappedKey(array_intersect_key($first->values, $this->mapping->scopeColumnSet));
+        foreach ($keys as $key) {
+            if (!$key->matches($scope)) {
+                return [];
+            }
+        }
+
+        return $scope->values;
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param list<string> $keyColumns
+     * @param list<string> $filters
+     */
+    private function selectTuples(int $count, array $columns, array $keyColumns, array $filters): string
+    {
+        $projection = array_map($this->quoteColumn(...), $columns);
+        [$aliases, $placeholders, $predicates] = $this->batchKeyColumns($keyColumns);
         $suffix = ', ' . implode(', ', $placeholders) . ')';
         $tuples = [];
         for ($index = 0; $index < $count; ++$index) {
@@ -129,12 +211,13 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
 
         return sprintf(
-            'SELECT incoming.ordinal, mapped_target.%s FROM %s AS mapped_target JOIN (VALUES %s) AS incoming(ordinal, %s) ON %s',
+            'SELECT incoming.ordinal, mapped_target.%s FROM %s AS mapped_target JOIN (VALUES %s) AS incoming(ordinal, %s) ON %s%s',
             implode(', mapped_target.', $projection),
             $this->sql->table,
             implode(', ', $tuples),
             implode(', ', $aliases),
             implode(' AND ', $predicates),
+            [] === $filters ? '' : ' WHERE ' . implode(' AND ', $filters),
         );
     }
 
@@ -592,13 +675,16 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
     }
 
-    /** @return array{list<string>, list<string>, list<string>} Incoming names, typed placeholders and join predicates. */
-    private function batchKeyColumns(): array
+    /**
+     * @param list<string> $keyColumns
+     * @return array{list<string>, list<string>, list<string>} Incoming names, typed placeholders and join predicates.
+     */
+    private function batchKeyColumns(array $keyColumns): array
     {
         $aliases = [];
         $placeholders = [];
         $where = [];
-        foreach ($this->keyColumns as $index => $column) {
+        foreach ($keyColumns as $index => $column) {
             $name = $this->quoteColumn($column);
             $aliases[] = 'key_' . $index;
             $placeholders[] = $this->sql->columns[$column]['parameter'];
@@ -617,7 +703,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $setColumns = array_keys($first->setColumns);
         $increments = array_keys($first->increments);
         $expectedColumns = array_keys($first->expectedColumns);
-        [$aliases, $placeholders, $where] = $this->batchKeyColumns();
+        [$aliases, $placeholders, $where] = $this->batchKeyColumns($this->keyColumns);
         $set = [];
         foreach ($setColumns as $index => $column) {
             $name = $this->quoteColumn($column);

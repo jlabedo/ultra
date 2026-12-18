@@ -97,9 +97,28 @@ final class SqlInspectionTest extends TestCase
         static::assertStringContainsString('ON CONFLICT ("id") DO UPDATE', $sql[0]);
         static::assertStringContainsString('mapped_target."tenant" = EXCLUDED."tenant"', $sql[0]);
         static::assertStringContainsString('mapped_target."region" = EXCLUDED."region"', $sql[0]);
-        static::assertStringContainsString('mapped_target."region" = incoming.key_1', $sql[1]);
-        static::assertStringContainsString('mapped_target."tenant" = incoming.key_2', $sql[1]);
+        static::assertStringContainsString('WHERE mapped_target."region" = ? AND mapped_target."tenant" = ?', $sql[1]);
         static::assertStringContainsString('WHERE "id" = ? AND "region" = ? AND "tenant" = ?', $sql[2]);
+
+        $this->trace->clear();
+        static::assertSame([['name' => 'y'], null, ['name' => 'y']], $rows->getMany(['y', 'z', 'y'], ['name'], $scope));
+        static::assertCount(1, $this->trace->entries());
+        static::assertStringContainsString('"id" = ANY(?::text[])', $this->trace->entries()[0]->sql);
+        static::assertSame([1, 'a', '{"y","z"}'], array_values($this->trace->entries()[0]->parameters));
+
+        $this->trace->clear();
+        static::assertSame(
+            [['name' => 'x'], ['name' => 'y'], null, null],
+            $rows->getMany([
+                ['id' => 'x'] + $scope,
+                ['id' => 'y'] + $scope,
+                ['id' => 'x', 'region' => 2, 'tenant' => 'a'],
+                ['id' => 'y', 'region' => 1, 'tenant' => 'b'],
+            ], ['name']),
+        );
+        static::assertCount(1, $this->trace->entries());
+        static::assertStringContainsString('JOIN (VALUES', $this->trace->entries()[0]->sql);
+        static::assertCount(12, $this->trace->entries()[0]->parameters);
     }
 
     #[TestWith([false], 'default')]
@@ -942,7 +961,7 @@ final class SqlInspectionTest extends TestCase
             $rows->getMany([$first, strtolower($first)], ['status']),
         );
         static::assertCount(1, $this->trace->entries());
-        static::assertStringNotContainsString('JOIN', $this->trace->entries()[0]->sql);
+        static::assertStringContainsString('WHERE "id" = ?', $this->trace->entries()[0]->sql);
         $this->trace->clear();
 
         static::assertSame([], $rows->getMany([]));
@@ -953,8 +972,8 @@ final class SqlInspectionTest extends TestCase
         );
         $entries = $this->trace->entries();
         static::assertCount(1, $entries);
-        static::assertCount(2, $entries[0]->parameters);
-        static::assertStringNotContainsString('JOIN', $entries[0]->sql);
+        static::assertCount(1, $entries[0]->parameters);
+        static::assertStringContainsString('"id" = ANY(?::uuid[])', $entries[0]->sql);
         $this->trace->clear();
 
         $missing = 'cccc0000-0000-0000-0000-000000000003';
@@ -963,7 +982,7 @@ final class SqlInspectionTest extends TestCase
             $rows->getMany([$second, $missing, $first], ['status']),
         );
         static::assertCount(1, $this->trace->entries());
-        static::assertStringContainsString('JOIN (VALUES', $this->trace->entries()[0]->sql);
+        static::assertSame($entries[0]->sql, $this->trace->entries()[0]->sql);
         $this->trace->clear();
 
         static::assertSame(
