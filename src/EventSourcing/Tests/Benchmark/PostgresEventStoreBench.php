@@ -228,6 +228,9 @@ final class PostgresEventStoreBench
         if (!in_array($indexState, ['maintained', 'post-ingest'], true)) {
             throw new \InvalidArgumentException('ULTRA_BENCH_INDEX_STATE must be maintained or post-ingest.');
         }
+        $connection = PostgresConnectionSupport::connection(
+            getenv('ULTRA_TEST_POSTGRES_DSN') ?: 'pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test',
+        );
         foreach (PostgresTestSupport::supportedImplementations() as $implementation) {
             foreach (PostgresTestSupport::supportedLockStrategies() as $lockStrategy) {
                 $params = [
@@ -240,9 +243,7 @@ final class PostgresEventStoreBench
                     'pageSize' => self::positiveEnvironment('ULTRA_BENCH_PAGE_SIZE', 1000),
                     'streamCount' => self::positiveEnvironment('ULTRA_BENCH_STREAM_COUNT', 200),
                     'writeBatchSize' => 1,
-                    'driver' => PostgresConnectionSupport::connection(
-                        getenv('ULTRA_TEST_POSTGRES_DSN') ?: 'pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test',
-                    )->getParams()['driver'],
+                    'driver' => PostgresConnectionSupport::driverName($connection),
                 ];
                 // PHPBench matches baselines by parameter-set name, not by parameter values.
                 $fingerprint = substr(hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)), 0, 10);

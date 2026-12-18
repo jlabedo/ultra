@@ -1,0 +1,95 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\Postgres\Tests;
+
+use InvalidArgumentException;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres\Result;
+
+final class PipelineTest extends PostgresTestCase
+{
+    public function test_mixed_executions_share_one_implicit_transaction_and_return_independent_results_in_order(): void
+    {
+        self::assertSame([], $this->db->pipeline([]));
+        $this->db->exec('CREATE TEMP TABLE numbers (n integer)');
+        $insert = $this->db->prepare('INSERT INTO numbers VALUES (?) RETURNING n, txid_current() AS tx');
+        $insert->bindValue(1, 7);
+        [$one, $two, $update, $all, $empty] = $this->db->pipeline([
+            $insert,
+            [$insert, [8]],
+            ['UPDATE numbers SET n = n + :increment', ['increment' => 2]],
+            'SELECT * FROM numbers ORDER BY n',
+            'SELECT 1 AS value WHERE false',
+        ]);
+        self::assertSame([9, 10], $all->fetchAll(Result::FETCH_COLUMN));
+        self::assertSame(2, $update->rowCount());
+        self::assertSame(1, $empty->columnCount());
+        self::assertSame(0, $empty->rowCount());
+        $a = $one->fetch();
+        self::assertSame(7, $a['n']);
+        self::assertSame(['n' => 8, 'tx' => $a['tx']], $two->fetch());
+        self::assertFalse($this->db->inTransaction());
+    }
+
+    public function test_error_rolls_back_implicit_work_skips_the_tail_and_resynchronizes(): void
+    {
+        $this->db->exec('CREATE TEMP TABLE numbers (n integer UNIQUE); CREATE TEMP SEQUENCE seen');
+        try {
+            $this->db->pipeline([
+                "INSERT INTO numbers VALUES (nextval('seen'))",
+                ['INSERT INTO numbers VALUES (?)', [1]],
+                "SELECT nextval('seen')",
+            ]);
+            self::fail('Expected unique violation.');
+        } catch (PostgresException $error) {
+            self::assertSame(1, $error->pipelineIndex);
+            self::assertSame('23505', $error->sqlState);
+        }
+        self::assertFalse($this->db->inTransaction());
+        self::assertSame('1', $this->db->lastInsertId('seen'));
+        self::assertSame([], $this->db->query('TABLE numbers')->fetchAll());
+    }
+
+    public function test_explicit_transaction_stays_aborted_until_rollback(): void
+    {
+        $this->db->beginTransaction();
+        try {
+            $this->db->pipeline(['SELECT 1', 'SELECT 1/0']);
+            self::fail('Expected division by zero.');
+        } catch (PostgresException $error) {
+            self::assertSame('22012', $error->sqlState);
+        }
+        self::assertTrue($this->db->inTransaction());
+        $this->db->rollBack();
+        self::assertSame(42, $this->db->query('SELECT 42')->fetchColumn());
+    }
+
+    public function test_client_binding_failure_sends_nothing(): void
+    {
+        $this->db->exec('CREATE TEMP SEQUENCE seen');
+        try {
+            $this->db->pipeline(["SELECT nextval('seen')", ['SELECT ?::int', [1, 2]]]);
+            self::fail('Expected a binding error.');
+        } catch (InvalidArgumentException) {
+            self::assertSame(1, $this->db->query("SELECT nextval('seen')")->fetchColumn());
+        }
+    }
+
+    public function test_large_bidirectional_batches_keep_frame_boundaries(): void
+    {
+        $statement = $this->db->prepare('SELECT ?::text');
+        $value = str_repeat('abcdefghij', 10_000);
+        $queries = [];
+        for ($i = 0; $i < 80; ++$i) {
+            $queries[] = [$statement, [$value . $i]];
+        }
+
+        $results = $this->db->pipeline($queries);
+        self::assertCount(80, $results);
+        foreach ($results as $i => $result) {
+            self::assertSame($value . $i, $result->fetchColumn());
+        }
+    }
+}

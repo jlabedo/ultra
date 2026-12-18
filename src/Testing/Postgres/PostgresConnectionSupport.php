@@ -19,11 +19,19 @@ final class PostgresConnectionSupport
     {
         return DriverManager::getConnection(
             new DsnParser([
+                'ultra_pgsql' => \Ultra\Postgres_DBAL\Driver::class,
                 'postgres' => 'pgsql',
                 'postgresql' => 'pgsql',
             ])->parse($dsn),
             $configuration,
         );
+    }
+
+    public static function driverName(Connection $connection): string
+    {
+        $params = $connection->getParams();
+
+        return $params['driver'] ?? $connection->getDriver()::class;
     }
 
     /** Callers reset borrowed connections; shutdown closes each named session. */

@@ -1,0 +1,144 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\Postgres\Tests;
+
+use InvalidArgumentException;
+use Ultra\Postgres\Connection;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres\Result;
+use Ultra\Postgres\Statement;
+
+final class ConnectionTest extends PostgresTestCase
+{
+    public function test_session_tracks_server_parameters_and_transaction_state_even_for_sql_commands(): void
+    {
+        self::assertSame($this->db->query('SELECT pg_backend_pid()')->fetchColumn(), $this->db->getPid());
+        self::assertSame('UTF8', $this->db->parameterStatus('client_encoding'));
+        $this->db->exec('BEGIN');
+        self::assertTrue($this->db->inTransaction());
+        $this->db->exec("SET LOCAL application_name = 'temporary'");
+        self::assertSame('temporary', $this->db->parameterStatus('application_name'));
+        $this->db->rollBack();
+        self::assertFalse($this->db->inTransaction());
+        self::assertNotSame('temporary', $this->db->parameterStatus('application_name'));
+        $this->db->beginTransaction();
+        $this->db->commit();
+        self::assertFalse($this->db->inTransaction());
+        $this->db->close();
+        $this->expectException(PostgresException::class);
+        $this->db->query('SELECT 1');
+    }
+
+    public function test_fetch_defaults_apply_to_queries_prepared_statements_and_pipeline_results(): void
+    {
+        $db = new Connection($this->dsn, options: [
+            Connection::ATTR_DEFAULT_FETCH_MODE => Result::FETCH_NUM,
+            Connection::ATTR_TIMEOUT => 15,
+        ]);
+        self::assertSame('pgsql', $db->getAttribute(Connection::ATTR_DRIVER_NAME));
+        self::assertSame(15, $db->getAttribute(Connection::ATTR_TIMEOUT));
+        self::assertSame(
+            $db->query('SHOW server_version')->fetchColumn(),
+            $db->getAttribute(Connection::ATTR_SERVER_VERSION),
+        );
+        $statement = $db->prepare('SELECT 2 AS n');
+        self::assertSame([1], $db->query('SELECT 1')->fetch());
+        $statement->execute();
+        self::assertSame([2], $statement->fetch());
+        self::assertSame([2], $db->pipeline([$statement])[0]->fetch());
+        $db->setAttribute(Connection::ATTR_DEFAULT_FETCH_MODE, Result::FETCH_ASSOC);
+        self::assertSame(['n' => 3], $db->query('SELECT 3 AS n')->fetch());
+    }
+
+    public function test_prepared_bindings_keep_references_and_binary_values_separate_from_sql(): void
+    {
+        $statement = $this->db->prepare('SELECT :a::int + :a AS total, :b::bytea AS bytes, :c::text AS label');
+        $i = 12;
+        $bytes = "\0\xff'\\";
+        $text = "a'; SELECT 2; -- \\é";
+        $statement->bindValue(':c', $text);
+        $statement->bindParam('a', $i);
+        $statement->bindValue('b', $bytes, Statement::PARAM_LOB);
+        $statement->execute();
+        self::assertSame(['total' => 24, 'bytes' => $bytes, 'label' => $text], $statement->fetch());
+        $i = 15;
+        $statement->execute();
+        self::assertSame(30, $statement->fetchColumn());
+        self::assertFalse($statement->fetch());
+        self::assertSame(3, $statement->columnCount());
+        self::assertSame(17, $statement->getColumnMeta(1)['pgsql:oid']);
+        self::assertSame(1, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+        unset($statement);
+        self::assertSame(0, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+        self::assertSame($text, $this->db->query('SELECT ' . $this->db->quote($text))->fetchColumn());
+        self::assertSame('"a""b"', $this->db->escapeIdentifier('a"b'));
+    }
+
+    public function test_markers_respect_literals_comments_casts_and_json_operators(): void
+    {
+        $statement = $this->db->prepare(<<<'SQL'
+            SELECT '?' AS "?:name", ':it''s', E'\'?', $tag$? :a$tag$, $$:foo$$,
+                   /* ? /* :x */ ? */ ?::int, -- ?
+                   '{"x":true}'::jsonb ?? ?::text
+            SQL);
+        $statement->execute([42, 'x']);
+        self::assertSame(['?', ":it's", "'?", '? :a', ':foo', 42, true], $statement->fetch(Result::FETCH_NUM));
+        self::assertSame(5, $this->db->query('SELECT $2::int - $1::int', [8, 13])->fetchColumn());
+        $this->expectException(InvalidArgumentException::class);
+        $this->db->prepare('SELECT :a, ?');
+    }
+
+    public function test_result_modes_and_multiple_rowsets_preserve_nulls_and_false_values(): void
+    {
+        $result = $this->db->query('SELECT false, NULL, 2.5::float8, 123.450::numeric; SELECT 1 AS a, 2 AS b');
+        self::assertSame([false, null, 2.5, '123.450'], $result->fetch(Result::FETCH_NUM));
+        self::assertTrue($result->nextRowset());
+        $result->bindColumn('b', $b);
+        self::assertSame(1, $result->fetchObject()->a);
+        self::assertSame(2, $b);
+        self::assertFalse($result->nextRowset());
+        $pairs = $this->db->query("VALUES ('a', 1), ('b', 2)");
+        self::assertSame(['a' => 1, 'b' => 2], $pairs->fetchAll(Result::FETCH_KEY_PAIR));
+        $bools = $this->db->query('VALUES (false), (true), (null)', Result::FETCH_COLUMN);
+        self::assertSame([false, true, null], iterator_to_array($bools));
+    }
+
+    public function test_command_counts_sequence_values_and_error_details_survive_statement_reuse(): void
+    {
+        $this->db->exec('CREATE TEMP TABLE items (id serial, label text UNIQUE)');
+        $statement = $this->db->prepare('INSERT INTO items (label) VALUES (?)');
+        $statement->execute(['a']);
+        self::assertSame(1, $statement->rowCount());
+        self::assertSame('1', $this->db->lastInsertId());
+        self::assertSame('1', $this->db->lastInsertId('items_id_seq'));
+        try {
+            $statement->execute(['a']);
+            self::fail('Expected unique violation.');
+        } catch (PostgresException $error) {
+            self::assertSame('23505', $error->sqlState);
+            self::assertSame('items', $error->fields['t']);
+            self::assertSame('23505', $statement->errorCode());
+            self::assertSame($statement->errorInfo(), $this->db->errorInfo());
+        }
+        $statement->execute(['b']);
+        self::assertSame('00000', $statement->errorCode());
+        self::assertSame(2, $this->db->exec('DELETE FROM items'));
+    }
+
+    public function test_notifications_are_received_both_during_and_between_queries(): void
+    {
+        $other = new Connection($this->dsn);
+        $channel = 'ultra_' . $this->db->getPid();
+        $this->db->exec("LISTEN {$channel}");
+        self::assertFalse($this->db->getNotify());
+        $other->query("SELECT pg_notify(?, 'first')", [$channel]);
+        self::assertSame(
+            ['message' => $channel, 'pid' => $other->getPid(), 'payload' => 'first'],
+            $this->db->getNotify(1000),
+        );
+        $this->db->exec("NOTIFY {$channel}, 'second'");
+        self::assertSame('second', $this->db->getNotify()['payload']);
+    }
+}

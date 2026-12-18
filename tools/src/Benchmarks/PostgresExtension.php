@@ -40,7 +40,7 @@ final class PostgresExtension implements ExtensionInterface, ProviderInterface
                   'jit', 'autovacuum', 'gin_pending_list_limit') ORDER BY name",
             );
             return new Information('postgres', [
-                'driver' => $connection->getParams()['driver'],
+                'driver' => \Ultra\Testing\PostgresConnectionSupport::driverName($connection),
                 'dbal' => \Composer\InstalledVersions::getPrettyVersion('doctrine/dbal'),
                 ...$settings,
             ]);

@@ -1,0 +1,81 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ultra\Postgres\Internal;
+
+use Ultra\Postgres\PostgresException;
+
+/** @internal Shared across executions of a prepared statement. */
+final class Columns
+{
+    /** @var list<string> */
+    public private(set) array $names = [];
+
+    /** @var list<int> */
+    public private(set) array $types = [];
+
+    /** @var list<array<string, int|string>> */
+    public private(set) array $metadata = [];
+
+    public function __construct(string $description = '')
+    {
+        if ('' === $description) {
+            return;
+        }
+
+        $count = unpack('n', $description)[1];
+        $offset = 2;
+        for ($i = 0; $i < $count; ++$i) {
+            $end = strpos($description, "\0", $offset);
+            if (false === $end || ($end + 19) > strlen($description)) {
+                throw new PostgresException('Invalid PostgreSQL RowDescription.');
+            }
+
+            $name = substr($description, $offset, $end - $offset);
+            $field = unpack('Ntable/ncolumn/Ntype/nsize/Nmodifier/nformat', $description, $end + 1);
+            $this->names[] = $name;
+            $this->types[] = $field['type'];
+            $this->metadata[] = [
+                'name' => $name,
+                'pgsql:oid' => $field['type'],
+                'pgsql:table_oid' => $field['table'],
+                'pgsql:column' => $field['column'],
+                'len' => 65_535 === $field['size'] ? -1 : $field['size'],
+            ];
+            $offset = $end + 19;
+        }
+    }
+
+    /** @return list<null|bool|int|float|string> */
+    public function decode(string $row): array
+    {
+        $offset = 2;
+        $values = [];
+        foreach ($this->types as $oid) {
+            $length = unpack('N', $row, $offset)[1];
+            $offset += 4;
+            if (0xffff_ffff === $length) {
+                $values[] = null;
+                continue;
+            }
+
+            $text = substr($row, $offset, $length);
+            $offset += $length;
+            $values[] = match ($oid) {
+                16 => 't' === $text,
+                20, 21, 23, 26 => (int) $text,
+                700, 701 => match ($text) {
+                    'Infinity' => INF,
+                    '-Infinity' => -INF,
+                    'NaN' => NAN,
+                    default => floatval($text),
+                },
+                17 => str_starts_with($text, '\\x') ? hex2bin(substr($text, 2)) : stripcslashes($text),
+                default => $text,
+            };
+        }
+
+        return $values;
+    }
+}
