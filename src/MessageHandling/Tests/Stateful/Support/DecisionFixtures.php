@@ -945,6 +945,37 @@ final readonly class InspectBareUuidCourse
 }
 
 #[Query]
+final readonly class IsCourseFull
+{
+    public function __construct(
+        public string $courseId,
+    ) {}
+
+    #[Handles]
+    #[StateReader]
+    public function read(CourseCapacityState $course): bool
+    {
+        return $course->isFull();
+    }
+}
+
+#[Query]
+final readonly class ReadOrderForCourse
+{
+    public function __construct(
+        public string $orderId,
+        public string $courseId,
+    ) {}
+
+    #[Handles]
+    #[StateReader]
+    public function read(DecisionOrderState $order, CourseCapacityState $course): ?string
+    {
+        return $course->exists() ? $order->status : null;
+    }
+}
+
+#[Query]
 final readonly class ReadOrderByStateIdConvention
 {
     public function __construct(

@@ -10,6 +10,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\Uid\Uuid;
 use Ultra\Container\ContainerExtension;
 use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
+use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
@@ -91,7 +92,11 @@ final class StateInjectionTest extends DecisionTestCase
 
     public function test_scope_filters_every_alias_branch_even_when_another_state_loads_the_event(): void
     {
-        $container = $this->multiTagApplication(InspectScopedCourses::class, StudentScopedCourses::class)->boot();
+        $container = $this->multiTagApplication(
+            InspectScopedCourses::class,
+            ReadScopedCourses::class,
+            StudentScopedCourses::class,
+        )->boot();
         $events = [];
         foreach (['ada', 'grace'] as $student) {
             $events[] = new \Ultra\EventStore\Event(
@@ -108,7 +113,10 @@ final class StateInjectionTest extends DecisionTestCase
             }
         }
         $container->get(InMemoryEventStore::class)->append($events);
-        static::assertSame(3, $container->get('test.mediator')->send(new InspectScopedCourses('c', 'ada')));
+        $mediator = $container->get('test.mediator');
+        static::assertSame(3, $mediator->send(new InspectScopedCourses('c', 'ada')));
+        static::assertSame(3, $mediator->send(new ReadScopedCourses('c', 'ada')));
+        static::assertSame(0, $mediator->send(new ReadScopedCourses('c', 'other')));
     }
 
     public static function multiTagHandlerOrganizations(): iterable
@@ -450,6 +458,45 @@ final class StateInjectionTest extends DecisionTestCase
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('Scope of table "decision_products" changed during compilation.');
         $app->boot();
+    }
+
+    public function test_reader_replays_only_the_requested_course_without_a_state_store(): void
+    {
+        $container = $this->courseApplication(IsCourseFull::class)->boot();
+        $mediator = $container->get('test.mediator');
+        $mediator->send(new CreateCourseCommand('course', 'Math', 1000));
+        $events = [];
+        for ($index = 0; $index < 1000; ++$index) {
+            $events[] = new \Ultra\EventStore\Event(
+                'student.subscribed',
+                ['courseId' => 'course', 'studentId' => (string) $index],
+                ['course' => 'course', 'student' => (string) $index],
+            );
+        }
+        $container->get(InMemoryEventStore::class)->append($events);
+
+        static::assertTrue($mediator->send(new IsCourseFull('course')));
+        static::assertFalse($mediator->send(new IsCourseFull('other')));
+    }
+
+    public function test_reader_injects_stored_and_event_sourced_states_in_signature_order(): void
+    {
+        $database = new InMemoryRowDatabase();
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'order', 'status' => 'paid']);
+        $container = $this->application(
+            [
+                DecisionOrderState::class,
+                CourseCapacityState::class,
+                CreateCourseCommand::class,
+                ReadOrderForCourse::class,
+            ],
+            [CourseCreated::class],
+            $database,
+        )->boot();
+        $mediator = $container->get('test.mediator');
+        $mediator->send(new CreateCourseCommand('course', 'Math', 12));
+
+        static::assertSame('paid', $mediator->send(new ReadOrderForCourse('order', 'course')));
     }
 
     public function test_stored_states_bind_by_state_id_without_considering_the_bare_property(): void

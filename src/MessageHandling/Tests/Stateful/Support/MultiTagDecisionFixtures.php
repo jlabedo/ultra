@@ -12,9 +12,12 @@ use Ultra\EventSourcedState\Tests\Example\Event\StudentTransferred;
 use Ultra\EventSourcedState\Tests\Example\State\CourseStudentActivityState;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
+use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\Messages\Attribute\Command;
+use Ultra\Messages\Attribute\Query;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
 use Ultra\StatefulMessageHandling\Attribute\Decision;
+use Ultra\StatefulMessageHandling\Attribute\StateReader;
 
 #[EventSourcedEntity(tags: ['course', 'student'], aliases: ['previousCourse' => 'course'])]
 final class CourseStudentPairState
@@ -67,6 +70,22 @@ final readonly class InspectScopedCourses
 
     #[Decision]
     public function decide(StudentScopedCourses $courses, CourseStudentActivityState $activity): int
+    {
+        return $courses->changes;
+    }
+}
+
+#[Query]
+final readonly class ReadScopedCourses
+{
+    public function __construct(
+        public string $courseId,
+        public string $studentId,
+    ) {}
+
+    #[Handles]
+    #[StateReader]
+    public function read(StudentScopedCourses $courses): int
     {
         return $courses->changes;
     }

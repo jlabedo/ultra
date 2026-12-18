@@ -12,6 +12,7 @@ use Ultra\CacheRefresh\RefreshExecutor;
 use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshUnitOfWork;
 use Ultra\CacheRefresh\RefreshWaitResult;
+use Ultra\CacheRefresh\RefreshWork;
 use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeCursor;
 use Ultra\CacheRefresh\ScopeResult;
@@ -55,6 +56,35 @@ final class InMemoryCacheRefreshTest extends TestCase
         self::assertFalse($cache->processOne(['family' => $work], static fn(string $key): bool => false));
         self::assertTrue($cache->processOne(['family' => $work]));
         self::assertFalse($cache->processOne(['family' => $work]));
+    }
+
+    public function test_a_traversal_is_complete_only_after_its_last_page_retains_a_cursor(): void
+    {
+        $storage = new InMemoryStorage();
+        $cache = new InMemoryCacheRefresh($storage, new InMemoryTransactionManager($storage));
+        $handler = $this->createStub(RefreshWork::class);
+        $handler->method('traverse')->willReturn(new TraversalResult('page', true), new TraversalResult('', false));
+        self::assertFalse($cache->hasCompletedTraversal('work'));
+        self::assertFalse($cache->isUpToDate('work'));
+        $cache->activate('work', 'family', 'key', schedule: false);
+        self::assertFalse($cache->isUpToDate('work'));
+        $cache->invalidate([['work' => 'work']]);
+        self::assertFalse($cache->hasCompletedTraversal('work'));
+        self::assertFalse($cache->isUpToDate('work'));
+        self::assertTrue($cache->processOne(['family' => $handler]));
+        self::assertFalse($cache->hasCompletedTraversal('work'));
+        self::assertFalse($cache->isUpToDate('work'));
+        self::assertTrue($cache->processOne(['family' => $handler]));
+        self::assertTrue($cache->hasCompletedTraversal('work'));
+        self::assertTrue($cache->isUpToDate('work'));
+        $handler->method('refreshScopes')->willReturn(new ScopeResult());
+        $cache->invalidate([['work' => 'work', 'tag' => 'Alice']]);
+        self::assertFalse($cache->isUpToDate('work'));
+        self::assertTrue($cache->processOne(['family' => $handler]));
+        self::assertTrue($cache->isUpToDate('work'));
+        $cache->invalidate([['work' => 'work']]);
+        self::assertFalse($cache->isUpToDate('work'));
+        self::assertTrue($cache->hasCompletedTraversal('work'));
     }
 
     public function test_invalid_results_leave_the_request_and_receipt_pending_until_a_valid_retry(): void

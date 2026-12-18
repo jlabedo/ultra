@@ -22,9 +22,10 @@ Other value types fail with `LogicException` identifying the state parameter and
 | Attribute | Target | Purpose |
 |-----------|--------|---------|
 | `#[Decision]` | Method | Routes the message and applies decision effects. |
+| `#[StateReader]` | Method | Injects event-sourced and stored states into a `#[Handles]` method for reading. |
 | `#[Command]` | Class | Identifies a command for the mediator and for returned effects. |
 | `#[Query]` | Class | Identifies a query for a regular `#[Handles]` method. |
-| `#[EventSourcedEntity(tags: ['course', 'student'])]` | Class | Marks a decision state and declares its identity tags. Decision handlers require at least one tag and bind one value per tag. Aliases reuse their target tag’s value; see [state matching and aliases](../event-sourcing/states.md). |
+| `#[EventSourcedEntity(tags: ['course', 'student'])]` | Class | Declares the identity tags of an event-sourced state. Decisions and readers require at least one tag and bind one value per tag. Aliases reuse their target tag’s value; see [state matching and aliases](../event-sourcing/states.md). |
 | `#[EventSourcingHandler]` | Method | Marks a public event replay handler on a state / entity. |
 | `#[Event('type.name')]` | Class | Registers an event type by name. |
 | `#[DomainIdentifier('name')]` | Property | Declares an identifier for event storage and query matching. See [decision effects](stateful.md#event-publication-and-commit). |
@@ -143,7 +144,7 @@ final readonly class BookRoom
   loaded or expected. A state depending on a nullable state must therefore be nullable itself. Every loaded state is
   expected, and the expectation is checked at flush even if the state is not saved, so a concurrent change to a
   source row (the member moved company) makes the flush fail.
-- Stored-state `#[StateReader]` handlers use the same binding and loading rules; see [their consistency responsibilities](stateful.md#consistency-responsibilities).
+- `#[StateReader]` uses the same binding and dependency rules for both kinds of state. See [reader consistency responsibilities](stateful.md#consistency-responsibilities).
 - A method bound by convention adds a loading round without any attribute on the parameter: read the message's id
   methods to see a handler's dependencies.
 - Limitation: a method can only depend on states of the same flavor. An event-sourced state cannot feed a state-store

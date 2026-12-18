@@ -48,18 +48,7 @@ final readonly class EventSourcedDecisionStates
             $prepared = [];
             foreach ($ids as $position => $tagValues) {
                 $binding = $config['bindings'][$position];
-                $identifiers = [];
-                foreach ($tagValues as $tag => $id) {
-                    if (!is_string($id) && !$id instanceof \Stringable) {
-                        throw new \LogicException(sprintf(
-                            'Id of state parameter "%s" for tag "%s" must be string or Stringable, got %s.',
-                            $binding['parameterName'],
-                            $tag,
-                            get_debug_type($id),
-                        ));
-                    }
-                    $identifiers[] = new DomainIdentifier((string) $tag, $id);
-                }
+                $identifiers = self::identifiers($binding['parameterName'], $tagValues);
                 $loader = $this->stateStore->loader($binding['stateClass']);
                 $prepared[$position] = [$loader, $identifiers, $loader->query(...$identifiers)];
             }
@@ -77,6 +66,48 @@ final readonly class EventSourcedDecisionStates
         });
 
         return [$states, $appendConditions];
+    }
+
+    /**
+     * @param Plan $config
+     * @return list<?object>
+     */
+    public function read(array $config, object $message): array
+    {
+        return StateBindings::load($config, $message, function (array $ids) use ($config): array {
+            $states = [];
+            foreach ($ids as $position => $tagValues) {
+                $binding = $config['bindings'][$position];
+                $states[$position] = $this->stateStore->load($binding['stateClass'], ...self::identifiers(
+                    $binding['parameterName'],
+                    $tagValues,
+                ));
+            }
+
+            return $states;
+        });
+    }
+
+    /**
+     * @param array<array-key, mixed> $tagValues
+     * @return list<DomainIdentifier>
+     */
+    private static function identifiers(string $parameterName, array $tagValues): array
+    {
+        $identifiers = [];
+        foreach ($tagValues as $tag => $id) {
+            if (!is_string($id) && !$id instanceof \Stringable) {
+                throw new \LogicException(sprintf(
+                    'Id of state parameter "%s" for tag "%s" must be string or Stringable, got %s.',
+                    $parameterName,
+                    $tag,
+                    get_debug_type($id),
+                ));
+            }
+            $identifiers[] = new DomainIdentifier((string) $tag, $id);
+        }
+
+        return $identifiers;
     }
 
     private static function isStateClass(string $class): bool
@@ -103,7 +134,7 @@ final readonly class EventSourcedDecisionStates
         $entity = $attributes[0]->newInstance();
         if ([] === $entity->tags) {
             throw new \LogicException(sprintf(
-                'Decision handler state class %s must declare at least one event-sourced tag.',
+                'State class %s must declare at least one event-sourced tag.',
                 $stateClass,
             ));
         }

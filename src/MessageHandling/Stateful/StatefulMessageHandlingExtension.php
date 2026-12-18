@@ -48,11 +48,12 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                         new Reference(StateStore::class),
                         new Reference(StateMetadataRegistry::class),
                     ]));
-
-                    $container->setDefinition(StateStoreReadAspect::class, new Definition(StateStoreReadAspect::class, [
-                        $stored,
-                    ])->addTag(MessageHandlingTagNames::ASPECT, $matcher));
                 }
+
+                $container->setDefinition(StateReaderAspect::class, new Definition(StateReaderAspect::class, [
+                    $stored,
+                    $eventSourced,
+                ])->addTag(MessageHandlingTagNames::ASPECT, $matcher));
 
                 $container->setDefinition(DecisionAspect::class, new Definition(DecisionAspect::class, [
                     $stored,
