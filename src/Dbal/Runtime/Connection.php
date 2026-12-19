@@ -6,7 +6,7 @@ namespace Ultra\Dbal;
 
 use Ultra\Transaction\TransactionManager;
 
-/** One PostgreSQL session. Immediate operations and pipeline groups share its transaction. */
+/** One PostgreSQL session. Immediate operations and pipeline groups share any active transaction. */
 interface Connection
 {
     public function transactions(): TransactionManager;
@@ -26,6 +26,7 @@ interface Connection
     public function execute(string $sql, array $params = []): int;
 
     /**
+     * Without an explicit transaction, writes can commit before validation or scope exit.
      * @template T
      * @param callable(Pipeline): T $work
      * @return T

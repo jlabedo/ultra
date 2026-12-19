@@ -76,11 +76,8 @@ final class Connection implements Contract
     public function pipeline(callable $work): mixed
     {
         $this->assertAvailable();
-        if (!$this->transactions->isTransactionActive()) {
-            throw new LogicException('A pipeline requires an active transaction.');
-        }
         // A private executor keeps using the very same Doctrine session and middleware.
-        $pipeline = new Pipeline(clone $this);
+        $pipeline = new Pipeline(clone $this, deferErrors: !$this->transactions->isTransactionActive());
         $this->busy = true;
         try {
             $value = $work($pipeline);

@@ -184,8 +184,8 @@ final class Connection
      */
     public function withPipeline(callable $work): mixed
     {
-        if ('T' !== $this->session->transaction) {
-            throw new LogicException('A pipeline scope requires an active transaction.');
+        if ('E' === $this->session->transaction) {
+            throw new LogicException('Transaction failed and must be rolled back.');
         }
 
         return $this->session->withPipeline(new PipelineGroup($this, $this->session), $work);

@@ -257,9 +257,32 @@ dates and binary payloads explicitly before submission. Booleans use PostgreSQL 
 use PHP string conversion. Row values follow the driver's PostgreSQL decoding. Use SQL casts or
 column codecs when types matter. `Sql::identifier()` quotes a single name, including literal dots.
 
-Call `pipeline()` in an active transaction. Use only its argument for SQL inside the callback.
-Keep commit, rollback and transaction control SQL outside it. A scope neither opens a transaction
-nor establishes a savepoint. Roll back after any failure.
+Call `pipeline()` with or without an active transaction. Use only its argument for SQL inside
+the callback. Keep transaction control outside the pipeline. For example, independent reads
+can share a pipeline in autocommit mode.
+
+```php
+[$count, $latest] = $db->pipeline(static function (Ultra\Dbal\Pipeline $pipe): array {
+    $count = $pipe->query('SELECT count(*) FROM documents');
+    $latest = $pipe->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
+
+    return [$count->await()->fetchOne(), $latest->await()->fetchOne()];
+});
+```
+
+In autocommit mode the native adapter commits each successful group at Sync, before PHP runs
+its validations. The Doctrine adapter commits each successful command separately. A failed
+`then()` cannot undo those writes. For example, with a native group size of 64, a failure on
+insert 65 can leave the first 64 rows committed. For all-or-nothing writes, wrap the pipeline
+in a [transaction](#validating-writes) and roll back on failure.
+
+In autocommit mode the first `await()` on any future in a pending group reports SQL and
+validation failures for the whole group, even from a later command. Explicit synchronization,
+an automatic group limit or scope exit can surface the error first. The same failure escapes
+the scope even if caught inside it. Futures from earlier successful groups keep their values.
+Doctrine executes commands and callbacks immediately, skips further work after a failure and
+defers reporting it until synchronization. In an explicit transaction Doctrine still throws
+immediately.
 
 - `query()` returns a `Future<Result>` and `execute()` a `Future<int>`. Commands execute in
   submission order. A driver may finish each immediately or send several before checking replies.

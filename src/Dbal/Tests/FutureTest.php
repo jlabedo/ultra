@@ -101,6 +101,43 @@ final class FutureTest extends PostgresTestCase
         $this->db->rollBack();
     }
 
+    public function test_autocommit_commits_at_the_group_limit_and_reports_ignored_sql_errors_on_exit(): void
+    {
+        $this->db->exec('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
+        try {
+            new Native($this->db, 2)->pipeline(static function (Pipeline $pipe): void {
+                foreach ([1, 2, 3, 1] as $id) {
+                    $pipe->execute('INSERT INTO pending VALUES (?)', [$id]);
+                }
+            });
+            self::fail('The second group must fail.');
+        } catch (DatabaseException $failure) {
+            self::assertSame('23505', $failure->sqlState);
+        }
+        self::assertFalse($this->db->inTransaction());
+        self::assertSame(
+            [1, 2],
+            $this->db->query('TABLE pending ORDER BY id')->fetchAll(\Ultra\Postgres\Result::FETCH_COLUMN),
+        );
+    }
+
+    public function test_an_aborted_transaction_still_requires_rollback_before_a_pipeline(): void
+    {
+        $this->db->beginTransaction();
+        try {
+            $this->db->query('SELECT 1 / 0');
+        } catch (PostgresException $error) {
+            self::assertSame('22012', $error->sqlState);
+        }
+        try {
+            new Native($this->db)->pipeline(static fn() => self::fail('The transaction is aborted.'));
+        } catch (LogicException $error) {
+            self::assertStringContainsString('rolled back', $error->getMessage());
+        } finally {
+            $this->db->rollBack();
+        }
+    }
+
     public function test_a_callback_can_report_a_conflict_before_a_later_sql_failure(): void
     {
         $this->db->beginTransaction();
@@ -200,15 +237,8 @@ final class FutureTest extends PostgresTestCase
         self::assertSame(1, $this->db->query('SELECT 1')->fetchColumn());
     }
 
-    public function test_the_scope_reserves_a_live_transaction_and_cannot_be_reentered_or_reused(): void
+    public function test_the_scope_reserves_the_session_and_cannot_be_reentered_or_reused(): void
     {
-        try {
-            new Native($this->db)->pipeline(static fn() => null);
-            self::fail('Expected a transaction.');
-        } catch (LogicException $error) {
-            self::assertStringContainsString('transaction', $error->getMessage());
-        }
-        $this->db->beginTransaction();
         $closed = new Native($this->db)->pipeline(function (Pipeline $pipe): Pipeline {
             $result = $pipe->query('SELECT 4');
             try {
@@ -235,7 +265,7 @@ final class FutureTest extends PostgresTestCase
         } catch (LogicException $error) {
             self::assertStringContainsString('closed', $error->getMessage());
         }
-        $this->db->rollBack();
+        self::assertFalse($this->db->inTransaction());
     }
 
     public function test_the_group_size_must_be_positive(): void

@@ -9,52 +9,81 @@ use Throwable;
 use Ultra\Dbal\Future;
 use Ultra\Dbal\Pipeline as Contract;
 
-/** @internal Doctrine completes one command at a time. Remember even caught failures until scope exit. */
+/** @internal Execute immediately, but share autocommit failures until the next synchronization. */
 final class Pipeline implements Contract
 {
-    public private(set) ?Throwable $error = null;
+    public ?Throwable $error {
+        get => $this->rejected?->failure;
+    }
+
+    private ?Rejected $rejected = null;
     private bool $checking = false;
+    private int $group = 0;
 
     public function __construct(
         private ?Connection $executor,
+        private readonly bool $deferErrors,
     ) {}
 
     public function query(string $sql, array $params = []): Future
     {
-        $executor = $this->executor();
-        try {
-            return new Completed($this, $executor->query($sql, $params));
-        } catch (Throwable $failure) {
-            $this->error = $failure;
-
-            throw $failure;
-        }
+        return $this->submit(static fn(Connection $db) => $db->query($sql, $params));
     }
 
     public function execute(string $sql, array $params = []): Future
     {
-        $executor = $this->executor();
-        try {
-            return new Completed($this, $executor->execute($sql, $params));
-        } catch (Throwable $failure) {
-            $this->error = $failure;
+        return $this->submit(static fn(Connection $db) => $db->execute($sql, $params));
+    }
 
-            throw $failure;
+    /**
+     * @template T
+     * @param callable(Connection): T $work
+     * @return Future<T>
+     */
+    private function submit(callable $work): Future
+    {
+        $executor = $this->executor();
+        if (null !== $this->rejected) {
+            if ($this->rejected->reported) {
+                throw $this->rejected->failure;
+            }
+            return $this->rejected;
+        }
+        try {
+            return new Completed($this, $this->group, $work($executor));
+        } catch (Throwable $failure) {
+            $this->rejected = new Rejected($failure);
+            if (!$this->deferErrors) {
+                $this->rejected->await();
+            }
+
+            return $this->rejected;
         }
     }
 
     public function synchronize(): void
     {
         $this->executor();
+        $this->rejected?->await();
+        ++$this->group;
+    }
+
+    public function await(int $group): void
+    {
+        if (!$this->deferErrors || $group !== $this->group) {
+            return;
+        }
+        if (null === $this->executor) {
+            $this->rejected?->await();
+            return;
+        }
+        $this->synchronize();
     }
 
     private function executor(): Connection
     {
         if ($this->checking || null === $this->executor) {
             throw new LogicException('The pipeline is closed or running a callback.');
-        }
-        if (null !== $this->error) {
-            throw $this->error;
         }
 
         return $this->executor;
@@ -65,24 +94,23 @@ final class Pipeline implements Contract
      * @template U
      * @param callable(T): U $callback
      * @param T $value
-     * @return U
+     * @return Future<U>
      */
-    public function apply(callable $callback, mixed $value): mixed
+    public function apply(int $group, callable $callback, mixed $value): Future
     {
-        if (null === $this->executor) {
-            return $callback($value);
+        if (null === $this->executor || $this->deferErrors && $group !== $this->group) {
+            $this->await($group);
+            return new Completed($this, $group, $callback($value));
         }
-        $this->executor();
-        $this->checking = true;
-        try {
-            return $callback($value);
-        } catch (Throwable $failure) {
-            $this->error = $failure;
 
-            throw $failure;
-        } finally {
-            $this->checking = false;
-        }
+        return $this->submit(function () use ($callback, $value) {
+            $this->checking = true;
+            try {
+                return $callback($value);
+            } finally {
+                $this->checking = false;
+            }
+        });
     }
 
     public function close(): void

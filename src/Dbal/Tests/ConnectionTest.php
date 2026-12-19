@@ -514,10 +514,88 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_pipelines_require_an_existing_transaction(string $adapter): void
+    public function test_autocommit_reads_share_a_session_and_outlive_the_pipeline(string $adapter): void
     {
-        $this->expectException(LogicException::class);
-        $this->connection($adapter)->pipeline(static fn() => null);
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE documents (id int, title text)');
+        $db->execute("INSERT INTO documents VALUES (1, 'a'), (2, 'b')");
+        $latest = $db->pipeline(static function (Pipeline $pipe): Future {
+            $count = $pipe->query('SELECT count(*) FROM documents');
+            $latest = $pipe->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
+            self::assertSame(2, $count->await()->fetchOne());
+
+            return $latest->then(static fn(Result $rows) => $rows->fetchOne());
+        });
+        self::assertSame('b', $latest->await());
+        self::assertFalse($db->transactions()->isTransactionActive());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_autocommit_reports_a_later_validation_on_first_await_without_undoing_writes(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int)');
+        $failure = new RuntimeException('missed row');
+        $observed = null;
+        try {
+            $db->pipeline(static function (Pipeline $pipe) use ($db, $failure, &$observed): void {
+                self::assertFalse($db->transactions()->isTransactionActive());
+                $first = $pipe->query('SELECT 1');
+                $pipe->execute('INSERT INTO pending VALUES (1)');
+                $pipe->execute('UPDATE pending SET id = 2 WHERE id = 0')->then(static function (int $count) use (
+                    $failure,
+                ): void {
+                    if (0 === $count) {
+                        throw $failure;
+                    }
+                });
+                try {
+                    $first->await();
+                } catch (RuntimeException $error) {
+                    $observed = $error;
+                }
+            });
+            self::fail('A caught validation failure must still fail the scope.');
+        } catch (RuntimeException $error) {
+            self::assertSame($failure, $error);
+        }
+        self::assertSame($failure, $observed);
+        self::assertFalse($db->transactions()->isTransactionActive());
+        self::assertSame([[1]], $db->query('TABLE pending')->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_autocommit_keeps_synchronized_writes_when_the_next_group_fails(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
+        $saved = null;
+        $skipped = null;
+        $observed = null;
+        try {
+            $db->pipeline(static function (Pipeline $pipe) use (&$saved, &$skipped, &$observed): void {
+                $saved = $pipe->execute('INSERT INTO pending VALUES (1)');
+                self::assertSame(1, $saved->await());
+                $read = $pipe->query('TABLE pending');
+                $pipe->execute('INSERT INTO pending VALUES (1)');
+                $skipped = $pipe->execute('INSERT INTO pending VALUES (2)')->then(
+                    static fn() => self::fail('Skipped command'),
+                );
+                try {
+                    $read->await();
+                } catch (UniqueConstraintViolation $error) {
+                    $observed = $error;
+                }
+            });
+            self::fail('The failed group must fail the scope.');
+        } catch (UniqueConstraintViolation $error) {
+            self::assertSame($error, $observed);
+        }
+        self::assertSame(1, $saved->await());
+        self::assertFalse($db->transactions()->isTransactionActive());
+        self::assertSame([[1]], $db->query('TABLE pending')->fetchAllNumeric());
+        $this->expectExceptionObject($observed);
+        $skipped->await();
     }
 
     #[DataProvider('adapters')]

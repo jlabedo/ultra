@@ -6,7 +6,6 @@ namespace Ultra\Dbal_Postgres;
 
 use Closure;
 use InvalidArgumentException;
-use LogicException;
 use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Internal\Atomic;
@@ -87,9 +86,6 @@ final readonly class Connection implements Contract
 
     public function pipeline(callable $work): mixed
     {
-        if (!$this->transactions->isTransactionActive()) {
-            throw new LogicException('A pipeline requires an active transaction.');
-        }
         $client = $this->client();
 
         return $client->withPipeline(

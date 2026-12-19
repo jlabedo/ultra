@@ -16,7 +16,7 @@ use Ultra\Postgres\PostgresException;
 use Ultra\Postgres\Result as Rows;
 use Ultra\Postgres\Statement;
 
-/** @internal One reserved transaction, with ordered validation after each ReadyForQuery. */
+/** @internal One reserved session, with ordered validation after each ReadyForQuery. */
 final class Pipeline implements Contract
 {
     /** @var array<array-key, Statement|null> The first occurrence runs anonymously. */

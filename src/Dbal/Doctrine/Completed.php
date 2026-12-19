@@ -16,16 +16,18 @@ final readonly class Completed implements Future
     /** @param T $value */
     public function __construct(
         private Pipeline $pipeline,
+        private int $group,
         private mixed $value,
     ) {}
 
     public function await(): mixed
     {
+        $this->pipeline->await($this->group);
         return $this->value;
     }
 
     public function then(callable $callback): Future
     {
-        return new self($this->pipeline, $this->pipeline->apply($callback, $this->value));
+        return $this->pipeline->apply($this->group, $callback, $this->value);
     }
 }
