@@ -11,6 +11,14 @@ interface Connection
 {
     public function transactions(): TransactionManager;
 
+    /**
+     * Own a transaction or isolate nested work behind a savepoint. Let failures escape the callback.
+     * @template T
+     * @param callable(): T $work
+     * @return T
+     */
+    public function atomic(callable $work): mixed;
+
     /** @param list<mixed> $params */
     public function query(string $sql, array $params = []): Result;
 

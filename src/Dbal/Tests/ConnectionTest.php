@@ -41,6 +41,39 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
+    public function test_atomic_work_recovers_nested_pipeline_failures_and_preserves_earlier_writes(bool $native): void
+    {
+        $db = $this->connection($native);
+        $db->execute('CREATE TEMP TABLE entries (id int PRIMARY KEY)');
+        $value = $db->atomic(static function () use ($db): int {
+            $db->execute('INSERT INTO entries VALUES (1)');
+            try {
+                $db->atomic(static function () use ($db): void {
+                    $db->execute('INSERT INTO entries VALUES (2)');
+                    try {
+                        $db->atomic(static fn() => $db->pipeline(static function (Pipeline $pipe): void {
+                            $pipe->execute('INSERT INTO entries VALUES (3)');
+                            $pipe->execute('INSERT INTO entries VALUES (1)');
+                        }));
+                        self::fail('The duplicate must fail.');
+                    } catch (DatabaseException $failure) {
+                        self::assertSame('23505', $failure->sqlState);
+                    }
+                    self::assertSame([[1], [2]], $db->query('SELECT id FROM entries ORDER BY id')->fetchAllNumeric());
+                    throw new RuntimeException('abandon middle scope');
+                });
+            } catch (RuntimeException $failure) {
+                self::assertSame('abandon middle scope', $failure->getMessage());
+            }
+
+            return $db->execute('INSERT INTO entries VALUES (4)');
+        });
+        self::assertSame(1, $value);
+        self::assertFalse($db->transactions()->isTransactionActive());
+        self::assertSame([[1], [4]], $db->query('SELECT id FROM entries ORDER BY id')->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
     public function test_scalar_parameters_result_shapes_and_cursor_positions(bool $native): void
     {
         $db = $this->connection($native);

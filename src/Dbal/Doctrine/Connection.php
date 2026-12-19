@@ -29,6 +29,12 @@ final class Connection implements Contract
         return $this->transactions;
     }
 
+    public function atomic(callable $work): mixed
+    {
+        $this->assertAvailable();
+        return $this->connection->transactional(static fn() => $work());
+    }
+
     public function query(string $sql, array $params = []): Result
     {
         $this->assertAvailable();
