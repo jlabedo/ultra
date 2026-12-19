@@ -60,6 +60,17 @@ final class ComposerConsumerTest extends TestCase
         ], 'native-mapped-table.php');
     }
 
+    public function test_event_store_validates_native_appends_without_doctrine(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/native-event-store-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => ['ultra/event-store-postgres' => '*', 'ultra/dbal-postgres' => '*'],
+        ], 'native-event-store.php');
+    }
+
     public function test_postgres_runtime_compiles_without_in_memory_storage_or_a_queue(): void
     {
         $this->runConsumer([
@@ -68,6 +79,7 @@ final class ComposerConsumerTest extends TestCase
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
             'require' => [
+                'ultra/dbal-doctrine' => '*',
                 'ultra/event-store-postgres' => '*',
                 'ultra/projection-postgres' => '*',
             ],

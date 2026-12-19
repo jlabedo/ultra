@@ -7,6 +7,7 @@ namespace Ultra\EventStore\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
 
@@ -14,6 +15,37 @@ use Ultra\EventStore\Tests\Support\StorageTestCase;
 #[CoversNamespace('Ultra\EventStore_Postgres')]
 final class AppendTransactionTest extends StorageTestCase
 {
+    #[DataProvider('postgresBackends')]
+    public function test_a_stale_second_batch_preserves_the_callers_transaction_and_next_sequence(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $store = $fixture->store;
+        $query = StreamQuery::forStream(new DomainIdentifier('course', 'c1'));
+        $stale = $store->load($query)->appendCondition();
+        $connection = $fixture->connection;
+        $connection->beginTransaction();
+        try {
+            $store->append([self::event('created', ['course' => 'c1'])], $stale);
+            $fresh = $store->load($query)->appendCondition();
+            $conditions = array_fill(0, 256, $fresh);
+            $conditions[] = $stale;
+            try {
+                $store->append([self::event('rejected', ['course' => 'c1'])], ...$conditions);
+                static::fail('The stale condition in the second batch must reject the append.');
+            } catch (ConcurrencyException) {
+                static::assertTrue($connection->isTransactionActive());
+            }
+
+            $store->append([self::event('renamed', ['course' => 'c1'])], $fresh);
+            $result = $store->load($query);
+            static::assertSame([1, 2], $result->sequences);
+            static::assertSame(['created', 'renamed'], array_column($result->events, 'eventType'));
+        } finally {
+            $connection->rollBack();
+        }
+        static::assertSame([], $store->load($query)->events);
+    }
+
     #[DataProvider('postgresBackends')]
     public function test_append_joins_the_callers_transaction_and_rollback_removes_the_complete_batch(string $backend): void
     {

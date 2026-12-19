@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Ultra\Testing;
 
 use Doctrine\DBAL\Connection;
-use Psr\Log\LoggerInterface;
-use Psr\Log\NullLogger;
+use Ultra\Dbal\Connection as SqlConnection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
@@ -16,12 +16,27 @@ use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreSchemaDefinition;
+use Ultra\Postgres_DBAL\Driver;
+use Ultra\Postgres_DBAL\Pipeline;
 
 final class PostgresTestSupport
 {
+    /** Traced fixtures need Doctrine middleware. Other Ultra driver sessions exercise native pipelines. */
+    public static function sql(Connection $connection): SqlConnection
+    {
+        if (
+            Driver::class === PostgresConnectionSupport::driverName($connection)
+            && [] === $connection->getConfiguration()->getMiddlewares()
+        ) {
+            return new Pipeline($connection)->connection();
+        }
+
+        return new DoctrineConnection($connection);
+    }
+
     public static function store(Connection $connection, string $tablePrefix): PostgresEventStoreHStore
     {
-        return new PostgresEventStoreHStore(connection: $connection, tablePrefix: $tablePrefix);
+        return new PostgresEventStoreHStore(connection: self::sql($connection), tablePrefix: $tablePrefix);
     }
 
     public static function schema(string $tablePrefix): PostgresEventStoreHStoreSchema
@@ -62,25 +77,23 @@ final class PostgresTestSupport
      * @return PostgresEventStoreHStore|PostgresEventStoreQueryStreams
      */
     public static function storeForImplementation(
-        Connection $connection,
+        Connection|SqlConnection $connection,
         string $tablePrefix,
         string $implementation,
-        LoggerInterface $logger = new NullLogger(),
         string $lockStrategy = 'bucket',
     ): EventStore {
         $strategy = self::lockStrategy($lockStrategy);
+        $sql = $connection instanceof Connection ? self::sql($connection) : $connection;
 
         return match ($implementation) {
             'hstore' => new PostgresEventStoreHStore(
-                connection: $connection,
+                connection: $sql,
                 tablePrefix: $tablePrefix,
-                logger: $logger,
                 lockStrategy: $strategy,
             ),
             'query-streams' => new PostgresEventStoreQueryStreams(
-                connection: $connection,
+                connection: $sql,
                 tablePrefix: $tablePrefix,
-                logger: $logger,
                 lockStrategy: $strategy,
             ),
             default => throw new \InvalidArgumentException(sprintf(

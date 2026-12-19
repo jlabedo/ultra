@@ -8,6 +8,7 @@ use Doctrine\DBAL\DriverManager;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
@@ -30,7 +31,11 @@ $container = new ContainerBuilder();
 new ProjectionExtension()->build($container);
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
 $connection = new Reference(Connection::class);
-$container->register(EventStore::class, PostgresEventStoreHStore::class)->setArguments([$connection])->setPublic(true);
+$container->register(DoctrineConnection::class)->setArguments([$connection]);
+$container
+    ->register(EventStore::class, PostgresEventStoreHStore::class)
+    ->setArguments([new Reference(DoctrineConnection::class)])
+    ->setPublic(true);
 $container
     ->register(ProjectionImplementationInterface::class, PostgresProjectionImplementation::class)
     ->setArguments([$connection]);

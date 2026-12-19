@@ -7,6 +7,7 @@ namespace Ultra\SymfonyBundle\EventStore;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Dbal\Connection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
@@ -44,7 +45,7 @@ final class PostgresEventStoreConfiguration
             ->arrayNode('postgres')
             ->children();
         $postgres->enumNode('variant')->values(array_keys(self::VARIANTS))->defaultValue('query-streams');
-        $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
+        $postgres->scalarNode('connection')->defaultValue(Connection::class)->cannotBeEmpty();
         $postgres->scalarNode('table_prefix')->defaultValue(PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX);
         $postgres->scalarNode('lock_strategy')->defaultValue('bucket')->cannotBeEmpty();
     }

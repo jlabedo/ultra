@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
-use Psr\Log\LoggerInterface;
-use Psr\Log\NullLogger;
+use Ultra\Dbal\Connection;
+use Ultra\Dbal\Pipeline;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
@@ -42,7 +40,7 @@ abstract class PostgresEventStore implements EventStore
         return $insert;
     }
 
-    /** @return array{string, list<int|string>, list<ParameterType>} */
+    /** @return array{string, list<int|string>} */
     abstract protected function queryPredicate(StreamQuery $query): array;
 
     /** SQL selecting journal rows for one exact identifier from the current input row. */
@@ -57,7 +55,6 @@ abstract class PostgresEventStore implements EventStore
     public function __construct(
         protected readonly Connection $connection,
         protected readonly string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
-        private readonly LoggerInterface $logger = new NullLogger(),
         private readonly LockStrategy $lockStrategy = new BucketLockStrategy(),
     ) {}
 
@@ -138,19 +135,18 @@ abstract class PostgresEventStore implements EventStore
         $name = $partition->name;
         $queries = [];
         $params = [];
-        $types = [];
         $rows = [];
         foreach ($this->identifierGroups($positions) as $slots) {
             if (1 === count($slots)) {
                 $slot = $slots[0];
                 $read = $reads[$slot];
-                [$sql, $values, $bindings] = $this->captureQuery($read->query, $read->from, $limit, $slot);
+                [$sql, $values] = $this->captureQuery($read->query, $read->from, $limit, $slot);
             } else {
-                [$sql, $values, $bindings] = $this->identifierQuery($reads, $slots, $name, $filters, $limit);
+                [$sql, $values] = $this->identifierQuery($reads, $slots, $name, $filters, $limit);
             }
             if ((count($params) + count($values)) > 65_535) {
                 // Try one cursor group before falling back to separately bounded statements.
-                [$sql, $params, $types] = $this->identifierQuery($reads, array_keys($reads), $name, $filters, $limit);
+                [$sql, $params] = $this->identifierQuery($reads, array_keys($reads), $name, $filters, $limit);
                 if (count($params) > 65_535) {
                     return null;
                 }
@@ -159,9 +155,8 @@ abstract class PostgresEventStore implements EventStore
             }
             $queries[] = '(' . $sql . ')';
             array_push($params, ...$values);
-            array_push($types, ...$bindings);
         }
-        $this->readPages($queries, $params, $types, $rows);
+        $this->readPages($queries, $params, $rows);
         return $rows;
     }
 
@@ -226,7 +221,7 @@ abstract class PostgresEventStore implements EventStore
      * @param non-empty-list<StreamRead> $reads
      * @param non-empty-list<int> $slots
      * @param array{string, string, list<string>} $filters
-     * @return array{string, list<int|string>, list<ParameterType>}
+     * @return array{string, list<int|string>}
      */
     private function identifierQuery(array $reads, array $slots, string $name, array $filters, int $limit): array
     {
@@ -313,10 +308,7 @@ abstract class PostgresEventStore implements EventStore
             $limit + 1,
             $limit + 1,
         ];
-        $types = array_map(static fn(int|string $value): ParameterType => is_int($value)
-            ? ParameterType::INTEGER
-            : ParameterType::STRING, $params);
-        return [$sql, $params, $types];
+        return [$sql, $params];
     }
 
     /** @param list<StreamRead> $reads
@@ -326,25 +318,22 @@ abstract class PostgresEventStore implements EventStore
     {
         $queries = [];
         $params = [];
-        $types = [];
         $rows = [];
         foreach ($reads as $slot => $read) {
             if ($read->query->isEmpty()) {
                 continue;
             }
-            [$sql, $values, $bindings] = $this->captureQuery($read->query, $read->from, $limit, $slot);
+            [$sql, $values] = $this->captureQuery($read->query, $read->from, $limit, $slot);
             if ([] !== $queries && (count($queries) >= 256 || (count($params) + count($values)) > 65_535)) {
-                $this->readPages($queries, $params, $types, $rows);
+                $this->readPages($queries, $params, $rows);
                 $queries = [];
                 $params = [];
-                $types = [];
             }
             $queries[] = '(' . $sql . ')';
             array_push($params, ...$values);
-            array_push($types, ...$bindings);
         }
         if ([] !== $queries) {
-            $this->readPages($queries, $params, $types, $rows);
+            $this->readPages($queries, $params, $rows);
         }
         return $rows;
     }
@@ -352,13 +341,13 @@ abstract class PostgresEventStore implements EventStore
     /**
      * @param list<string> $queries
      * @param list<int|string> $params
-     * @param list<ParameterType> $types
      * @param array<int, list<array<string, mixed>>> $rows
      */
-    private function readPages(array $queries, array $params, array $types, array &$rows): void
+    private function readPages(array $queries, array $params, array &$rows): void
     {
         $sql = $this->withSnapshot(implode(' UNION ALL ', $queries), true);
-        foreach ($this->connection->executeQuery($sql, $params, $types)->iterateAssociative() as $row) {
+        $result = $this->connection->query($sql, $params);
+        while (false !== ($row = $result->fetchAssociative())) {
             $rows[(int) $row['slot']][] = $row;
         }
     }
@@ -377,17 +366,15 @@ abstract class PostgresEventStore implements EventStore
 
     private function fetchCapturedEvents(StreamQuery $query, ?Checkpoint $from, int $batchSize): LoadResult
     {
-        [$sql, $params, $types] = $this->captureQuery($query, $from, $batchSize);
-        $rows = $this->connection
-            ->executeQuery($this->withSnapshot($sql, false), $params, $types)
-            ->fetchAllAssociative();
+        [$sql, $params] = $this->captureQuery($query, $from, $batchSize);
+        $rows = $this->connection->query($this->withSnapshot($sql, false), $params)->fetchAllAssociative();
         return $this->capturedPage($rows, $query, $from, $batchSize);
     }
 
-    /** @return array{string, list<int|string>, list<ParameterType>} */
+    /** @return array{string, list<int|string>} */
     private function captureQuery(StreamQuery $query, ?Checkpoint $from, int $batchSize, ?int $slot = null): array
     {
-        [$domain, $values, $bindings] = $this->queryPredicate($query);
+        [$domain, $values] = $this->queryPredicate($query);
         $select = sprintf(
             'SELECT %se.sequence, e.xid,
                     e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id,
@@ -406,16 +393,14 @@ abstract class PostgresEventStore implements EventStore
         // Separate the ordered tail from late commits so LIMIT can seek straight into the sequence index.
         $sql = "{$select} WHERE e.sequence > ? AND ({$domain}) ORDER BY e.sequence LIMIT ?";
         $params = [$end, ...$values, $batchSize + 1];
-        $types = [ParameterType::INTEGER, ...$bindings, ParameterType::INTEGER];
         if (!$transactional) {
-            return [$sql, $params, $types];
+            return [$sql, $params];
         }
         // Ordering the late branch by an expression avoids a LIMIT-driven primary-key scan of old history.
-        [$late, $lateParams, $lateTypes] = $this->fromPredicate($from, $end);
+        [$late, $lateParams] = $this->fromPredicate($from, $end);
         return [
             "({$sql}) UNION ALL ({$select} WHERE ({$late}) AND ({$domain}) ORDER BY e.sequence + 0 LIMIT ?) ORDER BY sequence LIMIT ?",
             [...$params, ...$lateParams, ...$values, $batchSize + 1, $batchSize + 1],
-            [...$types, ...$lateTypes, ...$bindings, ParameterType::INTEGER, ParameterType::INTEGER],
         ];
     }
 
@@ -440,40 +425,38 @@ abstract class PostgresEventStore implements EventStore
             return;
         }
 
-        $readQueries = array_map(
-            static fn(AppendCondition $appendCondition): StreamQuery => $appendCondition->query,
-            array_values($appendConditions),
-        );
-
-        $ownsTransaction = !$this->connection->isTransactionActive();
-        if ($ownsTransaction) {
-            $this->connection->beginTransaction();
+        $transactions = $this->connection->transactions();
+        if ($transactions->isTransactionActive()) {
+            $this->appendUnderLocks($events, $appendConditions);
+        } else {
+            $transactions->transactional(fn() => $this->appendUnderLocks($events, $appendConditions));
         }
+    }
 
-        try {
-            $this->lockStrategy->acquire($this->connection, $this->tablePrefix, $readQueries, $events);
-
+    /**
+     * @param list<Event> $events
+     * @param array<array-key, AppendCondition> $conditions
+     */
+    private function appendUnderLocks(array $events, array $conditions): void
+    {
+        $this->connection->pipeline(function (Pipeline $pipeline) use ($events, $conditions): void {
+            $queries = array_map(
+                static fn(AppendCondition $condition): StreamQuery => $condition->query,
+                array_values($conditions),
+            );
+            $this->lockStrategy->acquire($pipeline, $this->tablePrefix, $queries, $events);
             AppendConditionCheck::assertSatisfied(
-                $this->connection,
+                $pipeline,
                 $this->eventsTable(),
-                $appendConditions,
+                $conditions,
                 $this->fromPredicate(...),
                 $this->queryPredicate(...),
             );
+        });
 
-            if ([] !== $events) {
-                $this->insertEvents($events);
-            }
-
-            if ($ownsTransaction) {
-                $this->connection->commit();
-            }
-        } catch (\Throwable $exception) {
-            if ($ownsTransaction && $this->connection->isTransactionActive()) {
-                $this->connection->rollBack();
-            }
-
-            throw $exception;
+        // Never assign a sequence until every condition has passed.
+        if ([] !== $events) {
+            $this->insertEvents($events);
         }
     }
 
@@ -518,7 +501,7 @@ abstract class PostgresEventStore implements EventStore
             }
         }
         $sql = $this->insertSql("INSERT INTO {$this->eventsTable()} ({$columns}) {$source}");
-        $this->connection->executeStatement($sql, $params);
+        $this->connection->execute($sql, $params);
     }
 
     /**
@@ -551,25 +534,22 @@ abstract class PostgresEventStore implements EventStore
         Checkpoint $to,
         int $batchSize,
     ): LoadResult {
-        [$domainPredicate, $domainParams, $domainTypes] = $this->queryPredicate($query);
-        [$fromPredicate, $fromParams, $fromTypes] = $this->fromPredicate($from);
-        [$toPredicate, $toParams, $toTypes] = $this->toPredicate($to);
+        [$domainPredicate, $domainParams] = $this->queryPredicate($query);
+        [$fromPredicate, $fromParams] = $this->fromPredicate($from);
+        [$toPredicate, $toParams] = $this->toPredicate($to);
         $params = [...$fromParams, ...$toParams, ...$domainParams];
-        $types = [...$fromTypes, ...$toTypes, ...$domainTypes];
 
         $whereClause = $this->andPredicates($fromPredicate, $toPredicate, $domainPredicate);
         $params[] = $batchSize + 1;
-        $types[] = ParameterType::INTEGER;
 
         $rows = $this->connection
-            ->executeQuery(
+            ->query(
                 sprintf('SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, %s, e.occurred_at
                  FROM %s e
                  WHERE %s
                  ORDER BY e.sequence ASC
                  LIMIT ?', static::DOMAIN_COLUMNS, $this->eventsTable(), $whereClause),
                 $params,
-                $types,
             )
             ->fetchAllAssociative();
 
@@ -610,66 +590,58 @@ abstract class PostgresEventStore implements EventStore
     }
 
     /**
-     * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
+     * @return array{0: string, 1: list<int|string>}
      */
     private function fromPredicate(?Checkpoint $from, ?int $end = null): array
     {
         if (null === $from || [] === $from->snapshots) {
-            return ['TRUE', [], []];
+            return ['TRUE', []];
         }
 
         $predicate = [];
         $params = [];
-        $types = [];
         if (null !== $end) {
             $predicate[] = 'e.sequence <= ?';
             $params[] = $end;
-            $types[] = ParameterType::INTEGER;
         }
         foreach ($from->snapshots as $snapshot) {
-            [$sql, $values, $bindings] = $this->unseen($snapshot, $snapshot->through !== $end);
+            [$sql, $values] = $this->unseen($snapshot, $snapshot->through !== $end);
             $predicate[] = $sql;
             array_push($params, ...$values);
-            array_push($types, ...$bindings);
         }
-        return [implode(' AND ', $predicate), $params, $types];
+        return [implode(' AND ', $predicate), $params];
     }
 
-    /** @return array{string, list<int|string>, list<ParameterType>} */
+    /** @return array{string, list<int|string>} */
     private function unseen(TransactionSnapshot $snapshot, bool $includeTail): array
     {
         if (null === $snapshot->xmax) {
-            return ['e.sequence > ?', [$snapshot->through], [ParameterType::INTEGER]];
+            return ['e.sequence > ?', [$snapshot->through]];
         }
         $params = [];
-        $types = [];
         $tail = '';
         if ($includeTail) {
             $tail = 'e.sequence > ? OR ';
             $params[] = $snapshot->through;
-            $types[] = ParameterType::INTEGER;
         }
         $sql = 'e.xid >= ?::xid8';
         $params[] = (string) $snapshot->xmax;
-        $types[] = ParameterType::STRING;
         if ([] !== $snapshot->inProgress) {
             $sql = '(' . $sql . ' OR e.xid = ANY(?::xid8[]))';
             $params[] = $this->transactionArrayLiteral($snapshot->inProgress);
-            $types[] = ParameterType::STRING;
         }
         if (null !== $snapshot->own) {
             $sql .= ' AND e.xid <> ?::xid8';
             $params[] = (string) $snapshot->own;
-            $types[] = ParameterType::STRING;
         }
-        return ['(' . $tail . $sql . ')', $params, $types];
+        return ['(' . $tail . $sql . ')', $params];
     }
 
-    /** @return array{string, list<int|string>, list<ParameterType>} */
+    /** @return array{string, list<int|string>} */
     private function toPredicate(Checkpoint $to): array
     {
-        [$sql, $params, $types] = $this->fromPredicate($to);
-        return ['NOT (' . $sql . ')', $params, $types];
+        [$sql, $params] = $this->fromPredicate($to);
+        return ['NOT (' . $sql . ')', $params];
     }
 
     /**

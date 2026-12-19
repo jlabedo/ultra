@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
+use Ultra\Dbal\Pipeline;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Exception\ConcurrencyException;
@@ -19,11 +18,11 @@ final readonly class AppendConditionCheck
 
     /**
      * @param array<array-key, AppendCondition> $conditions
-     * @param \Closure(Checkpoint): array{string, list<int|string>, list<ParameterType>} $fromPredicate
-     * @param \Closure(StreamQuery): array{string, list<int|string>, list<ParameterType>} $queryPredicate
+     * @param \Closure(Checkpoint): array{string, list<int|string>} $fromPredicate
+     * @param \Closure(StreamQuery): array{string, list<int|string>} $queryPredicate
      */
     public static function assertSatisfied(
-        Connection $connection,
+        Pipeline $pipeline,
         string $table,
         array $conditions,
         \Closure $fromPredicate,
@@ -32,22 +31,20 @@ final readonly class AppendConditionCheck
         $queries = [];
         $checks = [];
         $params = [];
-        $types = [];
         foreach ($conditions as $condition) {
             if ($condition->query->isEmpty()) {
                 continue;
             }
-            [$from, $fromParams, $fromTypes] = $fromPredicate($condition->checkpoint);
-            [$query, $queryParams, $queryTypes] = $queryPredicate($condition->query);
+            [$from, $fromParams] = $fromPredicate($condition->checkpoint);
+            [$query, $queryParams] = $queryPredicate($condition->query);
             if (
                 count($queries) === self::MAX_CONDITIONS
                 || (count($params) + count($fromParams) + count($queryParams)) > self::MAX_PARAMETERS
             ) {
-                self::checkBatch($connection, $queries, $checks, $params, $types);
+                self::checkBatch($pipeline, $queries, $checks, $params);
                 $queries = [];
                 $checks = [];
                 $params = [];
-                $types = [];
             }
 
             $queries[] = $condition->query;
@@ -59,34 +56,26 @@ final readonly class AppendConditionCheck
                 count($queries),
             );
             array_push($params, ...$fromParams, ...$queryParams);
-            array_push($types, ...$fromTypes, ...$queryTypes);
         }
-        self::checkBatch($connection, $queries, $checks, $params, $types);
+        self::checkBatch($pipeline, $queries, $checks, $params);
     }
 
     /**
      * @param list<StreamQuery> $queries
      * @param list<string> $checks
      * @param list<int|string> $params
-     * @param list<ParameterType> $types
      */
-    private static function checkBatch(
-        Connection $connection,
-        array $queries,
-        array $checks,
-        array $params,
-        array $types,
-    ): void {
+    private static function checkBatch(Pipeline $pipeline, array $queries, array $checks, array $params): void
+    {
         if ([] === $checks) {
             return;
         }
 
         // CASE evaluates conditions in order and returns the first stale query's position.
-        $conflict = (int) $connection->fetchOne(
-            'SELECT CASE ' . implode(' ', $checks) . ' ELSE 0 END',
-            $params,
-            $types,
-        );
+        $conflict = (int) $pipeline
+            ->query('SELECT CASE ' . implode(' ', $checks) . ' ELSE 0 END', $params)
+            ->await()
+            ->fetchOne();
         if (0 !== $conflict) {
             throw new ConcurrencyException($queries[$conflict - 1]->describe());
         }

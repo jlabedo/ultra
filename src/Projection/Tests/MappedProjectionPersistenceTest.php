@@ -254,10 +254,14 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
                     ->setFactory([new Reference(Pipeline::class), 'connection']);
                 $definition = $container->register(Pipeline::class)->setAutowired(true);
             }
-            if ($id === (MappedTableAdapter::class === $separate ? SqlConnection::class : $separate)) {
+            if (EventStore::class === $id) {
+                $owner = $separate === $id ? 'test.different_connection' : 'test.shared_connection_alias';
+                $container
+                    ->register('test.event_sql', DoctrineConnection::class)
+                    ->setArguments([new Reference($owner)]);
+                $definition->setArgument('$connection', new Reference('test.event_sql'));
+            } elseif ($id === (MappedTableAdapter::class === $separate ? SqlConnection::class : $separate)) {
                 $definition->setArgument('$connection', new Reference('test.different_connection'));
-            } elseif (EventStore::class === $id) {
-                $definition->setArgument('$connection', new Reference('test.shared_connection_alias'));
             }
         }
         $container->getDefinition(EventStore::class)->setPublic(true);

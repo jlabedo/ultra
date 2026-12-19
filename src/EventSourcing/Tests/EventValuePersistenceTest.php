@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore\Tests;
 
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
@@ -79,8 +79,8 @@ final class EventValuePersistenceTest extends StorageTestCase
                 self::event('renamed', ['course' => 'c1'], metadata: ['message_id' => 'invalid']),
             ]);
             static::fail('PostgreSQL must reject an invalid message UUID.');
-        } catch (DriverException $error) {
-            static::assertSame('22P02', $error->getSQLState());
+        } catch (DatabaseException $error) {
+            static::assertSame('22P02', $error->sqlState);
         }
 
         static::assertSame([], $store->load(StreamQuery::all())->events);

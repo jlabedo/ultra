@@ -6,6 +6,7 @@ namespace App\Faculty\Infrastructure\EventStore;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
@@ -30,7 +31,7 @@ final readonly class FacultyEventStoreFactory
             return new InMemoryEventStore($this->storage);
         }
 
-        return new PostgresEventStoreHStore($this->connection, $this->tablePrefix);
+        return new PostgresEventStoreHStore(new DoctrineConnection($this->connection), $this->tablePrefix);
     }
 
     public function personalData(): PersonalDataStorage

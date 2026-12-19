@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Doctrine\DBAL\ParameterType;
 use Ultra\EventStore\StreamQuery;
 use Ultra\Schema\Codec\ArrayCodec;
 
@@ -72,7 +71,7 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
     }
 
     /**
-     * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
+     * @return array{0: string, 1: list<int|string>}
      */
     protected function queryPredicate(StreamQuery $query): array
     {
@@ -84,16 +83,13 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
         }
         $clauses = [];
         $params = [];
-        $types = [];
 
         foreach ($query->branches as $branch) {
             $identifierClauses = [];
             $branchParams = [];
-            $branchTypes = [];
 
             if (null !== $branch->requiredDimension) {
                 $branchParams[] = $branch->requiredDimension;
-                $branchTypes[] = ParameterType::STRING;
                 $identifierClauses[] = sprintf('EXISTS (
                         SELECT 1
                         FROM %s d
@@ -105,9 +101,7 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
             foreach ($branch->domainIdentifiers as $name => $value) {
                 $identifierClauses[] = $this->identifierPredicate('e.sequence');
                 $branchParams[] = $name;
-                $branchTypes[] = ParameterType::STRING;
                 $branchParams[] = $value;
-                $branchTypes[] = ParameterType::STRING;
             }
 
             $identifierPredicate = [] === $identifierClauses ? 'TRUE' : implode(' AND ', $identifierClauses);
@@ -115,7 +109,6 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
             if ([] === $branch->eventTypes) {
                 $clauses[] = sprintf('(%s)', $identifierPredicate);
                 array_push($params, ...$branchParams);
-                array_push($types, ...$branchTypes);
 
                 continue;
             }
@@ -123,15 +116,14 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
             $eventTypePlaceholders = implode(', ', array_fill(0, count($branch->eventTypes), '?'));
             $clauses[] = sprintf('(e.event_type IN (%s) AND %s)', $eventTypePlaceholders, $identifierPredicate);
             array_push($params, ...$branch->eventTypes, ...$branchParams);
-            array_push($types, ...array_fill(0, count($branch->eventTypes), ParameterType::STRING), ...$branchTypes);
         }
 
-        return [implode(' OR ', $clauses), $params, $types];
+        return [implode(' OR ', $clauses), $params];
     }
 
     /**
      * Match common identifiers once and bind the varying values as one PostgreSQL array.
-     * @return null|array{string, list<int|string>, list<ParameterType>}
+     * @return null|array{string, list<int|string>}
      */
     private function partitionPredicate(StreamQuery $query): ?array
     {
@@ -158,6 +150,6 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
         $params[] = $partition->name;
         $params[] = new ArrayCodec()->encode($values);
 
-        return [implode(' AND ', $filters), $params, array_fill(0, count($params), ParameterType::STRING)];
+        return [implode(' AND ', $filters), $params];
     }
 }

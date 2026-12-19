@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Doctrine\DBAL\ParameterType;
 use Ultra\EventStore\StreamQuery;
 
 /**
@@ -26,29 +25,25 @@ final class PostgresEventStoreHStore extends PostgresEventStore
     }
 
     /**
-     * @return array{0: string, 1: list<int|string>, 2: list<ParameterType>}
+     * @return array{0: string, 1: list<int|string>}
      */
     protected function queryPredicate(StreamQuery $query): array
     {
         $clauses = [];
         $params = [];
-        $types = [];
 
         foreach ($query->branches as $branch) {
             [$domainIdsSql, $domainIdsParams] = $this->domainIdsExpression($branch->domainIdentifiers);
             $identifierPredicate = sprintf('e.domain_ids @> %s', $domainIdsSql);
-            $identifierTypes = array_fill(0, count($domainIdsParams), ParameterType::STRING);
 
             if (null !== $branch->requiredDimension) {
                 $domainIdsParams[] = $branch->requiredDimension;
-                $identifierTypes[] = ParameterType::STRING;
                 $identifierPredicate .= ' AND (e.domain_ids -> ?) IS NOT NULL';
             }
 
             if ([] === $branch->eventTypes) {
                 $clauses[] = sprintf('(%s)', $identifierPredicate);
                 array_push($params, ...$domainIdsParams);
-                array_push($types, ...$identifierTypes);
 
                 continue;
             }
@@ -57,14 +52,9 @@ final class PostgresEventStoreHStore extends PostgresEventStore
             $clauses[] = sprintf('(e.event_type IN (%s) AND %s)', $eventTypePlaceholders, $identifierPredicate);
 
             array_push($params, ...$branch->eventTypes, ...$domainIdsParams);
-            array_push(
-                $types,
-                ...array_fill(0, count($branch->eventTypes), ParameterType::STRING),
-                ...$identifierTypes,
-            );
         }
 
-        return [implode(' OR ', $clauses), $params, $types];
+        return [implode(' OR ', $clauses), $params];
     }
 
     /**

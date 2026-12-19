@@ -16,7 +16,7 @@ services:
     Ultra\EventStore\EventStore:
         class: Ultra\EventStore_Postgres\PostgresEventStoreHStore
         arguments:
-            $connection: '@doctrine.dbal.default_connection'
+            $connection: '@Ultra\Dbal\Connection'
             $tablePrefix: '%app.event_store_table_prefix%'
 
     Ultra\Dbal\Connection:

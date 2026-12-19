@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace Ultra\EventStore\Tests;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal\Pipeline;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
@@ -50,14 +51,16 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                 $event = new Event('created', [], ['courseId' => 'c1']);
                 try {
                     $connection->beginTransaction();
-                    PostgresTestSupport::lockStrategy($lockStrategy)->acquire($connection, $prefix, [$query], []);
+                    $strategy = PostgresTestSupport::lockStrategy($lockStrategy);
+                    $sql = PostgresTestSupport::sql($connection);
+                    $sql->pipeline(static fn(Pipeline $pipe) => $strategy->acquire($pipe, $prefix, [$query], []));
                     $other->executeStatement("SET lock_timeout = '50ms'");
                     foreach ([[$event], [$event, $event]] as $batch) {
                         try {
                             $writer->append($batch);
                             self::fail('The outstanding read lock must block an unguarded write.');
-                        } catch (DriverException $exception) {
-                            self::assertSame('55P03', $exception->getSQLState());
+                        } catch (DatabaseException $exception) {
+                            self::assertSame('55P03', $exception->sqlState);
                         }
                     }
                     $connection->rollBack();
@@ -112,8 +115,8 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     $blocked = false;
                     try {
                         $append($otherStore, $requestedMode, 'competitor');
-                    } catch (DriverException $exception) {
-                        self::assertSame('55P03', $exception->getSQLState());
+                    } catch (DatabaseException $exception) {
+                        self::assertSame('55P03', $exception->sqlState);
                         $blocked = true;
                     } finally {
                         $other->rollBack();

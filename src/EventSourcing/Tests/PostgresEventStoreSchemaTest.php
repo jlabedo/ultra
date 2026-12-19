@@ -16,6 +16,8 @@ use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\Filesystem\Filesystem;
+use Ultra\Dbal\Connection as SqlConnection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
@@ -54,6 +56,9 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $builder->setParameter('kernel.project_dir', $directory);
             $builder->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
             $builder->setAlias('database_connection', 'test.connection');
+            $builder->register('test.sql', DoctrineConnection::class)->setAutowired(true);
+            $builder->setAlias(Connection::class, 'test.connection');
+            $builder->setAlias(SqlConnection::class, 'test.sql');
             $builder->register('test.lock_strategy', SharedExclusiveLockStrategy::class);
             $builder->setAlias('test.event_store', EventStore::class)->setPublic(true);
 
@@ -62,7 +67,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
             if (null !== $strategy) {
                 $prefix = 'journal_';
                 $postgres += [
-                    'connection' => 'test.connection',
+                    'connection' => 'test.sql',
                     'table_prefix' => $prefix,
                     'lock_strategy' => $strategy,
                 ];
