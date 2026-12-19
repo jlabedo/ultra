@@ -74,7 +74,10 @@ par constructeur. La déclaration `attributes: [new RowMapping()]` dans
 [OrderSummarySchema](src/Projection/OrderSummarySchema.php) rattache la table au
 même coordinateur que les écritures de l’application. Le worker réutilise ce
 coordinateur pour chaque lot dans sa propre transaction.
-L’adaptateur PostgreSQL utilise la même connexion DBAL que l’event store et le worker.
+L’event store et Mapped Table reçoivent le service `Ultra\Dbal\Connection` déclaré dans
+[services.yaml](config/services.yaml). Son adaptateur Doctrine utilise la même session
+PostgreSQL que le worker. Le [choix de l’adaptateur](../../docs/event-sourcing/postgres.md#choose-a-connection)
+permet aussi d’activer le pipeline natif sur cette session.
 
 Les handlers traitent `OrderPlaced` et `OrderShipped` dans l'ordre de chaque
 commande grâce à `partitionBy: 'order'`. Le moteur flushe les changements dans la

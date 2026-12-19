@@ -42,7 +42,7 @@ see [in-memory test sessions](testing/in-memory.md).
 The complete package's installation guarantee is owned by [ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php). It installs Ultra in a separate application without development dependencies and exercises mapper compilation, Symfony assembly, stores, and projection commands. The test belongs to `slow`, requires Composer on `PATH` and network access to resolve its public dependencies. Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
 The same suite exercises standalone packages, including in-memory test services and
 read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
-The native Mapped Table case uses the [PostgreSQL test database](#postgresql-tests) to write
+The native Mapped Table and Event Store cases use the [PostgreSQL test database](#postgresql-tests) to write
 and read through [Ultra DBAL](dbal/README.md) with Doctrine absent.
 
 ### PostgreSQL tests

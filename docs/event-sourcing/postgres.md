@@ -12,6 +12,25 @@ Compare [query costs](#choosing-an-implementation) before selecting a backend.
 For a new deployment, install the matching [schema](#schema-migrations).
 
 The events table uses a `sequence BIGINT` identity primary key and an explicit `xid XID8` capture column.
+
+### Choose a connection
+
+Install `ultra/event-store-postgres` and an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection).
+Both storage variants take `Ultra\Dbal\Connection` as their first constructor argument.
+When migrating an existing call, remove the unused `logger` argument. The optional
+`lockStrategy` now follows `tablePrefix`. For a standalone journal, install `ultra/dbal-postgres` and use the native driver directly.
+
+```php
+$db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn));
+$store = new Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams($db, 'journal_');
+```
+
+For an existing Doctrine session, install `ultra/dbal-doctrine` and use
+`$db = new Ultra\Dbal_Doctrine\Connection($doctrine)`. To keep Doctrine transaction ownership
+and enable native pipelining, [borrow the Ultra driver's session](../dbal/README.md#choose-a-connection).
+Use the same session for the journal, Mapped Table and projection worker. Selecting an adapter
+does not change the stored events, indexes or checkpoint format.
+
 ### Transactional checkpoints
 
 Sequence allocation and commit order can differ. An earlier transaction can append
@@ -81,8 +100,19 @@ ultra:
 ```
 
 The bundle configures `EventStore` and its schema provider from this block. Both services receive the
-same prefix and strategy. Storage uses DoctrineBundle's `database_connection` alias by default.
-Set `connection` to the Symfony service ID of a different DBAL connection.
+same prefix and strategy. The default `connection` service ID is `Ultra\Dbal\Connection`.
+Register the [shared adapter](../stored-state/symfony.md#adapter-and-transaction-connection)
+once in `config/services.yaml`. For example, with DoctrineBundle and `ultra/dbal-doctrine` use
+
+```yaml
+services:
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Doctrine\Connection
+        arguments: ['@doctrine.dbal.default_connection']
+```
+
+A custom `connection` must also name an Ultra DBAL service. Schema commands keep their
+[own Doctrine connection setting](../schema/README.md#from-symfony).
 With the `postgres` block present, `variant` defaults to `query-streams`.
 Set `variant: hstore` explicitly to use HStore. The prefix defaults to `event_store_` and the strategy
 defaults to `bucket` for both Symfony and standalone stores and schemas.
@@ -99,7 +129,9 @@ role must be able to install them, or an operator can preinstall them. QueryStre
 lock strategy's function. The table and function definitions also supply the standalone creation scripts.
 
 Set `lock_strategy` to a service ID to use a custom strategy that implements `SchemaLockStrategy`
-and declares its functions for migration generation.
+and declares its functions for migration generation. Its `acquire()` method receives
+`Ultra\Dbal\Pipeline`. Submit lock commands through that pipeline. Await a result if it
+determines which lock to request next.
 
 If an existing installation relied on the previous default, set
 `lock_strategy: shared-exclusive` to keep it. To switch to `bucket`, pause all writers, let pending
@@ -132,6 +164,12 @@ have become visible in an open checkpoint gap. The check returns the first stale
 It runs in a separate statement after lock acquisition so `READ COMMITTED` takes a fresh snapshot after
 any wait for the locks. The check reads no event payloads.
 
+The native adapter can send the lock and first check in one pipeline group. PostgreSQL
+executes them in order. Doctrine runs them sequentially. Both adapters wait for each batch
+before checking another. A conflict raises `Ultra\EventStore\Exception\ConcurrencyException`
+before the insert runs, so it consumes no journal sequence. A failed SQL command raises
+`Ultra\Dbal\DatabaseException` with its SQLSTATE and underlying driver error.
+
 The configured `LockStrategy` determines which lock function the Event Store calls:
 
 - `shared-exclusive` takes shared advisory locks for read namespaces and exclusive advisory locks for write namespaces.
@@ -153,11 +191,10 @@ For standalone appends, PostgreSQL provides the implicit transaction for a
 single statement. The store manages an explicit transaction when acquisition,
 validation and insertion require separate statements.
 
-This makes them work naturally with:
-
-- plain direct usage
-- external DBAL transaction boundaries
-- `Ultra\EventStore\EventStoreUnitOfWork`, whose `flush()` ends in one inner append call
+A failed standalone guarded append rolls back its transaction. When the transaction
+belongs to the caller, a stale condition leaves it open and usable. Locks remain held
+until that transaction ends. A PostgreSQL error can leave the transaction aborted and
+requires rollback. `Ultra\EventStore\EventStoreUnitOfWork::flush()` submits one inner append.
 
 ## Choosing an Implementation
 
@@ -214,6 +251,32 @@ checked against expected persisted events and enrollment statuses. [BenchmarkTes
 protects these workloads in the `slow` group; run it with
 `bin/phpunit --group=slow src/EventSourcing/Tests/BenchmarkTest.php`.
 The benchmark's `variants()` provider owns dataset defaults and environment overrides.
+
+With an `ultra-pgsql://` test DSN the default adapter is native. Use `ULTRA_BENCH_DBAL=doctrine`
+to compare sequential execution with the same driver. Other drivers use the Doctrine adapter.
+The configuration fingerprint includes the adapter. Run both measurements on the
+[same network](../development.md#direct-postgresql-benchmarks).
+
+```bash
+for adapter in doctrine native; do
+    ULTRA_BENCH_DBAL="$adapter" bin/phpbench run --filter=benchAppendConditions \
+        --variant='^query-streams/bucket/.*/conditions-1$' --report=aggregate
+done
+```
+
+A direct Docker comparison used PHP 8.5.13, PostgreSQL 18.6, the Ultra driver and the
+bucket strategy with 1,000 seed events. Each cell gives the median of three run medians
+in microseconds per operation, with 101 measured operations after ten warm-ups.
+The benchmark checked the resulting event history after each run.
+
+| Operation | QueryStreams Doctrine | QueryStreams native | HStore Doctrine | HStore native |
+| --- | ---: | ---: | ---: | ---: |
+| Append with one precomputed condition | 491 | 473 | 393 | 363 |
+| Read, decide and append a subscription | 860 | 805 | 720 | 681 |
+| Append without conditions | 205 | 206 | 176 | 175 |
+
+The first two workloads can save one round trip. The last already uses one SQL statement.
+The differences depend on network latency and the work done inside PostgreSQL.
 
 For GIN maintenance comparisons, set `ULTRA_BENCH_INDEX_STATE` to `maintained` for `VACUUM (ANALYZE)` after
 seeding, or `post-ingest` for `ANALYZE` alone. Preparation runs outside measurement and covers both the events

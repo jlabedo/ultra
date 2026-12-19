@@ -1,7 +1,8 @@
 # Ultra DBAL
 
 [ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
-[Mapped Table](../stored-state/mapped-table.md). The application chooses how to execute them
+[Mapped Table](../stored-state/mapped-table.md) and the [PostgreSQL Event Store](../event-sourcing/postgres.md).
+The application chooses how to execute them
 and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
 with the other participants.
 
@@ -10,14 +11,14 @@ with the other participants.
 | Consumer | PostgreSQL requirements | Integration |
 | --- | --- | --- |
 | Mapped Table | Generated SQL, scalar parameters, cursors, row counts, advisory locks, ordered validations | Ultra DBAL |
-| Event store | Conditional appends, ordered locking, binary data and stream reads | Doctrine |
+| Event store | Conditional appends, ordered locking, JSONB event data and paginated stream reads | Ultra DBAL |
 | Projection | Checkpoints and transaction ownership shared with the event store | Doctrine |
 | Cache refresh and message queue | Typed parameters, lists, reservation locks and transaction scopes | Doctrine |
 | Personal data | Reads and writes in the application transaction | Doctrine |
 | Schema | Migration execution, platform checks and identifier quoting | Doctrine |
 | Unit of work | Transaction ownership, joining, rollback-only state and isolation | Transaction manager |
 
-The first consumer needs positional parameters and PostgreSQL SQL. Statement caching belongs to
+Both consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
 the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
 dialect. Packages still using Doctrine keep their existing dependencies.
 
