@@ -57,6 +57,12 @@ and restores the previous level after commit or rollback. Joined work uses the a
 transaction's isolation. Configure isolation through DBAL so its cached connection
 configuration remains consistent with the database session.
 
+For Ultra DBAL work, use `$db->transactions()` so that [SQL error mapping](../dbal/README.md#sql-errors)
+also covers transaction control. Constructing `DbalTransactionManager` directly keeps Doctrine's
+exceptions by default. Its optional `convertException` callback converts driver failures during
+transaction control and enables `LogicException` for invalid transaction state. Exceptions from
+the work callback pass through unchanged.
+
 ### Shared in-memory storage
 
 [`ultra/in-memory-storage`](../../src/UnitOfWork/InMemory/composer.json) provides a

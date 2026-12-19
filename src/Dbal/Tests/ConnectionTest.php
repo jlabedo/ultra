@@ -31,6 +31,8 @@ use Ultra\Dbal_Doctrine\Connection as Doctrine;
 use Ultra\Dbal_Postgres\Connection as Native;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_DBAL\Driver;
+use Ultra\Postgres_DBAL\Pipeline as DoctrinePipeline;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Transaction\TransactionMode;
 
@@ -42,20 +44,33 @@ final class ConnectionTest extends TestCase
     {
         yield 'Doctrine' => ['doctrine'];
         yield 'native' => ['native'];
+        yield 'native on Doctrine' => ['borrowed'];
         if (extension_loaded('pgsql')) {
             yield 'Doctrine ext-pgsql' => ['pgsql'];
         }
     }
 
-    private function connection(string $adapter): Connection
+    private function dsn(): string
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to exercise the DBAL adapters.');
         }
 
+        return $dsn;
+    }
+
+    private function connection(string $adapter): Connection
+    {
+        $dsn = $this->dsn();
         if ('native' === $adapter) {
             return new Native(new Client($dsn));
+        }
+
+        if ('borrowed' === $adapter) {
+            $dsn = (string) preg_replace('/^[^:]+:/', 'ultra-pgsql:', $dsn);
+
+            return new DoctrinePipeline(PostgresConnectionSupport::connection($dsn))->connection();
         }
 
         $connection = PostgresConnectionSupport::connection($dsn);
@@ -332,12 +347,12 @@ final class ConnectionTest extends TestCase
             self::assertInstanceOf(ConstraintViolation::class, $error);
             self::assertSame('23505', $error->sqlState);
             self::assertInstanceOf(
-                'native' === $adapter ? PostgresException::class : DriverException::class,
+                in_array($adapter, ['native', 'borrowed'], true) ? PostgresException::class : DriverException::class,
                 $error->getPrevious(),
             );
             $ultra =
-                'native' === $adapter
-                || 'doctrine' === $adapter && str_starts_with(getenv('ULTRA_TEST_POSTGRES_DSN'), 'ultra-pgsql:');
+                in_array($adapter, ['native', 'borrowed'], true)
+                || 'doctrine' === $adapter && str_starts_with($this->dsn(), 'ultra-pgsql:');
             self::assertSame($ultra ? 'pending_pkey' : null, $error->constraintName);
             self::assertSame($sql, $error->sql);
             self::assertSame([1], $error->params);
@@ -346,6 +361,119 @@ final class ConnectionTest extends TestCase
             $db->transactions()->rollBack();
         }
         self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_deferred_constraints_fail_at_commit_and_leave_the_session_reusable(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)');
+        $tx = $db->transactions();
+        $write = static function () use ($db): void {
+            self::assertSame(2, $db->execute('INSERT INTO pending VALUES (1), (1)'));
+        };
+        foreach ([
+            static fn() => $db->atomic($write),
+            static fn() => $tx->transactional($write),
+            static function () use ($tx, $write): void {
+                $tx->beginTransaction();
+                $write();
+                $tx->commit();
+            },
+        ] as $run) {
+            try {
+                $run();
+                self::fail('Commit must check the deferred constraint.');
+            } catch (UniqueConstraintViolation $error) {
+                self::assertSame('23505', $error->sqlState);
+                self::assertNull($error->sql);
+                self::assertSame([], $error->params);
+                self::assertInstanceOf(
+                    'native' === $adapter ? PostgresException::class : DriverException::class,
+                    $error->getPrevious(),
+                );
+                if (in_array($adapter, ['native', 'borrowed'], true)) {
+                    self::assertSame('pending_id_key', $error->constraintName);
+                }
+            }
+            self::assertFalse($tx->isTransactionActive());
+            self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+        }
+    }
+
+    #[DataProvider('adapters')]
+    public function test_failed_savepoint_creation_preserves_the_outer_transaction_for_rollback(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $tx = $db->transactions();
+        $tx->beginTransaction();
+        try {
+            try {
+                $db->execute('SELECT 1 / 0');
+                self::fail('Expected division by zero.');
+            } catch (DatabaseException $error) {
+                self::assertSame('22012', $error->sqlState);
+            }
+            $db->atomic(static fn() => self::fail('An aborted transaction cannot create a savepoint.'));
+            self::fail('Expected a savepoint error.');
+        } catch (DatabaseException $error) {
+            self::assertSame('25P02', $error->sqlState);
+            self::assertTrue($tx->isTransactionActive());
+        } finally {
+            $tx->rollBack();
+        }
+        self::assertFalse($tx->isTransactionActive());
+        self::assertSame(1, $db->query('SELECT 1')->fetchOne());
+    }
+
+    public function test_lazy_doctrine_session_failures_are_reported_by_the_api_in_use(): void
+    {
+        $doctrine = DriverManager::getConnection(['driverClass' => Driver::class, 'host' => '/dev/null']);
+        $pipeline = new DoctrinePipeline($doctrine);
+        foreach ([new Doctrine($doctrine), $pipeline->connection()] as $db) {
+            foreach ([static fn() => $db->query('SELECT 1'), $db->transactions()->beginTransaction(...)] as $command) {
+                try {
+                    $command();
+                    self::fail('The PostgreSQL socket must be unavailable.');
+                } catch (DatabaseException $error) {
+                    self::assertSame('08001', $error->sqlState);
+                    self::assertInstanceOf(DriverException::class, $error->getPrevious());
+                }
+            }
+        }
+        $this->expectException(DriverException::class);
+        $pipeline->client();
+    }
+
+    public function test_begin_on_a_closed_native_connection_retains_the_transport_failure(): void
+    {
+        $client = new Client($this->dsn());
+        $db = new Native($client);
+        $client->close();
+        try {
+            $db->transactions()->beginTransaction();
+            self::fail('The session is closed.');
+        } catch (DatabaseException $error) {
+            self::assertSame('08003', $error->sqlState);
+            self::assertInstanceOf(PostgresException::class, $error->getPrevious());
+            self::assertFalse($db->transactions()->isTransactionActive());
+        }
+    }
+
+    public function test_atomic_work_preserves_exceptions_from_direct_doctrine_calls(): void
+    {
+        $doctrine = PostgresConnectionSupport::connection($this->dsn());
+        $db = new Doctrine($doctrine);
+        $work = static fn() => $doctrine->executeStatement('SELECT 1 / 0');
+        foreach ([$work, static fn() => $db->atomic($work)] as $callback) {
+            try {
+                $db->atomic($callback);
+                self::fail('Expected a Doctrine error.');
+            } catch (DriverException $error) {
+                self::assertSame('22012', $error->getSQLState());
+            }
+            self::assertFalse($doctrine->isTransactionActive());
+        }
     }
 
     #[DataProvider('adapters')]
@@ -363,12 +491,26 @@ final class ConnectionTest extends TestCase
         }
         try {
             $tx->commit();
-        } catch (\Exception) {
-            if ($tx->isTransactionActive()) {
-                $tx->rollBack();
-            }
+            self::fail('A rollback-only transaction must reject commit.');
+        } catch (LogicException) {
+            self::assertTrue($tx->isTransactionActive());
+            $tx->rollBack();
         }
         self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_transaction_controls_require_an_active_transaction(string $adapter): void
+    {
+        $tx = $this->connection($adapter)->transactions();
+        foreach ([$tx->commit(...), $tx->rollBack(...), $tx->setRollbackOnly(...)] as $control) {
+            try {
+                $control();
+                self::fail('The transaction is idle.');
+            } catch (LogicException) {
+                self::assertFalse($tx->isTransactionActive());
+            }
+        }
     }
 
     #[DataProvider('adapters')]

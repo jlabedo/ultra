@@ -144,6 +144,8 @@ tracked role when it ends.
 Use `$db->atomic($work)` for work whose caller needs to recover inside a transaction. It opens a
 transaction when idle and uses a savepoint when one is already active. Let exceptions escape
 the callback. After rollback, the caller can catch the failure and continue the outer transaction.
+Both adapters issue savepoint commands on the shared session. A nested `atomic()` call leaves
+Doctrine's transaction nesting level unchanged. Reserve the name `ultra_dbal_atomic` for Ultra.
 For example, a [refresh worker](../cache-refresh/README.md#transaction-lifetime) holds a work
 lock, rolls back a failed batch and records the retry before committing.
 
@@ -190,9 +192,17 @@ try {
 return true;
 ```
 
-The transaction owner decides whether to retry the whole operation. Ultra DBAL never retries
-a command automatically. Transaction control failures, including deferred errors at commit,
-follow the transaction manager's exception contract.
+The same mapping applies to savepoints in `atomic()` and to driver errors raised by the
+[transaction manager](../transactions/README.md#transaction-manager) returned by `$db->transactions()`.
+A constraint checked at commit can fail after every statement succeeded. Catch the exception
+around the entire transaction. The failed commit has `sql === null` and `params === []` because
+the server does not identify a single offending statement. The owner decides whether to retry
+the whole operation. Ultra DBAL never retries a command automatically.
+
+Using transaction controls without an active transaction or committing a rollback-only
+transaction raises `LogicException`. A callback that calls Doctrine or the native client directly
+keeps that API's exceptions. Sharing the session does not change the exception types of direct
+calls, including a commit performed by an external owner.
 
 ## Validating writes
 

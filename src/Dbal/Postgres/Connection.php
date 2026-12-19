@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use LogicException;
 use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal\Internal\Atomic;
 use Ultra\Dbal\Sql;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\Internal\PipelineGroup;
@@ -54,22 +55,7 @@ final readonly class Connection implements Contract
 
     public function atomic(callable $work): mixed
     {
-        if (!$this->transactions->isTransactionActive()) {
-            return $this->transactions->transactional($work);
-        }
-
-        // PostgreSQL resolves the most recent matching name. Release it on both paths
-        // so an enclosing scope with the same name becomes visible again.
-        $this->execute('SAVEPOINT ultra_dbal_atomic');
-        try {
-            $value = $work();
-        } catch (\Throwable $failure) {
-            $this->execute('ROLLBACK TO SAVEPOINT ultra_dbal_atomic');
-            $this->execute('RELEASE SAVEPOINT ultra_dbal_atomic');
-            throw $failure;
-        }
-        $this->execute('RELEASE SAVEPOINT ultra_dbal_atomic');
-        return $value;
+        return Atomic::run($this, $work);
     }
 
     public function query(string $sql, array $params = []): Result
