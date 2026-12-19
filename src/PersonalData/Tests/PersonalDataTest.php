@@ -6,12 +6,12 @@ namespace Ultra\PersonalData\Tests;
 
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\NotNullConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Uid\UuidV7;
+use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStoreUnitOfWork;
@@ -45,7 +45,6 @@ use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 #[CoversNamespace('Ultra\PersonalData')]
@@ -469,7 +468,7 @@ final class PersonalDataTest extends TestCase
         $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataTests\\Search');
         [$data, $work] = $this->fixture('postgres', indexes: [$name, $street], mapper: $mapper);
         $db = $this->connection;
-        $storage = new PostgresPersonalDataStorage($db, $this->prefix);
+        $storage = new PostgresPersonalDataStorage(PostgresTestSupport::sql($db), $this->prefix);
         $customer = new Subject('customer', '1');
         $old = $data->record($customer, 'identity', new Identity(new Name("O'Neil")));
         $new = $data->record($customer, 'identity', new Identity(new Name('King')));
@@ -544,7 +543,7 @@ final class PersonalDataTest extends TestCase
         $unconfigured = new PersonalData(
             null === $this->connection
                 ? new InMemoryPersonalDataStorage($this->memory)
-                : new PostgresPersonalDataStorage($this->connection, $this->prefix),
+                : new PostgresPersonalDataStorage(PostgresTestSupport::sql($this->connection), $this->prefix),
         );
         $this->expectException(\LogicException::class);
         $work->run(function () use ($unconfigured, $stored, $work): void {
@@ -675,7 +674,8 @@ final class PersonalDataTest extends TestCase
         try {
             $work->run(fn() => $data->erase($subject));
             self::fail('The name column refuses NULL.');
-        } catch (NotNullConstraintViolationException) {
+        } catch (DatabaseException $failure) {
+            self::assertSame('23502', $failure->sqlState);
             self::assertSame($ref->id, $db->fetchOne('SELECT ref FROM search'));
             self::assertSame(['name' => 'Ada'], $data->resolve($ref));
         }
@@ -713,7 +713,9 @@ final class PersonalDataTest extends TestCase
 
         $second = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
         try {
-            $reader = new PersonalData(new PostgresPersonalDataStorage($second, $this->prefix, $copies));
+            $reader = new PersonalData(
+                new PostgresPersonalDataStorage(PostgresTestSupport::sql($second), $this->prefix, $copies),
+            );
             $second->transactional(function (Connection $db) use ($reader, $identity, $address): void {
                 $db->executeStatement("SET LOCAL lock_timeout = '500ms'");
                 self::assertSame(['name' => 'Ada'], $reader->resolveForCopy($identity));
@@ -756,7 +758,11 @@ final class PersonalDataTest extends TestCase
         $cluster = new Cluster(timeout: 5.0);
         $worker = $cluster->spawn(static function () use ($dsn, $prefix, $table, $subject, $ref, $eraseFirst): void {
             $db = PostgresConnectionSupport::connection($dsn);
-            $reader = new PersonalData(new PostgresPersonalDataStorage($db, $prefix, [new CopyTable($table, ['ref'])]));
+            $reader = new PersonalData(new PostgresPersonalDataStorage(
+                PostgresTestSupport::sql($db),
+                $prefix,
+                [new CopyTable($table, ['ref'])],
+            ));
             $db->beginTransaction();
             checkpoint('attempt', (int) $db->fetchOne('SELECT pg_backend_pid()'));
             if ($eraseFirst) {
@@ -813,7 +819,7 @@ final class PersonalDataTest extends TestCase
         $cluster = new Cluster(timeout: 5.0);
         $worker = $cluster->spawn(static function () use ($dsn, $prefix, $subject, $eraseFirst, $category): void {
             $db = PostgresConnectionSupport::connection($dsn);
-            $competitor = new PersonalData(new PostgresPersonalDataStorage($db, $prefix));
+            $competitor = new PersonalData(new PostgresPersonalDataStorage(PostgresTestSupport::sql($db), $prefix));
             if ($eraseFirst) {
                 $competitor->record($subject, 'identity', ['name' => 'Late']);
             } else {
@@ -878,8 +884,9 @@ final class PersonalDataTest extends TestCase
             }
             $db = $this->connection = PostgresConnectionSupport::connection($dsn, $configuration);
             $prefix = $this->prefix = PostgresTestSupport::uniquePrefix();
-            $transactions = new DbalTransactionManager($db);
-            $storage = new PostgresPersonalDataStorage($db, $prefix, $copies);
+            $sqlConnection = PostgresTestSupport::sql($db);
+            $transactions = $sqlConnection->transactions();
+            $storage = new PostgresPersonalDataStorage($sqlConnection, $prefix, $copies);
             $this->cleanup = ["DROP TABLE IF EXISTS {$prefix}subjects, {$prefix}records"];
             foreach ($storage::createStatements($prefix, $indexes) as $sql) {
                 $db->executeStatement($sql);
@@ -891,7 +898,7 @@ final class PersonalDataTest extends TestCase
                 foreach ($schema->createStatements() as $sql) {
                     $db->executeStatement($sql);
                 }
-                $store = PostgresTestSupport::storeForImplementation($db, $prefix, $backend);
+                $store = PostgresTestSupport::storeForImplementation($sqlConnection, $prefix, $backend);
             }
         }
 

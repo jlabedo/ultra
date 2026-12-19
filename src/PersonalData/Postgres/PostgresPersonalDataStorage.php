@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\PersonalData_Postgres;
 
-use Doctrine\DBAL\Connection;
+use Ultra\Dbal\Connection;
+use Ultra\Dbal\Pipeline;
 use Ultra\PersonalData\CopyTable;
 use Ultra\PersonalData\PersonalDataStorage;
 use Ultra\PersonalData\SubjectErased;
@@ -116,25 +117,26 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
 
     public function load(array $ids, bool $forCopy = false): array
     {
-        if ($forCopy && ([] === $this->copies || !$this->connection->isTransactionActive())) {
+        if ($forCopy && ([] === $this->copies || !$this->connection->transactions()->isTransactionActive())) {
             throw new \LogicException('Copying personal data requires declared copies and an active transaction.');
         }
         $lock = $forCopy ? ' ORDER BY id FOR SHARE' : '';
-        $rows = $this->connection->iterateNumeric(
+        $rows = $this->connection->query(
             "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?)::uuid){$lock}",
             [json_encode($ids, JSON_THROW_ON_ERROR)],
         );
         $records = [];
-        /** @var array{string, string|null, string|null, string|null, string|null} $row */
-        foreach ($rows as $row) {
-            [$id, $subject, $category, $type, $payload] = $row;
-            $records[$id] = null === $subject
+        while (false !== ($row = $rows->fetchAssociative())) {
+            /** @var array{id: string, subject: ?string, category: ?string, value_type: ?string, payload: ?string} $row */
+            $records[$row['id']] = null === $row['subject']
                 ? null
                 : [
-                    'subject' => $subject,
-                    'category' => $category ?? throw new \UnexpectedValueException('Missing personal data category.'),
-                    'type' => $type,
-                    'value' => $payload ?? throw new \UnexpectedValueException('Missing personal data payload.'),
+                    'subject' => $row['subject'],
+                    'category' => $row['category'] ?? throw new \UnexpectedValueException(
+                        'Missing personal data category.',
+                    ),
+                    'type' => $row['value_type'],
+                    'value' => $row['payload'] ?? throw new \UnexpectedValueException('Missing personal data payload.'),
                 ];
         }
 
@@ -143,13 +145,13 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
 
     public function apply(#[\SensitiveParameter] array $records, array $erasures): void
     {
-        if (!$this->connection->isTransactionActive()) {
+        if (!$this->connection->transactions()->isTransactionActive()) {
             throw new \LogicException('Flush personal data inside the application transaction.');
         }
         if (
             [] !== $erasures
             && [] !== $this->copies
-            && 'read committed' !== $this->connection->fetchOne('SHOW transaction_isolation')
+            && 'read committed' !== $this->connection->query('SHOW transaction_isolation')->fetchOne()
         ) {
             throw new \LogicException('Erasing copies requires READ COMMITTED.');
         }
@@ -163,7 +165,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
             $subjects[$record['subject']] ??= new \stdClass();
         }
         // NULL closes the entire subject. Concatenation unions category sets and propagates permanent closure.
-        $inserted = $this->connection->executeStatement(
+        $inserted = $this->connection->execute(
             <<<SQL
                 WITH claimed AS (
                     INSERT INTO {$this->tablePrefix}subjects AS s (subject, erased)
@@ -187,7 +189,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
                 json_encode((object) $records, JSON_THROW_ON_ERROR),
             ],
         );
-        if ((int) $inserted !== count($records)) {
+        if ($inserted !== count($records)) {
             throw new SubjectErased('Cannot record personal data after erasure.');
         }
 
@@ -205,33 +207,32 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
         $filter = "WHERE subject = key AND jsonb_exists_any(value, ARRAY['*', category])";
         $params = [json_encode($erasures, JSON_THROW_ON_ERROR)];
         if ([] === $this->copies) {
-            $this->connection->executeStatement("{$update} FROM jsonb_each(?) {$filter}", $params);
+            $this->connection->execute("{$update} FROM jsonb_each(?) {$filter}", $params);
             return;
         }
         // Lock versions in the same order as copy readers. Return a single UUID array.
-        $batch = $this->connection->fetchOne(<<<SQL
+        $batch = $this->connection->query(<<<SQL
             WITH targets AS (
                 SELECT id FROM {$table}, jsonb_each(?) {$filter} ORDER BY id FOR UPDATE OF {$table}
             ), erased AS (
                 {$update} WHERE id IN (SELECT id FROM targets) RETURNING id
             )
             SELECT array_agg(id) FROM erased
-            SQL, $params);
+            SQL, $params)->fetchOne();
         if (null === $batch) {
             return;
         }
 
         // The UPDATE may have waited for a copier. Only a later statement sees its writes.
-        foreach ($this->copies as $copy) {
-            $action = [] === $copy->clear
-                ? "DELETE FROM \"{$copy->table}\""
-                : "UPDATE \"{$copy->table}\" SET "
-                . implode(', ', array_map(static fn($c) => "\"{$c}\" = NULL", $copy->clear));
-            $matches = array_map(static fn($c) => "\"{$c}\" = ANY(?::uuid[])", $copy->references);
-            $this->connection->executeStatement(
-                $action . ' WHERE ' . implode(' OR ', $matches),
-                array_fill(0, count($matches), $batch),
-            );
-        }
+        $this->connection->pipeline(function (Pipeline $pipe) use ($batch): void {
+            foreach ($this->copies as $copy) {
+                $action = [] === $copy->clear
+                    ? "DELETE FROM \"{$copy->table}\""
+                    : "UPDATE \"{$copy->table}\" SET "
+                    . implode(', ', array_map(static fn($c) => "\"{$c}\" = NULL", $copy->clear));
+                $matches = array_map(static fn($c) => "\"{$c}\" = ANY(?::uuid[])", $copy->references);
+                $pipe->execute($action . ' WHERE ' . implode(' OR ', $matches), array_fill(0, count($matches), $batch));
+            }
+        });
     }
 }

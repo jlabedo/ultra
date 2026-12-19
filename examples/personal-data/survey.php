@@ -7,7 +7,6 @@ use Ultra\PersonalData\Subject;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -21,10 +20,11 @@ if (false === $dsn || '' === $dsn) {
     throw new RuntimeException('Set ULTRA_TEST_POSTGRES_DSN.');
 }
 $db = PostgresConnectionSupport::connection($dsn);
+$sqlConnection = PostgresTestSupport::sql($db);
 $prefix = PostgresTestSupport::uniquePrefix();
-$storage = new PostgresPersonalDataStorage($db, $prefix);
+$storage = new PostgresPersonalDataStorage($sqlConnection, $prefix);
 $data = new PersonalData($storage);
-$work = new UnitOfWork([$data], new DbalTransactionManager($db));
+$work = new UnitOfWork([$data], $sqlConnection->transactions());
 
 try {
     foreach ($storage::createStatements($prefix) as $sql) {

@@ -17,7 +17,6 @@ use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -46,19 +45,20 @@ if (false === $dsn || '' === $dsn) {
     throw new RuntimeException('Set ULTRA_TEST_POSTGRES_DSN.');
 }
 $db = PostgresConnectionSupport::connection($dsn, $config);
+$sqlConnection = PostgresTestSupport::sql($db);
 
 $prefix = PostgresTestSupport::uniquePrefix();
 $schema = PostgresTestSupport::schemaForImplementation($prefix, $backend);
-$store = PostgresTestSupport::storeForImplementation($db, $prefix, $backend);
+$store = PostgresTestSupport::storeForImplementation($sqlConnection, $prefix, $backend);
 $journal = new EventStoreUnitOfWork($store);
-$storage = new PostgresPersonalDataStorage($db, $prefix);
+$storage = new PostgresPersonalDataStorage($sqlConnection, $prefix);
 $data = $objects
     ? new PersonalData($storage, new UltraNormalizer(generationNamespace: 'PersonalDataExamples\\Reviews'), [
         'name' => ReviewName::class,
     ])
     : new PersonalData($storage);
 $name = static fn(string $text): ReviewName|array => $objects ? new ReviewName($text) : ['name' => $text];
-$work = new UnitOfWork([$journal, $data], new DbalTransactionManager($db));
+$work = new UnitOfWork([$journal, $data], $sqlConnection->transactions());
 $people = min(1000, $count);
 
 // Each person appears as both author and reviewer. The name can change between reviews.

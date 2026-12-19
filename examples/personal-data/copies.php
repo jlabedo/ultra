@@ -20,7 +20,6 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -114,17 +113,18 @@ if (false === $dsn || '' === $dsn) {
     throw new RuntimeException('Set ULTRA_TEST_POSTGRES_DSN.');
 }
 $db = PostgresConnectionSupport::connection($dsn);
+$sqlConnection = PostgresTestSupport::sql($db);
 $prefix = PostgresTestSupport::uniquePrefix();
 $schema = PostgresTestSupport::schemaForImplementation($prefix, 'query-streams');
-$store = PostgresTestSupport::storeForImplementation($db, $prefix, 'query-streams');
+$store = PostgresTestSupport::storeForImplementation($sqlConnection, $prefix, 'query-streams');
 $journal = new EventStoreUnitOfWork($store);
 $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataExamples\\Parcels');
-$storage = new PostgresPersonalDataStorage($db, $prefix, copies: [
+$storage = new PostgresPersonalDataStorage($sqlConnection, $prefix, copies: [
     new CopyTable('parcel_search', ['recipient_ref', 'street_ref']),
     new CopyTable('parcels', ['recipient_ref'], clear: ['recipient']),
 ]);
 $data = new PersonalData($storage, $mapper, ['label.v1' => Label::class]);
-$work = new UnitOfWork([$journal, $data], new DbalTransactionManager($db));
+$work = new UnitOfWork([$journal, $data], $sqlConnection->transactions());
 $customer = new Subject('customer', '1');
 
 try {

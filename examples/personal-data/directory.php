@@ -20,7 +20,6 @@ use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectionRuntime;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -105,14 +104,15 @@ if (false === $dsn || '' === $dsn) {
     throw new RuntimeException('Set ULTRA_TEST_POSTGRES_DSN.');
 }
 $db = PostgresConnectionSupport::connection($dsn);
+$sqlConnection = PostgresTestSupport::sql($db);
 $prefix = PostgresTestSupport::uniquePrefix();
 $schema = PostgresTestSupport::schemaForImplementation($prefix, 'query-streams');
-$store = PostgresTestSupport::storeForImplementation($db, $prefix, 'query-streams');
+$store = PostgresTestSupport::storeForImplementation($sqlConnection, $prefix, 'query-streams');
 $journal = new EventStoreUnitOfWork($store);
-$storage = new PostgresPersonalDataStorage($db, $prefix);
+$storage = new PostgresPersonalDataStorage($sqlConnection, $prefix);
 $mapper = new UltraNormalizer(generationNamespace: 'PersonalDataExamples\\TypedDirectory');
 $data = new PersonalData($storage, $mapper, ['address.v1' => Address::class, 'area.v1' => Geography::class]);
-$work = new UnitOfWork([$journal, $data], new DbalTransactionManager($db));
+$work = new UnitOfWork([$journal, $data], $sqlConnection->transactions());
 $street = new TextIndex('address', 'street', ignoreCase: true);
 $postal = new TextIndex('geography', 'postalCode');
 $indexes = in_array('--scan', $argv ?? [], true) ? [] : [$street, $postal];

@@ -17,36 +17,33 @@ use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 
 final readonly class FacultyEventStoreFactory
 {
+    private ?DoctrineConnection $sql;
+
     public const DEFAULT_TABLE_PREFIX = 'faculty_';
 
     public function __construct(
         private InMemoryStorage $storage,
-        private ?Connection $connection = null,
+        ?Connection $connection = null,
         private string $tablePrefix = self::DEFAULT_TABLE_PREFIX,
-    ) {}
+    ) {
+        $this->sql = $connection?->getDatabasePlatform() instanceof PostgreSQLPlatform
+            ? new DoctrineConnection($connection)
+            : null;
+    }
 
     public function create(): EventStore
     {
-        if (!$this->shouldUsePostgres()) {
+        if (null === $this->sql) {
             return new InMemoryEventStore($this->storage);
         }
 
-        return new PostgresEventStoreHStore(new DoctrineConnection($this->connection), $this->tablePrefix);
+        return new PostgresEventStoreHStore($this->sql, $this->tablePrefix);
     }
 
     public function personalData(): PersonalDataStorage
     {
-        return $this->shouldUsePostgres()
-            ? new PostgresPersonalDataStorage($this->connection, $this->tablePrefix)
+        return null !== $this->sql
+            ? new PostgresPersonalDataStorage($this->sql, $this->tablePrefix)
             : new InMemoryPersonalDataStorage($this->storage);
-    }
-
-    private function shouldUsePostgres(): bool
-    {
-        if (null === $this->connection) {
-            return false;
-        }
-
-        return $this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform;
     }
 }
