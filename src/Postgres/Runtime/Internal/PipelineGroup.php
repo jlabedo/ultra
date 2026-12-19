@@ -29,10 +29,9 @@ final class PipelineGroup
         private readonly Session $session,
     ) {}
 
-    /** @param Closure(): void $operation */
-    public function control(Closure $operation): void
+    public function release(): void
     {
-        $this->session->control($this, $operation);
+        $this->session->releasePipeline($this);
     }
 
     public function pending(): bool
@@ -67,8 +66,8 @@ final class PipelineGroup
                 $request = $sql->request($bind, $this->names);
             }
         }
-        $this->preparations[] = $sql instanceof Statement ? $sql->preparation : null;
         $this->session->send($this, $request . $sync, 0 === $this->bytes || $this->independent);
+        $this->preparations[] = $sql instanceof Statement ? $sql->preparation : null;
         $this->bytes += strlen($request) + strlen($sync);
     }
 

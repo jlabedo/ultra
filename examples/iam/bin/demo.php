@@ -17,7 +17,7 @@ require dirname(__DIR__) . '/bootstrap.php';
 
 $dsn = getenv('IAM_DATABASE_DSN') ?: throw new RuntimeException('Set IAM_DATABASE_DSN to a Postgres connection URL.');
 $connection = new Connection(new Client($dsn));
-$connection->execute('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED');
+$connection->execute('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED')->await();
 Schema::install($connection);
 $runtime = new Runtime($connection, new SystemClock());
 // A fresh tenant makes the demonstration repeatable without deleting existing data.

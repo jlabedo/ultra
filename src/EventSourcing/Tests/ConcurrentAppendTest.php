@@ -52,7 +52,8 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     $connection->beginTransaction();
                     $strategy = PostgresTestSupport::lockStrategy($lockStrategy);
                     $sql = PostgresTestSupport::sql($connection);
-                    $sql->pipeline(static fn() => $strategy->acquire($sql, $prefix, [$query], []));
+                    $strategy->acquire($sql, $prefix, [$query], []);
+                    $sql->synchronize();
                     $other->executeStatement("SET lock_timeout = '50ms'");
                     foreach ([[$event], [$event, $event]] as $batch) {
                         try {

@@ -33,7 +33,7 @@ final class Session
     /** @var (Closure(string): void)|null */
     public ?Closure $notice = null;
 
-    /** A scope reserves the session between exchanges. True while reading a reply. */
+    /** Pending replies reserve the session. True while reading a reply. */
     private PipelineGroup|true|null $busy = null;
     private string $closing = '';
     private ?Wire $wire;
@@ -225,49 +225,24 @@ final class Session
         $wire->write(Wire::frame('c', ''));
     }
 
-    /**
-     * @template T
-     * @param callable(PipelineGroup): T $work
-     * @return T
-     */
-    public function withPipeline(PipelineGroup $group, callable $work): mixed
+    public function releasePipeline(PipelineGroup $owner): void
     {
-        if (null !== $this->busy) {
-            throw new LogicException('Connection is busy.');
-        }
-        $this->busy = $group;
-        try {
-            return $work($group);
-        } finally {
-            // The adapter normally consumes every reply. Never reuse a dirty transport.
-            if ($group->pending()) {
+        if ($this->busy === $owner) {
+            if ($owner->pending()) {
+                // A discarded exchange must never hand unread replies to the next caller.
                 $this->disconnect();
-                $group->reset();
             }
             $this->busy = null;
         }
     }
 
-    /** @param Closure(): void $operation Let the transaction owner use the idle session between groups. */
-    public function control(PipelineGroup $owner, Closure $operation): void
-    {
-        if ($this->busy !== $owner || $owner->pending()) {
-            throw new LogicException('Connection is busy.');
-        }
-        $this->busy = null;
-        try {
-            $operation();
-        } finally {
-            $this->busy = $owner;
-        }
-    }
-
     public function send(PipelineGroup $owner, string $request, bool $first): void
     {
-        if ($this->busy !== $owner) {
+        if (null !== $this->busy && $this->busy !== $owner) {
             throw new LogicException('Connection is busy.');
         }
         try {
+            $this->busy = $owner;
             // Close statements only at the start of a cycle. An earlier error skips frames until Sync.
             if ($first && '' !== $this->closing) {
                 $request = $this->closing . $request;

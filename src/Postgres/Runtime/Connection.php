@@ -176,19 +176,14 @@ final class Connection
         return $result->rowCount();
     }
 
-    /**
-     * @internal Reserve a progressive exchange for the native DBAL adapter.
-     * @template T
-     * @param callable(PipelineGroup): T $work
-     * @return T
-     */
-    public function withPipeline(callable $work): mixed
+    /** @internal Progressive exchange for the native DBAL adapter. */
+    public function pipelineGroup(): PipelineGroup
     {
         if ('E' === $this->session->transaction) {
             throw new LogicException('Transaction failed and must be rolled back.');
         }
 
-        return $this->session->withPipeline(new PipelineGroup($this, $this->session), $work);
+        return new PipelineGroup($this, $this->session);
     }
 
     /**

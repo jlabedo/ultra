@@ -8,19 +8,14 @@ use Closure;
 use Ultra\Transaction\ManagesTransactions;
 use Ultra\Transaction\TransactionManager;
 
-/**
- * @internal Keep even a previously obtained manager ordered with the active pipeline.
- * @template P of Pipeline
- */
+/** @internal Resolve pending SQL before transaction control, including savepoints. */
 final class Transactions implements TransactionManager
 {
     use ManagesTransactions;
 
-    /** @var P|null */
-    public private(set) ?Pipeline $pipeline = null;
-
     public function __construct(
         private readonly TransactionManager $inner,
+        private readonly Pipeline $pipeline,
     ) {}
 
     public function isTransactionActive(): bool
@@ -31,16 +26,24 @@ final class Transactions implements TransactionManager
     public function beginTransaction(): void
     {
         $this->control($this->inner->beginTransaction(...));
+        $this->pipeline->managed = true;
     }
 
     public function commit(): void
     {
-        $this->control($this->inner->commit(...));
+        try {
+            $this->control($this->inner->commit(...));
+        } finally {
+            if (!$this->isTransactionActive()) {
+                $this->pipeline->managed = false;
+            }
+        }
     }
 
     public function rollBack(): void
     {
         $this->control($this->inner->rollBack(...), rollback: $this->isTransactionActive());
+        $this->pipeline->managed = false;
     }
 
     public function setRollbackOnly(): void
@@ -48,29 +51,19 @@ final class Transactions implements TransactionManager
         $this->inner->setRollbackOnly();
     }
 
-    /**
-     * @template T
-     * @param P $pipeline
-     * @param callable(): T $work
-     * @return T
-     */
-    public function run(Pipeline $pipeline, callable $work): mixed
-    {
-        $this->pipeline = $pipeline;
-        try {
-            return $pipeline->run($work);
-        } finally {
-            $this->pipeline = null;
-        }
-    }
-
     /** @param Closure(): void $operation */
     public function control(Closure $operation, bool $rollback = false): void
     {
-        if (null === $this->pipeline) {
-            $operation();
-            return;
+        try {
+            $this->pipeline->synchronize();
+        } catch (\Throwable $failure) {
+            if (!$rollback || $this->pipeline->error !== $failure) {
+                throw $failure;
+            }
         }
-        $this->pipeline->control($operation, $rollback);
+        $operation();
+        if ($rollback) {
+            $this->pipeline->recovered();
+        }
     }
 }

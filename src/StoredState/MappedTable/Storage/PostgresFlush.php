@@ -22,16 +22,21 @@ final class PostgresFlush
     /** @param Closure(): void $work */
     public function run(Closure $work): void
     {
-        $this->connection->pipeline(function () use ($work): void {
-            $this->active = true;
+        $this->active = true;
+        try {
+            $work();
+        } catch (\Throwable $failure) {
+            // Release the session before an external transaction owner rolls back.
             try {
-                $work();
-                // A surrounding pipeline can outlive the flush. Validate before consuming the plans.
                 $this->connection->synchronize();
-            } finally {
-                $this->active = false;
+            } catch (\Throwable) {
+                throw $failure;
             }
-        });
+            throw $failure;
+        } finally {
+            $this->active = false;
+        }
+        $this->connection->synchronize();
     }
 
     /** @param list<mixed> $params */

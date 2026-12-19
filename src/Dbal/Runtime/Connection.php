@@ -7,7 +7,7 @@ namespace Ultra\Dbal;
 use Throwable;
 use Ultra\Transaction\TransactionManager;
 
-/** One database session. Immediate operations and pipeline groups share any active transaction. */
+/** One database session. Commands are submitted immediately and may still be pending on return. */
 interface Connection
 {
     public function transactions(): TransactionManager;
@@ -32,17 +32,7 @@ interface Connection
      */
     public function execute(string $sql, array $params = []): Future;
 
-    /**
-     * Join an existing pipeline or finish outstanding work on exit from the outermost scope.
-     * Use transactions() or atomic() for transaction boundaries within the pipeline.
-     * Without an explicit transaction, writes can commit before validation or scope exit.
-     * @template T
-     * @param callable(): T $work
-     * @return T
-     */
-    public function pipeline(callable $work): mixed;
-
-    /** Finish pending work on this connection. */
+    /** Finish pending work and report unobserved errors before handing the session back. */
     public function synchronize(): void;
 
     /** A later server error can be chained when validating earlier commands in a transaction. */

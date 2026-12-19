@@ -50,7 +50,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
             // A conflicting replacement must leave the caller's transaction usable.
             $this->connection->atomic(fn() => $this->connection->execute($sql, $params));
         } else {
-            $this->connection->execute($sql, $params);
+            $this->connection->execute($sql, $params)->await();
         }
 
         return $id;
@@ -69,7 +69,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
                 continue;
             }
 
-            // Encode outside the pipeline so a custom codec can still use the session.
+            // Encode before submitting so a custom codec can still use the session.
             [, $sql, $params] = $this->prepare($envelope, $options);
             $commands[] = [$sql, $params];
             if (self::ENCODING_BATCH_SIZE === count($commands)) {
@@ -86,11 +86,10 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
         if ([] === $commands) {
             return;
         }
-        $this->connection->pipeline(function () use ($commands): void {
-            foreach ($commands as [$sql, $params]) {
-                $this->connection->execute($sql, $params);
-            }
-        });
+        foreach ($commands as [$sql, $params]) {
+            $this->connection->execute($sql, $params);
+        }
+        $this->connection->synchronize();
     }
 
     /** @return array{AsyncMessageId, string, list<mixed>} */
@@ -171,13 +170,15 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
 
     public function acknowledge(AsyncDelivery $delivery): void
     {
-        $this->connection->execute(
-            sprintf(
-                'DELETE FROM %s WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
-                $this->messagesTable(),
-            ),
-            [$delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
-        );
+        $this->connection
+            ->execute(
+                sprintf(
+                    'DELETE FROM %s WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
+                    $this->messagesTable(),
+                ),
+                [$delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
+            )
+            ->await();
     }
 
     public function release(AsyncDelivery $delivery, ?Duration $delay = null, ?\Throwable $reason = null): void
@@ -189,22 +190,24 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
     {
         $now = $this->clock->instant();
 
-        $this->connection->execute(
-            sprintf(
-                'UPDATE %s
+        $this->connection
+            ->execute(
+                sprintf(
+                    'UPDATE %s
                  SET leased_until = CAST(? AS TIMESTAMPTZ),
                      updated_at = CAST(? AS TIMESTAMPTZ)
                  WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
-                $this->messagesTable(),
-            ),
-            [
-                (string) $now->add($leaseDuration),
-                (string) $now,
-                $delivery->messageId->value,
-                $delivery->queueName,
-                $delivery->leaseId,
-            ],
-        );
+                    $this->messagesTable(),
+                ),
+                [
+                    (string) $now->add($leaseDuration),
+                    (string) $now,
+                    $delivery->messageId->value,
+                    $delivery->queueName,
+                    $delivery->leaseId,
+                ],
+            )
+            ->await();
     }
 
     public function countFailed(): int
@@ -354,9 +357,10 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
             ? $this->postgresText($reason->getMessage())
             : 'Delivery was released after its final attempt.';
 
-        $this->connection->execute(
-            sprintf(
-                'UPDATE %s
+        $this->connection
+            ->execute(
+                sprintf(
+                    'UPDATE %s
                  SET lease_id = NULL,
                      leased_until = NULL,
                      leased_by = NULL,
@@ -367,20 +371,21 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
                      failure_message = CASE WHEN attempts >= COALESCE(max_attempts, release.fallback_attempts) THEN ? END
                  FROM (VALUES (CAST(? AS TIMESTAMPTZ), CAST(? AS integer))) AS release(at, fallback_attempts)
                  WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
-                $this->messagesTable(),
-            ),
-            [
-                $delayUs,
-                $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
-                $failureClass,
-                $failureMessage,
-                (string) $now,
-                $this->retryPolicy->maxAttempts,
-                $messageId->value,
-                $queueName,
-                $leaseId,
-            ],
-        );
+                    $this->messagesTable(),
+                ),
+                [
+                    $delayUs,
+                    $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
+                    $failureClass,
+                    $failureMessage,
+                    (string) $now,
+                    $this->retryPolicy->maxAttempts,
+                    $messageId->value,
+                    $queueName,
+                    $leaseId,
+                ],
+            )
+            ->await();
     }
 
     /**

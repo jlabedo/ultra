@@ -206,38 +206,36 @@ final class FlushLifecycleTest extends RowSetTestCase
         new PostgresMappedTableAdapter(new Pipeline($db)->connection($size));
     }
 
-    public function test_an_application_pipeline_spans_the_late_flush_transaction_and_checks_conflicts_before_return(): void
+    public function test_the_late_flush_transaction_checks_conflicts_before_return(): void
     {
         $session = PostgresConnectionSupport::connection(self::postgresDsn('ultra-pgsql'));
         $db = new Pipeline($session)->connection();
         $fixture = $this->fixture('pipeline', storage: $session, adapter: new PostgresMappedTableAdapter($db));
         $unit = new UnitOfWork($fixture->unit(), $db->transactions());
-        $db->pipeline(static function () use ($fixture, $unit, $db): void {
-            $unit->run(static function () use ($fixture, $unit): void {
-                static::assertFalse($unit->isTransactionActive());
-                $fixture->rows->withKey('first')->insert();
-            });
+        $unit->run(static function () use ($fixture, $unit): void {
             static::assertFalse($unit->isTransactionActive());
-            $reached = false;
-            try {
-                $unit->run(static function () use ($fixture, $unit, &$reached): void {
-                    $fixture->rows->withKey('first')->insert();
-                    $unit->flush();
-                    $reached = true;
-                });
-                static::fail('A duplicate insert must fail the flush.');
-            } catch (ConcurrencyException) {
-                static::assertFalse($reached);
-            }
-            static::assertFalse($unit->isTransactionActive());
-            static::assertSame(
-                1,
-                $db
-                    ->query('SELECT count(*) FROM ' . $fixture->tableName)
-                    ->await()
-                    ->fetchOne(),
-            );
+            $fixture->rows->withKey('first')->insert();
         });
+        static::assertFalse($unit->isTransactionActive());
+        $reached = false;
+        try {
+            $unit->run(static function () use ($fixture, $unit, &$reached): void {
+                $fixture->rows->withKey('first')->insert();
+                $unit->flush();
+                $reached = true;
+            });
+            static::fail('A duplicate insert must fail the flush.');
+        } catch (ConcurrencyException) {
+            static::assertFalse($reached);
+        }
+        static::assertFalse($unit->isTransactionActive());
+        static::assertSame(
+            1,
+            $db
+                ->query('SELECT count(*) FROM ' . $fixture->tableName)
+                ->await()
+                ->fetchOne(),
+        );
     }
 
     public function test_pipeline_leaves_an_sql_error_for_the_transaction_owner_to_roll_back(): void

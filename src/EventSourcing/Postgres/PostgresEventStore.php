@@ -438,20 +438,18 @@ abstract class PostgresEventStore implements EventStore
      */
     private function appendUnderLocks(array $events, array $conditions): void
     {
-        $this->connection->pipeline(function () use ($events, $conditions): void {
-            $queries = array_map(
-                static fn(AppendCondition $condition): StreamQuery => $condition->query,
-                array_values($conditions),
-            );
-            $this->lockStrategy->acquire($this->connection, $this->tablePrefix, $queries, $events);
-            AppendConditionCheck::assertSatisfied(
-                $this->connection,
-                $this->eventsTable(),
-                $conditions,
-                $this->fromPredicate(...),
-                $this->queryPredicate(...),
-            );
-        });
+        $queries = array_map(
+            static fn(AppendCondition $condition): StreamQuery => $condition->query,
+            array_values($conditions),
+        );
+        $this->lockStrategy->acquire($this->connection, $this->tablePrefix, $queries, $events);
+        AppendConditionCheck::assertSatisfied(
+            $this->connection,
+            $this->eventsTable(),
+            $conditions,
+            $this->fromPredicate(...),
+            $this->queryPredicate(...),
+        );
 
         // Never assign a sequence until every condition has passed.
         if ([] !== $events) {
@@ -500,7 +498,7 @@ abstract class PostgresEventStore implements EventStore
             }
         }
         $sql = $this->insertSql("INSERT INTO {$this->eventsTable()} ({$columns}) {$source}");
-        $this->connection->execute($sql, $params);
+        $this->connection->execute($sql, $params)->await();
     }
 
     /**

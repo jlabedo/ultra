@@ -24,7 +24,7 @@ final class Schema
 
             $operations = new SchemaReconciler()->reconcile(new SchemaDefinition([]), IamSchema::definition());
             foreach (new PostgresSqlGenerator()->generate($operations) as $statement) {
-                $connection->execute($statement);
+                $connection->execute($statement)->await();
             }
         });
     }

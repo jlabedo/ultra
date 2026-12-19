@@ -168,7 +168,9 @@ With `ultra/dbal-postgres` and `ultra/dbal-doctrine`, `$pipeline->connection(64)
 [Ultra DBAL](../dbal/README.md#choose-a-connection). [Mapped Table](../stored-state/mapped-table.md#pipelined-flushes)
 uses its futures to validate affected row counts. This API reports `Ultra\Dbal\DatabaseException`
 for failed SQL commands. Its [connection-scoped pipeline](../dbal/README.md#execution)
-supports progressive reads in autocommit and grouped validation in a transaction.
+is implicit and supports progressive reads in autocommit and grouped validation in a transaction.
+Await the last outstanding reply or call `synchronize()` before using the underlying session
+directly. Synchronization also reports earlier unobserved failures.
 The driver's array-based `pipeline()` and the Doctrine bridge's `execute()` return the whole batch.
 
 ## Persistent connections for test suites

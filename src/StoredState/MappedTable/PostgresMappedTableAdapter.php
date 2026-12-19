@@ -41,7 +41,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
             GuardLockMode::SHARED => 'SELECT pg_advisory_xact_lock_shared(hashtext(?), hashtext(?))',
             GuardLockMode::EXCLUSIVE => 'SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))',
         };
-        $this->connection->query($sql, [$namespace, $key]);
+        $this->connection->query($sql, [$namespace, $key])->await();
     }
 
     /** @param list<array{namespace: string, key: string, mode: GuardLockMode}> $locks */
@@ -75,7 +75,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
                     ORDER BY position
                 ) AS ordered_requests
                 SQL;
-            $this->connection->query(sprintf($sql, implode(', ', $values)), $params);
+            $this->connection->query(sprintf($sql, implode(', ', $values)), $params)->await();
         }
     }
 

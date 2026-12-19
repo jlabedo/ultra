@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Ultra\Dbal_Postgres;
+namespace Ultra\Dbal\Internal;
 
 use Ultra\Dbal\Future;
 
@@ -25,8 +25,9 @@ final class Pending implements Future
     /** @return T */
     public function await(): mixed
     {
-        $this->group->pipeline?->await($this->group);
+        $this->group->pipeline?->synchronize($this->group);
         if (null !== $this->group->failure) {
+            $this->group->observed = true;
             throw $this->group->failure;
         }
 

@@ -16,7 +16,7 @@ foreach (['ultra/postgres', 'ultra/postgres-dbal', 'ultra/dbal-postgres', 'ultra
 
 $db = new Connection(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]));
 $db->execute('CREATE TABLE entries (id INTEGER PRIMARY KEY)');
-$db->pipeline(static fn() => $db->atomic(static fn() => $db->execute('INSERT INTO entries VALUES (?)', [42])));
+$db->atomic(static fn() => $db->execute('INSERT INTO entries VALUES (?)', [42]));
 if (42 !== $db->query('SELECT id FROM entries')->await()->fetchOne()) {
     throw new LogicException('Expected a committed SQLite row.');
 }

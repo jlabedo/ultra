@@ -31,7 +31,7 @@ $query = StreamQuery::forStream(new DomainIdentifier('course', '42'));
 $event = new Event('created', ['title' => 'Workshop'], ['course' => '42']);
 try {
     foreach ($schema->createStatements() as $statement) {
-        $db->execute($statement);
+        $db->execute($statement)->await();
     }
     $empty = $store->load($query)->appendCondition();
     $store->append([$event], $empty);
@@ -49,7 +49,7 @@ try {
     }
 } finally {
     foreach ($schema->dropStatements() as $statement) {
-        $db->execute($statement);
+        $db->execute($statement)->await();
     }
 }
 

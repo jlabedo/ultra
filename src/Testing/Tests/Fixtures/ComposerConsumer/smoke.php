@@ -68,11 +68,9 @@ $container->compile();
 $db = $container->get(Connection::class);
 $transactions = $container->get('app.transactions');
 $transactions->transactional(static function () use ($db): void {
-    $db->pipeline(static function () use ($db): void {
-        $db->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)');
-        $insert = Ultra\Sql\sql('INSERT INTO documents VALUES ({id})', id: 42);
-        $db->execute($insert->sql, $insert->params);
-    });
+    $db->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)');
+    $insert = Ultra\Sql\sql('INSERT INTO documents VALUES ({id})', id: 42);
+    $db->execute($insert->sql, $insert->params);
 });
 verify(42 === $db->query('SELECT id FROM documents')->await()->fetchOne(), 'Native pipeline did not commit.');
 

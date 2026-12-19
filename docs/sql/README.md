@@ -34,8 +34,7 @@ $users = $db->query($query->sql, $query->params)->await()->fetchAllAssociative()
 ```
 
 [Fragment](../../src/Sql/Runtime/Fragment.php) is an immutable pair of SQL text and ordered
-parameters. Pass the same pair to [Ultra DBAL](../dbal/README.md#execution), including inside
-a pipeline. The caller chooses the connection, operation and transaction.
+parameters. Pass the same pair to [Ultra DBAL](../dbal/README.md#execution). The caller chooses the connection, operation and transaction.
 
 - `sql()` accepts `{name}` slots and PHP named arguments. Use ASCII letters, digits and underscores,
   starting with a letter or underscore. PHP reserves `template` for the first argument.

@@ -41,12 +41,12 @@ $db = new Connection(new Client($dsn));
 $schema = 'native_outbox_' . bin2hex(random_bytes(6));
 $db->execute('CREATE SCHEMA ' . $schema);
 try {
-    $db->execute('SET search_path TO ' . $schema);
+    $db->execute('SET search_path TO ' . $schema)->await();
     foreach ([
         ...new PostgresAsyncQueueSchema()->createStatements(),
         ...PostgresPersonalDataStorage::createStatements(),
     ] as $sql) {
-        $db->execute($sql);
+        $db->execute($sql)->await();
     }
     $queue = new PostgresAsyncQueue(
         $db,
@@ -88,7 +88,7 @@ try {
         throw new LogicException('Unexpected notification.');
     }
 } finally {
-    $db->execute('DROP SCHEMA ' . $schema . ' CASCADE');
+    $db->execute('DROP SCHEMA ' . $schema . ' CASCADE')->await();
 }
 
 echo "Consumer smoke passed.\n";

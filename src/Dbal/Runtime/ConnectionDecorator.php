@@ -41,9 +41,4 @@ abstract class ConnectionDecorator implements Connection
     {
         $this->inner->synchronize();
     }
-
-    public function pipeline(callable $work): mixed
-    {
-        return $this->inner->pipeline($work);
-    }
 }

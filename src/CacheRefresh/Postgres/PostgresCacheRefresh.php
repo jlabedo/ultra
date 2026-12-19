@@ -10,7 +10,6 @@ use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Result;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -119,6 +118,13 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if ([] === $targets) {
             return;
         }
+        $this->submitTagLocks($targets);
+        $this->connection->synchronize();
+    }
+
+    /** @param list<array{work: string, tag: string}> $targets */
+    private function submitTagLocks(array $targets): void
+    {
         $this->joinWork();
         if (!$this->connection->transactions()->isTransactionActive()) {
             throw new \LogicException('Tag locks require an active transaction.');
@@ -142,14 +148,10 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         $params = [$work, new ArrayCodec()->encode($tags)];
         if ($lock) {
             $targets = array_map(static fn(string $tag): array => ['work' => $work, 'tag' => $tag], $tags);
-            $result = $this->connection->pipeline(function () use ($targets, $sql, $params): Result {
-                // A separate statement sees commits made while waiting for the ordered locks.
-                $this->lockTags($targets);
-                return $this->connection->query($sql, $params)->await();
-            });
-        } else {
-            $result = $this->connection->query($sql, $params)->await();
+            $this->submitTagLocks($targets);
         }
+        // A separate statement sees commits made while waiting for the ordered locks.
+        $result = $this->connection->query($sql, $params)->await();
         $cursors = [];
         foreach ($result->fetchAllNumeric() as [$tag, $cursor]) {
             $cursors[$tag] = pack('H*', (string) $cursor);
@@ -170,36 +172,43 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             $tag = array_key_first($cursors);
             $cursor = $cursors[$tag];
             if (null === $cursor) {
-                $this->connection->execute('DELETE FROM cache_refresh_tag_cursor WHERE work = ? AND tag = ?', [
-                    $work,
-                    (string) $tag,
-                ]);
+                $this->connection
+                    ->execute('DELETE FROM cache_refresh_tag_cursor WHERE work = ? AND tag = ?', [
+                        $work,
+                        (string) $tag,
+                    ])
+                    ->await();
             } else {
-                $this->connection->execute(
-                    "INSERT INTO cache_refresh_tag_cursor (work, tag, cursor) VALUES (?, ?, decode(?, 'hex'))
-                     ON CONFLICT (work, tag) DO UPDATE SET cursor = EXCLUDED.cursor",
-                    [$work, (string) $tag, bin2hex($cursor)],
-                );
+                $this->connection
+                    ->execute("INSERT INTO cache_refresh_tag_cursor (work, tag, cursor) VALUES (?, ?, decode(?, 'hex'))
+                     ON CONFLICT (work, tag) DO UPDATE SET cursor = EXCLUDED.cursor", [
+                        $work,
+                        (string) $tag,
+                        bin2hex($cursor),
+                    ])
+                    ->await();
             }
             return;
         }
         $values = array_map(static fn(?string $cursor): ?string => null === $cursor
             ? null
             : bin2hex($cursor), $cursors);
-        $this->connection->execute(
-            <<<'SQL'
-                WITH changes AS (
-                    SELECT key AS tag, value AS cursor FROM jsonb_each_text(CAST(? AS jsonb))
-                ), removed AS (
-                    DELETE FROM cache_refresh_tag_cursor saved USING changes
-                    WHERE saved.work = ? AND saved.tag = changes.tag AND changes.cursor IS NULL
-                )
-                INSERT INTO cache_refresh_tag_cursor (work, tag, cursor)
-                SELECT ?, tag, decode(cursor, 'hex') FROM changes WHERE cursor IS NOT NULL
-                ON CONFLICT (work, tag) DO UPDATE SET cursor = EXCLUDED.cursor
-                SQL,
-            [json_encode((object) $values, JSON_THROW_ON_ERROR), $work, $work],
-        );
+        $this->connection
+            ->execute(
+                <<<'SQL'
+                    WITH changes AS (
+                        SELECT key AS tag, value AS cursor FROM jsonb_each_text(CAST(? AS jsonb))
+                    ), removed AS (
+                        DELETE FROM cache_refresh_tag_cursor saved USING changes
+                        WHERE saved.work = ? AND saved.tag = changes.tag AND changes.cursor IS NULL
+                    )
+                    INSERT INTO cache_refresh_tag_cursor (work, tag, cursor)
+                    SELECT ?, tag, decode(cursor, 'hex') FROM changes WHERE cursor IS NOT NULL
+                    ON CONFLICT (work, tag) DO UPDATE SET cursor = EXCLUDED.cursor
+                    SQL,
+                [json_encode((object) $values, JSON_THROW_ON_ERROR), $work, $work],
+            )
+            ->await();
     }
 
     public function scheduleTraversals(array $works): void
@@ -211,11 +220,13 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if (!$this->connection->transactions()->isTransactionActive()) {
             throw new \LogicException('Scheduling traversal requires an active transaction.');
         }
-        $this->connection->execute(
-            'INSERT INTO cache_refresh_request (work)
+        $this->connection
+            ->execute(
+                'INSERT INTO cache_refresh_request (work)
              SELECT DISTINCT id FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS id ORDER BY id',
-            [json_encode($works, JSON_THROW_ON_ERROR)],
-        );
+                [json_encode($works, JSON_THROW_ON_ERROR)],
+            )
+            ->await();
     }
 
     /** @return ?array{expected: list<string>, pending: list<string>} */
@@ -371,14 +382,16 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
 
             return;
         }
-        $this->connection->execute(
-            <<<'SQL'
-                INSERT INTO cache_refresh_request (work, tag)
-                SELECT DISTINCT work, tag FROM jsonb_to_recordset(CAST(? AS jsonb)) AS target(work text, tag text)
-                ORDER BY work, tag
-                SQL,
-            [json_encode($targets, JSON_THROW_ON_ERROR)],
-        );
+        $this->connection
+            ->execute(
+                <<<'SQL'
+                    INSERT INTO cache_refresh_request (work, tag)
+                    SELECT DISTINCT work, tag FROM jsonb_to_recordset(CAST(? AS jsonb)) AS target(work text, tag text)
+                    ORDER BY work, tag
+                    SQL,
+                [json_encode($targets, JSON_THROW_ON_ERROR)],
+            )
+            ->await();
     }
 
     /**

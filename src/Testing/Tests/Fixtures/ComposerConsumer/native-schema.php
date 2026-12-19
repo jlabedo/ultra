@@ -50,7 +50,7 @@ $db = new NativeConnection(new Client($dsn));
 $container->set(Connection::class, $db);
 $db->execute('CREATE SCHEMA ' . $schema);
 try {
-    $db->execute('SET search_path TO ' . $schema);
+    $db->execute('SET search_path TO ' . $schema)->await();
     $status->execute([]);
     if (
         !str_contains($status->getDisplay(), 'Pending')
@@ -70,7 +70,7 @@ try {
         throw new LogicException('The migration and its journal entry must commit exactly once.');
     }
 } finally {
-    $db->execute('DROP SCHEMA ' . $schema . ' CASCADE');
+    $db->execute('DROP SCHEMA ' . $schema . ' CASCADE')->await();
 }
 
 echo "Consumer smoke passed.\n";

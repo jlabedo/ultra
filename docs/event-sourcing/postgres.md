@@ -131,7 +131,7 @@ lock strategy's function. The table and function definitions also supply the sta
 
 Set `lock_strategy` to a service ID to use a custom strategy that implements `SchemaLockStrategy`
 and declares its functions for migration generation. Its `acquire()` method receives
-`Ultra\Dbal\Connection`. Submit lock commands on this connection within the active pipeline. Await a result if it
+`Ultra\Dbal\Connection`. Submit lock commands on this connection in the active transaction. Await a result if it
 determines which lock to request next.
 
 If an existing installation relied on the previous default, set

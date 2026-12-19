@@ -50,7 +50,7 @@ final class DbalTest extends PostgresTestCase
 
         $dbal->beginTransaction();
         self::assertTrue($borrowed->transactions()->isTransactionActive());
-        $borrowed->pipeline(static fn() => $borrowed->execute('INSERT INTO transfer VALUES (?)', [42]));
+        $borrowed->execute('INSERT INTO transfer VALUES (?)', [42])->await();
         self::assertSame(42, $dbal->fetchOne('TABLE transfer'));
         $dbal->rollBack();
         self::assertFalse($borrowed->transactions()->isTransactionActive());

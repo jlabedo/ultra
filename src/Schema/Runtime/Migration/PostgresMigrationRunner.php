@@ -202,7 +202,7 @@ final readonly class PostgresMigrationRunner
         };
 
         // Finish and commit this entry before submitting any part of the next one.
-        $this->connection->transactions()->transactional(fn() => $this->connection->pipeline($write));
+        $this->connection->transactions()->transactional($write);
     }
 
     private static function transactionalScript(string $sql): string
@@ -233,11 +233,11 @@ final readonly class PostgresMigrationRunner
         }
 
         $key = 'ultra.schema.migrations:' . $this->journal;
-        $this->connection->query('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$key]);
+        $this->connection->query('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$key])->await();
         try {
             return $operation();
         } finally {
-            $this->connection->query('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$key]);
+            $this->connection->query('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$key])->await();
         }
     }
 }

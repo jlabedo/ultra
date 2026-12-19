@@ -210,7 +210,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
         $filter = "WHERE subject = key AND jsonb_exists_any(value, ARRAY['*', category])";
         $params = [json_encode($erasures, JSON_THROW_ON_ERROR)];
         if ([] === $this->copies) {
-            $this->connection->execute("{$update} FROM jsonb_each(?) {$filter}", $params);
+            $this->connection->execute("{$update} FROM jsonb_each(?) {$filter}", $params)->await();
             return;
         }
         // Lock versions in the same order as copy readers. Return a single UUID array.
@@ -230,18 +230,17 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
         }
 
         // The UPDATE may have waited for a copier. Only a later statement sees its writes.
-        $this->connection->pipeline(function () use ($batch): void {
-            foreach ($this->copies as $copy) {
-                $action = [] === $copy->clear
-                    ? "DELETE FROM \"{$copy->table}\""
-                    : "UPDATE \"{$copy->table}\" SET "
-                    . implode(', ', array_map(static fn($c) => "\"{$c}\" = NULL", $copy->clear));
-                $matches = array_map(static fn($c) => "\"{$c}\" = ANY(?::uuid[])", $copy->references);
-                $this->connection->execute(
-                    $action . ' WHERE ' . implode(' OR ', $matches),
-                    array_fill(0, count($matches), $batch),
-                );
-            }
-        });
+        foreach ($this->copies as $copy) {
+            $action = [] === $copy->clear
+                ? "DELETE FROM \"{$copy->table}\""
+                : "UPDATE \"{$copy->table}\" SET "
+                . implode(', ', array_map(static fn($c) => "\"{$c}\" = NULL", $copy->clear));
+            $matches = array_map(static fn($c) => "\"{$c}\" = ANY(?::uuid[])", $copy->references);
+            $this->connection->execute(
+                $action . ' WHERE ' . implode(' OR ', $matches),
+                array_fill(0, count($matches), $batch),
+            );
+        }
+        $this->connection->synchronize();
     }
 }

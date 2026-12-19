@@ -231,7 +231,7 @@ final class IamFlowTest extends TestCase
     public function test_native_and_doctrine_sessions_see_each_others_committed_permission_changes(): void
     {
         $db = new NativeConnection(new Client($this->dsn));
-        $db->execute('SET search_path TO ' . $this->schema);
+        $db->execute('SET search_path TO ' . $this->schema)->await();
         $native = new Runtime($db, $this->clock);
         $binding = $this->readerBinding();
         $native->administration->grant($this->admin, $binding);

@@ -4,88 +4,162 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal\Internal;
 
-use Closure;
 use LogicException;
 use Throwable;
+use Ultra\Dbal\Future;
+use Ultra\Dbal\Result;
 
-/** @internal One outer scope owns synchronization and cleanup. */
+/**
+ * @internal Autocommit commands settle independently. Transactional commands share one outcome.
+ * @template C
+ */
 abstract class Pipeline
 {
-    protected bool $busy = false;
-    protected bool $closed = false;
+    /** @var list<array{C, Pending<Result|int>}> */
+    protected array $commands = [];
+    /** @var list<Batch> Failures passed while awaiting a later result. */
+    private array $failures = [];
+    protected private(set) ?Batch $transaction = null;
+    /** Only the transaction owner can clear a failure after rollback. */
+    public bool $managed = false;
+    private bool $busy = false;
     public protected(set) ?Throwable $error = null;
 
-    abstract public function synchronize(): void;
-
-    abstract protected function close(): void;
-
-    /** @param Closure(): void $operation */
-    abstract protected function executeControl(Closure $operation): void;
-
-    /** @param Closure(): void $operation */
-    final public function control(Closure $operation, bool $rollback): void
+    final public function __destruct()
     {
-        try {
-            $this->synchronize();
-        } catch (Throwable $failure) {
-            // A rejected group must not prevent rollback or mask the caller's exception.
-            if (!$rollback || $failure !== $this->error) {
-                throw $failure;
-            }
-        }
-        $this->busy = true;
-        try {
-            $this->executeControl($operation);
-            if ($rollback) {
-                $this->error = null;
-            }
-        } finally {
-            $this->busy = false;
-        }
-    }
-
-    final protected function assertOpen(): void
-    {
-        if ($this->closed || $this->busy) {
-            throw new LogicException('The pipeline is closed or synchronizing.');
+        $this->release();
+        if ([] !== $this->commands || null !== $this->unobservedFailure()) {
+            trigger_error(
+                'Unconsumed database work. Await the future or call synchronize() before releasing the connection.',
+                E_USER_WARNING,
+            );
         }
     }
 
     final public function assertAvailable(): void
     {
-        $this->assertOpen();
+        if ($this->busy) {
+            throw new LogicException('The pipeline is synchronizing.');
+        }
         if (null !== $this->error) {
             throw $this->error;
         }
     }
 
     /**
-     * @template T
-     * @param callable(): T $work
-     * @return T
+     * @param list<mixed> $params
+     * @return ($countOnly is true ? Future<int> : Future<Result>)
      */
-    final public function run(callable $work): mixed
-    {
-        $failure = null;
-        try {
-            $value = $work();
-        } catch (Throwable $error) {
-            $failure = $error;
-            $value = null;
-        }
-        // Always drain, preserving an earlier application failure.
-        try {
-            $this->synchronize();
-        } catch (Throwable $error) {
-            $failure ??= $error;
-        } finally {
-            $this->closed = true;
-            $this->close();
-        }
-        if (null !== $failure) {
-            throw $failure;
-        }
+    abstract public function submit(string $sql, array $params, bool $countOnly): Future;
 
-        return $value;
+    final protected function beforeSubmit(int $limit): void
+    {
+        $this->assertAvailable();
+        if ((count($this->commands) + count($this->failures)) >= $limit) {
+            $this->synchronize();
+        }
+    }
+
+    /**
+     * @param C $command
+     * @return Pending<Result|int>
+     */
+    final protected function enqueue(mixed $command, bool $transactional): Pending
+    {
+        $batch = $transactional ? ($this->transaction ??= new Batch($this)) : new Batch($this);
+        /** @var Pending<Result|int> $future */
+        $future = new Pending($batch);
+        $this->commands[] = [$command, $future];
+
+        return $future;
+    }
+
+    /**
+     * @param C $command
+     * @return Result|int
+     */
+    abstract protected function receiveOne(mixed $command): mixed;
+
+    /** Resolve the successful prefix in order, even when a later command failed. */
+    abstract protected function receiveTransaction(): void;
+
+    protected function release(): void {}
+
+    final public function synchronize(?Batch $target = null): void
+    {
+        $this->assertAvailable();
+        $this->busy = true;
+        try {
+            if (null !== $this->transaction) {
+                $this->settleTransaction($this->transaction);
+            } else {
+                $this->settleIndependent($target);
+            }
+        } finally {
+            $this->busy = false;
+            if ([] === $this->commands) {
+                $this->release();
+            }
+        }
+        if (null === $target) {
+            $failure = $this->unobservedFailure();
+            $this->failures = [];
+            if (null !== $failure) {
+                throw $failure;
+            }
+        }
+    }
+
+    private function unobservedFailure(): ?Throwable
+    {
+        foreach ($this->failures as $batch) {
+            if (!$batch->observed) {
+                return $batch->failure;
+            }
+        }
+        return null;
+    }
+
+    final public function recovered(): void
+    {
+        $this->error = null;
+    }
+
+    private function settleTransaction(Batch $transaction): void
+    {
+        try {
+            $this->receiveTransaction();
+            if (null !== $this->error) {
+                throw $this->error;
+            }
+        } catch (Throwable $failure) {
+            $transaction->failure = $failure;
+            $this->error = $this->managed ? $failure : null;
+            throw $failure;
+        } finally {
+            $transaction->pipeline = null;
+            $this->transaction = null;
+            $this->commands = [];
+        }
+    }
+
+    private function settleIndependent(?Batch $target): void
+    {
+        while ([] !== $this->commands) {
+            [$command, $future] = array_shift($this->commands);
+            try {
+                $future->resolve($this->receiveOne($command));
+            } catch (Throwable $failure) {
+                $future->group->failure = $failure;
+                if ($future->group !== $target) {
+                    $this->failures[] = $future->group;
+                }
+            } finally {
+                $future->group->pipeline = null;
+            }
+            if ($future->group === $target) {
+                break;
+            }
+        }
     }
 }

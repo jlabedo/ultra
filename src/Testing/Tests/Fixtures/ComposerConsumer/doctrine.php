@@ -16,13 +16,11 @@ if (false === $dsn || '' === $dsn) {
 $doctrine = PostgresConnectionSupport::connection((string) preg_replace('/^[^:]+:/', 'ultra-pgsql:', $dsn));
 $db = new Connection($doctrine);
 $native = new PostgresPipeline($doctrine)->connection();
-$db->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)');
+$db->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)')->await();
 $doctrine->beginTransaction();
 try {
-    $db->execute('INSERT INTO documents VALUES (?)', [1]);
-    $native->pipeline(static function () use ($native): void {
-        $native->execute('INSERT INTO documents VALUES (?)', [2]);
-    });
+    $db->execute('INSERT INTO documents VALUES (?)', [1])->await();
+    $native->execute('INSERT INTO documents VALUES (?)', [2])->await();
     if (2 !== $doctrine->fetchOne('SELECT count(*) FROM documents')) {
         throw new LogicException('Doctrine must see both writes on its own session.');
     }

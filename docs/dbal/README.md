@@ -96,8 +96,8 @@ $db = new Ultra\Postgres_DBAL\Pipeline($doctrine)->connection(64);
 
 Extend [ConnectionDecorator](../../src/Dbal/Runtime/ConnectionDecorator.php) and pass the decorated
 connection to Ultra. It forwards every operation to `$this->inner`, including transaction management.
-Use the same decorator inside and outside `pipeline()`. A single override sees both kinds of
-submission. For example, an application can apply its row-level security policy before each query
+A single override sees submissions from every repository using this connection.
+For example, an application can apply its row-level security policy before each query
 and write.
 
 ```php
@@ -153,7 +153,7 @@ Pipelines only group commands. They add no transaction boundaries or savepoints.
 
 ## SQL errors
 
-Both adapters classify failures from `query()` and `execute()`, including pipeline commands,
+Both adapters classify failures from `query()` and `execute()`
 by SQLSTATE. All exceptions below extend [DatabaseException](../../src/Dbal/Runtime/DatabaseException.php)
 in `Ultra\Dbal`. An unknown or missing SQLSTATE yields `DatabaseException` itself.
 The table lists the codes used by PostgreSQL. A different driver may return a less specific
@@ -210,25 +210,27 @@ validation and rolls back an owned transaction if a command or validation fails.
 
 ```php
 $db->transactions()->transactional(static function () use ($db, $changes): void {
-    $db->pipeline(static function () use ($db, $changes): void {
-        foreach ($changes as [$id, $version, $title]) {
-            $db->execute(
-                'UPDATE documents SET title = ?, version = version + 1 WHERE id = ? AND version = ?',
-                [$title, $id, $version],
-            )->then(static function (int $affected) use ($id): void {
-                if (1 !== $affected) {
-                    throw new RuntimeException("Stale document $id");
-                }
-            });
-        }
-    });
+    foreach ($changes as [$id, $version, $title]) {
+        $db->execute(
+            'UPDATE documents SET title = ?, version = version + 1 WHERE id = ? AND version = ?',
+            [$title, $id, $version],
+        )->then(static function (int $affected) use ($id): void {
+            if (1 !== $affected) {
+                throw new RuntimeException("Stale document $id");
+            }
+        });
+    }
 });
 ```
 
 ## Execution
 
-`query()` always returns a `Future<Result>` and `execute()` a `Future<int>`. Outside a pipeline
-both execute immediately and throw on failure, even if the caller ignores the return value.
+Every connection has an implicit pipeline. Submit independent commands first, then read
+their results. `query()` returns a `Future<Result>` and `execute()` a `Future<int>`.
+Submission can fail immediately, for example during parameter encoding. **A returned future
+does not confirm that the command succeeded.** Observe it with `await()`, synchronize the
+connection, or let its transaction manager validate the work before commit.
+
 Use `$db->query($sql)->await()->fetchOne()` to read a value or `$db->execute($sql)->await()`
 to get the affected row count. Repeated awaits return the same value, including the same
 forward cursor at its current position. `fetchAllAssociative()` and `fetchAllNumeric()` consume
@@ -241,17 +243,11 @@ integers and nulls with their corresponding Doctrine parameter types. Returned v
 the driver's decoding. Use SQL casts or column codecs when types matter. `Sql::identifier()`
 double-quotes a single name, including literal dots, for dialects that use SQL identifier quotes.
 
-Call `$db->pipeline($work)` to submit several commands before reading their results.
-The callback takes no arguments. All repositories using the same connection instance
-participate automatically. A nested `pipeline()` joins the active scope and returns its
-callback's value without synchronizing. Only the outermost call finishes all outstanding
-work on exit. Use `await()` or `synchronize()` when a component must validate its work before
-returning. A nested pipeline provides no isolation. Use [atomic()](#recovering-from-a-failed-operation)
-to recover from a failed operation inside a transaction.
-
-When migrating, remove the pipeline argument from callbacks and use the injected connection
-for all submissions. Move any pipeline-specific overrides into the [connection decorator](#decorating-sql-operations).
-Add `await()` where callers consume a cursor or count. An unchecked write can still ignore the return value.
+When migrating, remove `Connection::pipeline()` wrappers. All repositories on the same
+connection share its queue. Replace the old callback exit with `$db->synchronize()` where
+the caller needs to confirm all outstanding work. In particular, await a standalone write
+before reporting success or taking an external action that depends on it. Use one SQL
+statement per call with the native adapter, which uses the extended query protocol.
 
 A repository can use `then()` to expose a typed value without waiting for a cursor.
 
@@ -271,30 +267,31 @@ final readonly class Documents
 }
 
 $documents = new Documents($db);
-[$count, $latest] = $db->pipeline(static function () use ($db, $documents): array {
-    $count = $documents->count();
-    $latest = $db->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
+$count = $documents->count();
+$latest = $db->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
 
-    return [$count->await(), $latest->await()->fetchOne()];
-});
+return [$count->await(), $latest->await()->fetchOne()];
 ```
 
-Register validations with `then()` at submission. The adapter runs them even if the caller
-discards the returned future. A completed value runs the callback immediately. Keep callbacks
-synchronous. For dependent SQL, await the value in the scope before submitting another command.
+Register validations with `then()` at submission. They run when the command settles, even if
+the caller discards the child future. A completed value runs the callback immediately. Keep
+callbacks synchronous. Await the value before submitting dependent SQL on the same connection.
 
 ### Autocommit
 
 The native adapter sends a Sync with each command. Awaiting a future reads replies in order
 through that command, including its callbacks. Later replies can remain pending. A failed
-command rejects its own future. Awaiting a later success still returns its value. Once a read
-reaches a failure, `$db->pipelineError` exposes the first error and new submissions fail.
-Earlier results stay available and **later commands already sent can still commit**.
-A failed validation cannot undo an autocommitted write.
-For all-or-nothing writes, wrap the pipeline in a [transaction](#validating-writes).
+command rejects its own future. Awaiting a later success still returns its value.
+**Later commands already sent can still commit.** A failed validation cannot undo an
+autocommitted write. Use a [transaction](#validating-writes) for all-or-nothing writes.
 
-Doctrine executes commands and callbacks immediately. In autocommit it reports a failure
-through the affected future or at synchronization.
+Awaiting a failed command throws its error. Repeated awaits throw the same error.
+A subsequent `synchronize()` reports the first failure that has not already been observed,
+including one passed while awaiting a later result. It drains the queue and clears that
+report so the next operation can proceed. Each failed future keeps its own error.
+
+Doctrine executes SQL immediately and delivers results, SQL errors and validations through
+the same futures. It synchronizes before accepting a 65th outstanding autocommit command.
 
 ### Explicit transaction
 
@@ -302,32 +299,30 @@ The native adapter uses one Sync per group. Awaiting any pending future synchron
 whole group. A failure affects every future in that group. Earlier successful groups keep
 their results. The first failing validation takes precedence over a later server error in
 the same group. A callback can read `$db->pipelineError` to chain that error. Doctrine
-executes each command and validation immediately and throws on failure.
+validates each command before executing the next statement in a transaction.
 
 ### Transactions inside a pipeline
 
-An application pipeline can span several transactions. Use the same connection's
-`$db->transactions()` or `$db->atomic()` for every boundary, including in an injected
-[unit of work](../transactions/README.md#recommended-ownership). Direct calls to the
-underlying client, another manager or SQL transaction commands bypass coordination.
+Use `$db->transactions()` or `$db->atomic()` on the same connection for every boundary,
+including in an injected [unit of work](../transactions/README.md#recommended-ownership).
+Direct calls to the underlying client, another manager or SQL transaction commands
+bypass coordination. An external transaction owner must synchronize before taking back
+the session and roll back on failure.
 
 ```php
-$tx = $db->transactions();
-[$before, $after] = $db->pipeline(static function () use ($db, $tx): array {
-    $sql = 'SELECT value FROM counters WHERE id = ?';
-    $before = $db->query($sql, [1]);
-    $tx->transactional(static function () use ($db): void {
-        $db->execute('UPDATE counters SET value = value + 1 WHERE id = ?', [1])
-            ->then(static function (int $count): void {
-                if (1 !== $count) {
-                    throw new RuntimeException('Missing counter');
-                }
-            });
-    });
-    $after = $db->query($sql, [1]);
-
-    return [$before->await()->fetchOne(), $after->await()->fetchOne()];
+$sql = 'SELECT value FROM counters WHERE id = ?';
+$before = $db->query($sql, [1]);
+$db->transactions()->transactional(static function () use ($db): void {
+    $db->execute('UPDATE counters SET value = value + 1 WHERE id = ?', [1])
+        ->then(static function (int $count): void {
+            if (1 !== $count) {
+                throw new RuntimeException('Missing counter');
+            }
+        });
 });
+$after = $db->query($sql, [1]);
+
+return [$before->await()->fetchOne(), $after->await()->fetchOne()];
 ```
 
 - Before opening a transaction or creating a savepoint, the adapter finishes earlier commands.
@@ -339,16 +334,20 @@ $tx = $db->transactions();
   failed. The failed futures retain their errors. After successful recovery the pipeline
   can continue in the enclosing transaction or in autocommit.
 
-Finishing a pipeline does not commit or roll back an open transaction. A transaction that
-committed inside a pipeline stays committed if a later command fails.
-
 ### Synchronization
 
-`$db->synchronize()` finishes pending work and does nothing outside a pipeline. The native
-adapter also synchronizes at its [submission limits](#choose-a-connection). A failed
-synchronization stops new submissions until rollback or scope exit. Outermost scope exit
-finishes outstanding work and propagates the first unrecovered failure even if its future
-was ignored or the error was caught inside the scope. An exception escaping the callback takes precedence. Futures can outlive the scope.
+Call `$db->synchronize()` before returning a successful response, acknowledging a message
+or giving the session to another caller if work may still be pending. This also applies
+to long-running workers between jobs. Synchronization alone leaves open transactions open.
+A caught error in a transaction managed by this connection still prevents commit until
+rollback or recovery through [atomic()](#recovering-from-a-failed-operation).
+
+The native adapter reserves the session until the last reply has been consumed. It also
+synchronizes at its [submission limits](#choose-a-connection). A future can keep its queue
+alive after the connection variable goes out of scope. When PHP destroys a queue with
+pending work or unobserved errors, it emits `E_USER_WARNING`. Cleanup discards a native
+transport with unread replies. It never waits for results or runs validations. Garbage
+collection may delay the warning, so applications should handle failure during execution.
 
 [SQL errors](#sql-errors) preserve the original driver exception. Application exceptions
 retain their type. Rollback cannot undo sequence increments or external effects.

@@ -4,90 +4,72 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal_Doctrine;
 
-use Closure;
 use Doctrine\DBAL\Connection as Doctrine;
+use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\ParameterType;
 use Throwable;
 use Ultra\Dbal\Future;
-use Ultra\Dbal\Internal\Completed as Immediate;
 use Ultra\Dbal\Internal\Pipeline as BasePipeline;
+use Ultra\Dbal\Sql;
 
-/** @internal Doctrine executes immediately. Remember the first failure even when its future is discarded. */
+/**
+ * @internal Doctrine executes SQL immediately. Deliver results and validations in submission order.
+ * @extends BasePipeline<Result|int|Throwable>
+ */
 final class Pipeline extends BasePipeline
 {
-    private ?Throwable $firstFailure = null;
-    private int $generation = 0;
-
     public function __construct(
-        private Doctrine $connection,
+        private readonly Doctrine $connection,
     ) {}
 
-    protected function close(): void
+    public function submit(string $sql, array $params, bool $countOnly): Future
     {
-        unset($this->connection);
-    }
-
-    protected function executeControl(Closure $operation): void
-    {
-        // Futures completed before this boundary retain their own outcome.
-        ++$this->generation;
-        $this->firstFailure = null;
-        $operation();
-    }
-
-    /**
-     * @template T
-     * @param callable(): T $work
-     * @return Future<T>
-     */
-    public function submit(callable $work, ?bool $afterFailure = null): Future
-    {
-        $this->assertAvailable();
+        $transactional = $this->connection->isTransactionActive();
+        // Validate before the next write, since Doctrine can stop before sending it.
+        $this->beforeSubmit($transactional || null !== $this->transaction ? 1 : 64);
         try {
-            return new Completed($this, $this->generation, $work(), $afterFailure ?? null !== $this->firstFailure);
-        } catch (Throwable $failure) {
-            $this->firstFailure ??= $failure;
-            if ($this->connection->isTransactionActive()) {
-                $this->observeFailure();
-                throw $failure;
-            }
-            return new Rejected($this, $failure);
+            $values = Sql::parameters($params);
+            $types = self::types($params);
+            $result = $countOnly
+                ? (int) $this->connection->executeStatement($sql, $values, $types)
+                : new Result($this->connection->executeQuery($sql, $values, $types));
+        } catch (DriverException $failure) {
+            $result = Connection::failure($failure, $sql, $params);
         }
+
+        return $this->enqueue($result, $transactional);
     }
 
-    public function synchronize(): void
+    protected function receiveOne(mixed $command): mixed
     {
-        $this->assertOpen();
-        $this->observeFailure();
-        if (null !== $this->error) {
-            throw $this->error;
+        if ($command instanceof Throwable) {
+            throw $command;
         }
+        return $command;
     }
 
-    /** Stop submissions once a read reaches or passes the first failed command. */
-    public function observeFailure(): void
+    protected function receiveTransaction(): void
     {
-        $this->error = $this->firstFailure;
+        [$result, $future] = $this->commands[0];
+        $future->resolve($this->receiveOne($result));
     }
 
     /**
-     * @template T
-     * @template U
-     * @param callable(T): U $callback
-     * @param T $value
-     * @return Future<U>
+     * @param list<mixed> $params
+     * @return array<non-negative-int, ParameterType>
      */
-    public function apply(callable $callback, mixed $value, bool $afterFailure, int $generation): Future
+    private static function types(array $params): array
     {
-        if ($this->closed || $generation !== $this->generation) {
-            return new Immediate($callback($value));
-        }
-        return $this->submit(function () use ($callback, $value) {
-            $this->busy = true;
-            try {
-                return $callback($value);
-            } finally {
-                $this->busy = false;
+        $types = [];
+        foreach ($params as $index => $value) {
+            if (is_bool($value)) {
+                $types[$index] = ParameterType::BOOLEAN;
+            } elseif (is_int($value)) {
+                $types[$index] = ParameterType::INTEGER;
+            } elseif (null === $value) {
+                $types[$index] = ParameterType::NULL;
             }
-        }, $afterFailure);
+        }
+        return $types;
     }
 }
