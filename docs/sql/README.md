@@ -30,7 +30,7 @@ $query = sql(
     limit: 20,
 );
 
-$users = $db->query($query->sql, $query->params)->fetchAllAssociative();
+$users = $db->query($query->sql, $query->params)->await()->fetchAllAssociative();
 ```
 
 [Fragment](../../src/Sql/Runtime/Fragment.php) is an immutable pair of SQL text and ordered
@@ -141,7 +141,7 @@ $update = sql(
     changes: assignments(['price' => 1300]),
     id: 1,
 );
-$price = $db->query($update->sql, $update->params)->fetchOne();
+$price = $db->query($update->sql, $update->params)->await()->fetchOne();
 ```
 
 Each row must be a non-empty list of the same width. Encode domain values before binding.

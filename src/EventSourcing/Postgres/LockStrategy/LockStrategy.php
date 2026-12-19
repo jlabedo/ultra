@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres\LockStrategy;
 
-use Ultra\Dbal\Pipeline;
+use Ultra\Dbal\Connection;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 
@@ -29,5 +29,5 @@ interface LockStrategy
      * @param list<StreamQuery> $readQueries
      * @param list<Event>       $writeEvents
      */
-    public function acquire(Pipeline $pipeline, string $tablePrefix, array $readQueries, array $writeEvents): void;
+    public function acquire(Connection $connection, string $tablePrefix, array $readQueries, array $writeEvents): void;
 }

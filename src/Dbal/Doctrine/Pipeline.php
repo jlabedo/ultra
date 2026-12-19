@@ -7,86 +7,62 @@ namespace Ultra\Dbal_Doctrine;
 use LogicException;
 use Throwable;
 use Ultra\Dbal\Future;
-use Ultra\Dbal\Pipeline as Contract;
 
-/** @internal Execute immediately, but share autocommit failures until the next synchronization. */
-final class Pipeline implements Contract
+/** @internal Doctrine executes immediately. Remember the first failure even when its future is discarded. */
+final class Pipeline
 {
-    public ?Throwable $error {
-        get => $this->rejected?->failure;
-    }
-
-    private ?Rejected $rejected = null;
+    private ?Throwable $firstFailure = null;
     private bool $checking = false;
-    private int $group = 0;
+    private bool $closed = false;
+    public private(set) ?Throwable $error = null;
 
     public function __construct(
-        private ?Connection $executor,
         private readonly bool $deferErrors,
     ) {}
 
-    public function query(string $sql, array $params = []): Future
-    {
-        return $this->submit(static fn(Connection $db) => $db->query($sql, $params));
-    }
-
-    public function execute(string $sql, array $params = []): Future
-    {
-        return $this->submit(static fn(Connection $db) => $db->execute($sql, $params));
-    }
-
     /**
      * @template T
-     * @param callable(Connection): T $work
+     * @param callable(): T $work
      * @return Future<T>
      */
-    private function submit(callable $work): Future
+    public function submit(callable $work, ?bool $afterFailure = null): Future
     {
-        $executor = $this->executor();
-        if (null !== $this->rejected) {
-            if ($this->rejected->reported) {
-                throw $this->rejected->failure;
-            }
-            return $this->rejected;
+        $this->assertAvailable();
+        if (null !== $this->error) {
+            throw $this->error;
         }
         try {
-            return new Completed($this, $this->group, $work($executor));
+            return new Completed($this, $work(), $afterFailure ?? null !== $this->firstFailure);
         } catch (Throwable $failure) {
-            $this->rejected = new Rejected($failure);
+            $this->firstFailure ??= $failure;
             if (!$this->deferErrors) {
-                $this->rejected->await();
+                $this->observeFailure();
+                throw $failure;
             }
-
-            return $this->rejected;
+            return new Rejected($this, $failure);
         }
     }
 
     public function synchronize(): void
     {
-        $this->executor();
-        $this->rejected?->await();
-        ++$this->group;
+        $this->assertAvailable();
+        $this->observeFailure();
+        if (null !== $this->error) {
+            throw $this->error;
+        }
     }
 
-    public function await(int $group): void
+    /** Stop submissions once a read reaches or passes the first failed command. */
+    public function observeFailure(): void
     {
-        if (!$this->deferErrors || $group !== $this->group) {
-            return;
-        }
-        if (null === $this->executor) {
-            $this->rejected?->await();
-            return;
-        }
-        $this->synchronize();
+        $this->error = $this->firstFailure;
     }
 
-    private function executor(): Connection
+    private function assertAvailable(): void
     {
-        if ($this->checking || null === $this->executor) {
+        if ($this->checking || $this->closed) {
             throw new LogicException('The pipeline is closed or running a callback.');
         }
-
-        return $this->executor;
     }
 
     /**
@@ -96,13 +72,11 @@ final class Pipeline implements Contract
      * @param T $value
      * @return Future<U>
      */
-    public function apply(int $group, callable $callback, mixed $value): Future
+    public function apply(callable $callback, mixed $value, bool $afterFailure): Future
     {
-        if (null === $this->executor || $this->deferErrors && $group !== $this->group) {
-            $this->await($group);
-            return new Completed($this, $group, $callback($value));
+        if ($this->closed) {
+            return new Completed($this, $callback($value));
         }
-
         return $this->submit(function () use ($callback, $value) {
             $this->checking = true;
             try {
@@ -110,11 +84,11 @@ final class Pipeline implements Contract
             } finally {
                 $this->checking = false;
             }
-        });
+        }, $afterFailure);
     }
 
     public function close(): void
     {
-        $this->executor = null;
+        $this->closed = true;
     }
 }

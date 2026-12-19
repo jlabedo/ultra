@@ -8,16 +8,17 @@ use Closure;
 use LogicException;
 use Throwable;
 use Ultra\Dbal\Future;
-use Ultra\Dbal\Pipeline as Contract;
+use Ultra\Dbal\Result as QueryResult;
 use Ultra\Dbal\Sql;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\Internal\PipelineGroup;
+use Ultra\Postgres\Internal\RowSet;
 use Ultra\Postgres\PostgresException;
 use Ultra\Postgres\Result as Rows;
 use Ultra\Postgres\Statement;
 
 /** @internal One reserved session, with ordered validation after each ReadyForQuery. */
-final class Pipeline implements Contract
+final class Pipeline
 {
     /** @var array<array-key, Statement|null> The first occurrence runs anonymously. */
     private array $statements = [];
@@ -39,7 +40,7 @@ final class Pipeline implements Contract
 
     /**
      * @template T
-     * @param callable(Contract): T $work
+     * @param callable(): T $work
      * @return T
      */
     public function run(callable $work): mixed
@@ -47,12 +48,12 @@ final class Pipeline implements Contract
         $failure = null;
         try {
             try {
-                $value = $work($this);
+                $value = $work();
             } catch (Throwable $exception) {
                 $failure = $exception;
                 $value = null;
             }
-            // Outstanding commands still need Sync after an application exception.
+            // Even after a failure, drain submitted commands before returning the session.
             try {
                 $this->synchronize();
             } catch (Throwable $exception) {
@@ -73,21 +74,34 @@ final class Pipeline implements Contract
         }
     }
 
-    public function assertAvailable(): void
+    private function assertOpen(): void
     {
         if ($this->closed || $this->draining) {
             throw new LogicException('The pipeline is closed or synchronizing.');
         }
+    }
+
+    public function assertAvailable(): void
+    {
+        $this->assertOpen();
         if (null !== $this->error) {
             throw $this->error;
         }
     }
 
+    /**
+     * @param list<mixed> $params
+     * @return Future<QueryResult>
+     */
     public function query(string $sql, array $params = []): Future
     {
         return $this->submit($sql, $params, false);
     }
 
+    /**
+     * @param list<mixed> $params
+     * @return Future<int>
+     */
     public function execute(string $sql, array $params = []): Future
     {
         return $this->submit($sql, $params, true);
@@ -122,15 +136,61 @@ final class Pipeline implements Contract
 
             throw $failure;
         }
-        $this->batch ??= new Batch($this);
-        $future = new Pending($this->batch);
+        $future = new Pending($this->group->independent ? new Batch($this) : ($this->batch ??= new Batch($this)));
         $this->commands[] = [$sql, $params, $future, $countOnly];
 
         return $future;
     }
 
+    public function await(Batch $target): void
+    {
+        if (!$this->group->independent) {
+            $this->synchronize();
+            return;
+        }
+        $this->drain($target);
+    }
+
+    private function drain(?Batch $target): void
+    {
+        $this->assertOpen();
+        $this->draining = true;
+        try {
+            while ([] !== $this->commands) {
+                [$sql, $params, $future, $countOnly] = array_shift($this->commands);
+                try {
+                    $set = $this->receiveOne($sql, $params);
+                    $future->resolve($countOnly ? $set->rowCount() : new Result(new Rows($set)));
+                } catch (Throwable $failure) {
+                    $future->group->failure = $failure;
+                    $this->error ??= $failure;
+                } finally {
+                    $future->group->pipeline = null;
+                }
+                if ($target === $future->group) {
+                    break;
+                }
+            }
+        } finally {
+            $this->draining = false;
+        }
+    }
+
+    /** @param list<mixed> $params */
+    private function receiveOne(string $sql, array $params): RowSet
+    {
+        try {
+            return $this->group->receiveOne();
+        } catch (PostgresException $error) {
+            throw Connection::failure($error, $sql, $params);
+        }
+    }
+
     public function synchronize(): void
     {
+        if ($this->group->independent) {
+            $this->drain(null);
+        }
         $this->assertAvailable();
         if (null === $this->batch) {
             return;
@@ -164,6 +224,12 @@ final class Pipeline implements Contract
 
     private function finish(): void
     {
+        if ($this->group->independent) {
+            foreach ($this->commands as [, , $future]) {
+                $future->group->failure = $this->error;
+                $future->group->pipeline = null;
+            }
+        }
         if (null !== $this->batch) {
             $this->batch->failure = $this->error;
             $this->batch->pipeline = null;

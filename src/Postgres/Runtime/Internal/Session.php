@@ -259,7 +259,7 @@ final class Session
                 $request = $this->closing . $request;
                 $this->closing = '';
             }
-            $this->transport()->submit($request, $first);
+            $this->transport()->submit($request, $first, last: $owner->independent);
         } catch (Throwable $failure) {
             $this->disconnect();
 
@@ -299,7 +299,7 @@ final class Session
             }
             if (null === $pipeline) {
                 $wire->write($request);
-            } else {
+            } elseif ('' !== $request) {
                 // Even a small batch can fill both sockets before its final Sync.
                 $wire->submit($request, first: null === $group, last: true);
             }

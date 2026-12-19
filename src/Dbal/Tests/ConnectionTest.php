@@ -21,8 +21,6 @@ use Ultra\Dbal\ForeignKeyViolation;
 use Ultra\Dbal\Future;
 use Ultra\Dbal\LockNotAvailable;
 use Ultra\Dbal\NotNullViolation;
-use Ultra\Dbal\Pipeline;
-use Ultra\Dbal\PipelineDecorator;
 use Ultra\Dbal\Result;
 use Ultra\Dbal\SerializationFailure;
 use Ultra\Dbal\Sql;
@@ -89,39 +87,32 @@ final class ConnectionTest extends TestCase
     {
         $inner = $this->connection($adapter);
         $db = new class($inner) extends ConnectionDecorator {
-            public function query(string $sql, array $params = []): Result
-            {
-                $this->inner->execute("SET LOCAL ultra.source = 'immediate'");
+            public string $source = 'immediate';
 
+            public function query(string $sql, array $params = []): Future
+            {
+                $this->inner->query("SELECT set_config('ultra.source', ?, true)", [$this->source]);
                 return parent::query($sql, $params);
-            }
-
-            public function pipeline(callable $work): mixed
-            {
-                return parent::pipeline(static fn(Pipeline $pipe) => $work(new class($pipe) extends PipelineDecorator {
-                    public function query(string $sql, array $params = []): Future
-                    {
-                        $this->inner->execute("SET LOCAL ultra.source = 'pipeline'");
-
-                        return parent::query($sql, $params);
-                    }
-                }));
             }
         };
         self::assertSame($inner->transactions(), $db->transactions());
         $last = $db->atomic(static function () use ($db): Future {
             $db->execute('CREATE TEMP TABLE log (source text) ON COMMIT DROP');
-            self::assertSame('immediate', $db->query('SELECT current_setting(?)', ['ultra.source'])->fetchOne());
+            self::assertSame(
+                'immediate',
+                $db->query('SELECT current_setting(?)', ['ultra.source'])->await()->fetchOne(),
+            );
 
-            return $db->pipeline(static function (Pipeline $pipe): Future {
+            return $db->pipeline(static function () use ($db): Future {
                 $insert = "INSERT INTO log VALUES (current_setting('ultra.source'))";
-                $pipe->execute($insert);
-                $read = $pipe->query('SELECT current_setting(?)', ['ultra.source']);
-                $pipe->execute($insert);
-                $pipe->synchronize();
+                $db->execute($insert);
+                $db->source = 'pipeline';
+                $read = $db->query('SELECT current_setting(?)', ['ultra.source']);
+                $db->execute($insert);
+                $db->synchronize();
                 self::assertSame('pipeline', $read->await()->fetchOne());
 
-                return $pipe->query('SELECT source FROM log ORDER BY source');
+                return $db->query('SELECT source FROM log ORDER BY source');
             });
         });
         self::assertSame([['immediate'], ['pipeline']], $last->await()->fetchAllNumeric());
@@ -151,26 +142,29 @@ final class ConnectionTest extends TestCase
                 $db->atomic(static function () use ($db): void {
                     $db->execute('INSERT INTO entries VALUES (2)');
                     try {
-                        $db->atomic(static fn() => $db->pipeline(static function (Pipeline $pipe): void {
-                            $pipe->execute('INSERT INTO entries VALUES (3)');
-                            $pipe->execute('INSERT INTO entries VALUES (1)');
+                        $db->atomic(static fn() => $db->pipeline(static function () use ($db): void {
+                            $db->execute('INSERT INTO entries VALUES (3)');
+                            $db->execute('INSERT INTO entries VALUES (1)');
                         }));
                         self::fail('The duplicate must fail.');
                     } catch (DatabaseException $failure) {
                         self::assertSame('23505', $failure->sqlState);
                     }
-                    self::assertSame([[1], [2]], $db->query('SELECT id FROM entries ORDER BY id')->fetchAllNumeric());
+                    self::assertSame(
+                        [[1], [2]],
+                        $db->query('SELECT id FROM entries ORDER BY id')->await()->fetchAllNumeric(),
+                    );
                     throw new RuntimeException('abandon middle scope');
                 });
             } catch (RuntimeException $failure) {
                 self::assertSame('abandon middle scope', $failure->getMessage());
             }
 
-            return $db->execute('INSERT INTO entries VALUES (4)');
+            return $db->execute('INSERT INTO entries VALUES (4)')->await();
         });
         self::assertSame(1, $value);
         self::assertFalse($db->transactions()->isTransactionActive());
-        self::assertSame([[1], [4]], $db->query('SELECT id FROM entries ORDER BY id')->fetchAllNumeric());
+        self::assertSame([[1], [4]], $db->query('SELECT id FROM entries ORDER BY id')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
@@ -179,15 +173,18 @@ final class ConnectionTest extends TestCase
         $db = $this->connection($adapter);
         $name = Sql::identifier('a."b');
         $db->execute("CREATE TEMP TABLE {$name} (id int, value text)");
-        self::assertSame(2, $db->execute("INSERT INTO {$name} VALUES (?, ?), (?, ?)", [1, null, 2, 'two']));
-        $rows = $db->query("SELECT * FROM {$name} ORDER BY id");
+        self::assertSame(2, $db->execute("INSERT INTO {$name} VALUES (?, ?), (?, ?)", [1, null, 2, 'two'])->await());
+        $rows = $db->query("SELECT * FROM {$name} ORDER BY id")->await();
         self::assertSame(['id' => 1, 'value' => null], $rows->fetchAssociative());
         self::assertSame([[2, 'two']], $rows->fetchAllNumeric());
         self::assertFalse($rows->fetchOne());
         self::assertFalse($rows->fetchAssociative());
         self::assertSame(
             [['flag' => false, 'number' => (string) (1 / 3)]],
-            $db->query('SELECT ?::bool AS flag, ?::text AS number', [false, 1 / 3])->fetchAllAssociative(),
+            $db
+                ->query('SELECT ?::bool AS flag, ?::text AS number', [false, 1 / 3])
+                ->await()
+                ->fetchAllAssociative(),
         );
     }
 
@@ -196,17 +193,17 @@ final class ConnectionTest extends TestCase
     {
         $db = $this->connection($adapter);
         $sql = 'SELECT value FROM (VALUES (NULL::int), (42)) AS results(value) ORDER BY value NULLS FIRST';
-        $rows = $db->query($sql);
+        $rows = $db->query($sql)->await();
         self::assertNull($rows->fetchOne());
         self::assertSame([['value' => 42]], $rows->fetchAllAssociative());
         self::assertSame([], $rows->fetchAllNumeric());
 
-        $rows = $db->query($sql);
+        $rows = $db->query($sql)->await();
         self::assertSame([[null], [42]], $rows->fetchAllNumeric());
         self::assertFalse($rows->fetchOne());
         self::assertSame([], $rows->fetchAllAssociative());
 
-        $rows = $db->query($sql);
+        $rows = $db->query($sql)->await();
         self::assertSame([['value' => null], ['value' => 42]], $rows->fetchAllAssociative());
         self::assertFalse($rows->fetchAssociative());
         self::assertSame([], $rows->fetchAllAssociative());
@@ -220,20 +217,20 @@ final class ConnectionTest extends TestCase
         $tx = $db->transactions();
         $order = [];
         $tx->beginTransaction();
-        $last = $db->pipeline(static function (Pipeline $pipe) use (&$order): Future {
-            $pipe->execute('INSERT INTO pending VALUES (?)', [42])->then(static function (int $affected) use (
+        $last = $db->pipeline(static function () use ($db, &$order): Future {
+            $db->execute('INSERT INTO pending VALUES (?)', [42])->then(static function (int $affected) use (
                 &$order,
             ): void {
                 $order[] = $affected;
             });
-            $read = $pipe
+            $read = $db
                 ->query('TABLE pending')
                 ->then(static fn(Result $rows): int => $rows->fetchOne())
                 ->then(static fn(int $id): int => $id + 1);
             self::assertSame(43, $read->await());
             self::assertSame(43, $read->await());
             self::assertSame([1], $order);
-            $last = $pipe->execute('UPDATE pending SET id = ?', [3]);
+            $last = $db->execute('UPDATE pending SET id = ?', [3]);
             $last->then(static function (int $affected) use (&$order): void {
                 $order[] = $affected;
             });
@@ -242,10 +239,10 @@ final class ConnectionTest extends TestCase
         });
         self::assertSame([1, 1], $order);
         self::assertTrue($tx->isTransactionActive());
-        self::assertSame(3, $db->query('TABLE pending')->fetchOne());
+        self::assertSame(3, $db->query('TABLE pending')->await()->fetchOne());
         $tx->rollBack();
         self::assertSame(1, $last->await());
-        self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+        self::assertSame([], $db->query('TABLE pending')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
@@ -256,15 +253,14 @@ final class ConnectionTest extends TestCase
         $failure = new RuntimeException('check failed');
         try {
             $db->transactions()->transactional(static function () use ($db, $failure): void {
-                $db->pipeline(static function (Pipeline $inner) use ($failure): void {
-                    $pipe = new class($inner) extends PipelineDecorator {};
-                    self::assertNull($pipe->error);
+                $db->pipeline(static function () use ($db, $failure): void {
+                    self::assertNull($db->pipelineError);
                     try {
-                        $pipe->execute('INSERT INTO pending VALUES (1)')->then(static fn() => throw $failure);
-                        $pipe->synchronize();
+                        $db->execute('INSERT INTO pending VALUES (1)')->then(static fn() => throw $failure);
+                        $db->synchronize();
                     } catch (RuntimeException $error) {
                         self::assertSame($failure, $error);
-                        self::assertSame($failure, $pipe->error);
+                        self::assertSame($failure, $db->pipelineError);
                     }
                 });
             });
@@ -272,7 +268,7 @@ final class ConnectionTest extends TestCase
         } catch (RuntimeException $error) {
             self::assertSame($failure, $error);
         }
-        self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+        self::assertSame([], $db->query('TABLE pending')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
@@ -338,9 +334,9 @@ final class ConnectionTest extends TestCase
         $sql = 'INSERT INTO pending VALUES (?)';
         $db->transactions()->beginTransaction();
         try {
-            $db->pipeline(static function (Pipeline $pipe) use ($sql): void {
-                $pipe->execute('INSERT INTO pending VALUES (1)');
-                $pipe->execute($sql, [1]);
+            $db->pipeline(static function () use ($db, $sql): void {
+                $db->execute('INSERT INTO pending VALUES (1)');
+                $db->execute($sql, [1]);
             });
             self::fail('Expected unique violation.');
         } catch (UniqueConstraintViolation $error) {
@@ -360,7 +356,7 @@ final class ConnectionTest extends TestCase
         } finally {
             $db->transactions()->rollBack();
         }
-        self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+        self::assertSame([], $db->query('TABLE pending')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
@@ -370,7 +366,7 @@ final class ConnectionTest extends TestCase
         $db->execute('CREATE TEMP TABLE pending (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)');
         $tx = $db->transactions();
         $write = static function () use ($db): void {
-            self::assertSame(2, $db->execute('INSERT INTO pending VALUES (1), (1)'));
+            self::assertSame(2, $db->execute('INSERT INTO pending VALUES (1), (1)')->await());
         };
         foreach ([
             static fn() => $db->atomic($write),
@@ -397,7 +393,7 @@ final class ConnectionTest extends TestCase
                 }
             }
             self::assertFalse($tx->isTransactionActive());
-            self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+            self::assertSame([], $db->query('TABLE pending')->await()->fetchAllNumeric());
         }
     }
 
@@ -423,7 +419,7 @@ final class ConnectionTest extends TestCase
             $tx->rollBack();
         }
         self::assertFalse($tx->isTransactionActive());
-        self::assertSame(1, $db->query('SELECT 1')->fetchOne());
+        self::assertSame(1, $db->query('SELECT 1')->await()->fetchOne());
     }
 
     public function test_lazy_doctrine_session_failures_are_reported_by_the_api_in_use(): void
@@ -496,7 +492,7 @@ final class ConnectionTest extends TestCase
             self::assertTrue($tx->isTransactionActive());
             $tx->rollBack();
         }
-        self::assertSame([], $db->query('TABLE pending')->fetchAllNumeric());
+        self::assertSame([], $db->query('TABLE pending')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
@@ -519,9 +515,9 @@ final class ConnectionTest extends TestCase
         $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE documents (id int, title text)');
         $db->execute("INSERT INTO documents VALUES (1, 'a'), (2, 'b')");
-        $latest = $db->pipeline(static function (Pipeline $pipe): Future {
-            $count = $pipe->query('SELECT count(*) FROM documents');
-            $latest = $pipe->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
+        $latest = $db->pipeline(static function () use ($db): Future {
+            $count = $db->query('SELECT count(*) FROM documents');
+            $latest = $db->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
             self::assertSame(2, $count->await()->fetchOne());
 
             return $latest->then(static fn(Result $rows) => $rows->fetchOne());
@@ -531,26 +527,51 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_autocommit_reports_a_later_validation_on_first_await_without_undoing_writes(string $adapter): void
+    public function test_repository_futures_work_inside_and_outside_the_same_connection_scope(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int)');
+        $insert = static fn(int $id): Future => $db->execute('INSERT INTO pending VALUES (?)', [$id]);
+        $read = static fn(): Future => $db->query('SELECT sum(id) FROM pending')->then(
+            static fn(Result $rows): int => $rows->fetchOne(),
+        );
+        $immediate = $insert(1);
+        $value = $read();
+        $last = $db->pipeline(static function () use ($insert, $read): Future {
+            $insert(2);
+            $sum = $read();
+            $insert(3);
+            self::assertSame(3, $sum->await());
+            return $read();
+        });
+        self::assertSame(1, $immediate->await());
+        self::assertSame(1, $value->await());
+        self::assertSame(6, $last->await());
+        self::assertSame(6, $read()->await());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_autocommit_reports_a_failed_validation_on_its_own_future_and_scope_exit(string $adapter): void
     {
         $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE pending (id int)');
         $failure = new RuntimeException('missed row');
         $observed = null;
         try {
-            $db->pipeline(static function (Pipeline $pipe) use ($db, $failure, &$observed): void {
+            $db->pipeline(static function () use ($db, $failure, &$observed): void {
                 self::assertFalse($db->transactions()->isTransactionActive());
-                $first = $pipe->query('SELECT 1');
-                $pipe->execute('INSERT INTO pending VALUES (1)');
-                $pipe->execute('UPDATE pending SET id = 2 WHERE id = 0')->then(static function (int $count) use (
+                $first = $db->query('SELECT 1');
+                $db->execute('INSERT INTO pending VALUES (1)');
+                $check = $db->execute('UPDATE pending SET id = 2 WHERE id = 0')->then(static function (int $count) use (
                     $failure,
                 ): void {
                     if (0 === $count) {
                         throw $failure;
                     }
                 });
+                self::assertSame(1, $first->await()->fetchOne());
                 try {
-                    $first->await();
+                    $check->await();
                 } catch (RuntimeException $error) {
                     $observed = $error;
                 }
@@ -560,61 +581,97 @@ final class ConnectionTest extends TestCase
             self::assertSame($failure, $error);
         }
         self::assertSame($failure, $observed);
+        self::assertNull($db->pipelineError);
         self::assertFalse($db->transactions()->isTransactionActive());
-        self::assertSame([[1]], $db->query('TABLE pending')->fetchAllNumeric());
+        self::assertSame([[1]], $db->query('TABLE pending')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
-    public function test_autocommit_keeps_synchronized_writes_when_the_next_group_fails(string $adapter): void
+    public function test_autocommit_drains_independent_commands_after_an_error_and_keeps_their_results(string $adapter): void
     {
         $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
-        $saved = null;
-        $skipped = null;
-        $observed = null;
+        $saved = $last = $observed = null;
         try {
-            $db->pipeline(static function (Pipeline $pipe) use (&$saved, &$skipped, &$observed): void {
-                $saved = $pipe->execute('INSERT INTO pending VALUES (1)');
-                self::assertSame(1, $saved->await());
-                $read = $pipe->query('TABLE pending');
-                $pipe->execute('INSERT INTO pending VALUES (1)');
-                $skipped = $pipe->execute('INSERT INTO pending VALUES (2)')->then(
-                    static fn() => self::fail('Skipped command'),
+            $db->pipeline(static function () use ($db, &$saved, &$last, &$observed): void {
+                $saved = $db->execute('INSERT INTO pending VALUES (1)');
+                $read = $db->query('TABLE pending');
+                $duplicate = $db->execute('INSERT INTO pending VALUES (1)')->then(
+                    static fn() => self::fail('Failed command'),
                 );
+                $last = $db->execute('INSERT INTO pending VALUES (2)');
+                $id = $read->then(static fn(Result $rows): int => $rows->fetchOne());
+                self::assertSame(1, $id->await());
+                self::assertNull($db->pipelineError);
                 try {
-                    $read->await();
+                    $duplicate->await();
                 } catch (UniqueConstraintViolation $error) {
                     $observed = $error;
                 }
             });
-            self::fail('The failed group must fail the scope.');
+            self::fail('The failed command must fail the scope.');
         } catch (UniqueConstraintViolation $error) {
             self::assertSame($error, $observed);
         }
         self::assertSame(1, $saved->await());
+        self::assertSame(1, $last->await());
         self::assertFalse($db->transactions()->isTransactionActive());
-        self::assertSame([[1]], $db->query('TABLE pending')->fetchAllNumeric());
-        $this->expectExceptionObject($observed);
-        $skipped->await();
+        self::assertSame([[1], [2]], $db->query('TABLE pending ORDER BY id')->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
-    public function test_scopes_are_exclusive_and_expire_on_exit(string $adapter): void
+    public function test_awaiting_past_a_failure_preserves_each_result_and_prevents_new_writes(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int)');
+        $first = null;
+        try {
+            $db->pipeline(static function () use ($db, &$first): void {
+                $db->query('SELECT 1 / 0');
+                $invalid = $db->query("SELECT 'invalid'::int");
+                $last = $db->query('SELECT 42');
+                self::assertNull($db->pipelineError);
+                self::assertSame(42, $last->await()->fetchOne());
+                $first = $db->pipelineError;
+                self::assertInstanceOf(DatabaseException::class, $first);
+                self::assertSame('22012', $first->sqlState);
+                try {
+                    $invalid->await();
+                    self::fail('The second future must report its own error.');
+                } catch (DatabaseException $error) {
+                    self::assertSame('22P02', $error->sqlState);
+                }
+                try {
+                    $db->execute('INSERT INTO pending VALUES (1)');
+                    self::fail('A failed pipeline must reject new submissions.');
+                } catch (DatabaseException $error) {
+                    self::assertSame($first, $error);
+                }
+            });
+            self::fail('The first failure must escape the scope.');
+        } catch (DatabaseException $error) {
+            self::assertSame($first, $error);
+        }
+        self::assertSame([], $db->query('TABLE pending')->await()->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_scopes_are_exclusive_and_restore_immediate_execution(string $adapter): void
     {
         $db = $this->connection($adapter);
         $db->transactions()->beginTransaction();
-        $expired = $db->pipeline(static function (Pipeline $pipe) use ($db): Pipeline {
-            try {
-                $db->pipeline(static fn() => null);
-                self::fail('Nested scope accepted.');
-            } catch (LogicException $error) {
-                self::assertNotSame('', $error->getMessage());
+        $db->pipeline(static function () use ($db): void {
+            foreach ([$db->pipeline(...), $db->atomic(...)] as $nested) {
+                try {
+                    $nested(static fn() => null);
+                    self::fail('Nested scope accepted.');
+                } catch (LogicException $error) {
+                    self::assertNotSame('', $error->getMessage());
+                }
             }
-
-            return $pipe;
         });
         $db->transactions()->rollBack();
-        $this->expectException(LogicException::class);
-        $expired->execute('SELECT 1');
+        $this->expectException(DatabaseException::class);
+        $db->query('SELECT 1 / 0');
     }
 }

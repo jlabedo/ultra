@@ -55,16 +55,15 @@ Choose the dependencies for your installation before configuring the connection.
 | Existing Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-doctrine` |
 | Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-postgres` and `ultra/postgres-dbal` |
 
-For a standalone [native client](../postgres/README.md), the native adapter streams commands
-within a pipeline and synchronizes groups of up to 64 commands by default. Set `pipelineSize: 1`
-for validation before each subsequent command. The adapter also synchronizes before adding a
-command that would push a nonempty group over 1 MiB of encoded requests. A larger command can
-run alone. This limit does not bound result sizes.
+The [native adapter](../postgres/README.md#pipeline) sends each command as it is submitted.
+By default it synchronizes before accepting a 65th outstanding command. Set `pipelineSize: 1`
+to validate before each subsequent command. It also synchronizes before a new command would
+take the current batch of encoded requests over 1 MiB. A larger command can run alone.
+Neither limit bounds result sizes.
 
-The [driver](../postgres/README.md#pipeline) can read early replies to make room for more writes.
-Reading ahead does not resolve futures or invoke `then()` callbacks. The adapter processes them
-in order when it synchronizes the group. Submitting a command can therefore wait for socket
-capacity or for a previous group to finish.
+The driver can read early replies to make room for more writes. Reading ahead does not
+resolve futures or invoke `then()` callbacks. A submission can wait for socket capacity
+or trigger [synchronization](#execution) at either limit.
 
 ```php
 $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 64);
@@ -92,42 +91,16 @@ $db = new Ultra\Postgres_DBAL\Pipeline($doctrine)->connection(64);
 
 Extend [ConnectionDecorator](../../src/Dbal/Runtime/ConnectionDecorator.php) and pass the decorated
 connection to Ultra. It forwards every operation to `$this->inner`, including transaction management.
-Inside `pipeline()`, callers submit SQL directly to the pipeline. Wrap that argument in a
-[PipelineDecorator](../../src/Dbal/Runtime/PipelineDecorator.php) to intercept those submissions too.
-
-For example, an application can share its role selection policy across both paths.
+Use the same decorator inside and outside `pipeline()`. A single override sees both kinds of
+submission. For example, an application can apply its row-level security policy before each query
+and write.
 
 ```php
-use Ultra\Dbal\{Connection, ConnectionDecorator, Future, Pipeline, PipelineDecorator, Result};
+use Ultra\Dbal\{Connection, ConnectionDecorator, Future};
 
 final class RlsConnection extends ConnectionDecorator
 {
     public function __construct(Connection $inner, private readonly Roles $roles)
-    {
-        parent::__construct($inner);
-    }
-
-    public function query(string $sql, array $params = []): Result
-    {
-        $this->roles->apply($this->inner);
-        return parent::query($sql, $params);
-    }
-
-    public function execute(string $sql, array $params = []): int
-    {
-        $this->roles->apply($this->inner);
-        return parent::execute($sql, $params);
-    }
-
-    public function pipeline(callable $work): mixed
-    {
-        return parent::pipeline(fn(Pipeline $pipe) => $work(new RlsPipeline($pipe, $this->roles)));
-    }
-}
-
-final class RlsPipeline extends PipelineDecorator
-{
-    public function __construct(Pipeline $inner, private readonly Roles $roles)
     {
         parent::__construct($inner);
     }
@@ -148,14 +121,14 @@ final class RlsPipeline extends PipelineDecorator
 $db = new RlsConnection($db, $roles);
 ```
 
-The application supplies `Roles::apply(Connection|Pipeline $inner)`. Check the desired role on each
-submission. Use `$inner->execute()` for a role change to avoid recursion and preserve command order
-without forcing synchronization. Choose roles from an application allowlist.
+The application supplies `Roles::apply(Connection $inner)`. Require an active transaction
+and use `$inner->execute()` for `SET LOCAL ROLE` to avoid recursion. Choose roles from an
+application allowlist. Within the transaction, a failed role change aborts subsequent SQL.
+In autocommit, a later command could still run under the previous role.
 
-Only skip a change while the tracked role is reliable for that session. A queued change can still
-fail. Invalidate tracked state on failure, rollback (including to a savepoint), reconnection or
-external role changes. If using `SET LOCAL ROLE`, require an active transaction and discard the
-tracked role when it ends.
+Only skip a change while the tracked role is reliable for that session. Invalidate tracked
+state on failure, rollback (including to a savepoint), reconnection, external role changes
+or transaction end.
 
 ## Recovering from a failed operation
 
@@ -228,12 +201,10 @@ The same code works with each connection. The transaction manager commits after 
 validation and rolls back an owned transaction if a command or validation fails.
 
 ```php
-use Ultra\Dbal\Pipeline;
-
 $db->transactions()->transactional(static function () use ($db, $changes): void {
-    $db->pipeline(static function (Pipeline $pipe) use ($changes): void {
+    $db->pipeline(static function () use ($db, $changes): void {
         foreach ($changes as [$id, $version, $title]) {
-            $pipe->execute(
+            $db->execute(
                 'UPDATE documents SET title = ?, version = version + 1 WHERE id = ? AND version = ?',
                 [$title, $id, $version],
             )->then(static function (int $affected) use ($id): void {
@@ -248,53 +219,85 @@ $db->transactions()->transactional(static function () use ($db, $changes): void 
 
 ## Execution
 
-Outside a pipeline, `query()` returns a buffered forward cursor and `execute()` returns a count.
-`fetchAllAssociative()` and `fetchAllNumeric()` consume only the remaining rows. Both return
-an empty list once the cursor is exhausted.
+`query()` always returns a `Future<Result>` and `execute()` a `Future<int>`. Outside a pipeline
+both execute immediately and throw on failure, even if the caller ignores the return value.
+Use `$db->query($sql)->await()->fetchOne()` to read a value or `$db->execute($sql)->await()`
+to get the affected row count. Repeated awaits return the same value, including the same
+forward cursor at its current position. `fetchAllAssociative()` and `fetchAllNumeric()` consume
+only the remaining rows and return an empty list once the cursor is exhausted.
 
 Use positional `?` markers and a list of scalar values or null. Encode domain values, arrays,
 dates and binary payloads explicitly before submission. Booleans use PostgreSQL text and floats
 use PHP string conversion. Row values follow the driver's PostgreSQL decoding. Use SQL casts or
 column codecs when types matter. `Sql::identifier()` quotes a single name, including literal dots.
 
-Call `pipeline()` with or without an active transaction. Use only its argument for SQL inside
-the callback. Keep transaction control outside the pipeline. For example, independent reads
-can share a pipeline in autocommit mode.
+Call `$db->pipeline($work)` to submit several commands before reading their results.
+The callback takes no arguments. All repositories using the same connection instance
+participate automatically. Keep transaction control outside the callback. Nesting another
+`pipeline()` or `atomic()` on that connection raises `LogicException`.
+
+When migrating, remove the pipeline argument from callbacks and use the injected connection
+for all submissions. Move any pipeline-specific overrides into the [connection decorator](#decorating-sql-operations).
+Add `await()` where callers consume a cursor or count. An unchecked write can still ignore the return value.
+
+A repository can use `then()` to expose a typed value without waiting for a cursor.
 
 ```php
-[$count, $latest] = $db->pipeline(static function (Ultra\Dbal\Pipeline $pipe): array {
-    $count = $pipe->query('SELECT count(*) FROM documents');
-    $latest = $pipe->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
+use Ultra\Dbal\{Connection, Future, Result};
 
-    return [$count->await()->fetchOne(), $latest->await()->fetchOne()];
+final readonly class Documents
+{
+    public function __construct(private Connection $db) {}
+
+    /** @return Future<int> */
+    public function count(): Future
+    {
+        return $this->db->query('SELECT count(*) FROM documents')
+            ->then(static fn(Result $rows): int => (int) $rows->fetchOne());
+    }
+}
+
+$documents = new Documents($db);
+[$count, $latest] = $db->pipeline(static function () use ($db, $documents): array {
+    $count = $documents->count();
+    $latest = $db->query('SELECT title FROM documents ORDER BY id DESC LIMIT 1');
+
+    return [$count->await(), $latest->await()->fetchOne()];
 });
 ```
 
-In autocommit mode the native adapter commits each successful group at Sync, before PHP runs
-its validations. The Doctrine adapter commits each successful command separately. A failed
-`then()` cannot undo those writes. For example, with a native group size of 64, a failure on
-insert 65 can leave the first 64 rows committed. For all-or-nothing writes, wrap the pipeline
-in a [transaction](#validating-writes) and roll back on failure.
+Register validations with `then()` at submission. The adapter runs them even if the caller
+discards the returned future. A completed value runs the callback immediately. Keep callbacks
+synchronous. For dependent SQL, await the value in the scope before submitting another command.
 
-In autocommit mode the first `await()` on any future in a pending group reports SQL and
-validation failures for the whole group, even from a later command. Explicit synchronization,
-an automatic group limit or scope exit can surface the error first. The same failure escapes
-the scope even if caught inside it. Futures from earlier successful groups keep their values.
-Doctrine executes commands and callbacks immediately, skips further work after a failure and
-defers reporting it until synchronization. In an explicit transaction Doctrine still throws
-immediately.
+### Autocommit
 
-- `query()` returns a `Future<Result>` and `execute()` a `Future<int>`. Commands execute in
-  submission order. A driver may finish each immediately or send several before checking replies.
-- `then()` maps a successful value to a new future. Register validations at submission. The
-  driver retains them even if the returned future is discarded. A completed value runs the
-  callback immediately. Keep callbacks synchronous. For dependent SQL, await the value in
-  the scope before submitting another command.
-- `await()` waits for the current group if necessary. Repeated awaits return the same value,
-  including the same cursor position. `synchronize()` and successful scope exit finish pending work.
-  Futures can outlive the scope. The pipeline itself cannot.
-- A failed synchronization stops new submissions. The first failing validation takes precedence
-  over a later server error in that group. A callback can read `$pipeline->error` to chain it.
-  Commands after the conflict in the same group may already have executed. Do not rely on
-  rollback to undo sequence increments or external effects.
-- [SQL errors](#sql-errors) preserve the original driver exception. Application exceptions retain their type.
+The native adapter sends a Sync with each command. Awaiting a future reads replies in order
+through that command, including its callbacks. Later replies can remain pending. A failed
+command rejects its own future. Awaiting a later success still returns its value. Once a read
+reaches a failure, `$db->pipelineError` exposes the first error and new submissions fail.
+Earlier results stay available and **later commands already sent can still commit**.
+A failed validation cannot undo an autocommitted write.
+For all-or-nothing writes, wrap the pipeline in a [transaction](#validating-writes).
+
+Doctrine executes commands and callbacks immediately. In autocommit it reports a failure
+through the affected future or at synchronization.
+
+### Explicit transaction
+
+The native adapter uses one Sync per group. Awaiting any pending future synchronizes its
+whole group. A failure affects every future in that group. Earlier successful groups keep
+their results. The first failing validation takes precedence over a later server error in
+the same group. A callback can read `$db->pipelineError` to chain that error. Doctrine
+executes each command and validation immediately and throws on failure.
+
+### Synchronization
+
+`$db->synchronize()` finishes pending work and does nothing outside a pipeline. The native
+adapter also synchronizes at its [submission limits](#choose-a-connection). A failed
+synchronization stops new submissions. Scope exit finishes outstanding work and propagates
+the first pending failure even if its future was ignored or the error was caught inside the
+scope. An exception escaping the callback takes precedence. Futures can outlive the scope.
+
+[SQL errors](#sql-errors) preserve the original driver exception. Application exceptions
+retain their type. Rollback cannot undo sequence increments or external effects.

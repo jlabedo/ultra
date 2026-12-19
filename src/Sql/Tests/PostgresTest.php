@@ -53,8 +53,8 @@ final class PostgresTest extends TestCase
         $plain = sql('SELECT 1 WHERE {check}', check: $check);
         $bound = sql('SELECT {n}::int WHERE {predicate}', n: 2, predicate: all($check));
 
-        self::assertSame(2, $db->query($bound->sql, $bound->params)->fetchOne());
-        self::assertSame(1, $db->query($plain->sql, $plain->params)->fetchOne());
+        self::assertSame(2, $db->query($bound->sql, $bound->params)->await()->fetchOne());
+        self::assertSame(1, $db->query($plain->sql, $plain->params)->await()->fetchOne());
     }
 
     #[DataProvider('adapters')]
@@ -71,7 +71,7 @@ final class PostgresTest extends TestCase
             {where}
             ORDER BY id
             SQL, where: where(expr('tenant = ?', 7), expr('shared OR jsonb_exists(metadata, ?)', 'open')));
-        self::assertSame([[1], [3]], $db->query($query->sql, $query->params)->fetchAllNumeric());
+        self::assertSame([[1], [3]], $db->query($query->sql, $query->params)->await()->fetchAllNumeric());
     }
 
     #[DataProvider('adapters')]
@@ -103,7 +103,7 @@ final class PostgresTest extends TestCase
 
         $plain = $page('p.id');
         self::assertStringNotContainsString('JOIN', $plain->sql);
-        self::assertSame([[1], [2], [3]], $db->query($plain->sql, $plain->params)->fetchAllNumeric());
+        self::assertSame([[1], [2], [3]], $db->query($plain->sql, $plain->params)->await()->fetchAllNumeric());
 
         $joins->require('label');
         $columns->add('l.title');
@@ -111,13 +111,16 @@ final class PostgresTest extends TestCase
         self::assertSame(['fr', 7, 5], $sorted->params);
         self::assertSame(
             [[2, 'Eau'], [1, 'Vin'], [3, null]],
-            $db->query($sorted->sql, $sorted->params)->fetchAllNumeric(),
+            $db->query($sorted->sql, $sorted->params)->await()->fetchAllNumeric(),
         );
 
         $joins->require('label');
         $where->and(any(expr('l.title = ?', 'Vin'), null, sql('l.title IS NULL')));
         $filtered = $page('l.title NULLS LAST');
-        self::assertSame([[1, 'Vin'], [3, null]], $db->query($filtered->sql, $filtered->params)->fetchAllNumeric());
+        self::assertSame(
+            [[1, 'Vin'], [3, null]],
+            $db->query($filtered->sql, $filtered->params)->await()->fetchAllNumeric(),
+        );
     }
 
     #[DataProvider('adapters')]
@@ -131,17 +134,17 @@ final class PostgresTest extends TestCase
             [1, $name, '456'],
             [2, 'New', null],
         ]));
-        self::assertSame(2, $db->execute($insert->sql, $insert->params));
+        self::assertSame(2, $db->execute($insert->sql, $insert->params)->await());
 
         $update = sql(
             'UPDATE people SET {changes} {where} RETURNING name, phone',
             where: where(in('id', [1])),
             changes: assignments(['phone' => null]),
         );
-        self::assertSame([[$name, null]], $db->query($update->sql, $update->params)->fetchAllNumeric());
+        self::assertSame([[$name, null]], $db->query($update->sql, $update->params)->await()->fetchAllNumeric());
         self::assertSame(
             [['New', '123']],
-            $db->query('SELECT name, phone FROM people WHERE id = 2')->fetchAllNumeric(),
+            $db->query('SELECT name, phone FROM people WHERE id = 2')->await()->fetchAllNumeric(),
         );
     }
 }

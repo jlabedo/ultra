@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\MessageHandling_PostgresQueue;
 
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\MessageHandling\Async\AsyncDelivery;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
@@ -87,9 +86,9 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
         if ([] === $commands) {
             return;
         }
-        $this->connection->pipeline(static function (Pipeline $pipe) use ($commands): void {
+        $this->connection->pipeline(function () use ($commands): void {
             foreach ($commands as [$sql, $params]) {
-                $pipe->execute($sql, $params);
+                $this->connection->execute($sql, $params);
             }
         });
     }
@@ -218,6 +217,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
                 ),
                 [$this->queueName],
             )
+            ->await()
             ->fetchOne();
     }
 
@@ -236,7 +236,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
             $this->queueName,
             $limit,
             $offset,
-        ])->fetchAllAssociative();
+        ])->await()->fetchAllAssociative();
 
         return array_map($this->readDeadLetter(...), $rows);
     }
@@ -254,6 +254,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
                 ),
                 [$this->queueName, $messageId->value],
             )
+            ->await()
             ->fetchAssociative();
 
         return false === $row ? null : $this->readDeadLetter($row);
@@ -263,9 +264,10 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
     {
         $now = $this->clock->instant();
 
-        return 1 === $this->connection->execute(
-            sprintf(
-                'UPDATE %s
+        return 1 === $this->connection
+            ->execute(
+                sprintf(
+                    'UPDATE %s
                  SET enqueue_position = DEFAULT, failed_at = NULL,
                      failure_class = NULL,
                      failure_message = NULL,
@@ -274,10 +276,11 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
                      available_at = CAST(? AS TIMESTAMPTZ),
                      updated_at = CAST(? AS TIMESTAMPTZ)
                  WHERE queue_name = ? AND id = ? AND failed_at IS NOT NULL',
-                $this->messagesTable(),
-            ),
-            [(string) $now, (string) $now, $this->queueName, $messageId->value],
-        );
+                    $this->messagesTable(),
+                ),
+                [(string) $now, (string) $now, $this->queueName, $messageId->value],
+            )
+            ->await();
     }
 
     /** @param list<string> $queues
@@ -333,6 +336,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
                     (string) $now,
                 ],
             )
+            ->await()
             ->fetchAssociative();
     }
 

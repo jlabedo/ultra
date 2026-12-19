@@ -54,7 +54,7 @@ try {
     $status->execute([]);
     if (
         !str_contains($status->getDisplay(), 'Pending')
-        || null !== $db->query("SELECT to_regclass('journal')")->fetchOne()
+        || null !== $db->query("SELECT to_regclass('journal')")->await()->fetchOne()
     ) {
         throw new LogicException('Reading pending migrations must leave the database untouched.');
     }
@@ -64,8 +64,8 @@ try {
     if (
         !str_contains($status->getDisplay(), '000001-create-documents  Applied')
         || !str_contains($migrate->getDisplay(), 'No pending migrations.')
-        || 'documents' !== $db->query("SELECT to_regclass('documents')::text")->fetchOne()
-        || 1 !== $db->query('SELECT count(*) FROM journal')->fetchOne()
+        || 'documents' !== $db->query("SELECT to_regclass('documents')::text")->await()->fetchOne()
+        || 1 !== $db->query('SELECT count(*) FROM journal')->await()->fetchOne()
     ) {
         throw new LogicException('The migration and its journal entry must commit exactly once.');
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal;
 
+use Throwable;
 use Ultra\Transaction\TransactionManager;
 
 /** One PostgreSQL session. Immediate operations and pipeline groups share any active transaction. */
@@ -19,17 +20,29 @@ interface Connection
      */
     public function atomic(callable $work): mixed;
 
-    /** @param list<mixed> $params */
-    public function query(string $sql, array $params = []): Result;
+    /**
+     * @param list<mixed> $params
+     * @return Future<Result>
+     */
+    public function query(string $sql, array $params = []): Future;
 
-    /** @param list<mixed> $params */
-    public function execute(string $sql, array $params = []): int;
+    /**
+     * @param list<mixed> $params
+     * @return Future<int>
+     */
+    public function execute(string $sql, array $params = []): Future;
 
     /**
      * Without an explicit transaction, writes can commit before validation or scope exit.
      * @template T
-     * @param callable(Pipeline): T $work
+     * @param callable(): T $work
      * @return T
      */
     public function pipeline(callable $work): mixed;
+
+    /** Finish pending work on this connection. */
+    public function synchronize(): void;
+
+    /** A later server error can be chained when validating earlier commands in a transaction. */
+    public ?Throwable $pipelineError { get; }
 }

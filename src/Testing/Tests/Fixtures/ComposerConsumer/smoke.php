@@ -5,7 +5,6 @@ declare(strict_types=1);
 use Composer\InstalledVersions;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Transaction\TransactionManager;
@@ -69,12 +68,12 @@ $container->compile();
 $db = $container->get(Connection::class);
 $transactions = $container->get('app.transactions');
 $transactions->transactional(static function () use ($db): void {
-    $db->pipeline(static function (Pipeline $pipe): void {
-        $pipe->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)');
+    $db->pipeline(static function () use ($db): void {
+        $db->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)');
         $insert = Ultra\Sql\sql('INSERT INTO documents VALUES ({id})', id: 42);
-        $pipe->execute($insert->sql, $insert->params);
+        $db->execute($insert->sql, $insert->params);
     });
 });
-verify(42 === $db->query('SELECT id FROM documents')->fetchOne(), 'Native pipeline did not commit.');
+verify(42 === $db->query('SELECT id FROM documents')->await()->fetchOne(), 'Native pipeline did not commit.');
 
 echo "Consumer smoke passed.\n";

@@ -7,20 +7,19 @@ namespace Ultra\Dbal_Doctrine;
 use Ultra\Dbal\Future;
 
 /**
- * @internal Failed and skipped commands share the same failure and never run callbacks.
+ * @internal A failed command propagates its own error through every branch.
  * @implements Future<never>
  */
-final class Rejected implements Future
+final readonly class Rejected implements Future
 {
-    public private(set) bool $reported = false;
-
     public function __construct(
-        public readonly \Throwable $failure,
+        private Pipeline $pipeline,
+        private \Throwable $failure,
     ) {}
 
     public function await(): never
     {
-        $this->reported = true;
+        $this->pipeline->observeFailure();
         throw $this->failure;
     }
 

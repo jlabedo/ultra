@@ -18,7 +18,7 @@ final class Schema
             // The IAM tables are installed together, so the tenant table marks a completed installation.
             if ($connection->query("SELECT to_regclass(quote_ident(current_schema()) || '.' || quote_ident(?)) IS NOT NULL", [
                 IamSchema::TENANTS,
-            ])->fetchOne()) {
+            ])->await()->fetchOne()) {
                 return;
             }
 

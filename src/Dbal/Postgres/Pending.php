@@ -19,13 +19,13 @@ final class Pending implements Future
     private array $callbacks = [];
 
     public function __construct(
-        private readonly Batch $group,
+        public readonly Batch $group,
     ) {}
 
     /** @return T */
     public function await(): mixed
     {
-        $this->group->pipeline?->synchronize();
+        $this->group->pipeline?->await($this->group);
         if (null !== $this->group->failure) {
             throw $this->group->failure;
         }

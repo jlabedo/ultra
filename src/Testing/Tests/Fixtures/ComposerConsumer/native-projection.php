@@ -82,10 +82,10 @@ try {
     $events = new ProjectingEventStore($journal, $refresh);
     $events->append([new JournalEvent('course.opened', ['id' => '42'], ['course' => '42'])]);
     $worker = $refresh->worker();
-    if (!$worker->processOne() || false !== $db->query('TABLE courses')->fetchOne()) {
+    if (!$worker->processOne() || false !== $db->query('TABLE courses')->await()->fetchOne()) {
         throw new LogicException('The failed projection must leave no partial writes.');
     }
-    $error = $db->query('SELECT last_error FROM cache_refresh_request WHERE failures = 1')->fetchOne();
+    $error = $db->query('SELECT last_error FROM cache_refresh_request WHERE failures = 1')->await()->fetchOne();
     if ('22012' !== $courses->sqlState || !is_string($error) || '' === $error) {
         throw new LogicException('Expected a retry after the SQL error, got ' . var_export($error, true));
     }
@@ -93,8 +93,8 @@ try {
     $db->execute('UPDATE cache_refresh_request SET retry_at = now()');
     $worker->drain();
     if (
-        [['42']] !== $db->query('TABLE courses')->fetchAllNumeric()
-        || 0 !== $db->query('SELECT count(*) FROM cache_refresh_request')->fetchOne()
+        [['42']] !== $db->query('TABLE courses')->await()->fetchAllNumeric()
+        || 0 !== $db->query('SELECT count(*) FROM cache_refresh_request')->await()->fetchOne()
     ) {
         throw new LogicException('The worker must apply the event exactly once and finish the traversal.');
     }

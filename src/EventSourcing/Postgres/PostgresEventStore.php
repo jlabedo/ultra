@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\EventStore_Postgres;
 
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
@@ -346,7 +345,7 @@ abstract class PostgresEventStore implements EventStore
     private function readPages(array $queries, array $params, array &$rows): void
     {
         $sql = $this->withSnapshot(implode(' UNION ALL ', $queries), true);
-        $result = $this->connection->query($sql, $params);
+        $result = $this->connection->query($sql, $params)->await();
         while (false !== ($row = $result->fetchAssociative())) {
             $rows[(int) $row['slot']][] = $row;
         }
@@ -367,7 +366,7 @@ abstract class PostgresEventStore implements EventStore
     private function fetchCapturedEvents(StreamQuery $query, ?Checkpoint $from, int $batchSize): LoadResult
     {
         [$sql, $params] = $this->captureQuery($query, $from, $batchSize);
-        $rows = $this->connection->query($this->withSnapshot($sql, false), $params)->fetchAllAssociative();
+        $rows = $this->connection->query($this->withSnapshot($sql, false), $params)->await()->fetchAllAssociative();
         return $this->capturedPage($rows, $query, $from, $batchSize);
     }
 
@@ -439,14 +438,14 @@ abstract class PostgresEventStore implements EventStore
      */
     private function appendUnderLocks(array $events, array $conditions): void
     {
-        $this->connection->pipeline(function (Pipeline $pipeline) use ($events, $conditions): void {
+        $this->connection->pipeline(function () use ($events, $conditions): void {
             $queries = array_map(
                 static fn(AppendCondition $condition): StreamQuery => $condition->query,
                 array_values($conditions),
             );
-            $this->lockStrategy->acquire($pipeline, $this->tablePrefix, $queries, $events);
+            $this->lockStrategy->acquire($this->connection, $this->tablePrefix, $queries, $events);
             AppendConditionCheck::assertSatisfied(
-                $pipeline,
+                $this->connection,
                 $this->eventsTable(),
                 $conditions,
                 $this->fromPredicate(...),
@@ -551,6 +550,7 @@ abstract class PostgresEventStore implements EventStore
                  LIMIT ?', static::DOMAIN_COLUMNS, $this->eventsTable(), $whereClause),
                 $params,
             )
+            ->await()
             ->fetchAllAssociative();
 
         if (count($rows) <= $batchSize) {

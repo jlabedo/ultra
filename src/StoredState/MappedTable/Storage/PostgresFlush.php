@@ -7,14 +7,13 @@ namespace Ultra\MappedTable\Storage;
 use Closure;
 use LogicException;
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\Dbal\Result;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal Keep all tables in one ordered scope. Only dependent reads need to await a result. */
 final class PostgresFlush
 {
-    private ?Pipeline $active = null;
+    private bool $active = false;
 
     public function __construct(
         private readonly Connection $connection,
@@ -23,12 +22,12 @@ final class PostgresFlush
     /** @param Closure(): void $work */
     public function run(Closure $work): void
     {
-        $this->connection->pipeline(function (Pipeline $pipeline) use ($work): void {
-            $this->active = $pipeline;
+        $this->connection->pipeline(function () use ($work): void {
+            $this->active = true;
             try {
                 $work();
             } finally {
-                $this->active = null;
+                $this->active = false;
             }
         });
     }
@@ -36,7 +35,7 @@ final class PostgresFlush
     /** @param list<mixed> $params */
     public function lock(string $sql, array $params): void
     {
-        $this->pipeline()->query($sql, $params);
+        $this->writer()->query($sql, $params);
     }
 
     /**
@@ -48,27 +47,28 @@ final class PostgresFlush
         if (null !== $expected && null === $conflict) {
             throw new LogicException('A checked statement requires a conflict message.');
         }
-        $pipeline = $this->pipeline();
-        $affected = $pipeline->execute($sql, $params);
+        $connection = $this->writer();
+        $affected = $connection->execute($sql, $params);
         if (null !== $expected) {
-            $affected->then(static function (int $count) use ($expected, $conflict, $pipeline): void {
+            $affected->then(static function (int $count) use ($expected, $conflict, $connection): void {
                 if ($count !== $expected) {
-                    throw new ConcurrencyException($conflict($count), previous: $pipeline->error);
+                    throw new ConcurrencyException($conflict($count), previous: $connection->pipelineError);
                 }
             });
         }
     }
 
-    private function pipeline(): Pipeline
+    private function writer(): Connection
     {
-        return $this->active ?? throw new LogicException('A mapped write requires an active flush.');
+        if (!$this->active) {
+            throw new LogicException('A mapped write requires an active flush.');
+        }
+        return $this->connection;
     }
 
     /** @param list<mixed> $params */
     public function query(string $sql, array $params): Result
     {
-        return null === $this->active
-            ? $this->connection->query($sql, $params)
-            : $this->active->query($sql, $params)->await();
+        return $this->connection->query($sql, $params)->await();
     }
 }

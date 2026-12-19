@@ -10,7 +10,6 @@ use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Future;
-use Ultra\Dbal\Pipeline;
 use Ultra\Dbal\Result;
 use Ultra\Dbal_Postgres\Connection as Native;
 use Ultra\Postgres\Connection;
@@ -19,13 +18,63 @@ use Ultra\Postgres\Tests\PostgresTestCase;
 
 final class FutureTest extends PostgresTestCase
 {
+    public function test_autocommit_await_stops_at_the_requested_command_and_allows_more_submissions(): void
+    {
+        $db = new Native($this->db);
+        $order = [];
+        $read = static function (int $id) use ($db, &$order): Future {
+            return $db->query('SELECT ?::int', [$id])->then(static function (Result $rows) use (&$order): int {
+                $value = $rows->fetchOne();
+                $order[] = $value;
+                return $value;
+            });
+        };
+        $last = $db->pipeline(static function () use ($db, $read, &$order): Future {
+            $first = $read(1);
+            $second = $read(2)->then(static fn(int $value): int => $value * 10);
+            $third = $read(3);
+            self::assertSame([], $order);
+            self::assertSame(20, $second->await());
+            self::assertSame(1, $first->await());
+            self::assertSame([1, 2], $order);
+            $read(4);
+            self::assertSame(3, $third->await());
+            self::assertSame([1, 2, 3], $order);
+            $db->synchronize();
+            self::assertSame([1, 2, 3, 4], $order);
+
+            return $read(5);
+        });
+        self::assertSame([1, 2, 3, 4, 5], $order);
+        self::assertSame(5, $last->await());
+    }
+
+    public function test_autocommit_preserves_column_metadata_after_a_failed_bind_of_the_same_sql(): void
+    {
+        $db = new Native($this->db);
+        $last = null;
+        try {
+            $db->pipeline(static function () use ($db, &$last): void {
+                $sql = 'SELECT ?::int AS id';
+                $db->query($sql, [1]);
+                $db->query($sql, ['invalid']);
+                $last = $db->query($sql, [3]);
+            });
+            self::fail('The second bind must fail.');
+        } catch (DatabaseException $failure) {
+            self::assertSame('22P02', $failure->sqlState);
+        }
+        self::assertSame(['id' => 3], $last->await()->fetchAssociative());
+    }
+
     public function test_await_resolves_whole_groups_in_command_order_and_retains_independent_values(): void
     {
         $this->db->beginTransaction();
         $order = [];
-        $last = new Native($this->db)->pipeline(static function (Pipeline $pipe) use (&$order): Future {
-            $first = $pipe->query('SELECT ?::int', [3]);
-            $second = $pipe->query("SELECT '{}'::jsonb ? 'x'")->then(static function (Result $result) use (
+        $db = new Native($this->db);
+        $last = $db->pipeline(static function () use ($db, &$order): Future {
+            $first = $db->query('SELECT ?::int', [3]);
+            $second = $db->query("SELECT '{}'::jsonb ? 'x'")->then(static function (Result $result) use (
                 &$order,
             ): bool {
                 $order[] = 'second';
@@ -44,7 +93,7 @@ final class FutureTest extends PostgresTestCase
             self::assertSame([], $order);
             self::assertFalse($second->await());
             self::assertSame(['first', 3, 'second'], $order);
-            $last = $pipe->query('SELECT 5')->then(static function (Result $result) use (&$order): int {
+            $last = $db->query('SELECT 5')->then(static function (Result $result) use (&$order): int {
                 $order[] = 'last';
 
                 return $result->fetchOne();
@@ -70,9 +119,10 @@ final class FutureTest extends PostgresTestCase
         $failure = new RuntimeException('missed row');
         $saved = null;
         try {
-            new Native($this->db, 2)->pipeline(static function (Pipeline $pipe) use ($failure, &$saved): void {
-                $saved = $pipe->execute('INSERT INTO pending VALUES (1)');
-                $pipe
+            $db = new Native($this->db, 2);
+            $db->pipeline(static function () use ($db, $failure, &$saved): void {
+                $saved = $db->execute('INSERT INTO pending VALUES (1)');
+                $db
                     ->execute('UPDATE pending SET id = 2 WHERE id = 0')
                     ->then(static fn(int $count): bool => 1 === $count)
                     ->then(static function (bool $ok) use ($failure): void {
@@ -81,7 +131,7 @@ final class FutureTest extends PostgresTestCase
                         }
                     });
                 try {
-                    $pipe->execute('INSERT INTO pending VALUES (3)');
+                    $db->execute('INSERT INTO pending VALUES (3)');
                     self::fail('The next group must not start.');
                 } catch (RuntimeException $error) {
                     self::assertSame($failure, $error);
@@ -101,22 +151,23 @@ final class FutureTest extends PostgresTestCase
         $this->db->rollBack();
     }
 
-    public function test_autocommit_commits_at_the_group_limit_and_reports_ignored_sql_errors_on_exit(): void
+    public function test_autocommit_commits_each_success_and_reports_ignored_sql_errors_on_exit(): void
     {
         $this->db->exec('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
         try {
-            new Native($this->db, 2)->pipeline(static function (Pipeline $pipe): void {
+            $db = new Native($this->db, 2);
+            $db->pipeline(static function () use ($db): void {
                 foreach ([1, 2, 3, 1] as $id) {
-                    $pipe->execute('INSERT INTO pending VALUES (?)', [$id]);
+                    $db->execute('INSERT INTO pending VALUES (?)', [$id]);
                 }
             });
-            self::fail('The second group must fail.');
+            self::fail('The duplicate must fail.');
         } catch (DatabaseException $failure) {
             self::assertSame('23505', $failure->sqlState);
         }
         self::assertFalse($this->db->inTransaction());
         self::assertSame(
-            [1, 2],
+            [1, 2, 3],
             $this->db->query('TABLE pending ORDER BY id')->fetchAll(\Ultra\Postgres\Result::FETCH_COLUMN),
         );
     }
@@ -143,18 +194,19 @@ final class FutureTest extends PostgresTestCase
         $this->db->beginTransaction();
         $ran = [];
         try {
-            new Native($this->db)->pipeline(static function (Pipeline $pipe) use (&$ran): void {
-                $pipe->query('SELECT 7')->then(static function (Result $result) use (&$ran): void {
+            $db = new Native($this->db);
+            $db->pipeline(static function () use ($db, &$ran): void {
+                $db->query('SELECT 7')->then(static function (Result $result) use (&$ran): void {
                     $ran[] = $result->fetchOne();
                 });
-                $pipe->execute('SELECT 1 WHERE FALSE')->then(static function (int $count) use ($pipe, &$ran): void {
+                $db->execute('SELECT 1 WHERE FALSE')->then(static function (int $count) use ($db, &$ran): void {
                     $ran[] = $count;
-                    throw new RuntimeException('conflict', previous: $pipe->error);
+                    throw new RuntimeException('conflict', previous: $db->pipelineError);
                 });
-                $pipe->execute('SELECT 3')->then(static function () use (&$ran): void {
+                $db->execute('SELECT 3')->then(static function () use (&$ran): void {
                     $ran[] = 'too late';
                 });
-                $pipe->query('SELECT 1 / 0');
+                $db->query('SELECT 1 / 0');
             });
             self::fail('The ignored validation must run on exit.');
         } catch (RuntimeException $error) {
@@ -175,11 +227,12 @@ final class FutureTest extends PostgresTestCase
         $this->db->beginTransaction();
         $first = null;
         try {
-            new Native($this->db)->pipeline(static function (Pipeline $pipe) use (&$first): void {
-                $first = $pipe->execute('SELECT 1');
-                $pipe->synchronize();
-                $pipe->query('SELECT 1 / 0')->then(static fn() => self::fail('Failed command'));
-                $pipe->query('SELECT 2')->then(static fn() => self::fail('Skipped command'));
+            $db = new Native($this->db);
+            $db->pipeline(static function () use ($db, &$first): void {
+                $first = $db->execute('SELECT 1');
+                $db->synchronize();
+                $db->query('SELECT 1 / 0')->then(static fn() => self::fail('Failed command'));
+                $db->query('SELECT 2')->then(static fn() => self::fail('Skipped command'));
             });
             self::fail('An ignored SQL error must fail the scope.');
         } catch (DatabaseException $error) {
@@ -195,23 +248,24 @@ final class FutureTest extends PostgresTestCase
         $statement = 'SELECT length(?::text)';
         $value = 'a';
         $this->db->beginTransaction();
-        new Native($this->db)->pipeline(static function (Pipeline $pipe) use ($statement, &$value): void {
+        $db = new Native($this->db);
+        $db->pipeline(static function () use ($db, $statement, &$value): void {
             $resolved = false;
-            $large = $pipe->query("SELECT repeat('x', 4000000)")->then(static function (Result $rows) use (
+            $large = $db->query("SELECT repeat('x', 4000000)")->then(static function (Result $rows) use (
                 &$resolved,
             ): Result {
                 $resolved = true;
                 return $rows;
             });
-            $first = $pipe->query($statement, [$value]);
+            $first = $db->query($statement, [$value]);
             $value = str_repeat('y', 120_000);
             for ($n = 0; $n < 8; ++$n) {
-                $pipe->query($statement, [$value]);
+                $db->query($statement, [$value]);
             }
             // Reading ahead to unblock the server must not settle futures before Sync.
             self::assertFalse($resolved);
             $value = str_repeat('z', 140_000);
-            $last = $pipe->query($statement, [$value]);
+            $last = $db->query($statement, [$value]);
             self::assertTrue($resolved);
             self::assertSame(1, $first->await()->fetchOne());
             self::assertSame(str_repeat('x', 4_000_000), $large->await()->fetchOne());
@@ -225,8 +279,9 @@ final class FutureTest extends PostgresTestCase
         $this->db->beginTransaction();
         $failure = new RuntimeException('application failure');
         try {
-            new Native($this->db)->pipeline(static function (Pipeline $pipe) use ($failure): void {
-                $pipe->query('SELECT 1 / 0');
+            $db = new Native($this->db);
+            $db->pipeline(static function () use ($db, $failure): void {
+                $db->query('SELECT 1 / 0');
                 throw $failure;
             });
         } catch (RuntimeException $error) {
@@ -237,34 +292,27 @@ final class FutureTest extends PostgresTestCase
         self::assertSame(1, $this->db->query('SELECT 1')->fetchColumn());
     }
 
-    public function test_the_scope_reserves_the_session_and_cannot_be_reentered_or_reused(): void
+    public function test_the_scope_reserves_the_session_and_prevents_reentry_during_validation(): void
     {
-        $closed = new Native($this->db)->pipeline(function (Pipeline $pipe): Pipeline {
-            $result = $pipe->query('SELECT 4');
+        $db = new Native($this->db);
+        $db->pipeline(function () use ($db): void {
+            $result = $db->query('SELECT 4');
             try {
                 $this->db->query('SELECT 2');
                 self::fail('Synchronous work cannot overtake the pipeline.');
             } catch (LogicException $error) {
                 self::assertStringContainsString('busy', $error->getMessage());
             }
-            $result->then(static function () use ($pipe): void {
+            $result->then(static function () use ($db): void {
                 try {
-                    $pipe->query('SELECT 3');
+                    $db->query('SELECT 3');
                     self::fail('Callbacks cannot submit work during synchronization.');
                 } catch (LogicException $error) {
                     self::assertStringContainsString('synchronizing', $error->getMessage());
                 }
             });
             self::assertSame(4, $result->await()->fetchOne());
-
-            return $pipe;
         });
-        try {
-            $closed->execute('SELECT 1');
-            self::fail('A closed pipeline cannot submit commands.');
-        } catch (LogicException $error) {
-            self::assertStringContainsString('closed', $error->getMessage());
-        }
         self::assertFalse($this->db->inTransaction());
     }
 
@@ -272,6 +320,27 @@ final class FutureTest extends PostgresTestCase
     {
         $this->expectException(InvalidArgumentException::class);
         new Native($this->db, 0);
+    }
+
+    #[Group('slow')]
+    public function test_autocommit_can_read_the_first_reply_while_the_second_query_needs_a_lock(): void
+    {
+        $observer = new Connection($this->dsn);
+        $pid = $this->db->getPid();
+        $observer->beginTransaction();
+        $observer->query('SELECT pg_advisory_xact_lock(?::bigint)', [$pid]);
+        $this->db->exec("SET lock_timeout = '2s'");
+        $db = new Native($this->db);
+        $db->pipeline(static function () use ($db, $observer, $pid): void {
+            try {
+                $first = $db->query('SELECT 1');
+                $second = $db->query('SELECT 2 FROM pg_advisory_xact_lock(?::bigint)', [$pid]);
+                self::assertSame(1, $first->await()->fetchOne());
+            } finally {
+                $observer->rollBack();
+            }
+            self::assertSame(2, $second->await()->fetchOne());
+        });
     }
 
     #[Group('slow')]
@@ -283,9 +352,10 @@ final class FutureTest extends PostgresTestCase
         $observer->query('SELECT pg_advisory_xact_lock(?::bigint)', [$pid]);
         $this->db->beginTransaction();
         $this->db->exec("SET LOCAL lock_timeout = '4s'");
-        new Native($this->db)->pipeline(static function (Pipeline $pipe) use ($observer, $pid): void {
+        $db = new Native($this->db);
+        $db->pipeline(static function () use ($db, $observer, $pid): void {
             try {
-                $pending = $pipe->query('SELECT 42 FROM pg_advisory_xact_lock(?::bigint)', [$pid]);
+                $pending = $db->query('SELECT 42 FROM pg_advisory_xact_lock(?::bigint)', [$pid]);
                 $deadline = hrtime(true) + 2_000_000_000;
                 do {
                     $waiting = $observer

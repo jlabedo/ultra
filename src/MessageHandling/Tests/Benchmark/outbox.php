@@ -57,7 +57,7 @@ try {
                 $start = hrtime(true);
                 $work->flush();
                 $elapsed = (hrtime(true) - $start) / 1e6;
-                $rows = $db->query("SELECT id FROM {$table} ORDER BY enqueue_position")->fetchAllNumeric();
+                $rows = $db->query("SELECT id FROM {$table} ORDER BY enqueue_position")->await()->fetchAllNumeric();
                 if ($ids !== array_column($rows, 0)) {
                     throw new \RuntimeException('Unexpected outbox contents or order.');
                 }

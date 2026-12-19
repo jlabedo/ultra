@@ -9,7 +9,6 @@ use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal\Pipeline;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
@@ -53,7 +52,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     $connection->beginTransaction();
                     $strategy = PostgresTestSupport::lockStrategy($lockStrategy);
                     $sql = PostgresTestSupport::sql($connection);
-                    $sql->pipeline(static fn(Pipeline $pipe) => $strategy->acquire($pipe, $prefix, [$query], []));
+                    $sql->pipeline(static fn() => $strategy->acquire($sql, $prefix, [$query], []));
                     $other->executeStatement("SET lock_timeout = '50ms'");
                     foreach ([[$event], [$event, $event]] as $batch) {
                         try {

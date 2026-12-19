@@ -167,7 +167,9 @@ $select = $pipeline->client()->prepare('SELECT ?::int');
 With `ultra/dbal-postgres`, `$pipeline->connection(64)` exposes that same session through
 [Ultra DBAL](../dbal/README.md#choose-a-connection). [Mapped Table](../stored-state/mapped-table.md#pipelined-flushes)
 uses its futures to validate affected row counts. This API reports `Ultra\Dbal\DatabaseException`
-for failed SQL commands.
+for failed SQL commands. Its [connection-scoped pipeline](../dbal/README.md#execution)
+supports progressive reads in autocommit and grouped validation in a transaction.
+The driver's array-based `pipeline()` and the Doctrine bridge's `execute()` return the whole batch.
 
 ## Persistent connections for test suites
 
@@ -249,6 +251,9 @@ See [the DBAL comparison](../../tools/binary-format/README.md#compare-dbal-decod
 to measure the cost of each implementation.
 
 ## Verification and performance
+
+The [pipeline experiment](../research/postgres-pipeline-flush.md) compares first-result latency
+and total time with selective Flush, per-command Sync and [simulated network delay](../research/postgres-pipeline-flush.md#network-delay).
 
 Use the [development setup](../development.md#tests) and the [driver guarantees](../../src/Postgres/Tests).
 Each benchmark except `benchPipelinePayload` runs 100 queries per revolution.

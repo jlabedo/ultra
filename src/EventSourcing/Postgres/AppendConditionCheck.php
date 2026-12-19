@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Ultra\Dbal\Pipeline;
+use Ultra\Dbal\Connection;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Exception\ConcurrencyException;
@@ -22,7 +22,7 @@ final readonly class AppendConditionCheck
      * @param \Closure(StreamQuery): array{string, list<int|string>} $queryPredicate
      */
     public static function assertSatisfied(
-        Pipeline $pipeline,
+        Connection $connection,
         string $table,
         array $conditions,
         \Closure $fromPredicate,
@@ -41,7 +41,7 @@ final readonly class AppendConditionCheck
                 count($queries) === self::MAX_CONDITIONS
                 || (count($params) + count($fromParams) + count($queryParams)) > self::MAX_PARAMETERS
             ) {
-                self::checkBatch($pipeline, $queries, $checks, $params);
+                self::checkBatch($connection, $queries, $checks, $params);
                 $queries = [];
                 $checks = [];
                 $params = [];
@@ -57,7 +57,7 @@ final readonly class AppendConditionCheck
             );
             array_push($params, ...$fromParams, ...$queryParams);
         }
-        self::checkBatch($pipeline, $queries, $checks, $params);
+        self::checkBatch($connection, $queries, $checks, $params);
     }
 
     /**
@@ -65,14 +65,14 @@ final readonly class AppendConditionCheck
      * @param list<string> $checks
      * @param list<int|string> $params
      */
-    private static function checkBatch(Pipeline $pipeline, array $queries, array $checks, array $params): void
+    private static function checkBatch(Connection $connection, array $queries, array $checks, array $params): void
     {
         if ([] === $checks) {
             return;
         }
 
         // CASE evaluates conditions in order and returns the first stale query's position.
-        $conflict = (int) $pipeline
+        $conflict = (int) $connection
             ->query('SELECT CASE ' . implode(' ', $checks) . ' ELSE 0 END', $params)
             ->await()
             ->fetchOne();

@@ -143,7 +143,7 @@ final readonly class RefreshWorker
                     FOR NO KEY UPDATE OF r
                 ) single_request ON true';
         }
-        $work = $this->connection->query($selection, $parameters)->fetchAssociative();
+        $work = $this->connection->query($selection, $parameters)->await()->fetchAssociative();
         if (false === $work) {
             return RefreshBatchOutcome::Idle;
         }
@@ -199,7 +199,7 @@ final readonly class RefreshWorker
         )
         ORDER BY r.id LIMIT ?';
         /** @var list<array{id: int|string, tag: ?string}> */
-        return $this->connection->query($sql, $parameters)->fetchAllAssociative();
+        return $this->connection->query($sql, $parameters)->await()->fetchAllAssociative();
     }
 
     /** @param array<string,mixed> $record

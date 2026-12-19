@@ -69,7 +69,7 @@ try {
     if (['name' => 'Ada'] !== $data->resolve($identity)) {
         throw new LogicException('The outbox and identity must commit together.');
     }
-    $bodies = $db->query("SELECT convert_from(body, 'UTF8') FROM async_queue_messages")->fetchAllNumeric();
+    $bodies = $db->query("SELECT convert_from(body, 'UTF8') FROM async_queue_messages")->await()->fetchAllNumeric();
     foreach ($bodies as [$body]) {
         if (['identity' => $identity->id] !== json_decode($body, true, flags: JSON_THROW_ON_ERROR)) {
             throw new LogicException('Only the reference belongs in the message.');

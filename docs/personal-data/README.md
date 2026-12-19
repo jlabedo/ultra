@@ -247,7 +247,7 @@ $matches = $storage->matchingReferences($byName);
 $rows = $connection->query(
     "SELECT customer_id FROM directory WHERE tenant_id = ? AND identity_ref IN ({$matches})",
     [$tenantId, $lastName],
-)->fetchAllNumeric();
+)->await()->fetchAllNumeric();
 $ids = array_column($rows, 0);
 ```
 

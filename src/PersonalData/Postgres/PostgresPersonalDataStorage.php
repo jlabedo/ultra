@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\PersonalData_Postgres;
 
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\PersonalData\CopyTable;
 use Ultra\PersonalData\PersonalDataStorage;
 use Ultra\PersonalData\SubjectErased;
@@ -121,10 +120,12 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
             throw new \LogicException('Copying personal data requires declared copies and an active transaction.');
         }
         $lock = $forCopy ? ' ORDER BY id FOR SHARE' : '';
-        $rows = $this->connection->query(
-            "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?)::uuid){$lock}",
-            [json_encode($ids, JSON_THROW_ON_ERROR)],
-        );
+        $rows = $this->connection
+            ->query(
+                "SELECT id, subject, category, value_type, payload FROM {$this->tablePrefix}records WHERE id IN (SELECT json_array_elements_text(?)::uuid){$lock}",
+                [json_encode($ids, JSON_THROW_ON_ERROR)],
+            )
+            ->await();
         $records = [];
         while (false !== ($row = $rows->fetchAssociative())) {
             /** @var array{id: string, subject: ?string, category: ?string, value_type: ?string, payload: ?string} $row */
@@ -151,7 +152,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
         if (
             [] !== $erasures
             && [] !== $this->copies
-            && 'read committed' !== $this->connection->query('SHOW transaction_isolation')->fetchOne()
+            && 'read committed' !== $this->connection->query('SHOW transaction_isolation')->await()->fetchOne()
         ) {
             throw new \LogicException('Erasing copies requires READ COMMITTED.');
         }
@@ -165,30 +166,32 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
             $subjects[$record['subject']] ??= new \stdClass();
         }
         // NULL closes the entire subject. Concatenation unions category sets and propagates permanent closure.
-        $inserted = $this->connection->execute(
-            <<<SQL
-                WITH claimed AS (
-                    INSERT INTO {$this->tablePrefix}subjects AS s (subject, erased)
-                    SELECT key, CASE WHEN jsonb_exists(value, '*') THEN NULL ELSE value END
-                    FROM jsonb_each(?) ORDER BY key
-                    ON CONFLICT (subject) DO UPDATE SET erased = s.erased || excluded.erased
-                    RETURNING subject, erased
-                ), incoming AS (
-                    SELECT key::uuid AS id, value->>'subject' AS subject, value->>'category' AS category,
-                           value->>'type' AS value_type, (value->>'value')::jsonb AS payload
-                    FROM jsonb_each(?)
-                )
-                INSERT INTO {$this->tablePrefix}records (id, subject, category, value_type, payload)
-                SELECT * FROM incoming WHERE NOT EXISTS (
-                    SELECT FROM incoming JOIN claimed USING (subject)
-                    WHERE erased IS NULL OR jsonb_exists(erased, category)
-                )
-                SQL,
-            [
-                json_encode((object) $subjects, JSON_THROW_ON_ERROR),
-                json_encode((object) $records, JSON_THROW_ON_ERROR),
-            ],
-        );
+        $inserted = $this->connection
+            ->execute(
+                <<<SQL
+                    WITH claimed AS (
+                        INSERT INTO {$this->tablePrefix}subjects AS s (subject, erased)
+                        SELECT key, CASE WHEN jsonb_exists(value, '*') THEN NULL ELSE value END
+                        FROM jsonb_each(?) ORDER BY key
+                        ON CONFLICT (subject) DO UPDATE SET erased = s.erased || excluded.erased
+                        RETURNING subject, erased
+                    ), incoming AS (
+                        SELECT key::uuid AS id, value->>'subject' AS subject, value->>'category' AS category,
+                               value->>'type' AS value_type, (value->>'value')::jsonb AS payload
+                        FROM jsonb_each(?)
+                    )
+                    INSERT INTO {$this->tablePrefix}records (id, subject, category, value_type, payload)
+                    SELECT * FROM incoming WHERE NOT EXISTS (
+                        SELECT FROM incoming JOIN claimed USING (subject)
+                        WHERE erased IS NULL OR jsonb_exists(erased, category)
+                    )
+                    SQL,
+                [
+                    json_encode((object) $subjects, JSON_THROW_ON_ERROR),
+                    json_encode((object) $records, JSON_THROW_ON_ERROR),
+                ],
+            )
+            ->await();
         if ($inserted !== count($records)) {
             throw new SubjectErased('Cannot record personal data after erasure.');
         }
@@ -211,27 +214,33 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
             return;
         }
         // Lock versions in the same order as copy readers. Return a single UUID array.
-        $batch = $this->connection->query(<<<SQL
-            WITH targets AS (
-                SELECT id FROM {$table}, jsonb_each(?) {$filter} ORDER BY id FOR UPDATE OF {$table}
-            ), erased AS (
-                {$update} WHERE id IN (SELECT id FROM targets) RETURNING id
-            )
-            SELECT array_agg(id) FROM erased
-            SQL, $params)->fetchOne();
+        $batch = $this->connection
+            ->query(<<<SQL
+                WITH targets AS (
+                    SELECT id FROM {$table}, jsonb_each(?) {$filter} ORDER BY id FOR UPDATE OF {$table}
+                ), erased AS (
+                    {$update} WHERE id IN (SELECT id FROM targets) RETURNING id
+                )
+                SELECT array_agg(id) FROM erased
+                SQL, $params)
+            ->await()
+            ->fetchOne();
         if (null === $batch) {
             return;
         }
 
         // The UPDATE may have waited for a copier. Only a later statement sees its writes.
-        $this->connection->pipeline(function (Pipeline $pipe) use ($batch): void {
+        $this->connection->pipeline(function () use ($batch): void {
             foreach ($this->copies as $copy) {
                 $action = [] === $copy->clear
                     ? "DELETE FROM \"{$copy->table}\""
                     : "UPDATE \"{$copy->table}\" SET "
                     . implode(', ', array_map(static fn($c) => "\"{$c}\" = NULL", $copy->clear));
                 $matches = array_map(static fn($c) => "\"{$c}\" = ANY(?::uuid[])", $copy->references);
-                $pipe->execute($action . ' WHERE ' . implode(' OR ', $matches), array_fill(0, count($matches), $batch));
+                $this->connection->execute(
+                    $action . ' WHERE ' . implode(' OR ', $matches),
+                    array_fill(0, count($matches), $batch),
+                );
             }
         });
     }

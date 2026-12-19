@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\Schema\Migration;
 
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\Dbal\Sql;
 
 /**
@@ -140,7 +139,7 @@ final readonly class PostgresMigrationRunner
         if (
             false === $this->connection->query('SELECT 1 WHERE to_regclass(?) IS NOT NULL', [
                 $this->journal,
-            ])->fetchOne()
+            ])->await()->fetchOne()
         ) {
             return null;
         }
@@ -151,6 +150,7 @@ final readonly class PostgresMigrationRunner
                 'SELECT id, snapshot_sha256, sql_sha256, executed_at::text AS executed_at FROM %s ORDER BY id COLLATE "C"',
                 $this->journal,
             ))
+            ->await()
             ->fetchAllAssociative();
         foreach ($rows as $index => $row) {
             $migration = $migrations[$index] ?? null;
@@ -180,9 +180,9 @@ final readonly class PostgresMigrationRunner
     /** @param Migration $migration */
     private function apply(array $migration, bool $createJournal, bool $executeSql = true): void
     {
-        $write = function (Pipeline $pipe) use ($migration, $createJournal, $executeSql): void {
+        $write = function () use ($migration, $createJournal, $executeSql): void {
             if ($createJournal) {
-                $pipe->execute(<<<SQL
+                $this->connection->execute(<<<SQL
                     CREATE TABLE {$this->journal} (
                         id text PRIMARY KEY,
                         snapshot_sha256 text,
@@ -190,12 +190,12 @@ final readonly class PostgresMigrationRunner
                         executed_at timestamptz NOT NULL DEFAULT clock_timestamp()
                     )
                     SQL);
-                $pipe->execute("COMMENT ON TABLE {$this->journal} IS 'managed-by:ultra'");
+                $this->connection->execute("COMMENT ON TABLE {$this->journal} IS 'managed-by:ultra'");
             }
             if ($executeSql && null !== $migration['sql']) {
-                $pipe->execute(self::transactionalScript($migration['sql']));
+                $this->connection->execute(self::transactionalScript($migration['sql']));
             }
-            $pipe->execute(
+            $this->connection->execute(
                 "INSERT INTO {$this->journal} (id, snapshot_sha256, sql_sha256) VALUES (?, ?, ?)",
                 [$migration['id'], $migration['snapshotHash'], $migration['sqlHash']],
             );

@@ -10,7 +10,6 @@ use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 use Ultra\Dbal\Connection;
-use Ultra\Dbal\Pipeline;
 use Ultra\Dbal\Result;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -56,7 +55,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             SELECT 1 FROM cache_refresh_work w
             WHERE w.id = ? AND w.cursor IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM cache_refresh_request r WHERE r.work = w.id)
-            SQL, [$id])->fetchOne();
+            SQL, [$id])->await()->fetchOne();
     }
 
     public function hasCompletedTraversal(string $id): bool
@@ -67,7 +66,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
               AND NOT EXISTS (
                   SELECT 1 FROM cache_refresh_request r WHERE r.work = w.id AND r.continuation
               )
-            SQL, [$id])->fetchOne();
+            SQL, [$id])->await()->fetchOne();
     }
 
     /** Read the traversal cursor without taking a worker lock. */
@@ -78,6 +77,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             ->query("SELECT encode(cursor, 'hex') FROM cache_refresh_work WHERE id = ?", [
                 $id,
             ])
+            ->await()
             ->fetchOne();
         if (false === $cursor) {
             throw new \LogicException('The refresh work is not registered: ' . $id);
@@ -97,6 +97,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
              SELECT tag, encode(cursor, 'hex') FROM cache_refresh_tag_cursor WHERE work = ? AND tag = ANY(?::text[])",
                 [$id, $id, new ArrayCodec()->encode($tags)],
             )
+            ->await()
             ->fetchAllAssociative();
         if ([] === $rows) {
             throw new \LogicException('The refresh work is not registered: ' . $id);
@@ -142,17 +143,13 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         if ($lock) {
             $this->joinWork();
             $targets = array_map(static fn(string $tag): array => ['work' => $work, 'tag' => $tag], $tags);
-            $result = $this->connection->pipeline(static function (Pipeline $pipe) use (
-                $targets,
-                $sql,
-                $params,
-            ): Result {
+            $result = $this->connection->pipeline(function () use ($targets, $sql, $params): Result {
                 // A separate statement sees commits made while waiting for the ordered locks.
-                $pipe->query(self::LOCK_TAGS, [json_encode($targets, JSON_THROW_ON_ERROR)]);
-                return $pipe->query($sql, $params)->await();
+                $this->connection->query(self::LOCK_TAGS, [json_encode($targets, JSON_THROW_ON_ERROR)]);
+                return $this->connection->query($sql, $params)->await();
             });
         } else {
-            $result = $this->connection->query($sql, $params);
+            $result = $this->connection->query($sql, $params)->await();
         }
         $cursors = [];
         foreach ($result->fetchAllNumeric() as [$tag, $cursor]) {
@@ -238,6 +235,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                     SQL,
                 [json_encode([$id], JSON_THROW_ON_ERROR), $id],
             )
+            ->await()
             ->fetchAssociative();
         if (false === $row) {
             return null;
@@ -256,11 +254,13 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     {
         $this->joinWork();
         return $this->connection->atomic(function () use ($id, $family, $key, $schedule): bool {
-            $created = $this->connection->execute('INSERT INTO cache_refresh_work (id, family, work_key) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [
-                $id,
-                $family,
-                $key,
-            ]);
+            $created = $this->connection
+                ->execute('INSERT INTO cache_refresh_work (id, family, work_key) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [
+                    $id,
+                    $family,
+                    $key,
+                ])
+                ->await();
             if (1 === $created) {
                 if ($schedule) {
                     $this->invalidateInTransaction([['work' => $id]]);
@@ -270,7 +270,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                     $id,
                     $family,
                     $key,
-                ])->fetchOne()
+                ])->await()->fetchOne()
             ) {
                 throw new \LogicException('The work ID already belongs to a different family or key.');
             }
@@ -307,7 +307,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
             $parameters[] = json_encode($locks, JSON_THROW_ON_ERROR);
             $parameters[] = count($pending);
         }
-        $existing = $this->connection->query($lookup, $parameters)->fetchAllAssociative();
+        $existing = $this->connection->query($lookup, $parameters)->await()->fetchAllAssociative();
         foreach ($existing as $row) {
             $instance = $pending[$row['id']];
             if ($row['family'] !== $instance->family || $row['work_key'] !== $instance->key) {
@@ -333,6 +333,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                         SQL,
                     [json_encode(array_values($pending), JSON_THROW_ON_ERROR)],
                 )
+                ->await()
                 ->fetchAllNumeric(),
             0,
         );
@@ -416,6 +417,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                         SQL,
                     [json_encode($targets, JSON_THROW_ON_ERROR), json_encode($captures, JSON_THROW_ON_ERROR)],
                 )
+                ->await()
                 ->fetchAllNumeric(),
             0,
         );
