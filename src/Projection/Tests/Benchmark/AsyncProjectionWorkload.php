@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Benchmark;
 
 use Doctrine\DBAL\Connection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\Event;
 use Ultra\MappedTable\MappedRowSet;
@@ -55,7 +56,7 @@ final class AsyncProjectionWorkload
     private function mappedItemStockRuntime(UltraNormalizer $normalizer): ProjectionRuntime
     {
         $table = ItemStockProjection::TABLE;
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 $table,

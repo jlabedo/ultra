@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\Configuration;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
@@ -204,7 +205,7 @@ final class QueryGuardTest extends RowSetTestCase
             $connection->executeStatement(
                 "CREATE TEMP TABLE {$table} (id TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, version_a TEXT)",
             );
-            $adapter = new PostgresMappedTableAdapter($connection);
+            $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
             $rows = GuardedSchema::bookings($adapter, $table);
             $unit = new MappedTableUnitOfWork([GuardedSchema::BOOKINGS => $rows], $adapter, queryGuards: [
                 new QueryGuardDefinition($table, [new QueryGuardDependency(GuardedSchema::BOOKINGS, 'id', [])]),
@@ -451,7 +452,7 @@ final class QueryGuardTest extends RowSetTestCase
         $other = PostgresConnectionSupport::connection($dsn);
 
         try {
-            $otherAdapter = new PostgresMappedTableAdapter($other);
+            $otherAdapter = new PostgresMappedTableAdapter(new DoctrineConnection($other));
             $otherLines = GuardedSchema::lines($otherAdapter, $fixture->tableName);
             $writer = new MappedTableUnitOfWork(
                 [GuardedSchema::LINES => $otherLines],
@@ -470,7 +471,7 @@ final class QueryGuardTest extends RowSetTestCase
                     $writer->flush();
                 });
                 static::fail('The empty reconciliation must take the writer lock.');
-            } catch (DriverException $exception) {
+            } catch (DatabaseException $exception) {
                 static::assertStringContainsString('lock timeout', $exception->getMessage());
                 static::assertTrue($writer->hasPendingChanges());
             }

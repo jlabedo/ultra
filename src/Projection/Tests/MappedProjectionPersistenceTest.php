@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Dbal\Connection as SqlConnection;
+use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
@@ -25,6 +28,7 @@ use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Postgres_DBAL\Pipeline;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\Bundle\ProjectionExtension;
@@ -94,7 +98,10 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             ->withExtension(new UnitOfWorkExtension())
             ->withService($connection, Connection::class)
             ->withService(new DbalTransactionManager($connection), TransactionManager::class)
-            ->withService(new PostgresMappedTableAdapter($connection), MappedTableAdapter::class)
+            ->withService(
+                new PostgresMappedTableAdapter(new DoctrineConnection($connection)),
+                MappedTableAdapter::class,
+            )
             ->withClass(
                 $projection,
                 ProjectionCourseRows::class,
@@ -153,8 +160,8 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
                     $store->append([$retry]);
                 });
                 self::fail('Expected the projection flush to fail.');
-            } catch (DriverException $failure) {
-                static::assertSame('23514', $failure->getSQLState());
+            } catch (DatabaseException $failure) {
+                static::assertSame('23514', $failure->sqlState);
                 static::assertCount(4, $fixture->store->load(StreamQuery::all())->events);
             }
         } else {
@@ -184,10 +191,17 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         static::assertFalse($projectionRows->hasPendingChanges());
     }
 
-    /** @return iterable<string, array{class-string<EventStore>, ?string, bool}> */
+    /** @return iterable<string, array{class-string<EventStore>, ?string, bool, 3?: bool}> */
     public static function postgresConnectionConfigurations(): iterable
     {
         yield 'shared connection via alias' => [PostgresEventStoreQueryStreams::class, null, true];
+        yield 'borrowed native session' => [PostgresEventStoreQueryStreams::class, null, true, true];
+        yield 'borrowed native session on a separate connection' => [
+            PostgresEventStoreQueryStreams::class,
+            MappedTableAdapter::class,
+            true,
+            true,
+        ];
         yield 'QueryStreams store on a separate connection' => [
             PostgresEventStoreQueryStreams::class,
             EventStore::class,
@@ -213,6 +227,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         string $eventStore,
         ?string $separate,
         bool $shared,
+        bool $borrowed = false,
     ): void {
         $container = new ContainerBuilder();
         new ProjectionExtension()->build($container);
@@ -229,10 +244,17 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             TransactionManager::class => DbalTransactionManager::class,
             EventStore::class => $eventStore,
             ProjectionImplementationInterface::class => PostgresProjectionImplementation::class,
+            SqlConnection::class => DoctrineConnection::class,
             MappedTableAdapter::class => PostgresMappedTableAdapter::class,
         ] as $id => $class) {
             $definition = $container->register($id, $class)->setAutowired(true);
-            if ($id === $separate) {
+            if ($borrowed && SqlConnection::class === $id) {
+                $definition
+                    ->setClass(NativeConnection::class)
+                    ->setFactory([new Reference(Pipeline::class), 'connection']);
+                $definition = $container->register(Pipeline::class)->setAutowired(true);
+            }
+            if ($id === (MappedTableAdapter::class === $separate ? SqlConnection::class : $separate)) {
                 $definition->setArgument('$connection', new Reference('test.different_connection'));
             } elseif (EventStore::class === $id) {
                 $definition->setArgument('$connection', new Reference('test.shared_connection_alias'));

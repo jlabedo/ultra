@@ -19,6 +19,8 @@ use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
+use Ultra\Dbal\Connection as SqlConnection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\MappedTableAdapter;
@@ -60,6 +62,7 @@ final class Kernel extends BaseKernel
                 EventStore::class => PostgresEventStoreQueryStreams::class,
                 TransactionManager::class => DbalTransactionManager::class,
                 ProjectionImplementationInterface::class => PostgresProjectionImplementation::class,
+                SqlConnection::class => DoctrineConnection::class,
                 MappedTableAdapter::class => PostgresMappedTableAdapter::class,
             ] as $id => $class) {
                 $container->register($id, $class)->setAutowired(true);

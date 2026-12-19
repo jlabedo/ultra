@@ -20,5 +20,10 @@ services:
     Ultra\Transaction\TransactionManager:
         class: Ultra\Transaction\DbalTransactionManager
 
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Doctrine\Connection
+        arguments: ['@doctrine.dbal.default_connection']
+
     Ultra\MappedTable\MappedTableAdapter:
         class: Ultra\MappedTable\PostgresMappedTableAdapter
+        arguments: ['@Ultra\Dbal\Connection']

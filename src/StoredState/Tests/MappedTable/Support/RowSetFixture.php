@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
@@ -76,7 +77,7 @@ final class RowSetFixture
             foreach (new PostgresSqlGenerator()->generate([new CreateTable($this->definition)]) as $sql) {
                 $storage->executeStatement($sql);
             }
-            $this->adapter = $adapter ?? new PostgresMappedTableAdapter($storage);
+            $this->adapter = $adapter ?? new PostgresMappedTableAdapter(new DoctrineConnection($storage));
         } else {
             $this->adapter = $adapter ?? new InMemoryMappedTableAdapter($storage);
         }

@@ -11,12 +11,15 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\SingleCommandApplication;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
+use Ultra\Postgres_DBAL\Pipeline;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -34,7 +37,7 @@ function create_fixture(
     Connection $connection,
     bool $owned,
     bool $pipeline = false,
-    int $pipelineSize = PostgresMappedTableAdapter::DEFAULT_PIPELINE_SIZE,
+    int $pipelineSize = NativeConnection::DEFAULT_PIPELINE_SIZE,
 ): array {
     $connection->executeStatement('SET search_path TO pg_temp');
     $table = $owned ? 'mapped_flush_owned_bench' : 'mapped_flush_bench';
@@ -44,9 +47,7 @@ function create_fixture(
             : 'CREATE TEMP TABLE mapped_flush_bench (id TEXT PRIMARY KEY, status TEXT, note TEXT)',
     );
     $adapter = new PostgresMappedTableAdapter(
-        $connection,
-        pipeline: $pipeline,
-        pipelineSize: $pipelineSize,
+        $pipeline ? new Pipeline($connection)->connection($pipelineSize) : new DoctrineConnection($connection),
     );
     $rows = $adapter->compileRowSet(new TableDefinition(
         $table,
@@ -127,9 +128,10 @@ function sample_flush(
         match ($workload) {
             'update' => $update->expectColumnValue('status', 'pending')->setColumn('status', 'paid'),
             'update-optional' => $update->updateIfPresent()->setColumn(0 === ($row % 2) ? 'status' : 'note', 'paid'),
-            'update-alternating' => $update
-                ->expectColumnValue('status', $row === $conflictAt ? 'stale' : 'pending')
-                ->setColumn(0 === ($row % 2) ? 'status' : 'note', 'paid'),
+            'update-alternating' => $update->expectColumnValue(
+                'status',
+                $row === $conflictAt ? 'stale' : 'pending',
+            )->setColumn(0 === ($row % 2) ? 'status' : 'note', 'paid'),
             'delete' => $update->expectColumnValue('status', 'pending')->delete(),
             'delete-mixed' => match ($row % 3) {
                 0 => $update->delete(),
@@ -236,7 +238,7 @@ new SingleCommandApplication()
 
         $limit = $input->getOption('pipeline-size');
         $pipeline = null !== $limit || $input->getOption('pipeline');
-        $pipelineSize = null === $limit ? PostgresMappedTableAdapter::DEFAULT_PIPELINE_SIZE : $positiveInteger($limit);
+        $pipelineSize = null === $limit ? NativeConnection::DEFAULT_PIPELINE_SIZE : $positiveInteger($limit);
         if (false === $pipelineSize) {
             throw new InvalidArgumentException('The --pipeline-size value must be a positive integer.');
         }
@@ -284,15 +286,7 @@ new SingleCommandApplication()
                 foreach ($sizes as $size) {
                     prepare_fixture($timed, $workload, $size);
                     prepare_fixture($counted, $workload, $size);
-                    sample_flush(
-                        $counted,
-                        $countedRows,
-                        $countedUnitOfWork,
-                        $workload,
-                        $size,
-                        $trace,
-                        $conflictAt,
-                    );
+                    sample_flush($counted, $countedRows, $countedUnitOfWork, $workload, $size, $trace, $conflictAt);
                     $statements = count(array_filter(
                         $trace->entries(),
                         static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,

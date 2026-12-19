@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -69,7 +70,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement(
             'CREATE TEMP TABLE scoped_products (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, region INT NOT NULL, name TEXT)',
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'scoped_products',
@@ -127,7 +128,7 @@ final class SqlInspectionTest extends TestCase
     {
         $this->connection->executeStatement('CREATE TEMP TABLE single_writer_rows (id TEXT PRIMARY KEY, status TEXT)');
         $this->connection->insert('single_writer_rows', ['id' => 'present', 'status' => 'ready']);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'single_writer_rows',
@@ -191,7 +192,7 @@ final class SqlInspectionTest extends TestCase
             "INSERT INTO batched_rows VALUES ('a', 'old', NULL, 0),
             ('c', 'old', NULL, 10), ('e', 'old', 'before', 0), ('h', 'old', 'before', 0)",
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'batched_rows',
@@ -254,7 +255,7 @@ final class SqlInspectionTest extends TestCase
             "CREATE TEMP TABLE plain_records (id TEXT PRIMARY KEY, status TEXT DEFAULT 'draft', note TEXT DEFAULT 'generated')",
         );
         $this->connection->executeStatement("INSERT INTO plain_records VALUES ('c', 'previous', 'keep')");
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'plain_records',
@@ -294,7 +295,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement("INSERT INTO plain_stock VALUES
             ('a', 'draft', 10), ('b', 'draft', 20), ('c', 'draft', 30),
             ('d', 'draft', 40), ('e', 'draft', 50), ('f', 'draft', 60)");
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'plain_stock',
@@ -334,7 +335,7 @@ final class SqlInspectionTest extends TestCase
             'CREATE TEMP TABLE documents (id TEXT PRIMARY KEY, payload JSONB NOT NULL)',
         );
         $this->connection->insert('documents', ['id' => 'doc', 'payload' => '{"source":"import","attempts":1}']);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'documents',
@@ -371,7 +372,7 @@ final class SqlInspectionTest extends TestCase
             $tenant,
             $tenant,
         ]);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'documents',
@@ -428,7 +429,7 @@ final class SqlInspectionTest extends TestCase
             ('a', 'draft', 2), ('b', 'hold', 3), ('c', 'plain', 10),
             ('d', 'plain', 20), ('e', 'draft', 1), ('f', 'queue', 5), ('g', 'draft', 3)",
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'conditional_rows',
@@ -498,7 +499,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement(
             "INSERT INTO conflicting_rows VALUES ('a', 'draft', NULL), ('b', 'changed', NULL), ('c', 'draft', NULL)",
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'conflicting_rows',
@@ -541,7 +542,7 @@ final class SqlInspectionTest extends TestCase
             "INSERT INTO replaced_rows VALUES
             ('a', 'old', NULL), ('b', 'old', 'note'), ('c', 'old', NULL), ('d', 'old', 'note')",
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'replaced_rows',
@@ -605,7 +606,7 @@ final class SqlInspectionTest extends TestCase
             "INSERT INTO reconciled_rows VALUES
             ('a', 'keep'), ('a', 'remove'), ('b', 'remove'), ('c', 'keep')",
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'reconciled_rows',
@@ -644,7 +645,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement('CREATE TEMP TABLE stock (id TEXT PRIMARY KEY, units INTEGER NOT NULL,
                 event_count BIGINT NOT NULL, tags TEXT[], payload JSONB)');
         $this->connection->executeStatement("INSERT INTO stock VALUES ('a', 20, 1), ('c', 30, 2), ('d', 40, 3)");
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $schema = new SchemaDefinition([
             new TableDefinition(
                 'stock',
@@ -716,7 +717,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement("INSERT INTO conditional_types VALUES
                 ('a', 'draft', 1, '2026-01-01 12:00:00.123'),
                 ('b', 'draft', 2, '2026-01-01 12:00:00.123')");
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 'conditional_types',
@@ -859,7 +860,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->executeStatement(
             'CREATE TEMP TABLE owner_read_rows (owner_id TEXT, id TEXT, status TEXT, PRIMARY KEY (owner_id, id))',
         );
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $schema = new SchemaDefinition([
             new TableDefinition(
                 'owner_read_rows',
@@ -900,7 +901,7 @@ final class SqlInspectionTest extends TestCase
             [$ownerCount],
         );
         $this->connection->insert($table, ['tenant' => 'outside', 'owner_id' => 1, 'id' => 'outside']);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 $table,
@@ -938,7 +939,7 @@ final class SqlInspectionTest extends TestCase
         $second = 'BBBB0000-0000-0000-0000-000000000002';
         $this->connection->insert('observed_uuids', ['id' => $first, 'status' => 'first']);
         $this->connection->insert('observed_uuids', ['id' => $second, 'status' => 'second']);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $schema = new SchemaDefinition([
             new TableDefinition(
                 'observed_uuids',

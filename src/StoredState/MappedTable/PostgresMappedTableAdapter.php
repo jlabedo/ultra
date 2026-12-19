@@ -4,52 +4,35 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-use Doctrine\DBAL\Connection;
+use Ultra\Dbal\Connection;
 use Ultra\MappedTable\Storage\PostgresFlush;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Storage\PostgresRowSetStorage;
-use Ultra\Postgres_DBAL\Pipeline;
 
 final class PostgresMappedTableAdapter extends MappedTableAdapter
 {
-    public const int DEFAULT_PIPELINE_SIZE = 64;
-
     private const int MAX_GUARD_LOCK_BATCH_SIZE = 1000;
 
-    private readonly ?Pipeline $pipeline;
     private readonly PostgresFlush $execution;
 
     public function __construct(
         private readonly Connection $connection,
-        bool $pipeline = false,
-        int $pipelineSize = self::DEFAULT_PIPELINE_SIZE,
     ) {
-        if ($pipelineSize < 1) {
-            throw new \InvalidArgumentException('Pipeline size must be positive.');
-        }
-        if ($pipeline && !class_exists(Pipeline::class)) {
-            throw new \LogicException('Install ultra/postgres-dbal to enable pipelining.');
-        }
-        $this->pipeline = $pipeline ? new Pipeline($connection) : null;
-        $this->execution = new PostgresFlush($connection, $this->pipeline, $pipelineSize);
+        $this->execution = new PostgresFlush($connection);
     }
 
     public function assertActiveTransaction(): void
     {
-        if (!$this->connection->isTransactionActive()) {
+        if (!$this->connection->transactions()->isTransactionActive()) {
             throw new \LogicException('Mapped table flush requires an active transaction.');
         }
-        $this->pipeline?->client();
     }
 
     public function flush(array $plans): void
     {
-        try {
+        $this->execution->run(function () use ($plans): void {
             parent::flush($plans);
-            $this->execution->synchronize();
-        } finally {
-            $this->execution->reset();
-        }
+        });
     }
 
     public function acquireGuardLock(string $namespace, string $key, GuardLockMode $mode): void
@@ -58,7 +41,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
             GuardLockMode::SHARED => 'SELECT pg_advisory_xact_lock_shared(hashtext(?), hashtext(?))',
             GuardLockMode::EXCLUSIVE => 'SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))',
         };
-        $this->connection->executeQuery($sql, [$namespace, $key]);
+        $this->connection->query($sql, [$namespace, $key]);
     }
 
     /** @param list<array{namespace: string, key: string, mode: GuardLockMode}> $locks */
@@ -92,7 +75,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
                     ORDER BY position
                 ) AS ordered_requests
                 SQL;
-            $this->connection->executeQuery(sprintf($sql, implode(', ', $values)), $params);
+            $this->connection->query(sprintf($sql, implode(', ', $values)), $params);
         }
     }
 
@@ -108,14 +91,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
 
         return $this->bind(
             $mapping,
-            new PostgresRowSetStorage(
-                $this->connection,
-                $this->execution,
-                $mapping->table,
-                $mapping->keyColumns,
-                $sql,
-                $mapping,
-            ),
+            new PostgresRowSetStorage($this->execution, $mapping->table, $mapping->keyColumns, $sql, $mapping),
             sortPlans: !$mapping->singleWriter,
         );
     }

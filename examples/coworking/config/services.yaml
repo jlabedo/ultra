@@ -19,10 +19,13 @@ services:
             $connection: '@doctrine.dbal.default_connection'
             $tablePrefix: '%app.event_store_table_prefix%'
 
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Doctrine\Connection
+        arguments: ['@doctrine.dbal.default_connection']
+
     Ultra\MappedTable\MappedTableAdapter:
         class: Ultra\MappedTable\PostgresMappedTableAdapter
-        arguments:
-            $connection: '@doctrine.dbal.default_connection'
+        arguments: ['@Ultra\Dbal\Connection']
 
     Ultra\Transaction\DbalTransactionManager:
         arguments: ['@doctrine.dbal.default_connection']

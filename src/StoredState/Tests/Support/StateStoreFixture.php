@@ -6,6 +6,7 @@ namespace Ultra\StateStore\Tests\Support;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -113,7 +114,7 @@ final class StateStoreFixture
     ): array {
         $storage ??= $this->storage;
         $factory = $storage instanceof Connection
-            ? new PostgresMappedTableAdapter($storage)
+            ? new PostgresMappedTableAdapter(new DoctrineConnection($storage))
             : new InMemoryMappedTableAdapter($storage);
 
         $required = $this->requiredTables($stateClasses);
@@ -158,7 +159,7 @@ final class StateStoreFixture
     public function collectionRows(StateCollectionMetadata $collection, mixed $normalizedId): array
     {
         $factory = $this->storage instanceof Connection
-            ? new PostgresMappedTableAdapter($this->storage)
+            ? new PostgresMappedTableAdapter(new DoctrineConnection($this->storage))
             : new InMemoryMappedTableAdapter($this->storage);
         $schema = StateStoreSchema::definition();
         $rows = $factory->compileRowSet($schema->table($collection->tableId), schema: $schema)();

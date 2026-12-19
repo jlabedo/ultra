@@ -11,13 +11,14 @@
     ],
     "require": {
         "php": ">=8.5",
+        "ultra/dbal": "*",
         "ultra/schema": "*",
         "ultra/transaction": "*",
         "ultra/unit-of-work": "*"
     },
     "suggest": {
-        "doctrine/dbal": "Required to use the PostgresMappedTableAdapter.",
-        "ultra/postgres-dbal": "Enables pipelining in PostgresMappedTableAdapter.",
+        "ultra/dbal-doctrine": "Use an existing Doctrine connection with PostgresMappedTableAdapter.",
+        "ultra/dbal-postgres": "Use native PostgreSQL pipelines with PostgresMappedTableAdapter.",
         "symfony/dependency-injection": "Required for compiling mapped row set definitions with Symfony.",
         "ultra/container": "Required to register MappedTableExtension."
     },

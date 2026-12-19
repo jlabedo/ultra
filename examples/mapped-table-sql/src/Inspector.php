@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MappedTableSqlExample;
 
 use Doctrine\DBAL\Connection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Schema\ColumnDefinition;
@@ -28,7 +29,7 @@ final readonly class Inspector
         $this->trace->clear();
         $tableName = 'ultra_sql_' . bin2hex(random_bytes(8));
         $quoted = $this->connection->quoteSingleIdentifier($tableName);
-        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
         $schema = new SchemaDefinition([
             new TableDefinition(
                 $tableName,

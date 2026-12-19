@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
+use Ultra\Dbal\DatabaseException;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -58,8 +58,9 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             static::assertFalse($fixture->stored('c'));
             static::assertTrue($fixture->unit()->hasPendingChanges());
             if ($sentViolation) {
-                static::assertInstanceOf(UniqueConstraintViolationException::class, $error->getPrevious());
-                static::assertSame(['c', 'current'], $error->getPrevious()->getQuery()->getParams());
+                static::assertInstanceOf(DatabaseException::class, $error->getPrevious());
+                static::assertSame('23505', $error->getPrevious()->sqlState);
+                static::assertSame(['c', 'current'], $error->getPrevious()->params);
             } else {
                 static::assertNull($error->getPrevious());
             }

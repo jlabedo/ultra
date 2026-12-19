@@ -10,12 +10,15 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
+use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Postgres_DBAL\Pipeline;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\TableDefinition;
@@ -35,7 +38,7 @@ final class PersistenceLockingTest extends RowSetTestCase
         ]);
         $connection = $fixture->connection();
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
-        $adapter = new PostgresMappedTableAdapter($other);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($other));
         $competing = $fixture->newRows($adapter);
         $writer = new MappedTableUnitOfWork([$fixture->tableName => $competing], $adapter);
         $fixture->rows->withKey('row')->upsert()->incrementColumn('units', 10);
@@ -48,8 +51,8 @@ final class PersistenceLockingTest extends RowSetTestCase
             try {
                 $writer->flush();
                 static::fail('The competing upsert must wait for the insertion.');
-            } catch (DriverException $exception) {
-                static::assertSame('55P03', $exception->getSQLState());
+            } catch (DatabaseException $exception) {
+                static::assertSame('55P03', $exception->sqlState);
             } finally {
                 $other->rollBack();
             }
@@ -97,7 +100,7 @@ final class PersistenceLockingTest extends RowSetTestCase
         $fixture = $this->fixture('postgres', protectAbsentKeys: true);
         $connection = $fixture->connection();
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
-        $adapter = new PostgresMappedTableAdapter($other);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($other));
         $rows = $fixture->newRows($adapter);
         $reader = new MappedTableUnitOfWork([$fixture->tableName => $rows], $adapter);
         $fixture->rows->withKey('missing')->expectAbsent();
@@ -144,7 +147,7 @@ final class PersistenceLockingTest extends RowSetTestCase
             $fixture->rows->withKey('row')->expectAbsent();
         }
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
-        $adapter = new PostgresMappedTableAdapter($other);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($other));
         $competing = $fixture->newRows($adapter);
         $writer = new MappedTableUnitOfWork([$fixture->tableName => $competing], $adapter);
         if ('update' === $operation) {
@@ -162,7 +165,7 @@ final class PersistenceLockingTest extends RowSetTestCase
             try {
                 $writer->flush();
                 static::fail('The competing write must wait for the observation transaction.');
-            } catch (DriverException $exception) {
+            } catch (DatabaseException $exception) {
                 static::assertStringContainsString('lock timeout', $exception->getMessage());
             } finally {
                 $other->rollBack();
@@ -263,7 +266,9 @@ final class PersistenceLockingTest extends RowSetTestCase
             $worker = $cluster->spawn(static function () use ($dsn, $table, $lockedOwner, $pipeline): void {
                 $connection = PostgresConnectionSupport::connection($dsn);
                 try {
-                    $adapter = new PostgresMappedTableAdapter($connection, pipeline: $pipeline);
+                    $adapter = new PostgresMappedTableAdapter(
+                        $pipeline ? new Pipeline($connection)->connection() : new DoctrineConnection($connection),
+                    );
                     $rows = $adapter->compileRowSet(
                         new TableDefinition(
                             $table,
@@ -321,7 +326,7 @@ final class PersistenceLockingTest extends RowSetTestCase
             $worker = $cluster->spawn(static function () use ($dsn, $table): void {
                 $connection = PostgresConnectionSupport::connection($dsn);
                 try {
-                    $adapter = new PostgresMappedTableAdapter($connection);
+                    $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
                     $rows = $adapter->compileRowSet(
                         new TableDefinition(
                             $table,

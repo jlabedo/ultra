@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -141,7 +142,7 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
             attributes: [new RowMapping(ownerColumns: ['owner'])],
         ),
     ]);
-    $adapter = new PostgresMappedTableAdapter($connection);
+    $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
     $rows = $adapter->compileRowSet($schema->table(BENCHMARK_TABLE))();
     $guarded = 'guarded-100' === $workload;
     $unit = new MappedTableUnitOfWork(

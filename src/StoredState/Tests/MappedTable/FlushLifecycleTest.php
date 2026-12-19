@@ -6,10 +6,11 @@ namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
+use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
@@ -19,6 +20,7 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RecordingRowSetStorage;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_DBAL\Pipeline;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -63,7 +65,7 @@ final class FlushLifecycleTest extends RowSetTestCase
     public function test_postgres_can_bind_and_buffer_text_keys_without_opening_the_connection(): void
     {
         $connection = DriverManager::getConnection(['driver' => 'pdo_pgsql', 'host' => '127.0.0.1', 'port' => 1]);
-        $adapter = new PostgresMappedTableAdapter($connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
         $rows = $adapter->compileRowSet(
             new TableDefinition('documents', columns: [new ColumnDefinition('id', type: 'text')], primaryKey: ['id']),
         )();
@@ -76,7 +78,7 @@ final class FlushLifecycleTest extends RowSetTestCase
     public function test_pipeline_rejects_an_incompatible_driver_before_applying_changes(): void
     {
         $connection = PostgresConnectionSupport::connection(self::postgresDsn('pdo-pgsql'));
-        $adapter = new PostgresMappedTableAdapter($connection, pipeline: true);
+        $adapter = new PostgresMappedTableAdapter(new Pipeline($connection)->connection());
         $rows = $adapter->compileRowSet(
             new TableDefinition('documents', columns: [new ColumnDefinition('id', type: 'text')], primaryKey: ['id']),
         )();
@@ -115,9 +117,9 @@ final class FlushLifecycleTest extends RowSetTestCase
         try {
             $fixture->flush();
             static::fail('The second upsert must violate the unique constraint.');
-        } catch (UniqueConstraintViolationException $error) {
-            static::assertSame(['b', 'busy'], $error->getQuery()->getParams());
-            $native = $error->getPrevious()->getPrevious();
+        } catch (DatabaseException $error) {
+            static::assertSame(['b', 'busy'], $error->params);
+            $native = $error->getPrevious();
             static::assertInstanceOf(PostgresException::class, $native);
             static::assertSame(1, $native->pipelineIndex);
             static::assertTrue($rows->hasPendingChanges());
@@ -200,7 +202,7 @@ final class FlushLifecycleTest extends RowSetTestCase
     {
         $db = DriverManager::getConnection(['driver' => 'pdo_pgsql', 'host' => '127.0.0.1', 'port' => 1]);
         $this->expectException(\InvalidArgumentException::class);
-        new PostgresMappedTableAdapter($db, pipeline: true, pipelineSize: $size);
+        new PostgresMappedTableAdapter(new Pipeline($db)->connection($size));
     }
 
     public function test_pipeline_leaves_an_sql_error_for_the_transaction_owner_to_roll_back(): void
@@ -213,9 +215,9 @@ final class FlushLifecycleTest extends RowSetTestCase
         $fixture->rows->withKey('new')->insert()->setColumn('status', 'busy');
         try {
             $fixture->unit()->flush();
-            static::fail('An unrelated unique violation must remain a DBAL exception.');
-        } catch (UniqueConstraintViolationException $error) {
-            static::assertSame('23505', $error->getSQLState());
+            static::fail('An unrelated unique violation must remain a database error.');
+        } catch (DatabaseException $error) {
+            static::assertSame('23505', $error->sqlState);
             static::assertSame(1, $db->getTransactionNestingLevel());
             try {
                 $db->fetchOne('SELECT 1');

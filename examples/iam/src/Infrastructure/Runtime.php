@@ -18,6 +18,7 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
@@ -69,7 +70,7 @@ final readonly class Runtime
             }
         }
         $metadataFactory = new StateMetadataFactory($shapes);
-        $adapter = new PostgresMappedTableAdapter($connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
         $metadata = [];
         foreach ($classes as $class) {
             $metadata[$class] = $metadataFactory->create($class)->toArray();

@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Ultra\StateStore\Tests;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
@@ -288,7 +289,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
     /** @return array{MappedRowSet, MappedTableUnitOfWork} */
     private function guardedRows(Connection $connection, string $table, bool $collection = false): array
     {
-        $adapter = new PostgresMappedTableAdapter($connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
         $rows = CooperativeSchema::rows($adapter, $table, $collection);
         $unitOfWork = new MappedTableUnitOfWork([$table => $rows], $adapter, queryGuards: [new QueryGuardDefinition(
             $collection ? 'collection_usage' : 'usage',
@@ -312,8 +313,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
     {
         try {
             $this->flushWithTimeout($connection, $registry);
-        } catch (DriverException $exception) {
-            self::assertSame('55P03', $exception->getSQLState());
+        } catch (DatabaseException $exception) {
+            self::assertSame('55P03', $exception->sqlState);
 
             return;
         }
@@ -339,8 +340,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 self::class,
             );
             try {
-                $readAdapter = new PostgresMappedTableAdapter($connection);
-                $writeAdapter = new PostgresMappedTableAdapter($other);
+                $readAdapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
+                $writeAdapter = new PostgresMappedTableAdapter(new DoctrineConnection($other));
                 $readRows = $readAdapter->compileRowSet($definition)();
                 $writeRows = $writeAdapter->compileRowSet($definition)();
                 $reader = new MappedTableUnitOfWork([$tableName => $readRows], $readAdapter, queryGuards: [$guard]);
@@ -368,7 +369,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
             );
-            $adapter = new PostgresMappedTableAdapter($connection);
+            $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
             $rows = $adapter->compileRowSet(
                 new TableDefinition(
                     'manual_state',
@@ -399,7 +400,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             );
             $id = 'aaaa0000-0000-0000-0000-000000000001';
             $scope = 'bbbb0000-0000-0000-0000-000000000002';
-            $competitor = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($other));
+            $competitor = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter(new DoctrineConnection($other)));
             try {
                 $store->lock(new ManualQueryState(strtoupper($id), strtoupper($scope)));
                 $connection->beginTransaction();
@@ -423,8 +424,14 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
             );
-            $otherRegistry = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($other));
-            $registry = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($connection));
+            $otherRegistry = new MappedTableUnitOfWork(
+                [],
+                new PostgresMappedTableAdapter(new DoctrineConnection($other)),
+            );
+            $registry = new MappedTableUnitOfWork(
+                [],
+                new PostgresMappedTableAdapter(new DoctrineConnection($connection)),
+            );
             try {
                 // The anchor need not exist, and registering it outside a transaction takes no lock.
                 $registry->lockRow($tableName, new MappedKey(['id' => 'anchor']));
@@ -441,8 +448,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 try {
                     $otherRegistry->flush();
                     self::fail('The second flush must wait for the first transaction.');
-                } catch (DriverException $exception) {
-                    self::assertSame('55P03', $exception->getSQLState());
+                } catch (DatabaseException $exception) {
+                    self::assertSame('55P03', $exception->sqlState);
                 } finally {
                     $other->rollBack();
                 }
@@ -469,7 +476,10 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
             );
-            $otherRegistry = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($other));
+            $otherRegistry = new MappedTableUnitOfWork(
+                [],
+                new PostgresMappedTableAdapter(new DoctrineConnection($other)),
+            );
             $table->withKey('anchor')->expectAbsent();
             $otherRegistry->lockRow($tableName, new MappedKey(['id' => 'anchor']));
             $connection->beginTransaction();
@@ -490,7 +500,10 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
     public function test_manual_guards_require_a_transaction_when_flushed(): void
     {
         $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
-            $registry = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($connection));
+            $registry = new MappedTableUnitOfWork(
+                [],
+                new PostgresMappedTableAdapter(new DoctrineConnection($connection)),
+            );
             $registry->lockRow($tableName, new MappedKey(['id' => 'anchor']));
             self::assertFalse($connection->isTransactionActive());
             $this->expectException(\LogicException::class);
@@ -505,7 +518,10 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
             );
-            $otherRegistry = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($other));
+            $otherRegistry = new MappedTableUnitOfWork(
+                [],
+                new PostgresMappedTableAdapter(new DoctrineConnection($other)),
+            );
             $metadata = new StateMetadata(
                 ManualQueryState::class,
                 $tableName,
@@ -516,7 +532,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 ['status' => 'status'],
                 ['status' => 'status'],
             );
-            $adapter = new PostgresMappedTableAdapter($connection);
+            $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
             $table = CooperativeSchema::rows($adapter, $tableName, false);
             $registry = new MappedTableUnitOfWork([
                 $tableName => $table,
@@ -546,8 +562,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                         try {
                             $otherRegistry->flush();
                             self::fail('All manual guards must already be held at validation time.');
-                        } catch (DriverException $exception) {
-                            self::assertSame('55P03', $exception->getSQLState());
+                        } catch (DatabaseException $exception) {
+                            self::assertSame('55P03', $exception->sqlState);
                         } finally {
                             $other->rollBack();
                             $otherRegistry->clear();
@@ -612,8 +628,8 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                         $writer->flush();
                     });
                     static::fail('The deletion must be excluded while the reader holds the shared guard.');
-                } catch (DriverException $exception) {
-                    static::assertSame('55P03', $exception->getSQLState());
+                } catch (DatabaseException $exception) {
+                    static::assertSame('55P03', $exception->sqlState);
                 }
                 static::assertNotNull($fixture->store->load(OrderWithLinesState::class, 'one'));
                 $fixture->storage->commit();

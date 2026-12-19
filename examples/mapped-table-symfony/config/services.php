@@ -8,6 +8,7 @@ use MappedTableSymfonyExample\WorkshopRegistration;
 use MappedTableSymfonyExample\WorkshopSchema;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
@@ -29,9 +30,10 @@ $capacityGuard = new QueryGuardDefinition(WorkshopRegistration::CAPACITY_GUARD, 
 new MappedTableExtension(queryGuards: [$capacityGuard])->build($container);
 
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
+$container->register(DoctrineConnection::class)->setArguments([new Reference(Connection::class)]);
 $container
     ->register(MappedTableAdapter::class, PostgresMappedTableAdapter::class)
-    ->setArguments([new Reference(Connection::class)]);
+    ->setArguments([new Reference(DoctrineConnection::class)]);
 $container
     ->register(TransactionManager::class, DbalTransactionManager::class)
     ->setArguments([new Reference(Connection::class), TransactionIsolationLevel::READ_COMMITTED]);

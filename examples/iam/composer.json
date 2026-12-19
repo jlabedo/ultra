@@ -17,6 +17,7 @@
         "php": ">=8.5",
         "ext-pdo_pgsql": "*",
         "doctrine/dbal": "^4.0",
+        "ultra/dbal-doctrine": "dev-main",
         "ultra/mapped-table": "dev-main",
         "ultra/mapper": "dev-main",
         "ultra/mapper-compiler": "dev-main",

@@ -11,6 +11,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
@@ -641,9 +642,10 @@ final class ContainerIntegrationTest extends StateStoreTestCase
             $factory = InMemoryMappedTableAdapter::class;
             $container->register($storage, $storage)->setPublic(true);
         } else {
-            $storage = Connection::class;
+            $storage = DoctrineConnection::class;
             $factory = PostgresMappedTableAdapter::class;
-            $container->register($storage, $storage)->setPublic(true)->setSynthetic(true);
+            $container->register(Connection::class)->setPublic(true)->setSynthetic(true);
+            $container->register($storage, $storage)->setArguments([new Reference(Connection::class)]);
         }
         $container->register(MappedTableAdapter::class, $factory)->setArguments([new Reference($storage)]);
         $container->setAlias('test.state_store', StateStore::class)->setPublic(true);

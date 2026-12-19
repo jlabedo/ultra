@@ -6,6 +6,7 @@ namespace Ultra\Testing;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
@@ -40,7 +41,7 @@ abstract class PostgresRowSetTestCase extends TestCase
                     expires_on DATE NULL
                 )', $connection->quoteSingleIdentifier($tableName)));
 
-            $adapter = new PostgresMappedTableAdapter($connection);
+            $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
             $schema = new SchemaDefinition([
                 new TableDefinition(
                     $tableName,

@@ -12,6 +12,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
 use Ultra\MappedTable\Guard\QueryGuardRules;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
@@ -67,7 +68,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
             $storage->executeStatement(
                 'CREATE TEMP TABLE mapped_definition_lines (owner TEXT REFERENCES mapped_definition_orders (id), id TEXT, tags TEXT[], aliases TEXT[], PRIMARY KEY (owner, id))',
             );
-            $adapter = new PostgresMappedTableAdapter($storage);
+            $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($storage));
         }
         CompileTimeRowsSchema::$definitions = 0;
 
@@ -86,10 +87,11 @@ final class DefinedRowSetsTest extends RowSetTestCase
                 $container->register(MappedTableAdapter::class, $adapter::class)->setSynthetic(true)->setPublic(true);
             } else {
                 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
+                $container->register(DoctrineConnection::class)->setArguments([new Reference(Connection::class)]);
                 $container->setParameter('test.adapter_class', PostgresMappedTableAdapter::class);
                 $container
                     ->register(MappedTableAdapter::class, '%test.adapter_class%')
-                    ->setArguments([new Reference(Connection::class)]);
+                    ->setArguments([new Reference(DoctrineConnection::class)]);
             }
             $container->register(DirectLineWriter::class)->setAutowired(true)->setPublic(true);
             $container->setAlias('test.lines', CompileTimeRowsSchema::LINES)->setPublic(true);

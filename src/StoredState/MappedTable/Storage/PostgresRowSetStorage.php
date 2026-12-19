@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Storage;
 
-use Doctrine\DBAL\Connection;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
@@ -28,7 +27,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     /** @param list<string> $keyColumns Validated and ordered by the mapping. */
     public function __construct(
-        private Connection $connection,
         private PostgresFlush $execution,
         private string $tableName,
         private array $keyColumns,
@@ -49,10 +47,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             default => implode(', ', array_map($this->quoteColumn(...), array_values(array_unique($columns)))),
         };
 
-        $row = $this->connection->fetchAssociative(
-            sprintf('SELECT %s FROM %s WHERE %s', $projection, $this->sql->table, $this->sql->keyPredicate),
-            $this->encodedKeyValues($key),
-        );
+        $row = $this->execution
+            ->query(
+                sprintf('SELECT %s FROM %s WHERE %s', $projection, $this->sql->table, $this->sql->keyPredicate),
+                $this->encodedKeyValues($key),
+            )
+            ->fetchAssociative();
 
         return false === $row ? false : $this->decodeRow($row);
     }
@@ -68,16 +68,18 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             )),
         };
 
-        $rows = $this->execution->fetchAllAssociative(
-            sprintf(
-                'SELECT %s FROM %s%s%s',
-                $projection,
-                $this->sql->table,
-                null === $owner ? '' : $this->sql->ownerWhere,
-                $this->mapping->singleWriter ? '' : ' ORDER BY ' . $this->sql->keyList,
-            ),
-            $this->ownerParams($owner),
-        );
+        $rows = $this->execution
+            ->query(
+                sprintf(
+                    'SELECT %s FROM %s%s%s',
+                    $projection,
+                    $this->sql->table,
+                    null === $owner ? '' : $this->sql->ownerWhere,
+                    $this->mapping->singleWriter ? '' : ' ORDER BY ' . $this->sql->keyList,
+                ),
+                $this->ownerParams($owner),
+            )
+            ->fetchAllAssociative();
 
         $mapped = [];
         foreach ($rows as $row) {
@@ -123,7 +125,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $sql = $this->selectTuples(count($keys), $columns, $keyColumns, $filters);
         $fingerprints = array_keys($keys);
         $mapped = [];
-        foreach ($this->connection->fetchAllNumeric($sql, $params) as $row) {
+        foreach ($this->execution->query($sql, $params)->fetchAllNumeric() as $row) {
             $index = (int) array_shift($row);
             $mapped[$fingerprints[$index]] = $this->decodeRow(array_combine($columns, $row));
         }
@@ -167,7 +169,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             implode(' AND ', $filters),
         );
         $mapped = [];
-        foreach ($this->connection->fetchAllNumeric($sql, [...$scopeParams, $array->encode($ids)]) as $row) {
+        foreach ($this->execution->query($sql, [...$scopeParams, $array->encode($ids)])->fetchAllNumeric() as $row) {
             $value = false === $position ? array_pop($row) : $row[$position];
             $mapped[$fingerprints[$value]] = $this->decodeRow(array_combine($columns, $row));
         }
@@ -840,15 +842,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $branches[] = '(' . implode(' AND ', $where) . ')';
                 array_push($params, ...$whereParams);
             }
-            $matched = $this->execution->fetchAllAssociative(
-                sprintf(
-                    'SELECT 1 FROM %s WHERE %s%s',
-                    $this->sql->table,
-                    implode(' OR ', $branches),
-                    $this->mapping->singleWriter ? '' : ' FOR SHARE',
-                ),
-                $params,
-            );
+            $matched = $this->execution
+                ->query(
+                    sprintf(
+                        'SELECT 1 FROM %s WHERE %s%s',
+                        $this->sql->table,
+                        implode(' OR ', $branches),
+                        $this->mapping->singleWriter ? '' : ' FOR SHARE',
+                    ),
+                    $params,
+                )
+                ->fetchAllAssociative();
             if (count($matched) !== count($present)) {
                 throw new ConcurrencyException(sprintf(
                     'Row expectation failed for table "%s": %d of %d expected rows changed.',
@@ -868,14 +872,16 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             foreach ($absent as $check) {
                 array_push($params, ...$this->encodedKeyValues($check->key));
             }
-            $existing = (int) $this->execution->fetchOne(
-                sprintf(
-                    'SELECT count(*) FROM %s WHERE %s',
-                    $this->sql->table,
-                    implode(' OR ', array_fill(0, count($absent), '(' . $this->sql->keyPredicate . ')')),
-                ),
-                $params,
-            );
+            $existing = (int) $this->execution
+                ->query(
+                    sprintf(
+                        'SELECT count(*) FROM %s WHERE %s',
+                        $this->sql->table,
+                        implode(' OR ', array_fill(0, count($absent), '(' . $this->sql->keyPredicate . ')')),
+                    ),
+                    $params,
+                )
+                ->fetchOne();
             if (0 !== $existing) {
                 throw new ConcurrencyException(sprintf(
                     'Row expectation failed for table "%s": %d expected absent rows exist.',
@@ -957,17 +963,19 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column),
             $this->keyColumns,
         ));
-        $stored = $this->execution->fetchAllNumeric(
-            sprintf(
-                'SELECT requested.position, %s FROM (VALUES %s) AS requested (%s) JOIN %s AS mapped_target ON %s',
-                $projection,
-                implode(', ', $tuples),
-                implode(', ', $aliases),
-                $this->sql->table,
-                implode(' AND ', $predicates),
-            ),
-            $params,
-        );
+        $stored = $this->execution
+            ->query(
+                sprintf(
+                    'SELECT requested.position, %s FROM (VALUES %s) AS requested (%s) JOIN %s AS mapped_target ON %s',
+                    $projection,
+                    implode(', ', $tuples),
+                    implode(', ', $aliases),
+                    $this->sql->table,
+                    implode(' AND ', $predicates),
+                ),
+                $params,
+            )
+            ->fetchAllNumeric();
 
         $rowsByPosition = [];
         foreach ($stored as $row) {

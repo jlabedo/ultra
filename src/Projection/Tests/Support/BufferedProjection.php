@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -28,7 +29,7 @@ final class BufferedProjection implements UnitOfWorkParticipant
         public readonly string $coursesTable,
         public readonly string $indexTable,
     ) {
-        $adapter = new PostgresMappedTableAdapter($connection);
+        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
         $columns = [
             new ColumnDefinition('id', type: 'text'),
             new ColumnDefinition('name', type: 'text'),

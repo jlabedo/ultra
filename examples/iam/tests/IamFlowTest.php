@@ -23,6 +23,7 @@ use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Ultra\Dbal\DatabaseException;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
@@ -385,7 +386,8 @@ final class IamFlowTest extends TestCase
         try {
             $this->runtime->administration->defineRole($this->admin, 'failed', 'Failed', [Permission::ReadDocument]);
             self::fail('Audit failure must roll back.');
-        } catch (\Doctrine\DBAL\Exception) {
+        } catch (DatabaseException $exception) {
+            self::assertSame('P0001', $exception->sqlState);
             self::assertSame(
                 0,
                 (int) $this->connection->fetchOne("SELECT count(*) FROM iam_roles WHERE role_id = 'failed'"),
@@ -574,8 +576,8 @@ final class IamFlowTest extends TestCase
                 try {
                     $write();
                     self::fail('A direct writer must participate without calling Administration or a query.');
-                } catch (\Doctrine\DBAL\Exception\DriverException $exception) {
-                    self::assertSame('55P03', $exception->getSQLState());
+                } catch (DatabaseException $exception) {
+                    self::assertSame('55P03', $exception->sqlState);
                     self::assertFalse($this->other->isTransactionActive());
                 }
                 // The same declarations protect another tenant independently, including provisioning.

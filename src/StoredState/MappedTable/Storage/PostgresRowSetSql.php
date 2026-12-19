@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Storage;
 
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Ultra\Dbal\Sql;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\PostgresKey;
 use Ultra\Schema\SqlType;
@@ -41,7 +41,7 @@ final readonly class PostgresRowSetSql
     public static function compile(MappedRowSetMetadata $mapping): self
     {
         PostgresKey::assertSupported($mapping);
-        $quote = new PostgreSQLPlatform()->quoteSingleIdentifier(...);
+        $quote = Sql::identifier(...);
         $table = $quote($mapping->table);
         $columns = [];
         foreach ($mapping->columnNames as $column) {

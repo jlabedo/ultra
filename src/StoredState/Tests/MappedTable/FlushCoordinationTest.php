@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Dbal\DatabaseException;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedKey;
@@ -192,7 +192,8 @@ final class FlushCoordinationTest extends RowSetTestCase
         try {
             $parent->flush($flush);
             static::fail('The database must reject an orphan.');
-        } catch (ForeignKeyConstraintViolationException) {
+        } catch (DatabaseException $error) {
+            static::assertSame('23503', $error->sqlState);
             static::assertNotFalse($parent->stored($order));
             static::assertNotFalse($child->stored($line));
             static::assertTrue($flush->hasPendingChanges());
