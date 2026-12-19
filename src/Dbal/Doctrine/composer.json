@@ -1,0 +1,16 @@
+{
+    "name": "ultra/dbal-doctrine",
+    "description": "Execute Ultra DBAL operations through a Doctrine DBAL connection",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.5",
+        "doctrine/dbal": "^4.0",
+        "ultra/dbal": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\Dbal_Doctrine\\": ""
+        }
+    }
+}

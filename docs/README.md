@@ -36,6 +36,7 @@ For runnable applications, choose an [example by use case](../README.md#examples
 | Normalization, custom types or generated normalizers | [Generation](mapping/README.md), [class identity](mapping/README.md#isolate-generated-classes) or [custom normalizers](mapping/README.md#custom-normalizers) | [Mapper](../src/Mapper) |
 | Controller DTOs without Serializer, MapQueryString or MapRequestPayload | [Mapper value resolver](mapping/README.md#controller-arguments-without-symfony-serializer) | [Mapper](../src/Mapper) |
 | Symfony Serializer | [Symfony Serializer](mapping/README.md#symfony-serializer) | [Mapper](../src/Mapper) |
+| Shared SQL execution, adapters and futures | [Ultra DBAL](dbal/README.md) | [Dbal](../src/Dbal) |
 | PostgreSQL connections, pipelining or DBAL driver | [PostgreSQL driver](postgres/README.md) | [Postgres](../src/Postgres) |
 | Schema comparison, renames or migration generation | [Schema](schema/README.md) | [Schema](../src/Schema) |
 | Flush ordering, transaction boundaries, nested work or shared in-memory storage | [Transactions](transactions/README.md) | [UnitOfWork](../src/UnitOfWork) |

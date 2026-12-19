@@ -1,0 +1,16 @@
+{
+    "name": "ultra/dbal-postgres",
+    "description": "Execute Ultra DBAL operations through the native Ultra PostgreSQL driver",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.5",
+        "ultra/dbal": "*",
+        "ultra/postgres": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\Dbal_Postgres\\": ""
+        }
+    }
+}

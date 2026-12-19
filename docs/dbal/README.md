@@ -1,0 +1,50 @@
+# Ultra DBAL
+
+[ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
+[Mapped Table](../stored-state/mapped-table.md). The application chooses how to execute them
+and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
+with the other participants.
+
+## Scope of the contract
+
+| Consumer | PostgreSQL requirements | Integration |
+| --- | --- | --- |
+| Mapped Table | Generated SQL, scalar parameters, cursors, row counts, advisory locks, ordered validations | Ultra DBAL |
+| Event store | Conditional appends, ordered locking, binary data and stream reads | Doctrine |
+| Projection | Checkpoints and transaction ownership shared with the event store | Doctrine |
+| Cache refresh and message queue | Typed parameters, lists, reservation locks and transaction scopes | Doctrine |
+| Personal data | Reads and writes in the application transaction | Doctrine |
+| Schema | Migration execution, platform checks and identifier quoting | Doctrine |
+| Unit of work | Transaction ownership, joining, rollback-only state and isolation | Transaction manager |
+
+The first consumer needs positional parameters and PostgreSQL SQL. Statement caching belongs to
+the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
+dialect. Packages still using Doctrine keep their existing dependencies.
+
+## Execution
+
+Outside a pipeline, `query()` returns a buffered forward cursor and `execute()` returns a count.
+Use positional `?` markers and a list of scalar values or null. Encode domain values, arrays,
+dates and binary payloads explicitly before submission. Booleans use PostgreSQL text and floats
+use PHP string conversion. Row values follow the driver's PostgreSQL decoding. Use SQL casts or
+column codecs when types matter. `Sql::identifier()` quotes a single name, including literal dots.
+
+Call `pipeline()` in an active transaction. Use only its argument for SQL inside the callback.
+Keep commit, rollback and transaction control SQL outside it. A scope neither opens a transaction
+nor establishes a savepoint. Roll back after any failure.
+
+- `query()` returns a `Future<Result>` and `execute()` a `Future<int>`. Commands execute in
+  submission order. A driver may finish each immediately or send several before checking replies.
+- `then()` maps a successful value to a new future. Register validations at submission. The
+  driver retains them even if the returned future is discarded. A completed value runs the
+  callback immediately. Keep callbacks synchronous. For dependent SQL, await the value in
+  the scope before submitting another command.
+- `await()` waits for the current group if necessary. Repeated awaits return the same value,
+  including the same cursor position. `synchronize()` and successful scope exit finish pending work.
+  Futures can outlive the scope. The pipeline itself cannot.
+- A failed synchronization stops new submissions. The first failing validation takes precedence
+  over a later server error in that group. A callback can read `$pipeline->error` to chain it.
+  Commands after the conflict in the same group may already have executed. Do not rely on
+  rollback to undo sequence increments or external effects.
+- A `DatabaseException` reports SQLSTATE, the command and its explicit parameters when known.
+  Its cause preserves the original driver exception. Application exceptions retain their type.
