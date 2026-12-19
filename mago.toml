@@ -6,7 +6,7 @@ php-version = "8.5.0"
 
 [source]
 workspace = "."
-paths = ["src", "tests", "examples/*/src/**/*.php", "examples/*/tests/**/*.php"]
+paths = ["src", "tools/binary-format/polyfill", "tests", "examples/*/src/**/*.php", "examples/*/tests/**/*.php"]
 includes = ["vendor", "tools/vendor/phpunit"]
 excludes = []
 

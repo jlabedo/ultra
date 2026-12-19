@@ -160,6 +160,13 @@ class Result implements IteratorAggregate
             }
             if (self::FETCH_ASSOC === $mode || self::FETCH_NUM === $mode) {
                 $associative = self::FETCH_ASSOC === $mode;
+                if (null !== ($format = $columns->format($associative))) {
+                    $rows = $format->unpackAll($data, $this->position);
+                    $this->position = count($data);
+
+                    return $rows;
+                }
+
                 $rows = [];
                 for ($i = $this->position; isset($data[$i]); ++$i) {
                     $rows[] = $columns->decode($data[$i], $associative);

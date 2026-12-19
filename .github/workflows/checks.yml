@@ -67,3 +67,20 @@ jobs:
           exit 1
       - run: bin/phpunit --all --fail-on-skipped
       - run: bin/phpunit -c examples/compliance/phpunit.xml.dist --fail-on-skipped
+      - name: Check BinaryFormat with and without the native extension
+        run: |
+          composer validate --strict --no-check-lock tools/binary-format/polyfill/composer.json
+          build="$RUNNER_TEMP/binary-format"
+          cp -R tools/binary-format "$build"
+          (
+            cd "$build"
+            phpize
+            ./configure --enable-binary-format
+            make -j2
+            php -n -d extension="$build/modules/binary_format.so" --ri binary_format
+            export TEST_PHP_EXECUTABLE="$(command -v php)" NO_INTERACTION=1 REPORT_EXIT_STATUS=1
+            php run-tests.php -n -d auto_prepend_file="$build/polyfill/bootstrap.php" tests
+            php run-tests.php -n -d auto_prepend_file="$build/polyfill/bootstrap.php" -d extension="$build/modules/binary_format.so" tests
+          )
+          php -d auto_prepend_file="$build/polyfill/bootstrap.php" bin/phpunit src/Postgres/Tests --fail-on-skipped
+          php -d extension="$build/modules/binary_format.so" bin/phpunit src/Postgres/Tests --fail-on-skipped

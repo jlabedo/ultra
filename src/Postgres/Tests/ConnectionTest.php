@@ -193,6 +193,39 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame('3', $third);
     }
 
+    public function test_bulk_fetch_resumes_after_partial_reads_and_reuses_both_layouts(): void
+    {
+        $statement = $this->db->prepare(<<<'SQL'
+            SELECT n AS "0", NULLIF(n, 2)::text AS label, n = 2 AS active,
+                   '-9223372036854775808'::bigint AS low, '4294967295'::oid AS oid,
+                   'Infinity'::float8 AS high, 1.250::numeric AS price
+            FROM generate_series(1, 3) AS n
+            SQL);
+        $expected = [];
+        for ($i = 1; $i <= 3; ++$i) {
+            $expected[] = [
+                0 => $i,
+                'label' => 2 === $i ? null : (string) $i,
+                'active' => 2 === $i,
+                'low' => PHP_INT_MIN,
+                'oid' => 4_294_967_295,
+                'high' => INF,
+                'price' => '1.250',
+            ];
+        }
+
+        $result = $statement->executeQuery();
+        self::assertSame($expected[0], $result->fetch());
+        self::assertSame(array_map(array_values(...), array_slice($expected, 1)), $result->fetchAll(Result::FETCH_NUM));
+        self::assertFalse($result->fetch());
+        self::assertSame([], $result->fetchAll());
+
+        $result = $statement->executeQuery();
+        self::assertSame('1', $result->fetchColumn(1));
+        self::assertSame(array_slice($expected, 1), $result->fetchAll());
+        self::assertSame($expected, $statement->executeQuery()->fetchAll());
+    }
+
     public function test_bulk_column_decoders_preserve_nulls_and_native_types_across_rowsets(): void
     {
         $result = $this->db->query(<<<'SQL'

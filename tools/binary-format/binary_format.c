@@ -307,26 +307,34 @@ static inline bool decode_field(field *item, const unsigned char *p, uint32_t n,
     return false;
 }
 
-static bool decode(binary_format *f, zend_string *s, zval *out)
+typedef enum { COMPLETE, INCOMPLETE, INVALID } record_status;
+
+/* Only advance the caller after consuming a complete, validated record. */
+static record_status read_record(binary_format *f, const unsigned char *start, size_t left,
+                                 bool exact, size_t *consumed, zval *out)
 {
-    const unsigned char *p = (const unsigned char *)ZSTR_VAL(s);
-    size_t left = ZSTR_LEN(s);
+    const unsigned char *p = start;
     unsigned w = width(f->length_format);
     if (!w) {
-        return false;
+        return INVALID;
     }
     if (f->count_format) {
         unsigned h = width(f->count_format);
-        if (left < h || read_prefix(p, f->count_format) != f->count) {
-            return false;
+        if (left < h) {
+            return INCOMPLETE;
+        }
+        if (read_prefix(p, f->count_format) != f->count) {
+            return INVALID;
         }
         p += h;
         left -= h;
     }
+    record_status status = INVALID;
     array_init_size(out, f->count);
     HashTable *result = Z_ARRVAL_P(out);
     for (uint32_t i = 0; i < f->count; i++) {
         if (UNEXPECTED(left < w)) {
+            status = INCOMPLETE;
             goto bad;
         }
         field *item = f->layout + i;
@@ -337,7 +345,11 @@ static bool decode(binary_format *f, zend_string *s, zval *out)
         if (n == f->sentinel) {
             ZVAL_NULL(&v);
         } else {
-            if (UNEXPECTED(n > left || !decode_field(item, p, n, &v))) {
+            if (UNEXPECTED(n > left)) {
+                status = INCOMPLETE;
+                goto bad;
+            }
+            if (UNEXPECTED(!decode_field(item, p, n, &v))) {
                 goto bad;
             }
             p += n;
@@ -349,13 +361,20 @@ static bool decode(binary_format *f, zend_string *s, zval *out)
             zend_hash_index_add_new(result, item->index, &v);
         }
     }
-    if (!left) {
-        return true;
+    if (!exact || !left) {
+        *consumed = (size_t)(p - start);
+        return COMPLETE;
     }
 bad:
     zval_ptr_dtor(out);
     ZVAL_UNDEF(out);
-    return false;
+    return status;
+}
+
+static bool decode(binary_format *f, zend_string *s, zval *out)
+{
+    size_t consumed;
+    return read_record(f, (const unsigned char *)ZSTR_VAL(s), ZSTR_LEN(s), true, &consumed, out) == COMPLETE;
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(unpack_args, 0, 1, IS_ARRAY, 0)
@@ -409,10 +428,94 @@ PHP_METHOD(BinaryFormat, unpackAll)
     }
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(many_args, 0, 2, IS_ARRAY, 0)
+    ZEND_ARG_TYPE_INFO(0, buffer, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, limit, IS_LONG, 0)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, offset, IS_LONG, 0, "0")
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, marker, IS_STRING, 0, "\"\"")
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, sizeFormat, IS_STRING, 1, "null")
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, sizeIncludes, IS_LONG, 0, "0")
+ZEND_END_ARG_INFO()
+
+PHP_METHOD(BinaryFormat, unpackMany)
+{
+    zend_string *buffer, *marker = NULL, *size_format = NULL;
+    zend_long limit, offset = 0, included = 0;
+    ZEND_PARSE_PARAMETERS_START(2, 6)
+        Z_PARAM_STR(buffer)
+        Z_PARAM_LONG(limit)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(offset)
+        Z_PARAM_STR(marker)
+        Z_PARAM_STR_OR_NULL(size_format)
+        Z_PARAM_LONG(included)
+    ZEND_PARSE_PARAMETERS_END();
+
+    binary_format *f = instance(Z_OBJ_P(ZEND_THIS));
+    size_t length = ZSTR_LEN(buffer);
+    size_t prefix = marker ? ZSTR_LEN(marker) : 0;
+    char fmt = size_format ? ZSTR_VAL(size_format)[0] : 0;
+    unsigned w = width(fmt);
+    if (!f->length_format || limit < 0 || (size_t)offset > length || included < 0 ||
+        (size_format && (ZSTR_LEN(size_format) != 1 || !w)) || (!w && included) ||
+        (!w && !prefix && !f->count && !f->count_format)) {
+        zend_value_error("Invalid format, limit, offset or framing");
+        RETURN_THROWS();
+    }
+
+    /* A large limit is an upper bound, not a request to allocate that many slots. */
+    zval rows;
+    array_init(&rows);
+    const unsigned char *bytes = (const unsigned char *)ZSTR_VAL(buffer);
+    while (limit-- > 0 && (size_t)offset < length) {
+        const unsigned char *p = bytes + offset;
+        size_t available = length - offset;
+        if (available < prefix || (prefix && memcmp(p, ZSTR_VAL(marker), prefix))) {
+            break;
+        }
+        available -= prefix;
+        p += prefix;
+        if (w) {
+            if (available < w) {
+                break;
+            }
+            zend_long payload = (zend_long)read_prefix(p, fmt) - included;
+            if (payload < 0) {
+                goto bad;
+            }
+            if ((size_t)payload > available - w) {
+                break;
+            }
+            available = (size_t)payload;
+            p += w;
+        }
+        size_t used;
+        zval row;
+        record_status status = read_record(f, p, available, w != 0, &used, &row);
+        if (status == INCOMPLETE && !w) {
+            break;
+        }
+        if (status != COMPLETE) {
+            goto bad;
+        }
+        zend_hash_next_index_insert_new(Z_ARRVAL(rows), &row);
+        offset += prefix + w + used;
+    }
+    array_init_size(return_value, 2);
+    add_next_index_zval(return_value, &rows);
+    add_next_index_long(return_value, offset);
+    return;
+bad:
+    zval_ptr_dtor(&rows);
+    zend_value_error("Invalid record at byte " ZEND_LONG_FMT, offset);
+    RETURN_THROWS();
+}
+
 static const zend_function_entry methods[] = {
     PHP_ME(BinaryFormat, __construct, ctor_args, ZEND_ACC_PUBLIC)
     PHP_ME(BinaryFormat, unpack, unpack_args, ZEND_ACC_PUBLIC)
     PHP_ME(BinaryFormat, unpackAll, all_args, ZEND_ACC_PUBLIC)
+    PHP_ME(BinaryFormat, unpackMany, many_args, ZEND_ACC_PUBLIC)
     PHP_FE_END
 };
 
@@ -443,6 +546,6 @@ zend_module_entry binary_format_module_entry = {
     functions,
     PHP_MINIT(binary_format),
     NULL, NULL, NULL, NULL,
-    "0.1.0", STANDARD_MODULE_PROPERTIES
+    "0.2.0", STANDARD_MODULE_PROPERTIES
 };
 ZEND_GET_MODULE(binary_format)

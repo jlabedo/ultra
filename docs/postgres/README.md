@@ -213,6 +213,25 @@ try {
 ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test?persistent=1' bin/phpunit
 ```
 
+## Optional native decoding
+
+Load the [BinaryFormat extension](../../tools/binary-format/README.md#build-and-test)
+to accelerate result decoding in both the driver and its DBAL adapter. Detection
+is automatic. Without the extension, Ultra keeps using PHP's built-in `unpack()`
+even when another library has installed the BinaryFormat polyfill.
+
+The extension reads frame lengths and decodes multi-column rows on demand.
+The driver caches separate numeric and associative layouts with each result
+description. For unbound `FETCH_NUM` and `FETCH_ASSOC`, `fetchAll()` can decode
+the remaining buffered rows in one call to `unpackAll()`. Duplicate aliases
+use positional decoding to preserve the last value. Single-column reads,
+`fetchColumn()` and rows containing `bytea` keep their specialized PHP decoders.
+
+PostgreSQL still sends text values. The acceleration does not change server
+result formats, batching, round trips or when PHP values are materialized.
+See [the DBAL comparison](../../tools/binary-format/README.md#compare-dbal-decoding-paths)
+to measure the cost of each implementation.
+
 ## Verification and performance
 
 Use the [development setup](../development.md#tests) and the [driver guarantees](../../src/Postgres/Tests).

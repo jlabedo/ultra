@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Postgres\Internal;
 
+use BinaryFormat;
 use Ultra\Postgres\PostgresException;
 
 use function array_combine;
@@ -41,6 +42,10 @@ final class Columns
 
     /** @var array<array-key, int>|null */
     private ?array $namedDecoders = [];
+
+    private bool $native = false;
+    private ?BinaryFormat $numericFormat = null;
+    private ?BinaryFormat $associativeFormat = null;
 
     public function __construct(string $description = '')
     {
@@ -80,6 +85,39 @@ final class Columns
         // Build the associative layout once per description, keeping the wire order.
         $named = array_combine($this->names, $this->decoders);
         $this->namedDecoders = count($named) === $count ? $named : null;
+
+        // A single field needs no length scan. Both bytea representations need PHP decoding.
+        $this->native =
+            $count > 1 && extension_loaded('binary_format') && !in_array(self::BYTEA, $this->decoders, true);
+    }
+
+    /** @param array<array-key, int> $decoders */
+    private static function compile(array $decoders): BinaryFormat
+    {
+        $fields = [];
+        foreach ($decoders as $key => $decoder) {
+            $fields[$key] = match ($decoder) {
+                self::INTEGER => 'int',
+                self::BOOLEAN => '=t',
+                self::FLOAT => 'float',
+                default => 'string',
+            };
+        }
+
+        return new BinaryFormat($fields, 'N', 0xffff_ffff, 'n');
+    }
+
+    /** Duplicate names require positional decoding so every field is consumed. */
+    public function format(bool $associative): ?BinaryFormat
+    {
+        if (!$this->native || $associative && null === $this->namedDecoders) {
+            return null;
+        }
+        if ($associative) {
+            return $this->associativeFormat ??= self::compile($this->namedDecoders);
+        }
+
+        return $this->numericFormat ??= self::compile($this->decoders);
     }
 
     /** @return ($associative is true ? array<array-key, null|bool|int|float|string> : list<null|bool|int|float|string>) */
@@ -93,6 +131,10 @@ final class Columns
 
         if (1 === count($decoders)) {
             return [array_key_first($decoders) => $this->decodeColumn($row, 0)];
+        }
+
+        if ($this->native && null !== ($format = $this->format($associative))) {
+            return $format->unpack($row);
         }
 
         $offset = 2;

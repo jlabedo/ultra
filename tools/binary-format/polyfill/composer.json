@@ -1,0 +1,16 @@
+{
+    "name": "ultra/binary-format-polyfill",
+    "description": "Pure PHP implementation of BinaryFormat for length-prefixed records",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.5",
+        "php-64bit": "*"
+    },
+    "autoload": {
+        "files": ["bootstrap.php"]
+    },
+    "suggest": {
+        "ext-binary_format": "Native decoding of length-prefixed records"
+    }
+}
