@@ -1,7 +1,8 @@
 # Ultra DBAL
 
 [ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
-[Mapped Table](../stored-state/mapped-table.md) and the [PostgreSQL Event Store](../event-sourcing/postgres.md).
+[Mapped Table](../stored-state/mapped-table.md), the [PostgreSQL Event Store](../event-sourcing/postgres.md),
+[Projection](../projections/README.md) and [CacheRefresh](../cache-refresh/README.md).
 The application chooses how to execute them
 and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
 with the other participants.
@@ -12,13 +13,14 @@ with the other participants.
 | --- | --- | --- |
 | Mapped Table | Generated SQL, scalar parameters, cursors, row counts, advisory locks, ordered validations | Ultra DBAL |
 | Event store | Conditional appends, ordered locking, JSONB event data and paginated stream reads | Ultra DBAL |
-| Projection | Checkpoints and transaction ownership shared with the event store | Doctrine |
-| Cache refresh and message queue | Typed parameters, lists, reservation locks and transaction scopes | Doctrine |
+| Projection | Checkpoints and transaction ownership shared with the event store | Ultra DBAL |
+| CacheRefresh | Ordered locks, cursor reads and recovery of failed worker batches | Ultra DBAL |
+| Message queue | Typed parameters, lists, reservation locks and transaction scopes | Doctrine |
 | Personal data | Reads and writes in the application transaction | Doctrine |
 | Schema | Migration execution, platform checks and identifier quoting | Doctrine |
 | Unit of work | Transaction ownership, joining, rollback-only state and isolation | Transaction manager |
 
-Both consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
+Ultra DBAL consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
 the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
 dialect. Packages still using Doctrine keep their existing dependencies.
 
@@ -47,6 +49,19 @@ and follows reconnections. Opening a second connection to the same DSN would spl
 ```php
 $db = new Ultra\Postgres_DBAL\Pipeline($doctrine)->connection(64);
 ```
+
+## Recovering from a failed operation
+
+Use `$db->atomic($work)` for work whose caller needs to recover inside a transaction. It opens a
+transaction when idle and uses a savepoint when one is already active. Let exceptions escape
+the callback. After rollback, the caller can catch the failure and continue the outer transaction.
+For example, a [refresh worker](../cache-refresh/README.md#transaction-lifetime) holds a work
+lock, rolls back a failed batch and records the retry before committing.
+
+A savepoint covers database changes. It cannot reset a transaction manager marked rollback-only,
+restore application buffers or reverse external effects. For work that should fail the entire
+transaction, use the [transaction manager](../transactions/README.md#transaction-manager).
+Pipelines only group commands. They add no transaction boundaries or savepoints.
 
 ## Validating writes
 

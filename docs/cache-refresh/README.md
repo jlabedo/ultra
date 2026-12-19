@@ -21,7 +21,7 @@ outstanding requests, retry deadlines and receipts.
 
 Configure the connections used by producers and workers with `READ COMMITTED`. The application owns this setting. CacheRefresh relies on a fresh snapshot after lock acquisition.
 
-Install `ultra/cache-refresh-postgres` and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Use the same DBAL connection for the refresh store and the handler's materialized writes. Use the producer's source connection to record invalidations in its write transaction.
+Install `ultra/cache-refresh-postgres` with an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection) and include [PostgresCacheRefreshSchema::definition()](../../src/CacheRefresh/Postgres/PostgresCacheRefreshSchema.php) in the application's migrations. For manual setup, execute its `createStatements()` on the target connection. Use the same DBAL connection for the refresh store and the handler's materialized writes. Use the producer's source connection to record invalidations in its write transaction.
 
 Register a handler per family. Implement [TargetedRefresh](../../src/CacheRefresh/Runtime/TargetedRefresh.php)
 for tagged requests, [Traversal](../../src/CacheRefresh/Runtime/Traversal.php) for whole works or
@@ -32,8 +32,8 @@ A request for an unsupported operation fails the batch.
 ```php
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 
-$unitOfWork = new \Ultra\UnitOfWork\DbalUnitOfWork([], new \Ultra\Transaction\DbalTransactionManager($connection));
-$cache = new PostgresCacheRefresh($unitOfWork);
+$unitOfWork = new \Ultra\UnitOfWork\UnitOfWork([], $db->transactions());
+$cache = new PostgresCacheRefresh($db, $unitOfWork);
 $cache->activate('daily', 'daily-counts', 'all');
 $worker = $cache->worker(['daily-counts' => $dailyCounts]);
 
@@ -121,10 +121,17 @@ request store remain the caller's responsibility.
 
 ## Transaction lifetime
 
-Inject the application's `DbalUnitOfWork` into `PostgresCacheRefresh`. The cache and worker
-obtain their connection from that instance. Inside `run()`, the cache requests a transaction
+Pass the same `Ultra\Dbal\Connection` to the cache and the application's persistence adapters.
+Pass the shared `UnitOfWork` as the second argument when using buffered participants.
+Omitting it creates a unit of work with no participants on the supplied connection.
+Inside `run()`, the cache requests a transaction
 before locking or writing. Locks last through intermediate flushes until the transaction
 owner commits or rolls back. Outside `run()`, open a transaction before requesting locks.
+
+The worker uses `tagCursors($work, $tags, lock: true)` in a transaction. It acquires ordered
+advisory locks and reads cursors in two separate statements. This gives the read a fresh
+snapshot after a lock wait. The native adapter can send both statements in one pipeline group.
+The default `lock: false` reads cursors without acquiring locks.
 
 Run the worker outside application work. It holds the work row lock in an outer transaction
 and applies each batch inside a savepoint. The unit of work flushes there

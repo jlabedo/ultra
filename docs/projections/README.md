@@ -73,8 +73,10 @@ Each tag is the exact partition identifier.
    Each batch commits the applied events and checkpoint together. A restarted
    [worker](../cache-refresh/README.md#worker-and-recovery) resumes there.
 
-Standalone callers can use `PostgresProjectionImplementation::createRefresh()` with the
-persistent EventStore and catalog. See [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
+For standalone use, pass the journal's [Ultra DBAL connection](../dbal/README.md#choose-a-connection)
+to `new PostgresProjectionImplementation($db)` and call `createRefresh($journal, $catalog)`.
+Symfony uses `Ultra\Dbal\Connection` by default. To select a different service, configure
+`ultra.projection.postgres.connection` with its service ID. See [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
 ### Freshness and concurrency
 
@@ -140,7 +142,7 @@ invalidate. For matching work it opens or joins the source transaction, register
 missing works, locks the affected partition tags and then persists events. It records tagged invalidations
 for asynchronous projections and applies synchronous projections during the same transaction.
 Use the same connection for the journal and refresh store. A failure rolls back the append and marks
-a joined DBAL transaction rollback-only. Appends that require no invalidation use the
+a joined transaction rollback-only. Appends that require no invalidation use the
 underlying event store’s append path.
 
 ## Projection persistence
@@ -151,7 +153,7 @@ applies each event and calls the optional `ProjectionFlush` hook. Projection han
 avoid appending domain events or performing irreversible external effects.
 
 Handlers can write SQL directly on the transaction's connection. The PostgreSQL worker uses the shared
-`DbalUnitOfWork`. For buffered writes, [UnitOfWorkExtension](../transactions/symfony.md)
+`UnitOfWork`. For buffered writes, [UnitOfWorkExtension](../transactions/symfony.md)
 registers participants in that unit of work. During an [ordered flush](../transactions/README.md#priority),
 the event store locks partitions and enqueues replay. The final refresh participant
 runs synchronous calculations after source writes and persists their buffered
@@ -300,6 +302,11 @@ The [queue comparison](../../src/Projection/Tests/Benchmark/queue-comparison.php
 php src/Projection/Tests/Benchmark/queue-comparison.php /path/to/coordination backlog
 php src/Projection/Tests/Benchmark/queue-comparison.php . backlog
 ```
+
+On the current checkout, use an `ultra-pgsql://` DSN and alternate `ULTRA_BENCH_DBAL=doctrine`
+and `ULTRA_BENCH_DBAL=native` to compare adapters on the same driver. The event store,
+refresh worker and Mapped Table use the selected adapter. Run `--trace` separately with
+the Doctrine adapter so middleware observes the SQL.
 
 - `backlog` appends 512 events in batches of 16, then drains available work.
 - `sparse` appends 64 individual events and drains after each append.

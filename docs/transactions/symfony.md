@@ -21,11 +21,11 @@ When MessageHandlingExtension is installed, the unit of work's around advice wra
 ## Projection connection
 
 The unit of work and projections resolve the same `Ultra\Transaction\TransactionManager`
-service. Configuring `ultra.projection.postgres` supplies a DBAL transaction manager for
-the configured projection connection. `DbalUnitOfWork` and `UnitOfWork` then resolve to the
-same instance. The cache and its worker obtain the connection from that instance.
-An application service definition or alias for the
-contract takes precedence. [Projection batches](../projections/README.md#projection-persistence)
+service. Configuring `ultra.projection.postgres` obtains that manager from the
+[Ultra DBAL connection](../dbal/README.md#choose-a-connection) selected by
+`ultra.projection.postgres.connection` (default `Ultra\Dbal\Connection`).
+The projection implementation creates the cache with this connection and the shared
+`UnitOfWork`. Use this same session for the journal and materialized writes. [Projection batches](../projections/README.md#projection-persistence)
 use the same unit of work within the worker’s transaction.
 
 For a runnable application using PostgreSQL event sourcing and a Mapped Table projection,
