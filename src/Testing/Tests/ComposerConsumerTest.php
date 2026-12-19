@@ -38,6 +38,32 @@ final class ComposerConsumerTest extends TestCase
         $this->runConsumer($manifest, 'smoke.php');
     }
 
+    public function test_schema_generates_and_validates_history_without_a_database_adapter(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/offline-schema-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => ['ultra/schema' => '*'],
+        ], 'offline-schema.php');
+    }
+
+    public function test_schema_commands_apply_migrations_on_a_native_session_without_doctrine(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/native-schema-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => [
+                'ultra/dbal-postgres' => '*',
+                'ultra/schema' => '*',
+                'ultra/symfony-bundle' => '*',
+            ],
+        ], 'native-schema.php');
+    }
+
     public function test_mapped_table_installs_with_schema_and_writes_without_projection(): void
     {
         $this->runConsumer([
