@@ -49,6 +49,17 @@ final class ComposerConsumerTest extends TestCase
         ], 'mapped-table.php');
     }
 
+    public function test_mapped_table_flushes_on_the_native_session_without_doctrine(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/native-mapped-table-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => ['ultra/mapped-table' => '*', 'ultra/dbal-postgres' => '*'],
+        ], 'native-mapped-table.php');
+    }
+
     public function test_postgres_runtime_compiles_without_in_memory_storage_or_a_queue(): void
     {
         $this->runConsumer([
@@ -109,7 +120,9 @@ final class ComposerConsumerTest extends TestCase
         );
         static::assertSame(0, $installation->run(), $installation->getOutput() . $installation->getErrorOutput());
 
-        $application = new Process([PHP_BINARY, $this->directory . '/smoke.php'], $this->directory);
+        $application = new Process([PHP_BINARY, $this->directory . '/smoke.php'], $this->directory, [
+            'ULTRA_TEST_POSTGRES_DSN' => getenv('ULTRA_TEST_POSTGRES_DSN'),
+        ]);
         static::assertSame(0, $application->run(), $application->getOutput() . $application->getErrorOutput());
         static::assertStringContainsString('Consumer smoke passed.', $application->getOutput());
     }
