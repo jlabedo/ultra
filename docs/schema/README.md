@@ -38,7 +38,8 @@ ultra:
 
 ### From a PHP definition
 
-Create a PHP file that returns the target `SchemaDefinition`. It can call the same fragment methods that
+The standalone `ultra/schema` package can generate and validate migrations without a database
+adapter. Create a PHP file that returns the target `SchemaDefinition`. It can call the same fragment methods that
 [Symfony discovery](#symfony-discovery) uses. Run the Composer binary from the application:
 
 ```bash
@@ -144,9 +145,35 @@ cannot be removed implicitly.
 
 ### Apply from Symfony
 
-The commands resolve their PostgreSQL DBAL connection when run. They use `database_connection` by
-default, the alias for the connection selected by DoctrineBundle. Set `connection` to override it
-or to use a custom `doctrine/dbal` service without DoctrineBundle.
+Install an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection) for PostgreSQL.
+The commands resolve `Ultra\Dbal\Connection` when run. Listing commands, requesting help,
+generating migrations and validating history work without the service.
+
+When migrating from `database_connection`, wrap the existing Doctrine connection in
+`ultra/dbal-doctrine`. An application that already registers the shared adapter can
+reuse that service. With DoctrineBundle the registration in `config/services.yaml` is
+
+```yaml
+services:
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Doctrine\Connection
+        arguments: ['@doctrine.dbal.default_connection']
+```
+
+For a native connection, install `ultra/dbal-postgres` and register the client and adapter
+with a PostgreSQL DSN in `DATABASE_URL`.
+
+```yaml
+services:
+    Ultra\Postgres\Connection:
+        arguments: ['%env(DATABASE_URL)%']
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Postgres\Connection
+        arguments: ['@Ultra\Postgres\Connection']
+```
+
+To run migrations with a separate role, point `ultra.schema.connection` at the service ID
+of a dedicated Ultra DBAL connection.
 
 ```yaml
 ultra:
@@ -163,15 +190,23 @@ bin/console ultra:schema:status
 bin/console ultra:schema:migrate
 ```
 
-`status` reports applied and pending entries without creating the journal. `migrate` takes a
-PostgreSQL advisory lock for the journal and records each entry in the same transaction as its SQL.
-A retry resumes at the first pending entry. The journal records the entry ID, execution time,
-and a SHA-256 checksum of each applied SQL file or of the baseline snapshot. Applied entries must form an unchanged prefix of the
+`status` reports applied and pending entries without creating the journal. Start `migrate`,
+`baseline` and `adopt` outside a transaction on a stable PostgreSQL session. Each command
+holds a session advisory lock for the journal across all its transactions and releases
+it on success or failure.
+
+`migrate` opens a transaction for each entry. The native adapter can pipeline the script
+and journal insert together. Doctrine runs them sequentially. Both finish the transaction
+before starting the next entry. If either statement fails, both writes roll back and
+earlier entries stay committed. A retry resumes at the first pending entry.
+
+The journal records the entry ID, execution time, and a SHA-256 checksum of each applied
+SQL file or of the baseline snapshot. Applied entries must form an unchanged prefix of the
 versioned history. Keep these files intact and commit corrections as a later migration.
 
 Scripts must run within one PostgreSQL transaction. Leave transaction control to the runner.
 Statements that require execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`,
-are unsupported. Use a connection with a stable PostgreSQL session for the advisory lock.
+are unsupported. A pool that can switch sessions between transactions cannot protect this lock.
 
 If the history starts with `000000-baseline`, verify that the target database matches that snapshot
 and run `bin/console ultra:schema:baseline` before `migrate`. This records the baseline in the
@@ -389,7 +424,7 @@ The tests live together under [src/Schema/Tests](../../src/Schema/Tests), organi
 | Policies can be deployed before activation, enforce reads and writes for application roles, and can be replaced around structural changes. Forced RLS applies to the owner and disabling RLS preserves policies | [PostgresPolicyMigrationTest](../../src/Schema/Tests/PostgresPolicyMigrationTest.php) |
 | Invalid operations fail before a script is returned; caller-provided index SQL retains its clauses and is terminated | [MigrationInspectionTest](../../src/Schema/Tests/MigrationInspectionTest.php) |
 | CLI generation defers destructive changes during expansion and suggests targeted approvals for a column name conflict. A shared revision line makes divergent branches conflict in Git, and offline validation rejects incomplete or divergent histories | [MigrationCommandTest](../../src/Schema/Tests/MigrationCommandTest.php) |
-| Symfony applies SQL and journals it atomically, verifies applied file checksums, supports adopting the initial migration on an existing database while replaying it on a fresh database, and applies expand and contract migrations around a backfill | [PostgresMigrationCommandTest](../../src/Schema/Tests/PostgresMigrationCommandTest.php) |
+| Symfony serializes competing sessions, applies SQL and journals it atomically, verifies applied file checksums, supports adopting the initial migration on an existing database while replaying it on a fresh database, and applies expand and contract migrations around a backfill | [PostgresMigrationCommandTest](../../src/Schema/Tests/PostgresMigrationCommandTest.php) |
 
 Operation payloads are inspectable before execution. SQL cases execute the generated statements against PostgreSQL and inspect data and catalog metadata. Whitespace and the layout of generated SQL are not frozen. The raw-index inspection case checks the supplied statement after surrounding whitespace and statement termination are normalized.
 

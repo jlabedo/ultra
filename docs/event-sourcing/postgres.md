@@ -111,8 +111,8 @@ services:
         arguments: ['@doctrine.dbal.default_connection']
 ```
 
-A custom `connection` must also name an Ultra DBAL service. Schema commands keep their
-[own Doctrine connection setting](../schema/README.md#from-symfony).
+A custom `connection` must also name an Ultra DBAL service. [Schema commands](../schema/README.md#apply-from-symfony)
+use `Ultra\Dbal\Connection` by default and accept a separate `ultra.schema.connection` service ID.
 With the `postgres` block present, `variant` defaults to `query-streams`.
 Set `variant: hstore` explicitly to use HStore. The prefix defaults to `event_store_` and the strategy
 defaults to `bucket` for both Symfony and standalone stores and schemas.

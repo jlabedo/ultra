@@ -231,7 +231,7 @@ ultra:
 
 `connection` defaults to `Ultra\Dbal\Connection`. When migrating a custom service ID, point
 it at the adapter sharing the producer's transaction. The schema command keeps its own
-[connection setting](../schema/README.md#from-symfony). Existing `bytea` bodies remain readable.
+[connection setting](../schema/README.md#apply-from-symfony). Existing `bytea` bodies remain readable.
 `table_prefix` defaults to `async_queue_`. Use the same unqualified prefix when constructing
 `PostgresAsyncQueue`. This configuration wires the PostgreSQL sender, receiver, mapper codec and migration schema. The sender and receiver participate in the unit of work when it is installed. Standalone containers can install `PostgresQueueStorage` with the connection service ID and table prefix.
 

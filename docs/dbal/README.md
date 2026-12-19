@@ -3,7 +3,8 @@
 [ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
 [Mapped Table](../stored-state/mapped-table.md), the [PostgreSQL Event Store](../event-sourcing/postgres.md),
 [Projection](../projections/README.md), [CacheRefresh](../cache-refresh/README.md),
-the [message queue](../message-handling/async.md) and [personal data](../personal-data/README.md).
+the [message queue](../message-handling/async.md), [personal data](../personal-data/README.md)
+and [schema migrations](../schema/README.md#apply-from-symfony).
 The application chooses how to execute them
 and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
 with the other participants.
@@ -18,17 +19,20 @@ with the other participants.
 | CacheRefresh | Ordered locks, cursor reads and recovery of failed worker batches | Ultra DBAL |
 | Message queue | Ordered outbox inserts, binary envelopes, reservation locks and replacement recovery | Ultra DBAL |
 | Personal data | Subject locks, version reads and transactional cleanup of copies | Ultra DBAL |
-| Schema | Migration execution, platform checks and identifier quoting | Doctrine |
+| Schema | Session locks, migration scripts and atomic journal entries | Ultra DBAL |
 | Unit of work | Transaction ownership, joining, rollback-only state and isolation | Transaction manager |
 
 Ultra DBAL consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
 the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
-dialect. Packages still using Doctrine keep their existing dependencies.
+dialect. Install individual packages with `ultra/dbal-postgres` to run without Doctrine.
+The complete `ultra/ultra` package includes both adapters and requires `doctrine/dbal`.
 
 ## Choose a connection
 
 Install `ultra/dbal-doctrine` to keep an existing Doctrine DBAL 4 connection, its middleware
 and its transaction manager semantics. This adapter executes each command immediately.
+It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
+does not open a database connection.
 
 ```php
 $db = new Ultra\Dbal_Doctrine\Connection($doctrine);
@@ -91,6 +95,9 @@ $db->transactions()->transactional(static function () use ($db, $changes): void 
 ## Execution
 
 Outside a pipeline, `query()` returns a buffered forward cursor and `execute()` returns a count.
+`fetchAllAssociative()` and `fetchAllNumeric()` consume only the remaining rows. Both return
+an empty list once the cursor is exhausted.
+
 Use positional `?` markers and a list of scalar values or null. Encode domain values, arrays,
 dates and binary payloads explicitly before submission. Booleans use PostgreSQL text and floats
 use PHP string conversion. Row values follow the driver's PostgreSQL decoding. Use SQL casts or
