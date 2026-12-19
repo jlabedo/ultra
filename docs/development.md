@@ -334,3 +334,7 @@ packages that require Doctrine DBAL. When upgrading an application that directly
 `ultra/dbal-doctrine`, `ultra/postgres-dbal` or `ultra/testing-postgres` alongside `ultra/ultra`,
 replace those requirements with the explicit Doctrine dependency. The complete package already
 ships their classes.
+
+On an upgrade, Composer 2.11.4 can leave the old replacement entries in
+`Composer\InstalledVersions` after updating the lock file. If your application checks these
+package names, run `composer install` from the updated lock file to refresh the metadata.
