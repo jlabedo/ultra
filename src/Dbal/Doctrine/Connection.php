@@ -11,6 +11,7 @@ use LogicException;
 use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Sql;
+use Ultra\Postgres\PostgresException;
 use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 
@@ -42,7 +43,7 @@ final class Connection implements Contract
         try {
             return new Result($this->connection->executeQuery($sql, Sql::parameters($params)));
         } catch (DriverException $error) {
-            throw new DatabaseException($error->getSQLState(), $sql, $params, $error);
+            throw self::failure($error, $sql, $params);
         }
     }
 
@@ -52,8 +53,23 @@ final class Connection implements Contract
         try {
             return (int) $this->connection->executeStatement($sql, Sql::parameters($params));
         } catch (DriverException $error) {
-            throw new DatabaseException($error->getSQLState(), $sql, $params, $error);
+            throw self::failure($error, $sql, $params);
         }
+    }
+
+    /** @param list<mixed> $params */
+    private static function failure(DriverException $error, string $sql, array $params): DatabaseException
+    {
+        // The optional Ultra driver preserves PostgreSQL diagnostics behind Doctrine's driver exception.
+        $native = $error->getPrevious()?->getPrevious();
+
+        return DatabaseException::fromSqlState(
+            $error->getSQLState(),
+            $sql,
+            $params,
+            $error,
+            $native instanceof PostgresException ? $native->fields['n'] ?? null : null,
+        );
     }
 
     public function pipeline(callable $work): mixed

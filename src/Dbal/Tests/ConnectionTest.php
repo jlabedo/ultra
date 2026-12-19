@@ -5,21 +5,32 @@ declare(strict_types=1);
 namespace Ultra\Dbal\Tests;
 
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Ultra\Dbal\CheckViolation;
 use Ultra\Dbal\Connection;
 use Ultra\Dbal\ConnectionDecorator;
+use Ultra\Dbal\ConstraintViolation;
 use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal\DeadlockDetected;
+use Ultra\Dbal\ExclusionViolation;
+use Ultra\Dbal\ForeignKeyViolation;
 use Ultra\Dbal\Future;
+use Ultra\Dbal\LockNotAvailable;
+use Ultra\Dbal\NotNullViolation;
 use Ultra\Dbal\Pipeline;
 use Ultra\Dbal\PipelineDecorator;
 use Ultra\Dbal\Result;
+use Ultra\Dbal\SerializationFailure;
 use Ultra\Dbal\Sql;
+use Ultra\Dbal\UniqueConstraintViolation;
 use Ultra\Dbal_Doctrine\Connection as Doctrine;
 use Ultra\Dbal_Postgres\Connection as Native;
 use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\PostgresException;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Transaction\TransactionMode;
 
@@ -250,6 +261,61 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
+    public function test_returning_queries_distinguish_constraint_violations(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute(<<<'SQL'
+            CREATE TEMP TABLE bookings (
+                id int PRIMARY KEY,
+                parent int REFERENCES bookings,
+                slot int4range NOT NULL,
+                CHECK (id > 0),
+                EXCLUDE USING gist (slot WITH &&)
+            )
+            SQL);
+        $db->execute("INSERT INTO bookings VALUES (1, NULL, '[1,3)')");
+        $sql = 'INSERT INTO bookings VALUES (?, ?, ?) RETURNING id';
+        foreach ([
+            [[2, null, null], '23502', NotNullViolation::class],
+            [[2, 9, '[3,5)'], '23503', ForeignKeyViolation::class],
+            [[0, null, '[3,5)'], '23514', CheckViolation::class],
+            [[2, null, '[2,5)'], '23P01', ExclusionViolation::class],
+        ] as [$params, $state, $type]) {
+            try {
+                $db->query($sql, $params);
+                self::fail("Expected $type.");
+            } catch (ConstraintViolation $error) {
+                self::assertInstanceOf($type, $error);
+                self::assertSame($state, $error->sqlState);
+                self::assertSame($sql, $error->sql);
+                self::assertSame($params, $error->params);
+            }
+        }
+    }
+
+    #[DataProvider('adapters')]
+    public function test_execution_classifies_server_errors_by_sqlstate_alone(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        foreach ([
+            ['40001', SerializationFailure::class],
+            ['40P01', DeadlockDetected::class],
+            ['55P03', LockNotAvailable::class],
+            ['P0001', DatabaseException::class],
+        ] as [$state, $type]) {
+            try {
+                $db->execute("DO $$ BEGIN RAISE EXCEPTION 'failure' USING ERRCODE = '$state'; END $$");
+                self::fail("Expected $type.");
+            } catch (DatabaseException $error) {
+                self::assertSame($type, $error::class);
+                self::assertSame($state, $error->sqlState);
+                self::assertNull($error->constraintName);
+                self::assertSame($error->getPrevious()->getMessage(), $error->getMessage());
+            }
+        }
+    }
+
+    #[DataProvider('adapters')]
     public function test_sql_failures_identify_the_command_and_leave_recovery_to_the_owner(string $adapter): void
     {
         $db = $this->connection($adapter);
@@ -262,8 +328,17 @@ final class ConnectionTest extends TestCase
                 $pipe->execute($sql, [1]);
             });
             self::fail('Expected unique violation.');
-        } catch (DatabaseException $error) {
+        } catch (UniqueConstraintViolation $error) {
+            self::assertInstanceOf(ConstraintViolation::class, $error);
             self::assertSame('23505', $error->sqlState);
+            self::assertInstanceOf(
+                'native' === $adapter ? PostgresException::class : DriverException::class,
+                $error->getPrevious(),
+            );
+            $ultra =
+                'native' === $adapter
+                || 'doctrine' === $adapter && str_starts_with(getenv('ULTRA_TEST_POSTGRES_DSN'), 'ultra-pgsql:');
+            self::assertSame($ultra ? 'pending_pkey' : null, $error->constraintName);
             self::assertSame($sql, $error->sql);
             self::assertSame([1], $error->params);
             self::assertTrue($db->transactions()->isTransactionActive());

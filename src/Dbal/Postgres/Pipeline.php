@@ -7,7 +7,6 @@ namespace Ultra\Dbal_Postgres;
 use Closure;
 use LogicException;
 use Throwable;
-use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Future;
 use Ultra\Dbal\Pipeline as Contract;
 use Ultra\Dbal\Sql;
@@ -117,7 +116,7 @@ final class Pipeline implements Contract
         try {
             $this->group->submit($command, Sql::parameters($params), $this->synchronize);
         } catch (PostgresException $error) {
-            $failure = new DatabaseException($error->sqlState, $sql, $params, $error);
+            $failure = Connection::failure($error, $sql, $params);
             $this->error = $failure;
             $this->finish();
 
@@ -142,7 +141,7 @@ final class Pipeline implements Contract
                 $rows = $this->group->receive();
             } catch (PostgresException $failure) {
                 [$sql, $params] = $this->commands[$failure->pipelineIndex ?? -1] ?? [null, []];
-                $this->error = new DatabaseException($failure->sqlState, $sql, $params, $failure);
+                $this->error = Connection::failure($failure, $sql, $params);
                 $rows = $this->group->completed;
             }
 

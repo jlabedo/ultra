@@ -77,7 +77,7 @@ final readonly class Connection implements Contract
         try {
             return new Result($this->client()->query($sql, Sql::parameters($params)));
         } catch (PostgresException $error) {
-            throw new DatabaseException($error->sqlState, $sql, $params, $error);
+            throw self::failure($error, $sql, $params);
         }
     }
 
@@ -86,8 +86,17 @@ final readonly class Connection implements Contract
         try {
             return $this->client()->exec($sql, Sql::parameters($params));
         } catch (PostgresException $error) {
-            throw new DatabaseException($error->sqlState, $sql, $params, $error);
+            throw self::failure($error, $sql, $params);
         }
+    }
+
+    /**
+     * @internal
+     * @param list<mixed> $params
+     */
+    public static function failure(PostgresException $error, ?string $sql, array $params): DatabaseException
+    {
+        return DatabaseException::fromSqlState($error->sqlState, $sql, $params, $error, $error->fields['n'] ?? null);
     }
 
     public function pipeline(callable $work): mixed

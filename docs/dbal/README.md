@@ -152,6 +152,48 @@ restore application buffers or reverse external effects. For work that should fa
 transaction, use the [transaction manager](../transactions/README.md#transaction-manager).
 Pipelines only group commands. They add no transaction boundaries or savepoints.
 
+## SQL errors
+
+Both adapters classify failures from `query()` and `execute()`, including pipeline commands,
+by SQLSTATE. All exceptions below extend [DatabaseException](../../src/Dbal/Runtime/DatabaseException.php)
+in `Ultra\Dbal`. An unknown or missing SQLSTATE yields `DatabaseException` itself.
+
+| SQLSTATE | Exception | Catch together with |
+| --- | --- | --- |
+| `23505` | `UniqueConstraintViolation` | `ConstraintViolation` |
+| `23503` | `ForeignKeyViolation` | `ConstraintViolation` |
+| `23502` | `NotNullViolation` | `ConstraintViolation` |
+| `23514` | `CheckViolation` | `ConstraintViolation` |
+| `23P01` | `ExclusionViolation` | `ConstraintViolation` |
+| `40001` | `SerializationFailure` | `DatabaseException` |
+| `40P01` | `DeadlockDetected` | `DatabaseException` |
+| `55P03` | `LockNotAvailable` | `DatabaseException` |
+
+Inspect `sqlState`, `sql` and `params` for the available command details and `getPrevious()`
+for the original driver exception. The Ultra PostgreSQL driver also exposes `constraintName`
+when the server supplies it, including through Doctrine. The property is null when structured
+diagnostics are unavailable, including with Doctrine's PDO and ext-pgsql drivers.
+
+For example, handle only the expected duplicate after `atomic()` has rolled back.
+
+```php
+use Ultra\Dbal\UniqueConstraintViolation;
+
+try {
+    $db->atomic(static fn() => $db->execute('INSERT INTO users (email) VALUES (?)', [$email]));
+} catch (UniqueConstraintViolation $error) {
+    if ('users_email_key' !== $error->constraintName) {
+        throw $error;
+    }
+    return false;
+}
+return true;
+```
+
+The transaction owner decides whether to retry the whole operation. Ultra DBAL never retries
+a command automatically. Transaction control failures, including deferred errors at commit,
+follow the transaction manager's exception contract.
+
 ## Validating writes
 
 The same code works with each connection. The transaction manager commits after the final
@@ -204,5 +246,4 @@ nor establishes a savepoint. Roll back after any failure.
   over a later server error in that group. A callback can read `$pipeline->error` to chain it.
   Commands after the conflict in the same group may already have executed. Do not rely on
   rollback to undo sequence increments or external effects.
-- For a failed SQL command, `DatabaseException` reports SQLSTATE, the command and its explicit parameters when known.
-  Its cause preserves the original driver exception. Application exceptions retain their type.
+- [SQL errors](#sql-errors) preserve the original driver exception. Application exceptions retain their type.
