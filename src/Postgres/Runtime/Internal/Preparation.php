@@ -10,6 +10,7 @@ final class Preparation
     // Bind can fail after ParseComplete but before the portal is described.
     public bool $parsed = false;
     public ?Columns $columns = null;
+    public ?PipelineGroup $pending = null;
 
     public function __construct(
         public readonly string $name,

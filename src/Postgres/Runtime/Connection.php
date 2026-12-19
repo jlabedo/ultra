@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use LogicException;
 use Ultra\Postgres\Internal\Parameters;
 use Ultra\Postgres\Internal\PersistentSessions;
+use Ultra\Postgres\Internal\PipelineGroup;
 use Ultra\Postgres\Internal\Preparation;
 use Ultra\Postgres\Internal\RowSet;
 use Ultra\Postgres\Internal\Session;
@@ -176,6 +177,21 @@ final class Connection
     }
 
     /**
+     * @internal Reserve a progressive exchange for the native DBAL adapter.
+     * @template T
+     * @param callable(PipelineGroup): T $work
+     * @return T
+     */
+    public function withPipeline(callable $work): mixed
+    {
+        if ('T' !== $this->session->transaction) {
+            throw new LogicException('A pipeline scope requires an active transaction.');
+        }
+
+        return $this->session->withPipeline(new PipelineGroup($this, $this->session), $work);
+    }
+
+    /**
      * One extended-protocol cycle. All Bind values are validated before the first write.
      *
      * @param list<string|Statement|array{string|Statement, array<array-key, mixed>}> $queries
@@ -193,7 +209,7 @@ final class Connection
         foreach ($queries as $item) {
             [$query, $params] = is_array($item) ? $item : [$item, null];
             if ($query instanceof Statement) {
-                $request .= $query->request($this->session, $params, $pending);
+                $request .= $query->request($query->encodeBind($this->session, $params), $pending);
                 $preparations[] = $query->preparation;
             } else {
                 $request .= $this->extended($query, $params ?? []);
@@ -248,8 +264,11 @@ final class Connection
         return $this->session->run($parameters->anonymous($values, $types));
     }
 
-    /** @param array<array-key, mixed> $values */
-    private function extended(string $sql, array $values): string
+    /**
+     * @internal Encode one anonymous command without Sync.
+     * @param array<array-key, mixed> $values
+     */
+    public function extended(string $sql, array $values): string
     {
         if ([] !== $values) {
             return $this->parameters($sql)->anonymous($values, pipeline: true);

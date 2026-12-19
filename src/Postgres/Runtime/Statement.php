@@ -53,6 +53,11 @@ final class Statement extends Result
     public function release(): void
     {
         $preparation = $this->preparation;
+        if (null !== $preparation->pending && '' !== $preparation->name) {
+            $preparation->pending->releases[$preparation->name] = $this;
+
+            return;
+        }
         if ('' !== $preparation->name && $preparation->parsed) {
             $this->session->release($preparation->name);
             $preparation->parsed = false;
@@ -130,7 +135,7 @@ final class Statement extends Result
     {
         $this->error = null;
         try {
-            $request = $this->request($this->session, $params);
+            $request = $this->request($this->encodeBind($this->session, $params));
 
             return $this->session->run($request, $this->preparation);
         } catch (PostgresException $exception) {
@@ -155,19 +160,27 @@ final class Statement extends Result
     /**
      * @internal
      * @param array<array-key, mixed>|null $params
-     * @param array<string, true>|null $pending Names scheduled in the pipeline, or null to include Sync.
      */
-    public function request(Session $session, ?array $params, ?array &$pending = null): string
+    public function encodeBind(Session $session, ?array $params): string
     {
         if ($this->session !== $session) {
             throw new InvalidArgumentException('Prepared statement belongs to another connection.');
         }
-        $preparation = $this->preparation;
-        $name = $preparation->name;
-        $bind = null === $params
+
+        return null === $params
             ? $this->parameters->bind($this->bindHeader, $this->values, $this->types)
             : $this->parameters->bind($this->bindHeader, $params);
+    }
 
+    /**
+     * @internal Reuse an encoded Bind across a group boundary without reading streams twice.
+     * @param array<string, true>|null $pending Names scheduled in the pipeline, or null to include Sync.
+     * @param-out ($pending is null ? null : array<string, true>) $pending
+     */
+    public function request(string $bind, ?array &$pending = null): string
+    {
+        $preparation = $this->preparation;
+        $name = $preparation->name;
         $execute = null === $pending ? Session::EXECUTE . Session::SYNC : Session::EXECUTE;
         if ('' !== $name) {
             if (null !== $preparation->columns || isset($pending[$name])) {

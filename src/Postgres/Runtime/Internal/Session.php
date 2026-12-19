@@ -33,7 +33,8 @@ final class Session
     /** @var (Closure(string): void)|null */
     public ?Closure $notice = null;
 
-    private bool $busy = false;
+    /** A scope reserves the session between exchanges. True while reading a reply. */
+    private PipelineGroup|true|null $busy = null;
     private string $closing = '';
     private ?Wire $wire;
 
@@ -88,7 +89,7 @@ final class Session
         $this->notifications = [];
         $this->closing = '';
         $pool = $this->pool;
-        if ($this->busy || null === $pool || !$pool->available()) {
+        if (null !== $this->busy || null === $pool || !$pool->available()) {
             $this->disconnect();
 
             return;
@@ -167,7 +168,7 @@ final class Session
     /** @return array{message: string, pid: int, payload: string}|false */
     public function notification(int $timeout): array|false
     {
-        if ($this->busy) {
+        if (null !== $this->busy) {
             throw new LogicException('Connection is busy.');
         }
 
@@ -225,6 +226,48 @@ final class Session
     }
 
     /**
+     * @template T
+     * @param callable(PipelineGroup): T $work
+     * @return T
+     */
+    public function withPipeline(PipelineGroup $group, callable $work): mixed
+    {
+        if (null !== $this->busy) {
+            throw new LogicException('Connection is busy.');
+        }
+        $this->busy = $group;
+        try {
+            return $work($group);
+        } finally {
+            // The adapter normally consumes every reply. Never reuse a dirty transport.
+            if ($group->pending()) {
+                $this->disconnect();
+                $group->reset();
+            }
+            $this->busy = null;
+        }
+    }
+
+    public function send(PipelineGroup $owner, string $request, bool $first): void
+    {
+        if ($this->busy !== $owner) {
+            throw new LogicException('Connection is busy.');
+        }
+        try {
+            // Close statements only at the start of a cycle. An earlier error skips frames until Sync.
+            if ($first && '' !== $this->closing) {
+                $request = $this->closing . $request;
+                $this->closing = '';
+            }
+            $this->transport()->submit($request, $first);
+        } catch (Throwable $failure) {
+            $this->disconnect();
+
+            throw $failure;
+        }
+    }
+
+    /**
      * @param list<Preparation|null>|null $pipeline Statements in execution order for a pipeline.
      * @param iterable<string>|null $input
      * @param (callable(string): void)|null $output
@@ -236,8 +279,9 @@ final class Session
         ?array $pipeline = null,
         ?iterable $input = null,
         ?callable $output = null,
+        ?PipelineGroup $group = null,
     ): RowSet|array {
-        if ($this->busy) {
+        if ($this->busy !== $group) {
             throw new LogicException('Connection is busy.');
         }
 
@@ -249,8 +293,12 @@ final class Session
         $current = $preparation?->rowSet();
         $failure = null;
         try {
-            $wire->write('' === $this->closing ? $request : $this->closing . $request);
-            $this->closing = '';
+            if (null !== $group) {
+                $wire->submit($request, false, true);
+            } else {
+                $wire->write('' === $this->closing ? $request : $this->closing . $request);
+                $this->closing = '';
+            }
             while (true) {
                 $body = $wire->read($current, null === $preparation ? $this->descriptions : null);
                 $type = $wire->type;
@@ -350,13 +398,16 @@ final class Session
 
             throw $exception;
         } finally {
-            $this->busy = false;
+            $this->busy = $group;
         }
 
         if (null !== $failure) {
             throw $failure;
         }
         if (null !== $this->error) {
+            if (null !== $group) {
+                $group->completed = $results;
+            }
             throw $this->error;
         }
 

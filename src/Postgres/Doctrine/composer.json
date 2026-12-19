@@ -14,6 +14,9 @@
         "doctrine/dbal": "^4.0",
         "ultra/postgres": "self.version"
     },
+    "suggest": {
+        "ultra/dbal-postgres": "Use Pipeline::connection() to borrow the Doctrine session for Ultra DBAL."
+    },
     "autoload": {
         "psr-4": {
             "Ultra\\Postgres_DBAL\\": ""
