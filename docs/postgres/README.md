@@ -248,13 +248,18 @@ to measure the cost of each implementation.
 ## Verification and performance
 
 Use the [development setup](../development.md#tests) and the [driver guarantees](../../src/Postgres/Tests).
-Each benchmark runs 100 queries per revolution. The [DBAL benchmark](../../src/Postgres/Tests/Benchmark/DbalBench.php)
+Each benchmark except `benchPipelinePayload` runs 100 queries per revolution.
+The [DBAL benchmark](../../src/Postgres/Tests/Benchmark/DbalBench.php)
 includes preparation on each call with the default Ultra and PDO adapters.
 The `Associative` and `Numeric` subjects read the same 32 rows of six columns with
 `fetchAllAssociative()` and `fetchAllNumeric()`. They verify column order, keys and PHP types,
 including booleans, nulls and exact decimals.
 The [native benchmark](../../src/Postgres/Tests/Benchmark/DriverBench.php) measures fresh Ultra statements,
 serial reuse of a named statement with Ultra and PDO, and pipelined reuse with Ultra.
+`benchPipelinePayload` sends two queries in one batch, a prepared integer read followed by
+an anonymous query that returns the byte length of a 15, 17, 256 or 1024 KiB text parameter.
+The small reply keeps the measurement focused on sending the parameter. Compare revisions
+at the same payload size with `--filter=benchPipelinePayload`.
 The two `Rows` subjects fetch 32 integers per execution with `fetchAll(FETCH_COLUMN)`.
 The two `SelectedColumn` subjects return five columns per row and use `setFetchMode(FETCH_COLUMN, 1)`
 to read the second column across 32 rows with `fetchAll()`.

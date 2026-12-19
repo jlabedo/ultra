@@ -153,6 +153,31 @@ final class DriverBench
         }
     }
 
+    /** @return iterable<string, array{bytes: int}> */
+    public function payloadSizes(): iterable
+    {
+        foreach ([15, 17, 256, 1024] as $kib) {
+            yield $kib . 'KiB' => ['bytes' => $kib * 1024];
+        }
+    }
+
+    /** @param array{bytes: int} $params */
+    public function preparePayload(array $params): void
+    {
+        $this->batch = [
+            [$this->statement, [1]],
+            ['SELECT octet_length(?::text)', [str_repeat('y', $params['bytes'])]],
+        ];
+        $this->expected = [1, $params['bytes']];
+    }
+
+    #[Bench\ParamProviders('payloadSizes')]
+    #[Bench\BeforeMethods('preparePayload')]
+    public function benchPipelinePayload(): void
+    {
+        $this->benchPipeline();
+    }
+
     public function verify(): void
     {
         if ($this->expected !== $this->values) {
