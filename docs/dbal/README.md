@@ -1,15 +1,33 @@
 # Ultra DBAL
 
-[ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
-[Mapped Table](../stored-state/mapped-table.md), the [PostgreSQL Event Store](../event-sourcing/postgres.md),
-[Projection](../projections/README.md), [CacheRefresh](../cache-refresh/README.md),
-the [message queue](../message-handling/async.md), [personal data](../personal-data/README.md)
-and [schema migrations](../schema/README.md#apply-from-symfony).
-The application chooses how to execute them
-and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
-with the other participants.
+[Ultra DBAL](../../src/Dbal/Runtime/composer.json) is a public PostgreSQL API for application
+queries and ordered pipelines. Inject [`Ultra\Dbal\Connection`](../../src/Dbal/Runtime/Connection.php)
+into repositories and pass the same connection to Ultra storage components. Use
+`$db->transactions()` for the [unit of work](../transactions/README.md#transaction-manager).
+
+For example, the [IAM application](../../examples/iam/README.md#lecture-et-intégration-applicative)
+uses the same session for its [authorization query](../../examples/iam/src/Authorization.php)
+and its [mapped writes](../../examples/iam/src/Infrastructure/Runtime.php).
+The [standalone demo](../../examples/iam/bin/demo.php) runs without Doctrine.
+
+## Which API am I calling?
+
+| Entry point | SQL errors |
+| --- | --- |
+| `Ultra\Dbal\Connection` with either adapter | [`Ultra\Dbal\DatabaseException` and its subclasses](#sql-errors) |
+| `Doctrine\DBAL\Connection` or `Ultra\Postgres_DBAL\Pipeline::execute()` | Doctrine DBAL exceptions |
+| [`Ultra\Postgres\Connection`](../postgres/README.md) | `Ultra\Postgres\PostgresException` |
+
+`ultra/dbal-doctrine` lets Ultra DBAL use a Doctrine session. In the other direction,
+`ultra/postgres-dbal` lets Doctrine use the native Ultra driver. Calling
+`Ultra\Postgres_DBAL\Pipeline::connection()` returns an Ultra DBAL connection on that session.
 
 ## Scope of the contract
+
+The same contract supports [Mapped Table](../stored-state/mapped-table.md),
+[Event Store](../event-sourcing/postgres.md), [Projection](../projections/README.md),
+[CacheRefresh](../cache-refresh/README.md), [message queues](../message-handling/async.md),
+[personal data](../personal-data/README.md) and [schema migrations](../schema/README.md#apply-from-symfony).
 
 | Consumer | PostgreSQL requirements | Integration |
 | --- | --- | --- |
@@ -37,15 +55,6 @@ Choose the dependencies for your installation before configuring the connection.
 | Existing Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-doctrine` |
 | Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-postgres` and `ultra/postgres-dbal` |
 
-Use the Doctrine adapter to keep an existing Doctrine DBAL 4 connection, its middleware
-and its transaction manager semantics. This adapter executes each command immediately.
-It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
-does not open a database connection.
-
-```php
-$db = new Ultra\Dbal_Doctrine\Connection($doctrine);
-```
-
 For a standalone [native client](../postgres/README.md), the native adapter streams commands
 within a pipeline and synchronizes groups of up to 64 commands by default. Set `pipelineSize: 1`
 for validation before each subsequent command. The adapter also synchronizes before adding a
@@ -59,6 +68,15 @@ capacity or for a previous group to finish.
 
 ```php
 $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 64);
+```
+
+Use the Doctrine adapter to keep an existing Doctrine DBAL 4 connection, its middleware
+and its transaction manager semantics. This adapter executes each command immediately.
+It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
+does not open a database connection.
+
+```php
+$db = new Ultra\Dbal_Doctrine\Connection($doctrine);
 ```
 
 If other participants need Doctrine and you want native pipelining,
@@ -144,6 +162,8 @@ tracked role when it ends.
 Use `$db->atomic($work)` for work whose caller needs to recover inside a transaction. It opens a
 transaction when idle and uses a savepoint when one is already active. Let exceptions escape
 the callback. After rollback, the caller can catch the failure and continue the outer transaction.
+Both adapters issue savepoint commands on the shared session. A nested `atomic()` call leaves
+Doctrine's transaction nesting level unchanged. Reserve the name `ultra_dbal_atomic` for Ultra.
 For example, a [refresh worker](../cache-refresh/README.md#transaction-lifetime) holds a work
 lock, rolls back a failed batch and records the retry before committing.
 
@@ -151,6 +171,56 @@ A savepoint covers database changes. It cannot reset a transaction manager marke
 restore application buffers or reverse external effects. For work that should fail the entire
 transaction, use the [transaction manager](../transactions/README.md#transaction-manager).
 Pipelines only group commands. They add no transaction boundaries or savepoints.
+
+## SQL errors
+
+Both adapters classify failures from `query()` and `execute()`, including pipeline commands,
+by SQLSTATE. All exceptions below extend [DatabaseException](../../src/Dbal/Runtime/DatabaseException.php)
+in `Ultra\Dbal`. An unknown or missing SQLSTATE yields `DatabaseException` itself.
+
+| SQLSTATE | Exception | Catch together with |
+| --- | --- | --- |
+| `23505` | `UniqueConstraintViolation` | `ConstraintViolation` |
+| `23503` | `ForeignKeyViolation` | `ConstraintViolation` |
+| `23502` | `NotNullViolation` | `ConstraintViolation` |
+| `23514` | `CheckViolation` | `ConstraintViolation` |
+| `23P01` | `ExclusionViolation` | `ConstraintViolation` |
+| `40001` | `SerializationFailure` | `DatabaseException` |
+| `40P01` | `DeadlockDetected` | `DatabaseException` |
+| `55P03` | `LockNotAvailable` | `DatabaseException` |
+
+Inspect `sqlState`, `sql` and `params` for the available command details and `getPrevious()`
+for the original driver exception. The Ultra PostgreSQL driver also exposes `constraintName`
+when the server supplies it, including through Doctrine. The property is null when structured
+diagnostics are unavailable, including with Doctrine's PDO and ext-pgsql drivers.
+
+For example, handle only the expected duplicate after `atomic()` has rolled back.
+
+```php
+use Ultra\Dbal\UniqueConstraintViolation;
+
+try {
+    $db->atomic(static fn() => $db->execute('INSERT INTO users (email) VALUES (?)', [$email]));
+} catch (UniqueConstraintViolation $error) {
+    if ('users_email_key' !== $error->constraintName) {
+        throw $error;
+    }
+    return false;
+}
+return true;
+```
+
+The same mapping applies to savepoints in `atomic()` and to driver errors raised by the
+[transaction manager](../transactions/README.md#transaction-manager) returned by `$db->transactions()`.
+A constraint checked at commit can fail after every statement succeeded. Catch the exception
+around the entire transaction. The failed commit has `sql === null` and `params === []` because
+the server does not identify a single offending statement. The owner decides whether to retry
+the whole operation. Ultra DBAL never retries a command automatically.
+
+Using transaction controls without an active transaction or committing a rollback-only
+transaction raises `LogicException`. A callback that calls Doctrine or the native client directly
+keeps that API's exceptions. Sharing the session does not change the exception types of direct
+calls, including a commit performed by an external owner.
 
 ## Validating writes
 
@@ -204,5 +274,4 @@ nor establishes a savepoint. Roll back after any failure.
   over a later server error in that group. A callback can read `$pipeline->error` to chain it.
   Commands after the conflict in the same group may already have executed. Do not rely on
   rollback to undo sequence increments or external effects.
-- For a failed SQL command, `DatabaseException` reports SQLSTATE, the command and its explicit parameters when known.
-  Its cause preserves the original driver exception. Application exceptions retain their type.
+- [SQL errors](#sql-errors) preserve the original driver exception. Application exceptions retain their type.

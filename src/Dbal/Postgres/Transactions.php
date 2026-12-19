@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Ultra\Dbal_Postgres;
 
 use LogicException;
-use Ultra\Postgres\Connection;
+use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\PostgresException;
 use Ultra\Transaction\ManagesTransactions;
 use Ultra\Transaction\TransactionManager;
 
@@ -17,7 +18,7 @@ final class Transactions implements TransactionManager
     private bool $rollbackOnly = false;
 
     public function __construct(
-        private readonly Connection $client,
+        private readonly Client $client,
     ) {}
 
     public function isTransactionActive(): bool
@@ -27,7 +28,11 @@ final class Transactions implements TransactionManager
 
     public function beginTransaction(): void
     {
-        $this->client->beginTransaction();
+        try {
+            $this->client->beginTransaction();
+        } catch (PostgresException $error) {
+            throw Connection::failure($error, null, []);
+        }
         $this->rollbackOnly = false;
     }
 
@@ -36,12 +41,20 @@ final class Transactions implements TransactionManager
         if ($this->rollbackOnly) {
             throw new LogicException('The transaction is marked rollback-only.');
         }
-        $this->client->commit();
+        try {
+            $this->client->commit();
+        } catch (PostgresException $error) {
+            throw Connection::failure($error, null, []);
+        }
     }
 
     public function rollBack(): void
     {
-        $this->client->rollBack();
+        try {
+            $this->client->rollBack();
+        } catch (PostgresException $error) {
+            throw Connection::failure($error, null, []);
+        }
         $this->rollbackOnly = false;
     }
 

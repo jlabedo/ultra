@@ -19,6 +19,7 @@ Symfony is the reference integration. Packages can also run independently.
 | Compare the same decision over events and rows | Terms of Use with [event sourcing](examples/terms-of-use/README.md) or [stored state](examples/terms-of-use-state-store/README.md) |
 | Compare booking invariants across four implementations | [Coworking](examples/coworking/README.md) |
 | Reserve workshop seats using owner collections and query guards | [MappedTable with Symfony](examples/mapped-table-symfony/README.md) |
+| Run PostgreSQL queries and pipelines without Doctrine | [Ultra DBAL](docs/dbal/README.md) and [IAM demo](examples/iam/bin/demo.php) |
 | Trace buffered operations through PostgreSQL | [MappedTable SQL](examples/mapped-table-sql/README.md) |
 | Project order events into a mapped table | [Symfony event sourcing](examples/symfony-event-sourcing/README.md) |
 | Recalculate eligibility from changing requirements | [Compliance](examples/compliance/README.md) |

@@ -7,7 +7,7 @@ namespace Ultra\MappedTable\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
-use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal\UniqueConstraintViolation;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -58,7 +58,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             static::assertFalse($fixture->stored('c'));
             static::assertTrue($fixture->unit()->hasPendingChanges());
             if ($sentViolation) {
-                static::assertInstanceOf(DatabaseException::class, $error->getPrevious());
+                static::assertInstanceOf(UniqueConstraintViolation::class, $error->getPrevious());
                 static::assertSame('23505', $error->getPrevious()->sqlState);
                 static::assertSame(['c', 'current'], $error->getPrevious()->params);
             } else {

@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace IamExample\Infrastructure;
 
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\TransactionIsolationLevel;
 use IamExample\Administration;
 use IamExample\Authorization;
 use IamExample\Infrastructure\Rows\IamSchema;
@@ -18,7 +16,7 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal\Connection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
@@ -33,7 +31,6 @@ use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateRowSets;
 use Ultra\StateStore\StateStore;
 use Ultra\Time\ClockInterface;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -70,7 +67,7 @@ final readonly class Runtime
             }
         }
         $metadataFactory = new StateMetadataFactory($shapes);
-        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
+        $adapter = new PostgresMappedTableAdapter($connection);
         $metadata = [];
         foreach ($classes as $class) {
             $metadata[$class] = $metadataFactory->create($class)->toArray();
@@ -100,10 +97,7 @@ final readonly class Runtime
             $normalizer,
         );
         $this->authorizationGuard = $mappedTables->queryGuard('iam_authorization');
-        $this->unitOfWork = new UnitOfWork(
-            $mappedTables,
-            $transactions ?? new DbalTransactionManager($connection, TransactionIsolationLevel::READ_COMMITTED),
-        );
+        $this->unitOfWork = new UnitOfWork($mappedTables, $transactions ?? $connection->transactions());
         $this->authorization = new Authorization($connection, $clock);
         $this->administration = new Administration(
             $this->states,

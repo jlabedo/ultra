@@ -6,6 +6,7 @@ namespace Ultra\Postgres_DBAL;
 
 use Doctrine\DBAL\Connection as DbalConnection;
 use Doctrine\DBAL\Exception\DriverException;
+use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\PostgresException;
@@ -33,7 +34,31 @@ final readonly class Pipeline
     /** Borrow the current session on each operation while Doctrine keeps transaction ownership. */
     public function connection(int $size = NativeConnection::DEFAULT_PIPELINE_SIZE): NativeConnection
     {
-        return new NativeConnection($this->client(...), $size, new DbalTransactionManager($this->connection));
+        $transactions = new DbalTransactionManager($this->connection, convertException: self::failure(...));
+
+        return new NativeConnection($this->borrow(...), $size, $transactions);
+    }
+
+    private function borrow(): Client
+    {
+        try {
+            return $this->client();
+        } catch (DriverException $error) {
+            throw self::failure($error);
+        }
+    }
+
+    private static function failure(DriverException $error): DatabaseException
+    {
+        $native = $error->getPrevious()?->getPrevious();
+
+        return DatabaseException::fromSqlState(
+            $error->getSQLState(),
+            null,
+            [],
+            $error,
+            $native instanceof PostgresException ? $native->fields['n'] ?? null : null,
+        );
     }
 
     /** @return list<int> Counts for commands completed before the failure, in submission order. */
