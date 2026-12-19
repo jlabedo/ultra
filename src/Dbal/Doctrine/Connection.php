@@ -6,6 +6,7 @@ namespace Ultra\Dbal_Doctrine;
 
 use Doctrine\DBAL\Connection as Doctrine;
 use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use LogicException;
 use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
@@ -79,6 +80,10 @@ final class Connection implements Contract
     {
         if ($this->busy) {
             throw new LogicException('Connection is busy.');
+        }
+        // Platform discovery can open the session. Keep construction and offline tooling lazy.
+        if (!$this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            throw new \InvalidArgumentException('Ultra DBAL requires PostgreSQL.');
         }
     }
 }

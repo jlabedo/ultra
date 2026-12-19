@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal\Tests;
 
+use Doctrine\DBAL\DriverManager;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -20,30 +21,58 @@ use Ultra\Postgres\Connection as Client;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Transaction\TransactionMode;
 
-/** Every scenario runs against both adapters on independent PostgreSQL sessions. */
+/** Shared scenarios run against both adapters on independent PostgreSQL sessions. */
 final class ConnectionTest extends TestCase
 {
-    /** @return iterable<string, array{bool}> */
+    /** @return iterable<string, array{string}> */
     public static function adapters(): iterable
     {
-        yield 'Doctrine' => [false];
-        yield 'native' => [true];
+        yield 'Doctrine' => ['doctrine'];
+        yield 'native' => ['native'];
+        if (extension_loaded('pgsql')) {
+            yield 'Doctrine ext-pgsql' => ['pgsql'];
+        }
     }
 
-    private function connection(bool $native): Connection
+    private function connection(string $adapter): Connection
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to exercise the DBAL adapters.');
         }
 
-        return $native ? new Native(new Client($dsn)) : new Doctrine(PostgresConnectionSupport::connection($dsn));
+        if ('native' === $adapter) {
+            return new Native(new Client($dsn));
+        }
+
+        $connection = PostgresConnectionSupport::connection($dsn);
+        if ('pgsql' === $adapter) {
+            $params = $connection->getParams();
+            unset($params['driverClass']);
+            $params['driver'] = 'pgsql';
+            $connection = DriverManager::getConnection($params);
+        }
+
+        return new Doctrine($connection);
+    }
+
+    public function test_doctrine_defers_platform_validation_and_rejects_non_postgres_sql(): void
+    {
+        $postgres = DriverManager::getConnection(['driver' => 'pdo_pgsql']);
+        new Doctrine($postgres);
+        self::assertFalse($postgres->isConnected());
+
+        $sqlite = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $db = new Doctrine($sqlite);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Ultra DBAL requires PostgreSQL.');
+        $db->execute('CREATE TABLE documents (id int)');
     }
 
     #[DataProvider('adapters')]
-    public function test_atomic_work_recovers_nested_pipeline_failures_and_preserves_earlier_writes(bool $native): void
+    public function test_atomic_work_recovers_nested_pipeline_failures_and_preserves_earlier_writes(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE entries (id int PRIMARY KEY)');
         $value = $db->atomic(static function () use ($db): int {
             $db->execute('INSERT INTO entries VALUES (1)');
@@ -74,9 +103,9 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_scalar_parameters_result_shapes_and_cursor_positions(bool $native): void
+    public function test_scalar_parameters_result_shapes_and_cursor_positions(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
         $name = Sql::identifier('a."b');
         $db->execute("CREATE TEMP TABLE {$name} (id int, value text)");
         self::assertSame(2, $db->execute("INSERT INTO {$name} VALUES (?, ?), (?, ?)", [1, null, 2, 'two']));
@@ -92,9 +121,30 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_await_and_scope_exit_run_abandoned_callbacks_and_keep_results(bool $native): void
+    public function test_bulk_reads_consume_only_the_remaining_rows_once(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
+        $sql = 'SELECT value FROM (VALUES (NULL::int), (42)) AS results(value) ORDER BY value NULLS FIRST';
+        $rows = $db->query($sql);
+        self::assertNull($rows->fetchOne());
+        self::assertSame([['value' => 42]], $rows->fetchAllAssociative());
+        self::assertSame([], $rows->fetchAllNumeric());
+
+        $rows = $db->query($sql);
+        self::assertSame([[null], [42]], $rows->fetchAllNumeric());
+        self::assertFalse($rows->fetchOne());
+        self::assertSame([], $rows->fetchAllAssociative());
+
+        $rows = $db->query($sql);
+        self::assertSame([['value' => null], ['value' => 42]], $rows->fetchAllAssociative());
+        self::assertFalse($rows->fetchAssociative());
+        self::assertSame([], $rows->fetchAllAssociative());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_await_and_scope_exit_run_abandoned_callbacks_and_keep_results(string $adapter): void
+    {
+        $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE pending (id int)');
         $tx = $db->transactions();
         $order = [];
@@ -128,9 +178,9 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_a_caught_validation_failure_cannot_escape_the_scope_or_commit(bool $native): void
+    public function test_a_caught_validation_failure_cannot_escape_the_scope_or_commit(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE pending (id int)');
         $failure = new RuntimeException('check failed');
         try {
@@ -152,9 +202,9 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_sql_failures_identify_the_command_and_leave_recovery_to_the_owner(bool $native): void
+    public function test_sql_failures_identify_the_command_and_leave_recovery_to_the_owner(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
         $sql = 'INSERT INTO pending VALUES (?)';
         $db->transactions()->beginTransaction();
@@ -176,9 +226,9 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_a_failed_join_marks_the_transaction_rollback_only(bool $native): void
+    public function test_a_failed_join_marks_the_transaction_rollback_only(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
         $db->execute('CREATE TEMP TABLE pending (id int)');
         $tx = $db->transactions();
         $tx->beginTransaction();
@@ -199,16 +249,16 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_pipelines_require_an_existing_transaction(bool $native): void
+    public function test_pipelines_require_an_existing_transaction(string $adapter): void
     {
         $this->expectException(LogicException::class);
-        $this->connection($native)->pipeline(static fn() => null);
+        $this->connection($adapter)->pipeline(static fn() => null);
     }
 
     #[DataProvider('adapters')]
-    public function test_scopes_are_exclusive_and_expire_on_exit(bool $native): void
+    public function test_scopes_are_exclusive_and_expire_on_exit(string $adapter): void
     {
-        $db = $this->connection($native);
+        $db = $this->connection($adapter);
         $db->transactions()->beginTransaction();
         $expired = $db->pipeline(static function (Pipeline $pipe) use ($db): Pipeline {
             try {
