@@ -147,10 +147,12 @@ final readonly class Parameters
         $this->anonymousParse ??= Wire::frame('P', "\0" . $this->sql . "\0\0\0");
         $this->anonymousBind ??= $this->bindHeader('');
 
-        return (
-            $this->anonymousParse
-            . $this->bind($this->anonymousBind, $values, $types)
-            . ($pipeline ? Session::DESCRIBE . Session::EXECUTE : Session::DESCRIBE . Session::EXECUTE . Session::SYNC)
+        return $this->bind(
+            $this->anonymousBind,
+            $values,
+            $types,
+            $this->anonymousParse,
+            $pipeline ? Session::DESCRIBE . Session::EXECUTE : Session::DESCRIBE . Session::EXECUTE . Session::SYNC,
         );
     }
 
@@ -161,11 +163,19 @@ final readonly class Parameters
     }
 
     /**
+     * Assemble adjacent messages with Bind to avoid copying a completed frame into a second string.
+     * Prepared statements need the Bind frame alone so they can reuse it across a pipeline boundary.
+     *
      * @param array<array-key, mixed> $values
      * @param array<int, int|null>|null $types Bound values and their types are already indexed by position.
      */
-    public function bind(string $payload, array $values, ?array $types = null): string
-    {
+    public function bind(
+        string $payload,
+        array $values,
+        ?array $types = null,
+        string $parse = '',
+        string $execute = '',
+    ): string {
         if (count($values) !== $this->count) {
             throw new InvalidArgumentException("Expected {$this->count} parameters.");
         }
@@ -181,6 +191,26 @@ final readonly class Parameters
             if (!array_is_list($values)) {
                 throw new InvalidArgumentException('Missing or duplicate PostgreSQL parameter.');
             }
+        }
+
+        // A single text or integer value needs no intermediate payload. Both length words
+        // and the two-byte result format count belong to Bind, unlike the adjacent messages.
+        if (1 === $this->count && null === $types && (is_string($values[0]) || is_int($values[0]))) {
+            $text = (string) $values[0];
+            if (str_contains($text, "\0")) {
+                throw new InvalidArgumentException('Use PARAM_LOB for binary data.');
+            }
+            $length = strlen($text);
+            return (
+                $parse
+                . 'B'
+                . pack('N', strlen($payload) + 10 + $length)
+                . $payload
+                . pack('N', $length)
+                . $text
+                . "\0\0"
+                . $execute
+            );
         }
 
         foreach ($values as $index => $value) {
@@ -211,11 +241,12 @@ final readonly class Parameters
             if (str_contains($text, "\0")) {
                 throw new InvalidArgumentException('Use PARAM_LOB for binary data.');
             }
-            $payload .= pack('N', strlen($text)) . $text;
+            $payload .= pack('N', strlen($text));
+            $payload .= $text;
         }
 
         // Length includes its own four bytes and the two-byte result format count.
-        return 'B' . pack('N', strlen($payload) + 6) . $payload . "\0\0";
+        return $parse . 'B' . pack('N', strlen($payload) + 6) . $payload . "\0\0" . $execute;
     }
 
     public static function binary(mixed $value): string

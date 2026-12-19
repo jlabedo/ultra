@@ -7,6 +7,7 @@ namespace Ultra\Postgres\Tests;
 use InvalidArgumentException;
 use Ultra\Postgres\PostgresException;
 use Ultra\Postgres\Result;
+use Ultra\Postgres\Statement;
 
 final class PipelineTest extends PostgresTestCase
 {
@@ -47,6 +48,40 @@ final class PipelineTest extends PostgresTestCase
         self::assertSame(2, $one->fetchColumn());
         self::assertFalse($one->nextRowset());
         self::assertSame(1, $previous->fetchColumn());
+    }
+
+    public function test_single_parameters_preserve_byte_lengths_and_bound_types_across_executions(): void
+    {
+        $sql = 'SELECT :label::text';
+        $label = str_repeat("café '?", 2048);
+        $prepared = $this->db->prepare($sql);
+        $prepared->bindValue('label', '007', Statement::PARAM_INT);
+        [$text, $typed, $empty, $integer, $null] = $this->db->pipeline([
+            [$sql, ['label' => $label]],
+            $prepared,
+            [$prepared, [':label' => '']],
+            [$sql, ['label' => PHP_INT_MIN]],
+            [$prepared, ['label' => null]],
+        ]);
+        self::assertSame($label, $text->fetchColumn());
+        self::assertSame('7', $typed->fetchColumn());
+        self::assertSame('', $empty->fetchColumn());
+        self::assertSame((string) PHP_INT_MIN, $integer->fetchColumn());
+        self::assertNull($null->fetchColumn());
+        self::assertSame($label, $prepared->executeQuery(['label' => $label])->fetchColumn());
+        self::assertSame('7', $prepared->executeQuery()->fetchColumn());
+    }
+
+    public function test_single_text_parameter_rejects_a_zero_byte_before_sending_the_batch(): void
+    {
+        $this->db->exec('CREATE TEMP SEQUENCE seen');
+        try {
+            $this->db->pipeline(["SELECT nextval('seen')", ['SELECT ?::text', ["a\0b"]]]);
+            self::fail('Expected a binding error.');
+        } catch (InvalidArgumentException $error) {
+            self::assertStringContainsString('PARAM_LOB', $error->getMessage());
+        }
+        self::assertSame(1, $this->db->query("SELECT nextval('seen')")->fetchColumn());
     }
 
     public function test_error_rolls_back_implicit_work_skips_the_tail_and_resynchronizes(): void
