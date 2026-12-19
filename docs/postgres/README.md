@@ -90,10 +90,17 @@ one and its parameters. Each item runs one command. A bare statement uses its bo
 The client builds the batch before sending it. PostgreSQL receives extended-protocol commands with
 a single final Sync and executes them sequentially. A named statement first used in the batch is
 parsed once, even when it appears multiple times. SQL strings use unnamed statements.
-There is no per-command round trip.
-Large writes drain incoming data concurrently. The call returns one independent result per item in order.
-The driver buffers wire rows and decodes them on fetch. Bound the batch size by both request and result
-volume. Use separate calls for dependent parameters or streaming COPY.
+There is no per-command round trip. The call returns one independent result per item in order.
+
+The socket stays non-blocking from the first write through the final Sync, even for small batches.
+When a write cannot finish, the driver waits for either direction to become ready and buffers
+incoming replies while sending the remaining bytes. This prevents a large early result from
+blocking the server while the client is still sending later commands. Once Sync is fully sent,
+the driver can use blocking reads to finish the exchange.
+
+The PHP call waits for completion. The driver buffers wire rows and decodes them on fetch.
+Bound the batch size by both request and result volume. Use separate calls for dependent
+parameters or streaming COPY.
 
 Without explicit transaction commands, the batch runs in one implicit transaction. On a server error
 PostgreSQL skips the remaining commands and rolls back that transaction. Within an existing transaction

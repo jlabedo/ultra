@@ -47,8 +47,15 @@ $db = new Ultra\Dbal_Doctrine\Connection($doctrine);
 ```
 
 For a standalone [native client](../postgres/README.md), the native adapter streams commands
-within a pipeline and synchronizes groups of up to
-64 commands by default. Set `pipelineSize: 1` for validation before each subsequent command.
+within a pipeline and synchronizes groups of up to 64 commands by default. Set `pipelineSize: 1`
+for validation before each subsequent command. The adapter also synchronizes before adding a
+command that would push a nonempty group over 1 MiB of encoded requests. A larger command can
+run alone. This limit does not bound result sizes.
+
+The [driver](../postgres/README.md#pipeline) can read early replies to make room for more writes.
+Reading ahead does not resolve futures or invoke `then()` callbacks. The adapter processes them
+in order when it synchronizes the group. Submitting a command can therefore wait for socket
+capacity or for a previous group to finish.
 
 ```php
 $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 64);
