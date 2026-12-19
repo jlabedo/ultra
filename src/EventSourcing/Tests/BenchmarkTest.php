@@ -116,18 +116,19 @@ final class BenchmarkTest extends PostgresStorageTestCase
     /** @return array<string, int|string> */
     private function parameters(string $implementation, string $lockStrategy): array
     {
-        return [
-            'datasetVersion' => 1,
-            'implementation' => $implementation,
-            'lockStrategy' => $lockStrategy,
-            'indexState' => 'maintained',
-            // Small histories still cover every query shape and both single-page and paginated reads.
-            'seedEvents' => 100,
-            'seedBatchSize' => 100,
-            'pageSize' => 2,
-            'streamCount' => 3,
-            'writeBatchSize' => 2,
-            'driver' => 'pdo_pgsql',
-        ];
+        foreach (new PostgresEventStoreBench()->variants() as $params) {
+            if ($params['implementation'] === $implementation && $params['lockStrategy'] === $lockStrategy) {
+                // Preserve the measured driver and adapter while keeping the history small and paginated.
+                return [
+                    ...$params,
+                    'seedEvents' => 100,
+                    'pageSize' => 2,
+                    'streamCount' => 3,
+                    'writeBatchSize' => 2,
+                ];
+            }
+        }
+
+        self::fail("Missing benchmark variant for {$implementation}/{$lockStrategy}.");
     }
 }

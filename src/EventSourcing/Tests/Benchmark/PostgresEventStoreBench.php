@@ -6,6 +6,7 @@ namespace Ultra\EventStore\Tests\Benchmark;
 
 use Doctrine\DBAL\Connection;
 use PhpBench\Attributes as Bench;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
@@ -14,13 +15,14 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreSchemaDefinition;
+use Ultra\Postgres_DBAL\Driver;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 
 /**
  * Each PHPBench iteration owns a fresh dataset. Hooks and correctness checks are outside timed revolutions.
  * @phpstan-type Parameters array{
- *     datasetVersion: int, implementation: string, lockStrategy: string, indexState: string, driver: string,
+ *     datasetVersion: int, implementation: string, lockStrategy: string, indexState: string, driver: string, adapter: 'native'|'doctrine',
  *     seedEvents: int, seedBatchSize: int, pageSize: int, streamCount: int, writeBatchSize: int,
  *     scenario?: string, readMode?: string, conditionCount?: int
  * }
@@ -231,6 +233,11 @@ final class PostgresEventStoreBench
         $connection = PostgresConnectionSupport::connection(
             getenv('ULTRA_TEST_POSTGRES_DSN') ?: 'pdo-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test',
         );
+        $driver = PostgresConnectionSupport::driverName($connection);
+        $adapter = getenv('ULTRA_BENCH_DBAL') ?: (Driver::class === $driver ? 'native' : 'doctrine');
+        if ('doctrine' !== $adapter && ('native' !== $adapter || Driver::class !== $driver)) {
+            throw new \InvalidArgumentException('Use doctrine or, with the Ultra driver, native for ULTRA_BENCH_DBAL.');
+        }
         foreach (PostgresTestSupport::supportedImplementations() as $implementation) {
             foreach (PostgresTestSupport::supportedLockStrategies() as $lockStrategy) {
                 $params = [
@@ -243,7 +250,8 @@ final class PostgresEventStoreBench
                     'pageSize' => self::positiveEnvironment('ULTRA_BENCH_PAGE_SIZE', 1000),
                     'streamCount' => self::positiveEnvironment('ULTRA_BENCH_STREAM_COUNT', 200),
                     'writeBatchSize' => 1,
-                    'driver' => PostgresConnectionSupport::driverName($connection),
+                    'driver' => $driver,
+                    'adapter' => $adapter,
                 ];
                 // PHPBench matches baselines by parameter-set name, not by parameter values.
                 $fingerprint = substr(hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)), 0, 10);
@@ -315,8 +323,11 @@ final class PostgresEventStoreBench
             foreach ($this->schema->createStatements() as $statement) {
                 $this->connection->executeStatement($statement);
             }
+            $sql = 'doctrine' === $params['adapter']
+                ? new DoctrineConnection($this->connection)
+                : PostgresTestSupport::sql($this->connection);
             $this->store = PostgresTestSupport::storeForImplementation(
-                $this->connection,
+                $sql,
                 $this->prefix,
                 $params['implementation'],
                 lockStrategy: $params['lockStrategy'],
