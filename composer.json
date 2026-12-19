@@ -11,7 +11,6 @@
     ],
     "require": {
         "php": ">=8.5",
-        "doctrine/dbal": "^4.0",
         "phpstan/phpdoc-parser": "^2.0",
         "psr/clock": "^1.0",
         "psr/container": "^2.0",
@@ -24,6 +23,7 @@
         "symfony/uid": "7.*|8.*"
     },
     "require-dev": {
+        "doctrine/dbal": "^4.0",
         "doctrine/orm": "^3.5",
         "opis/closure": "^4.0",
         "symfony/process": "7.*|8.*",
@@ -36,7 +36,6 @@
         "ultra/code-generation": "self.version",
         "ultra/container": "self.version",
         "ultra/dbal": "self.version",
-        "ultra/dbal-doctrine": "self.version",
         "ultra/dbal-postgres": "self.version",
         "ultra/event-sourced-state": "self.version",
         "ultra/event-sourced-state-compiler": "self.version",
@@ -55,7 +54,6 @@
         "ultra/personal-data": "self.version",
         "ultra/personal-data-postgres": "self.version",
         "ultra/postgres": "self.version",
-        "ultra/postgres-dbal": "self.version",
         "ultra/projection": "self.version",
         "ultra/projection-postgres": "self.version",
         "ultra/schema": "self.version",
@@ -64,10 +62,12 @@
         "ultra/stateful-message-handling": "self.version",
         "ultra/symfony-bundle": "self.version",
         "ultra/testing-in-memory": "self.version",
-        "ultra/testing-postgres": "self.version",
         "ultra/time": "self.version",
         "ultra/transaction": "self.version",
         "ultra/unit-of-work": "self.version"
+    },
+    "suggest": {
+        "doctrine/dbal": "Install ^4.0 for the Doctrine adapter, PostgreSQL driver for Doctrine and PostgreSQL test helpers."
     },
     "minimum-stability": "dev",
     "prefer-stable": true,

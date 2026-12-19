@@ -21,9 +21,22 @@ final class ComposerConsumerTest extends TestCase
         mkdir($this->directory, 0o777, true);
     }
 
-    public function test_the_complete_package_runs_without_development_dependencies(): void
+    public function test_the_complete_package_runs_on_native_postgres_without_doctrine_or_dev_dependencies(): void
     {
-        $manifest = [
+        $this->runConsumer($this->completePackage(), 'smoke.php');
+    }
+
+    public function test_the_complete_package_shares_doctrine_transactions_when_dbal_is_requested(): void
+    {
+        $manifest = $this->completePackage();
+        $manifest['require']['doctrine/dbal'] = '^4.0';
+        $this->runConsumer($manifest, 'doctrine.php');
+    }
+
+    /** @return array{require: array<string, string>, ...} */
+    private function completePackage(): array
+    {
+        return [
             'name' => 'ultra-verification/consumer',
             'repositories' => [[
                 'type' => 'path',
@@ -35,7 +48,6 @@ final class ComposerConsumerTest extends TestCase
             ],
             'config' => ['allow-plugins' => false],
         ];
-        $this->runConsumer($manifest, 'smoke.php');
     }
 
     public function test_schema_generates_and_validates_history_without_a_database_adapter(): void

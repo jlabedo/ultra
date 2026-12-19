@@ -2,6 +2,14 @@
 
 declare(strict_types=1);
 
+use Composer\InstalledVersions;
+use Symfony\Component\DependencyInjection\Reference;
+use Ultra\Dbal\Connection;
+use Ultra\Dbal\Pipeline;
+use Ultra\Dbal_Postgres\Connection as NativeConnection;
+use Ultra\Postgres\Connection as Client;
+use Ultra\Transaction\TransactionManager;
+
 require __DIR__ . '/vendor/autoload.php';
 
 final readonly class ConsumerRecord
@@ -39,7 +47,33 @@ verify(class_exists(Ultra\MessageHandling\Command\DrainQueueCommand::class), 'Qu
 verify(class_exists(Ultra\EventStore_Postgres\PostgresEventStoreHStore::class), 'PostgreSQL event store missing.');
 verify(class_exists(Ultra\StateStore\StateStore::class), 'StateStore missing.');
 
-verify(class_exists(Doctrine\DBAL\DriverManager::class), 'DBAL missing.');
-verify(!Composer\InstalledVersions::isInstalled('phpunit/phpunit'), 'Development tools were installed.');
+verify(!InstalledVersions::isInstalled('phpunit/phpunit'), 'Development tools were installed.');
+foreach (['doctrine/dbal', 'ultra/dbal-doctrine', 'ultra/postgres-dbal', 'ultra/testing-postgres'] as $package) {
+    verify(!InstalledVersions::isInstalled($package), 'Unexpected package provided by Ultra: ' . $package);
+}
+
+$dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+verify(false !== $dsn && '' !== $dsn, 'Set ULTRA_TEST_POSTGRES_DSN to exercise the native connection.');
+$container->registerExtension($bundle->getContainerExtension());
+$container->register(Client::class)->setArguments([$dsn]);
+$container
+    ->register(Connection::class, NativeConnection::class)
+    ->setArguments([new Reference(Client::class)])
+    ->setPublic(true);
+$container->loadFromExtension('ultra', [
+    'event_store' => ['postgres' => []],
+    'projection' => ['postgres' => []],
+]);
+$container->setAlias('app.transactions', TransactionManager::class)->setPublic(true);
+$container->compile();
+$db = $container->get(Connection::class);
+$transactions = $container->get('app.transactions');
+$transactions->transactional(static function () use ($db): void {
+    $db->pipeline(static function (Pipeline $pipe): void {
+        $pipe->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)');
+        $pipe->execute('INSERT INTO documents VALUES (?)', [42]);
+    });
+});
+verify(42 === $db->query('SELECT id FROM documents')->fetchOne(), 'Native pipeline did not commit.');
 
 echo "Consumer smoke passed.\n";
