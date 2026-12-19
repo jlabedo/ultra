@@ -33,11 +33,13 @@ final readonly class Connection implements Contract
         if ($pipelineSize < 1) {
             throw new InvalidArgumentException('Pipeline size must be positive.');
         }
-        $this->transactions = $client instanceof Client
-            ? new Transactions($client)
-            : $transactions ?? throw new InvalidArgumentException(
-                'A borrowed session requires its transaction manager.',
-            );
+        if (null === $transactions) {
+            if (!$client instanceof Client) {
+                throw new InvalidArgumentException('A borrowed session requires its transaction manager.');
+            }
+            $transactions = new Transactions($client);
+        }
+        $this->transactions = $transactions;
     }
 
     public function transactions(): TransactionManager

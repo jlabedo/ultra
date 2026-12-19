@@ -56,7 +56,7 @@ final class Connection implements Contract
             throw new LogicException('A pipeline requires an active transaction.');
         }
         // A private executor keeps using the very same Doctrine session and middleware.
-        $pipeline = new Pipeline(new self($this->connection));
+        $pipeline = new Pipeline(clone $this);
         $this->busy = true;
         try {
             $value = $work($pipeline);

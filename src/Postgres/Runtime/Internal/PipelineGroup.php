@@ -19,8 +19,6 @@ final class PipelineGroup
     private array $names = [];
     /** @var list<RowSet> Only completed commands preceding an ErrorResponse. */
     public array $completed = [];
-    /** @var array<string, Statement> Preserve cached column descriptions until ReadyForQuery. */
-    public array $releases = [];
     private int $bytes = 0;
 
     public function __construct(
@@ -49,9 +47,6 @@ final class PipelineGroup
                 $request = $sql->request($bind, $this->names);
             }
         }
-        if ($sql instanceof Statement) {
-            $sql->preparation->pending = $this;
-        }
         $this->preparations[] = $sql instanceof Statement ? $sql->preparation : null;
         $this->session->send($this, $request, 0 === $this->bytes);
         $this->bytes += strlen($request);
@@ -69,16 +64,6 @@ final class PipelineGroup
 
     public function reset(): void
     {
-        foreach ($this->preparations as $preparation) {
-            if (null === $preparation) {
-                continue;
-            }
-            $preparation->pending = null;
-        }
-        foreach ($this->releases as $statement) {
-            $statement->release();
-        }
-        $this->releases = [];
         $this->names = [];
         $this->preparations = [];
         $this->bytes = 0;

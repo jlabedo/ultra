@@ -7,6 +7,7 @@ namespace Ultra\Postgres\Tests;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\ParameterType;
+use Ultra\Dbal\Pipeline as Commands;
 use Ultra\Postgres\Connection;
 use Ultra\Postgres\Internal\Startup;
 use Ultra\Postgres_DBAL\Driver;
@@ -35,6 +36,26 @@ final class DbalTest extends PostgresTestCase
         }
         $dbal->rollBack();
         self::assertSame([], $dbal->fetchAllAssociative('TABLE transfer'));
+    }
+
+    public function test_borrowed_connection_follows_doctrine_reconnections_and_transaction_boundaries(): void
+    {
+        $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
+        $borrowed = new Pipeline($dbal)->connection();
+        $pid = $borrowed->query('SELECT pg_backend_pid()')->fetchOne();
+        $dbal->close();
+        $dbal->executeStatement('CREATE TEMP TABLE transfer (id int)');
+        $current = $dbal->fetchOne('SELECT pg_backend_pid()');
+        self::assertNotSame($pid, $current);
+        self::assertSame($current, $borrowed->query('SELECT pg_backend_pid()')->fetchOne());
+
+        $dbal->beginTransaction();
+        self::assertTrue($borrowed->transactions()->isTransactionActive());
+        $borrowed->pipeline(static fn(Commands $pipe) => $pipe->execute('INSERT INTO transfer VALUES (?)', [42]));
+        self::assertSame(42, $dbal->fetchOne('TABLE transfer'));
+        $dbal->rollBack();
+        self::assertFalse($borrowed->transactions()->isTransactionActive());
+        self::assertSame([], $borrowed->query('TABLE transfer')->fetchAllNumeric());
     }
 
     public function test_pipeline_translates_immediate_and_deferred_errors_with_the_failing_query_when_known(): void

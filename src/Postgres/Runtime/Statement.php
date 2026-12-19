@@ -53,11 +53,6 @@ final class Statement extends Result
     public function release(): void
     {
         $preparation = $this->preparation;
-        if (null !== $preparation->pending && '' !== $preparation->name) {
-            $preparation->pending->releases[$preparation->name] = $this;
-
-            return;
-        }
         if ('' !== $preparation->name && $preparation->parsed) {
             $this->session->release($preparation->name);
             $preparation->parsed = false;
