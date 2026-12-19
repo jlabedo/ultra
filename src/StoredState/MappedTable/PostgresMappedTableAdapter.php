@@ -12,6 +12,8 @@ use Ultra\Postgres_DBAL\Pipeline;
 
 final class PostgresMappedTableAdapter extends MappedTableAdapter
 {
+    public const int DEFAULT_PIPELINE_SIZE = 64;
+
     private const int MAX_GUARD_LOCK_BATCH_SIZE = 1000;
 
     private readonly ?Pipeline $pipeline;
@@ -20,12 +22,16 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
     public function __construct(
         private readonly Connection $connection,
         bool $pipeline = false,
+        int $pipelineSize = self::DEFAULT_PIPELINE_SIZE,
     ) {
+        if ($pipelineSize < 1) {
+            throw new \InvalidArgumentException('Pipeline size must be positive.');
+        }
         if ($pipeline && !class_exists(Pipeline::class)) {
             throw new \LogicException('Install ultra/postgres-dbal to enable pipelining.');
         }
         $this->pipeline = $pipeline ? new Pipeline($connection) : null;
-        $this->execution = new PostgresFlush($connection, $this->pipeline);
+        $this->execution = new PostgresFlush($connection, $this->pipeline, $pipelineSize);
     }
 
     public function assertActiveTransaction(): void
@@ -42,7 +48,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
             parent::flush($plans);
             $this->execution->synchronize();
         } finally {
-            $this->execution->discard();
+            $this->execution->reset();
         }
     }
 

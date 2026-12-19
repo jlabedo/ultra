@@ -319,7 +319,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $this->execution->statement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
             $params,
-            requireCount: false,
         );
     }
 
@@ -549,19 +548,18 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $branches[] = '(' . implode(' AND ', $where) . ')';
             array_push($params, ...$values);
         }
-        $affected = $this->execution->statement(
+        $count = count($updates);
+        $this->execution->statement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' OR ', $branches)),
             $params,
-            requireCount: !$updates[0]->allowMissing,
-        );
-        if (!$updates[0]->allowMissing && $affected !== count($updates)) {
-            throw new ConcurrencyException(sprintf(
+            $updates[0]->allowMissing ? null : $count,
+            fn(int $affected): string => sprintf(
                 'Batch delete failed for table "%s": expected %d deletions, got %d.',
                 $this->tableName,
-                count($updates),
+                $count,
                 $affected,
-            ));
-        }
+            ),
+        );
     }
 
     /** @param list<RowUpdatePlan> $updates */
@@ -606,7 +604,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $tuples[] = '(' . implode(', ', $placeholders) . ')';
         }
-        $affected = $this->execution->statement(
+        $count = count($updates);
+        $this->execution->statement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) DO NOTHING',
                 $this->sql->table,
@@ -615,14 +614,13 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $this->sql->conflictKey,
             ),
             $params,
-        );
-        if ($affected !== count($updates)) {
-            throw new ConcurrencyException(sprintf(
+            $count,
+            fn(int $affected): string => sprintf(
                 'Batch insert failed for table "%s": %d rows already existed.',
                 $this->tableName,
-                count($updates) - $affected,
-            ));
-        }
+                $count - $affected,
+            ),
+        );
     }
 
     /** @param list<RowUpdatePlan> $updates */
@@ -660,7 +658,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $action .= ' WHERE ' . $this->sql->scopePredicate;
         }
-        $affected = $this->execution->statement(
+        $this->execution->statement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) %s',
                 $this->sql->table . ([] === $first->increments && !$scoped ? '' : ' AS mapped_target'),
@@ -670,11 +668,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $action,
             ),
             $params,
-            requireCount: $scoped,
+            $scoped ? count($updates) : null,
+            fn(int $affected): string => sprintf('Scoped upsert failed for table "%s".', $this->tableName),
         );
-        if ($scoped && count($updates) !== $affected) {
-            throw new ConcurrencyException(sprintf('Scoped upsert failed for table "%s".', $this->tableName));
-        }
     }
 
     /**
@@ -754,7 +750,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$expressions[$index]->values);
             }
         }
-        $affected = $this->execution->statement(
+        $count = count($updates);
+        $this->execution->statement(
             sprintf(
                 'UPDATE %s AS mapped_target SET %s FROM (VALUES %s) AS incoming (%s) WHERE %s',
                 $this->sql->table,
@@ -764,16 +761,14 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 implode(' AND ', $where),
             ),
             $params,
-            requireCount: !$first->allowMissing,
-        );
-        if (!$first->allowMissing && (int) $affected !== count($updates)) {
-            throw new ConcurrencyException(sprintf(
+            $first->allowMissing ? null : $count,
+            fn(int $affected): string => sprintf(
                 'Batch conditional update failed for table "%s": expected %d updates, got %d.',
                 $this->tableName,
-                count($updates),
-                (int) $affected,
-            ));
-        }
+                $count,
+                $affected,
+            ),
+        );
     }
 
     /**
@@ -1021,21 +1016,18 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function flushDelete(RowUpdatePlan $update): void
     {
         [$where, $params] = $this->conditionalWhere($update);
-        $affected = $this->execution->statement(
+        $this->execution->statement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' AND ', $where)),
             $params,
-            requireCount: !$update->allowMissing,
+            $update->allowMissing ? null : 1,
+            fn(int $affected): string => $this->conflictMessage('Conditional delete failed', $update),
         );
-
-        if (!$update->allowMissing && 1 !== $affected) {
-            throw $this->concurrency('Conditional delete failed', $update);
-        }
     }
 
     private function flushInsert(RowUpdatePlan $update): void
     {
         [$columns, $params] = $this->insertValues($update);
-        $affected = $this->execution->statement(
+        $this->execution->statement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING',
                 $this->sql->table,
@@ -1044,11 +1036,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $this->sql->conflictKey,
             ),
             $params,
+            1,
+            fn(int $affected): string => $this->conflictMessage(
+                'Insert failed because the row already exists',
+                $update,
+            ),
         );
-
-        if (1 !== $affected) {
-            throw $this->concurrency('Insert failed because the row already exists', $update);
-        }
     }
 
     private function flushReplace(RowUpdatePlan $update): void
@@ -1076,15 +1069,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         [$where, $whereParams] = $this->conditionalWhere($update);
         array_push($params, ...$whereParams);
 
-        $affected = $this->execution->statement(
+        $this->execution->statement(
             sprintf('UPDATE %s SET %s WHERE %s', $this->sql->table, implode(', ', $set), implode(' AND ', $where)),
             $params,
-            requireCount: !$update->allowMissing,
+            $update->allowMissing ? null : 1,
+            fn(int $affected): string => $this->conflictMessage('Conditional update failed', $update),
         );
-
-        if (!$update->allowMissing && 1 !== $affected) {
-            throw $this->concurrency('Conditional update failed', $update);
-        }
     }
 
     /** @return array{list<string>, list<mixed>} */
@@ -1203,13 +1193,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $key->assertColumns($this->keyColumns());
     }
 
-    private function concurrency(string $message, RowUpdatePlan $update): ConcurrencyException
+    private function conflictMessage(string $message, RowUpdatePlan $update): string
     {
-        return new ConcurrencyException(sprintf(
-            '%s for table "%s" and key %s.',
-            $message,
-            $this->tableName,
-            $update->key,
-        ));
+        return sprintf('%s for table "%s" and key %s.', $message, $this->tableName, $update->key);
     }
 }

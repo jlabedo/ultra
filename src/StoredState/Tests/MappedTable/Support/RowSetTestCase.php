@@ -35,6 +35,7 @@ abstract class RowSetTestCase extends TestCase
     {
         yield from self::backends();
         yield 'Postgres pipeline' => ['pipeline'];
+        yield 'Postgres one command per pipeline' => ['strict'];
     }
 
     protected static function postgresDsn(?string $scheme): string
@@ -47,6 +48,18 @@ abstract class RowSetTestCase extends TestCase
         return null === $scheme ? $dsn : $scheme . substr($dsn, strpos($dsn, ':'));
     }
 
+    /** Use a dedicated session for tests that inspect server state or install temporary objects. */
+    protected function pipelineFixture(int $size): RowSetFixture
+    {
+        $db = PostgresConnectionSupport::connection(self::postgresDsn('ultra-pgsql'));
+
+        return $this->fixture(
+            'pipeline',
+            storage: $db,
+            adapter: new PostgresMappedTableAdapter($db, pipeline: true, pipelineSize: $size),
+        );
+    }
+
     /** @param list<string> $keyColumns @param array<string, ColumnDefinition|ColumnType|SqlType|string> $columnTypes */
     protected function fixture(
         string $backend = 'memory',
@@ -56,11 +69,13 @@ abstract class RowSetTestCase extends TestCase
         Connection|InMemoryRowDatabase|null $storage = null,
         ?MappedTableAdapter $adapter = null,
     ): RowSetFixture {
-        if (null === $storage && in_array($backend, ['postgres', 'pipeline'], true)) {
-            $pipeline = 'pipeline' === $backend;
+        if (null === $storage && in_array($backend, ['postgres', 'pipeline', 'strict'], true)) {
+            $pipeline = 'postgres' !== $backend;
             $storage = PostgresConnectionSupport::sharedConnection(self::postgresDsn($pipeline ? 'ultra-pgsql' : null));
             if ($pipeline) {
-                $adapter ??= new PostgresMappedTableAdapter($storage, pipeline: true);
+                $adapter ??= 'strict' === $backend
+                    ? new PostgresMappedTableAdapter($storage, pipeline: true, pipelineSize: 1)
+                    : new PostgresMappedTableAdapter($storage, pipeline: true);
             }
         }
         $storage ??= new InMemoryRowDatabase();

@@ -65,6 +65,33 @@ final class PersistenceLockingTest extends RowSetTestCase
         }
     }
 
+    public function test_a_pipeline_conflict_keeps_check_locks_until_the_caller_rolls_back(): void
+    {
+        $fixture = $this->fixture('pipeline');
+        $fixture->seed(['id' => 'read', 'status' => 'open']);
+        $fixture->rows->withKey('read')->expectColumnValue('status', 'open');
+        $fixture->rows->withKey('missing')->setColumn('status', 'closed');
+        $connection = $fixture->connection();
+        $connection->beginTransaction();
+        try {
+            $fixture->unit()->flush();
+            static::fail('A missing row must reject the update.');
+        } catch (ConcurrencyException) {
+            $other = PostgresConnectionSupport::sharedConnection(self::postgresDsn(null), 'competing');
+            $sql = 'SELECT id FROM ' . $fixture->tableName . ' FOR UPDATE NOWAIT';
+            try {
+                $other->fetchOne($sql);
+                static::fail('The earlier row check must still hold its lock.');
+            } catch (DriverException $error) {
+                static::assertSame('55P03', $error->getSQLState());
+            }
+        } finally {
+            $connection->rollBack();
+            $fixture->unit()->clear();
+        }
+        static::assertSame('read', $other->fetchOne($sql));
+    }
+
     public function test_two_transactions_can_flush_an_absence_check_for_the_same_key(): void
     {
         $fixture = $this->fixture('postgres', protectAbsentKeys: true);

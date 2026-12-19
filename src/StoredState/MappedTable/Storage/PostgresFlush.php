@@ -5,25 +5,33 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Storage;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\DriverException;
 use Ultra\Postgres\Result;
+use Ultra\Postgres\Statement;
 use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
-/**
- * @internal Shared by the tables in one adapter. Only the last command of a pipeline
- * may have a result that PHP needs to validate before the next command runs.
- */
+/** @internal Shared by all tables in one adapter. Validate row counts in command order at each synchronization. */
 final class PostgresFlush
 {
-    private const int MAX_COMMANDS = 64;
     private const int MAX_BYTES = 1_048_576;
+    private const int MAX_TEMPLATES = 64;
+    private const int MAX_TEMPLATE_BYTES = 8192;
+    private const int MAX_TEMPLATE_PARAMS = 256;
 
-    /** @var list<array{string, list<mixed>}> */
+    /** @var array<string, Statement|null> A null entry marks the first use of a template in this flush. */
+    private array $statements = [];
+
+    /** @var list<array{string|Statement, list<mixed>}> */
     private array $pending = [];
+    /** @var array<int, array{int, \Closure(int): string}> Expected count and conflict message by command index. */
+    private array $checks = [];
     private int $bytes = 0;
 
     public function __construct(
         private readonly Connection $connection,
         private readonly ?Pipeline $pipeline,
+        private readonly int $pipelineSize,
     ) {}
 
     /** @param list<mixed> $params */
@@ -34,28 +42,35 @@ final class PostgresFlush
 
             return;
         }
-        $this->statement($sql, $params, requireCount: false);
+        $this->statement($sql, $params);
     }
 
     /**
      * @param list<mixed> $params
-     * @return ($requireCount is true ? int|numeric-string : int|numeric-string|null)
+     * @param (\Closure(int): string)|null $conflict Message for an unexpected affected row count.
      */
-    public function statement(string $sql, array $params, bool $requireCount = true): int|string|null
+    public function statement(string $sql, array $params, ?int $expected = null, ?\Closure $conflict = null): void
     {
-        if (null === $this->pipeline || $requireCount && [] === $this->pending) {
-            return $this->connection->executeStatement($sql, $params);
+        if (null !== $expected && null === $conflict) {
+            throw new \LogicException('A checked statement requires a conflict message.');
+        }
+
+        if (null === $this->pipeline) {
+            $affected = (int) $this->connection->executeStatement($sql, $params);
+            if (null !== $expected && $affected !== $expected) {
+                throw new ConcurrencyException($conflict($affected));
+            }
+
+            return;
         }
 
         $this->enqueue($sql, $params);
-        if ($requireCount) {
-            return $this->send()->rowCount();
+        if (null !== $expected) {
+            $this->checks[count($this->pending) - 1] = [$expected, $conflict];
         }
-        if (count($this->pending) >= self::MAX_COMMANDS || $this->bytes >= self::MAX_BYTES) {
+        if (count($this->pending) >= $this->pipelineSize || $this->bytes >= self::MAX_BYTES) {
             $this->send();
         }
-
-        return null;
     }
 
     /**
@@ -111,18 +126,62 @@ final class PostgresFlush
         if ([] !== $this->pending && ($this->bytes + $bytes) > self::MAX_BYTES) {
             $this->send();
         }
-        $this->pending[] = [$sql, $params];
+        $command =
+            [] !== $params && count($params) <= self::MAX_TEMPLATE_PARAMS && strlen($sql) <= self::MAX_TEMPLATE_BYTES
+                ? $this->repeatedStatement($sql)
+                : $sql;
+        $this->pending[] = [$command, $params];
         $this->bytes += $bytes;
+    }
+
+    private function repeatedStatement(string $sql): string|Statement
+    {
+        if (array_key_exists($sql, $this->statements)) {
+            assert(null !== $this->pipeline, 'Statement reuse requires a native pipeline.');
+
+            return $this->statements[$sql] ??= $this->pipeline->client()->prepare($sql);
+        }
+
+        if (count($this->statements) < self::MAX_TEMPLATES) {
+            $this->statements[$sql] = null;
+        }
+
+        return $sql;
     }
 
     private function send(): Result
     {
-        $queries = $this->pending;
+        assert(null !== $this->pipeline && [] !== $this->pending, 'Only a non-empty native pipeline can be sent.');
+
+        try {
+            $results = $this->pipeline->execute($this->pending);
+        } catch (DriverException $error) {
+            // A later SQL error must not hide an earlier optimistic conflict.
+            if ($this->connection->isConnected() && $this->pipeline->client()->inTransaction()) {
+                $this->validate(Pipeline::completedRowCounts($error), $error);
+            }
+            throw $error;
+        }
+
+        $this->validate($results);
         $this->discard();
 
-        assert(null !== $this->pipeline && [] !== $queries, 'Only a non-empty native pipeline can be sent.');
+        return $results[count($results) - 1];
+    }
 
-        return $this->pipeline->execute($queries)[count($queries) - 1];
+    /** @param list<Result>|list<int> $results Only completed commands have results after a SQL error. */
+    private function validate(array $results, ?DriverException $error = null): void
+    {
+        foreach ($this->checks as $index => [$expected, $conflict]) {
+            if (null !== $error && !isset($results[$index])) {
+                break;
+            }
+            $result = $results[$index];
+            $affected = is_int($result) ? $result : $result->rowCount();
+            if ($affected !== $expected) {
+                throw new ConcurrencyException($conflict($affected), previous: $error);
+            }
+        }
     }
 
     public function synchronize(): void
@@ -132,9 +191,19 @@ final class PostgresFlush
         }
     }
 
-    public function discard(): void
+    public function reset(): void
+    {
+        $this->discard();
+        foreach ($this->statements as $statement) {
+            $statement?->release();
+        }
+        $this->statements = [];
+    }
+
+    private function discard(): void
     {
         $this->pending = [];
+        $this->checks = [];
         $this->bytes = 0;
     }
 }

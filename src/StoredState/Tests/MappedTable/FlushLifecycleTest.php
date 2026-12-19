@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -129,6 +130,105 @@ final class FlushLifecycleTest extends RowSetTestCase
             ['d', 'existing'],
             $db->fetchFirstColumn('SELECT id FROM ' . $fixture->tableName . ' ORDER BY id'),
         );
+    }
+
+    #[TestWith([1], 'strict validation')]
+    #[TestWith([64], 'batched validation')]
+    public function test_named_statements_are_shared_across_groups_and_released_after_success_and_conflict(int $size): void
+    {
+        $fixture = $this->pipelineFixture($size);
+        $db = $fixture->connection();
+        $table = $fixture->tableName;
+        $db->executeStatement(<<<SQL
+            INSERT INTO {$table} (id, status)
+            SELECT lpad(i::text, 3, '0'), 'ready' FROM generate_series(1, 130) AS i
+            SQL);
+        // Record the statement actually executing each update, including across pipeline boundaries.
+        $db->executeStatement(<<<'SQL'
+            CREATE FUNCTION pg_temp.record_statement() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                SELECT name INTO NEW.version_a FROM pg_prepared_statements WHERE statement = current_query();
+                RETURN NEW;
+            END
+            $$
+            SQL);
+        $db->executeStatement(
+            "CREATE TRIGGER record_statement BEFORE UPDATE ON {$table} FOR EACH ROW EXECUTE FUNCTION pg_temp.record_statement()",
+        );
+
+        $db->beginTransaction();
+        for ($i = 1; $i <= 130; ++$i) {
+            $id = sprintf('%03d', $i);
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->expectColumnValue('status', 'ready')
+                ->setColumn(0 === ($i % 2) ? 'note' : 'version_b', $id);
+        }
+        $fixture->unit()->flush();
+        static::assertSame(0, $db->fetchOne('SELECT count(*) FROM pg_prepared_statements'));
+        static::assertSame(130, $db->fetchOne("SELECT count(*) FROM {$table} WHERE coalesce(note, version_b) = id"));
+        static::assertSame(128, $db->fetchOne("SELECT count(version_a) FROM {$table}"));
+        static::assertSame(2, $db->fetchOne("SELECT count(DISTINCT version_a) FROM {$table}"));
+
+        foreach (['001', '002', '003', '004'] as $id) {
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->expectColumnValue('status', '003' === $id ? 'stale' : 'ready')
+                ->setColumn(0 === ((int) $id % 2) ? 'note' : 'version_b', 'changed');
+        }
+        try {
+            $fixture->unit()->flush();
+            static::fail('The second execution of the first template must conflict.');
+        } catch (ConcurrencyException $error) {
+            static::assertStringContainsString('Conditional update failed', $error->getMessage());
+            static::assertSame(0, $db->fetchOne('SELECT count(*) FROM pg_prepared_statements'));
+            static::assertSame('changed', $db->fetchOne("SELECT version_b FROM {$table} WHERE id = '001'"));
+            static::assertSame(
+                1 === $size ? '004' : 'changed',
+                $db->fetchOne("SELECT note FROM {$table} WHERE id = '004'"),
+            );
+        } finally {
+            $db->rollBack();
+        }
+    }
+
+    #[TestWith([0])]
+    #[TestWith([-1])]
+    public function test_pipeline_rejects_non_positive_sizes_before_opening_a_connection(int $size): void
+    {
+        $db = DriverManager::getConnection(['driver' => 'pdo_pgsql', 'host' => '127.0.0.1', 'port' => 1]);
+        $this->expectException(\InvalidArgumentException::class);
+        new PostgresMappedTableAdapter($db, pipeline: true, pipelineSize: $size);
+    }
+
+    public function test_pipeline_leaves_an_sql_error_for_the_transaction_owner_to_roll_back(): void
+    {
+        $fixture = $this->fixture('pipeline');
+        $db = $fixture->connection();
+        $db->executeStatement('ALTER TABLE ' . $fixture->tableName . ' ADD UNIQUE (status)');
+        $db->beginTransaction();
+        $fixture->seed(['id' => 'existing', 'status' => 'busy']);
+        $fixture->rows->withKey('new')->insert()->setColumn('status', 'busy');
+        try {
+            $fixture->unit()->flush();
+            static::fail('An unrelated unique violation must remain a DBAL exception.');
+        } catch (UniqueConstraintViolationException $error) {
+            static::assertSame('23505', $error->getSQLState());
+            static::assertSame(1, $db->getTransactionNestingLevel());
+            try {
+                $db->fetchOne('SELECT 1');
+                static::fail('The caller must recover the failed transaction.');
+            } catch (DriverException $aborted) {
+                static::assertSame('25P02', $aborted->getSQLState());
+            }
+        } finally {
+            $db->rollBack();
+            $fixture->unit()->clear();
+        }
+        static::assertFalse($fixture->stored('existing'));
+        static::assertFalse($fixture->stored('new'));
     }
 
     public function test_failed_local_validation_discards_queued_locks_before_the_next_flush(): void
@@ -309,7 +409,7 @@ final class FlushLifecycleTest extends RowSetTestCase
         static::assertSame($before, $connection->fetchOne($sql));
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_external_transactions_roll_back_partial_writes_on_a_conflict(string $backend): void
     {
         $fixture = $this->fixture($backend);
@@ -328,9 +428,10 @@ final class FlushLifecycleTest extends RowSetTestCase
         }
     }
 
-    public function test_flush_itself_does_not_open_or_roll_back_a_transaction(): void
+    #[DataProvider('flushBackends')]
+    public function test_flush_itself_does_not_open_or_roll_back_a_transaction(string $backend): void
     {
-        $fixture = $this->fixture();
+        $fixture = $this->fixture($backend);
         $fixture->seed(['id' => 'first', 'status' => 'pending']);
         $fixture->seed(['id' => 'second', 'status' => 'pending']);
         $fixture->rows->withKey('first')->setColumn('status', 'active');

@@ -80,7 +80,7 @@ final class ScopeTest extends RowSetTestCase
 
     public static function writes(): iterable
     {
-        foreach (self::backends() as [$backend]) {
+        foreach (self::flushBackends() as [$backend]) {
             foreach (['update', 'delete', 'insert', 'upsert', 'batch', 'keyOnly'] as $mode) {
                 yield "$backend $mode" => [$backend, $mode];
             }

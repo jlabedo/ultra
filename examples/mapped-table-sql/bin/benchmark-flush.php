@@ -23,14 +23,19 @@ use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceEntry;
 use Ultra\Testing\SqlTraceMiddleware;
+use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
 const OWNER_WORKLOADS = ['reconcile-owners', 'owner-memberships'];
 
 /** @return array{MappedRowSet, MappedTableUnitOfWork} */
-function create_fixture(Connection $connection, bool $owned, bool $pipeline = false): array
-{
+function create_fixture(
+    Connection $connection,
+    bool $owned,
+    bool $pipeline = false,
+    int $pipelineSize = PostgresMappedTableAdapter::DEFAULT_PIPELINE_SIZE,
+): array {
     $connection->executeStatement('SET search_path TO pg_temp');
     $table = $owned ? 'mapped_flush_owned_bench' : 'mapped_flush_bench';
     $connection->executeStatement(
@@ -38,7 +43,11 @@ function create_fixture(Connection $connection, bool $owned, bool $pipeline = fa
             ? 'CREATE TEMP TABLE mapped_flush_owned_bench (owner TEXT, id TEXT, status TEXT, note TEXT, PRIMARY KEY (owner, id))'
             : 'CREATE TEMP TABLE mapped_flush_bench (id TEXT PRIMARY KEY, status TEXT, note TEXT)',
     );
-    $adapter = new PostgresMappedTableAdapter($connection, pipeline: $pipeline);
+    $adapter = new PostgresMappedTableAdapter(
+        $connection,
+        pipeline: $pipeline,
+        pipelineSize: $pipelineSize,
+    );
     $rows = $adapter->compileRowSet(new TableDefinition(
         $table,
         columns: [
@@ -85,6 +94,7 @@ function sample_flush(
     string $workload,
     int $size,
     ?SqlTrace $trace = null,
+    ?int $conflictAt = null,
 ): float {
     // Padded keys keep the alternating column sets in key order in the flush plan.
     $keyWidth = strlen((string) $size);
@@ -117,10 +127,9 @@ function sample_flush(
         match ($workload) {
             'update' => $update->expectColumnValue('status', 'pending')->setColumn('status', 'paid'),
             'update-optional' => $update->updateIfPresent()->setColumn(0 === ($row % 2) ? 'status' : 'note', 'paid'),
-            'update-alternating' => $update->expectColumnValue('status', 'pending')->setColumn(
-                0 === ($row % 2) ? 'status' : 'note',
-                'paid',
-            ),
+            'update-alternating' => $update
+                ->expectColumnValue('status', $row === $conflictAt ? 'stale' : 'pending')
+                ->setColumn(0 === ($row % 2) ? 'status' : 'note', 'paid'),
             'delete' => $update->expectColumnValue('status', 'pending')->delete(),
             'delete-mixed' => match ($row % 3) {
                 0 => $update->delete(),
@@ -138,21 +147,39 @@ function sample_flush(
         $trace?->clear();
         $start = hrtime(true);
         $unitOfWork->flush();
-
         $elapsed = (hrtime(true) - $start) / 1_000_000;
-        if ('update-optional' === $workload && null === $trace) {
+        if (null !== $conflictAt) {
+            throw new RuntimeException('Expected an optimistic conflict.');
+        }
+        if (in_array($workload, ['update-optional', 'update-alternating'], true) && null === $trace) {
             $updated = $connection->fetchOne(
                 "SELECT count(*) FROM mapped_flush_bench WHERE CASE WHEN id::integer % 2 = 0 THEN status ELSE note END = 'paid'",
             );
             if ((int) $updated !== $size) {
-                throw new RuntimeException('Missing alternating optional updates.');
+                throw new RuntimeException('Missing alternating updates.');
             }
         }
-
-        return $elapsed;
+    } catch (ConcurrencyException $conflict) {
+        $elapsed = (hrtime(true) - $start) / 1_000_000;
+        $unitOfWork->clear();
+        $id = str_pad((string) $conflictAt, $keyWidth, '0', STR_PAD_LEFT);
+        if (null === $conflictAt || !str_contains($conflict->getMessage(), (string) new MappedKey(['id' => $id]))) {
+            throw $conflict;
+        }
     } finally {
         $connection->rollBack();
     }
+
+    if (null !== $conflictAt && null === $trace) {
+        $untouched = $connection->fetchOne(
+            "SELECT count(*) FROM mapped_flush_bench WHERE status = 'pending' AND note IS NULL",
+        );
+        if ((int) $untouched !== $size) {
+            throw new RuntimeException('Partial changes after caller rollback.');
+        }
+    }
+
+    return $elapsed;
 }
 
 $workloads = [
@@ -180,6 +207,13 @@ new SingleCommandApplication()
         '1,10,100,1000',
     )
     ->addOption('pipeline', null, InputOption::VALUE_NONE, 'Time pipelined flushes with the Ultra PostgreSQL driver')
+    ->addOption(
+        'pipeline-size',
+        null,
+        InputOption::VALUE_REQUIRED,
+        'Enable the pipeline and limit the number of commands sent before PHP validation',
+    )
+    ->addOption('conflict-at', null, InputOption::VALUE_REQUIRED, 'Fail update-alternating at this 1-based position')
     ->addOption('samples', null, InputOption::VALUE_REQUIRED, 'Timed flushes after five warm-ups', '21')
     ->setCode(static function (InputInterface $input, OutputInterface $output) use ($workloads): int {
         $dsn = $input->getOption('dsn') ?? getenv('ULTRA_TEST_POSTGRES_DSN');
@@ -200,7 +234,22 @@ new SingleCommandApplication()
             throw new InvalidArgumentException('The --rows and --samples values must contain positive integers.');
         }
 
-        $pipeline = (bool) $input->getOption('pipeline');
+        $limit = $input->getOption('pipeline-size');
+        $pipeline = null !== $limit || $input->getOption('pipeline');
+        $pipelineSize = null === $limit ? PostgresMappedTableAdapter::DEFAULT_PIPELINE_SIZE : $positiveInteger($limit);
+        if (false === $pipelineSize) {
+            throw new InvalidArgumentException('The --pipeline-size value must be a positive integer.');
+        }
+        $position = $input->getOption('conflict-at');
+        $conflictAt = null === $position ? null : $positiveInteger($position);
+        if (
+            null !== $conflictAt
+            && (['update-alternating'] !== $selection || false === $conflictAt || $conflictAt > min($sizes))
+        ) {
+            throw new InvalidArgumentException(
+                'Use --conflict-at with update-alternating and a position within every flush.',
+            );
+        }
         $trace = new SqlTrace();
         $configuration = new Configuration();
         $configuration->setMiddlewares([new SqlTraceMiddleware($trace)]);
@@ -218,20 +267,32 @@ new SingleCommandApplication()
                 $samples,
             ));
             if ($pipeline) {
-                $output->writeln('Pipeline enabled for timing. SQL counts come from a separate sequential flush.');
+                $output->writeln("Pipeline size {$pipelineSize}.");
+                $output->writeln('SQL counts come from a separate sequential flush.');
+            }
+            if (null !== $conflictAt) {
+                $output->writeln("Expected conflict at position {$conflictAt}. Throughput omitted for failed flushes.");
             }
             $output->writeln('workload            size    SQL    median ms         ops/s');
             foreach ($selection as $workload) {
                 $owned = in_array($workload, OWNER_WORKLOADS, true);
                 $fixture = $owned ? 'owned' : 'rows';
-                $timedFixtures[$fixture] ??= create_fixture($timed, $owned, $pipeline);
+                $timedFixtures[$fixture] ??= create_fixture($timed, $owned, $pipeline, $pipelineSize);
                 $countedFixtures[$fixture] ??= create_fixture($counted, $owned);
                 [$timedRows, $timedUnitOfWork] = $timedFixtures[$fixture];
                 [$countedRows, $countedUnitOfWork] = $countedFixtures[$fixture];
                 foreach ($sizes as $size) {
                     prepare_fixture($timed, $workload, $size);
                     prepare_fixture($counted, $workload, $size);
-                    sample_flush($counted, $countedRows, $countedUnitOfWork, $workload, $size, $trace);
+                    sample_flush(
+                        $counted,
+                        $countedRows,
+                        $countedUnitOfWork,
+                        $workload,
+                        $size,
+                        $trace,
+                        $conflictAt,
+                    );
                     $statements = count(array_filter(
                         $trace->entries(),
                         static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
@@ -239,7 +300,14 @@ new SingleCommandApplication()
 
                     $durations = [];
                     for ($iteration = -5; $iteration < $samples; ++$iteration) {
-                        $elapsed = sample_flush($timed, $timedRows, $timedUnitOfWork, $workload, $size);
+                        $elapsed = sample_flush(
+                            $timed,
+                            $timedRows,
+                            $timedUnitOfWork,
+                            $workload,
+                            $size,
+                            conflictAt: $conflictAt,
+                        );
                         if ($iteration >= 0) {
                             $durations[] = $elapsed;
                         }
@@ -247,12 +315,12 @@ new SingleCommandApplication()
                     sort($durations, SORT_NUMERIC);
                     $median = ($durations[intdiv($samples - 1, 2)] + $durations[intdiv($samples, 2)]) / 2;
                     $output->writeln(sprintf(
-                        '%-18s %5d %6d %12.3f %14.0f',
+                        '%-18s %5d %6d %12.3f %14s',
                         $workload,
                         $size,
                         $statements,
                         $median,
-                        (1000 * $size) / $median,
+                        null === $conflictAt ? sprintf('%.0f', (1000 * $size) / $median) : '-',
                     ));
                 }
             }

@@ -35,6 +35,36 @@ use Ultra\UnitOfWork\UnitOfWork;
 #[CoversNamespace('Ultra\MappedTable')]
 final class FlushCoordinationTest extends RowSetTestCase
 {
+    public function test_a_caller_savepoint_covers_other_participants_before_a_pipeline_conflict(): void
+    {
+        $first = $this->fixture('pipeline');
+        $second = $this->fixture('pipeline', storage: $first->storage, adapter: $first->adapter);
+        $db = $first->connection();
+        $unit = new UnitOfWork([$first->unit(), $second->unit()], new DbalTransactionManager($db));
+        $db->beginTransaction();
+        $first->seed(['id' => 'prior']);
+        try {
+            $db->transactional(static fn() => $unit->runInTransaction(static function () use ($first, $second): void {
+                $first->rows->withKey('partial')->insert();
+                $second->rows->withKey('missing')->setColumn('status', 'paid');
+            }));
+            static::fail('A later participant must fail on a missing row.');
+        } catch (ConcurrencyException) {
+            static::assertFalse($unit->hasPendingChanges());
+            static::assertFalse($first->stored('partial'));
+            static::assertFalse($db->isRollbackOnly());
+            static::assertSame(1, $db->getTransactionNestingLevel());
+        }
+        $db->transactional(static fn() => $unit->runInTransaction(static function () use ($first): void {
+            $first->rows->withKey('next')->insert();
+        }));
+        $db->commit();
+        static::assertSame(
+            ['next', 'prior'],
+            $db->fetchFirstColumn('SELECT id FROM ' . $first->tableName . ' ORDER BY id'),
+        );
+    }
+
     #[DataProvider('flushBackends')]
     public function test_one_flush_orders_explicit_removals_and_creations_for_composite_owner_keys(string $backend): void
     {

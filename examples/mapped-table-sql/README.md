@@ -54,8 +54,11 @@ or an explanation of the PostgreSQL execution plan.
 
 Use the [flush benchmark](../../docs/stored-state/mapped-table-postgres-benchmark.md) to compare statement
 counts and throughput across revisions. To [compare pipelined flushes](../../docs/stored-state/mapped-table-postgres-benchmark.md#compare-pipelined-flushes),
-use an `ultra-pgsql://` URL and pass `--pipeline` to `bin/benchmark-flush.php`. The inspector
-keeps sequential execution so its DBAL trace includes all statements.
+use an `ultra-pgsql://` URL and pass `--pipeline` to `bin/benchmark-flush.php` for groups of up to
+64 commands. Use `--pipeline-size=1` for strict validation after each command. For example,
+`update-alternating --rows=1000 --pipeline-size=64 --conflict-at=65` fails on the first update
+of the second group. The benchmark rolls back the transaction and verifies the original rows.
+The inspector keeps sequential execution so its DBAL trace includes all statements.
 
 ## Write a scenario
 

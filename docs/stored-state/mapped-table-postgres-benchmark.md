@@ -24,21 +24,56 @@ Select individual workloads by passing their names, for example `php "$benchmark
 
 ### Compare pipelined flushes
 
-Use the same Ultra DBAL connection settings for both runs. The `--pipeline` option enables
-[pipelining](mapped-table.md#pipelined-flushes) on the timed adapter. The SQL column always
-comes from a separate sequential flush because native groups bypass the DBAL trace.
+Use the same Ultra DBAL connection settings for all runs. Pass `--pipeline` for the
+[default pipeline](mapped-table.md#pipelined-flushes) of up to 64 SQL commands.
+`--pipeline-size=N` also enables pipelining and selects a positive limit. At size 1, PHP
+checks each command before sending another. All pipeline sizes reuse prepared statements
+within a flush. The timer includes statement preparation and PHP validation.
+The SQL column comes from a separate sequential flush because native groups bypass the
+DBAL trace. On conflict it counts only the sequential prefix through the failing command.
 
 ```bash
 export ULTRA_TEST_POSTGRES_DSN='ultra-pgsql://ultra:ultra@127.0.0.1:55432/ultra_test'
 benchmark=examples/mapped-table-sql/bin/benchmark-flush.php
 php "$benchmark" update-optional update-alternating owner-memberships --rows=100,1000
 php "$benchmark" update-optional update-alternating owner-memberships --rows=100,1000 --pipeline
+for n in 1 32 64 128 256 1000; do
+    php "$benchmark" update-alternating --rows=1000 --pipeline-size="$n"
+    php "$benchmark" update-alternating --rows=1000 --pipeline-size="$n" --conflict-at=1
+done
 ```
 
-Both update workloads alternate columns to keep consecutive statements separate.
-`update-optional` uses `updateIfPresent()` and checks the resulting values outside the timer.
-`update-alternating` requires a matching status on each row, so each statement needs a result
-before the next one can execute. In `owner-memberships`, each lock and key read can share a pipeline.
+Both alternating update workloads change columns on each row to prevent SQL grouping.
+`update-optional` uses `updateIfPresent()`. `update-alternating` requires a matching status
+on every row. The benchmark checks the updated values outside the timer. In
+`owner-memberships`, a lock and its dependent read can travel together.
+
+Use `--conflict-at` with `update-alternating` alone to expect a stale status at one position
+in the sorted row plan, counting from 1. The timer ends when the exception reaches the caller.
+Outside the timer, the benchmark checks the failed key, clears the buffers, rolls back the
+transaction and verifies that every row has its original values. Failed flushes report latency only.
+
+#### Pipeline size and conflict position
+
+One direct Docker run used PostgreSQL 18.6, PHP 8.5.13 and DBAL 4.6.0 with the Ultra driver.
+Each cell is the median in milliseconds of 21 flushes after five warm-ups, with 1,000
+alternating conditional updates on a temporary table. The positions identify the stale row.
+
+| Mode | Success | Conflict at 1 | Conflict at 501 | Conflict at 1,000 |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential DBAL | 46.378 | 1.243 | 23.847 | 47.017 |
+| Pipeline 1 | 35.329 | 1.246 | 18.799 | 35.923 |
+| Pipeline 32 | 16.637 | 1.794 | 9.080 | 16.281 |
+| Pipeline 64 | 15.462 | 2.189 | 8.616 | 15.660 |
+| Pipeline 128 | 15.070 | 3.062 | 8.275 | 14.845 |
+| Pipeline 256 | 14.736 | 4.575 | 8.109 | 14.727 |
+| Pipeline 1,000 | 14.299 | 13.836 | 13.812 | 13.861 |
+
+Groups of 64 captured most of the benefit on this network while bounding the extra work
+after an early mismatch. Results depend on latency and SQL shape. In a separate run on the
+same setup, 1,000 homogeneous updates already occupied just four SQL statements and took
+9.131 ms sequentially and 8.483 ms with groups of 64. One update took 0.045 ms and 0.043 ms
+respectively.
 
 ### Compare revisions
 

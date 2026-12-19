@@ -615,22 +615,59 @@ native connection before acquiring guards. An incompatible driver raises `LogicE
 DBAL continues to own the transaction, including nesting and rollback. No database function or
 schema change is required.
 
-Pipelining preserves [SQL batching](#statement-batching) and execution order. It sends consecutive
-commands together when PHP can proceed without inspecting an intermediate result. Examples include
-unscoped upserts, optional updates and deletes without expectations, and reconciliation cleanup.
-A lock and its dependent read remain separate SQL statements and can travel together.
-The adapter bounds each group to 64 commands and targets 1 MiB of SQL and parameter data.
-An oversized statement travels alone.
+Pipelining preserves [SQL batching](#statement-batching), predicates and command order. By default
+the adapter sends up to 64 SQL commands per group, targeting 1 MiB of SQL and parameter data.
+An oversized command travels alone. Each command may itself affect multiple rows.
+A lock and its dependent read can travel together. Reads whose results determine subsequent work
+end their group. Check-only expectations complete before writes. Query guard acquisition and replay
+stay synchronous.
 
-A read or write whose result determines whether the flush can continue ends the group.
-For example, a conditional update that matches no rows raises `ConcurrencyException` before any
-later statement is sent. Check-only expectations complete before writes. Query guard acquisition
-and replay remain synchronous. After a failure, roll back and clear as for a sequential flush.
+PHP checks affected row counts in order after each group. A mismatch raises `ConcurrencyException`
+and prevents the next group from running. **Later commands in the same group may already have run.**
+A later SQL error is attached as the cause of the earlier conflict when PostgreSQL has acknowledged
+the mismatched command. SQL errors with no preceding mismatch retain their DBAL exception type.
+Native commands bypass DBAL middleware, including [SQL inspection](#sql-inspection).
 
-Native groups bypass DBAL middleware, including [SQL inspection](#sql-inspection).
-The [DBAL pipeline](../postgres/README.md#doctrine-dbal) translates PostgreSQL errors to DBAL exceptions.
-Use the [flush benchmark](mapped-table-postgres-benchmark.md#compare-pipelined-flushes) to measure the
-effect on different workloads.
+Choose a smaller positive `pipelineSize` to bound the work done after a mismatch. Set it to 1
+when a later command must never run after a conflict, for example to avoid advancing a sequence.
+The limit applies to commands after SQL batching, so it leaves multi-row statements intact.
+
+```php
+$adapter = new PostgresMappedTableAdapter($connection, pipeline: true, pipelineSize: 1);
+```
+
+The pipeline automatically reuses identical parameterized SQL across groups within a flush.
+The first occurrence runs anonymously. Starting with the second occurrence, the adapter binds
+each command's own values to a shared named statement. It tracks up to 64 templates of at most
+8 KiB and 256 parameters each. On success or failure it
+[releases the statements](../postgres/README.md#connection-and-queries).
+
+### Recovering a pipelined flush
+
+The adapter leaves transaction control to the caller. It creates no savepoint. **Roll back
+after a failed flush**, even when PHP reports an optimistic conflict and PostgreSQL still
+accepts queries. Earlier writes and locks can remain active, including writes after the
+conflict in the same group. A SQL error can also leave the transaction aborted, even when
+it appears as the cause of a `ConcurrencyException`. A direct caller of
+`MappedTableUnitOfWork::flush()` must clear the failed buffers before reuse.
+Sequence increments and other nontransactional effects can survive a rollback.
+
+`UnitOfWork::run()` rolls back a transaction it owns and marks a joined transaction rollback-only.
+To preserve earlier work in an existing transaction, wrap
+[runInTransaction()](../transactions/README.md#recommended-ownership) in a nested DBAL transaction.
+DBAL creates a savepoint covering all participants on that connection. Catch the conflict
+outside `transactional()` so DBAL rolls back to the savepoint first.
+
+```php
+try {
+    $connection->transactional(static fn() => $unitOfWork->runInTransaction($work));
+} catch (\Ultra\UnitOfWork\Exception\ConcurrencyException $conflict) {
+    // The caller can continue in its original transaction with fresh state.
+}
+```
+
+[Compare pipeline sizes](mapped-table-postgres-benchmark.md#compare-pipelined-flushes) on the
+target network, including the cost of conflicts at different positions in a group.
 
 ### Concurrent membership checks
 
@@ -660,9 +697,10 @@ Column precision and length still apply when PostgreSQL assigns the result to th
 Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
 complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
 
-A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back the transaction on
-conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
-triggers once per statement and chooses the order in which a statement visits its rows. See the
+A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back on conflict
+since other rows in the batch may already have been written. The same rule applies to
+[pipelined flushes](#recovering-a-pipelined-flush). PostgreSQL fires statement-level triggers
+once per statement and chooses the order in which a statement visits its rows. See the
 [flush benchmark](mapped-table-postgres-benchmark.md).
 
 ### Check-only expectations
@@ -844,7 +882,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |
 | Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, shared owner and direct overlays, check-only observations. |
 | Writes have distinct insert, update, upsert, replacement and deletion semantics | [WriteSemanticsTest](../../src/StoredState/Tests/MappedTable/WriteSemanticsTest.php) | Preservation of unspecified values, conflicts, multiple deletions, replacement expectations, cancellation and merging. |
-| Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions and first-expectation retention. |
+| Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions, first-expectation retention and conflict ordering within pipeline groups. |
 | Saved membership supersedes earlier membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |
 | Declared query guards protect decisions against affected coordinated writes | [QueryGuardTest](../../src/StoredState/Tests/MappedTable/QueryGuardTest.php) | Direct writes, changing guard values, empty reconciliations, consolidation, strict replay and PostgreSQL participation. |
 | Coordinated flush orders explicit child deletions and parent creation atomically | [FlushCoordinationTest](../../src/StoredState/Tests/MappedTable/FlushCoordinationTest.php) | Composite owner keys, immediate foreign keys, checks before writes, rollback and reuse, one active transaction. |

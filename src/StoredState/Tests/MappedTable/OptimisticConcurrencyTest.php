@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -18,29 +20,98 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
-    public function test_pipeline_stops_at_the_first_optimistic_conflict_before_a_later_sql_failure(): void
-    {
-        $fixture = $this->fixture('pipeline');
+    #[TestWith([1, 0, false], 'strict validation')]
+    #[TestWith([2, 0, false], 'conflict ends the group')]
+    #[TestWith([3, 0, true], 'later constraint violation in the same group')]
+    #[TestWith([64, 64, true], 'conflict after a successful group')]
+    #[TestWith([64, 62, false], 'conflict on the last command of a full group')]
+    public function test_pipeline_reports_the_first_conflict_and_only_sends_the_remainder_of_its_group(
+        int $size,
+        int $prefix,
+        bool $sentViolation,
+    ): void {
+        $fixture = $this->pipelineFixture($size);
         $db = $fixture->connection();
         $db->executeStatement('ALTER TABLE ' . $fixture->tableName . ' ADD UNIQUE (status)');
         $fixture->seed(['id' => 'b', 'status' => 'current']);
-        $fixture->rows->withKey('a')->upsert()->setColumn('status', 'first');
-        $fixture->rows->withKey('b')->expectColumnValue('status', 'stale')->setColumn('status', 'changed');
-        $fixture->rows->withKey('c')->upsert()->setColumn('status', 'current');
-
         $db->beginTransaction();
+        $transaction = $db->fetchOne('SELECT txid_current()');
+        $fixture->seed(['id' => 'before']);
+        for ($i = 0; $i < $prefix; ++$i) {
+            $fixture
+                ->rows
+                ->withKey(sprintf('0-%02d', $i))
+                ->upsert()
+                ->setColumn(0 === ($i % 2) ? 'note' : 'version_a', 'early');
+        }
+        $fixture->rows->withKey('a')->insert()->setColumn('status', 'first');
+        $fixture->rows->withKey('b')->expectColumnValue('status', 'stale')->setColumn('status', 'changed');
+        $fixture->rows->withKey('c')->insert()->setColumn('status', 'current');
+
         try {
-            $fixture->unit()->flush();
+            $db->transactional($fixture->unit()->flush(...));
             static::fail('A zero-row update must stop the flush.');
-        } catch (ConcurrencyException) {
-            static::assertSame(['status' => 'first'], $fixture->stored('a', ['status']));
+        } catch (ConcurrencyException $error) {
+            static::assertStringContainsString('Conditional update failed', $error->getMessage());
+            static::assertSame($transaction, $db->fetchOne('SELECT txid_current()'));
             static::assertSame(['status' => 'current'], $fixture->stored('b', ['status']));
             static::assertFalse($fixture->stored('c'));
             static::assertTrue($fixture->unit()->hasPendingChanges());
+            if ($sentViolation) {
+                static::assertInstanceOf(UniqueConstraintViolationException::class, $error->getPrevious());
+                static::assertSame(['c', 'current'], $error->getPrevious()->getQuery()->getParams());
+            } else {
+                static::assertNull($error->getPrevious());
+            }
+            static::assertFalse($fixture->stored('a'));
+            static::assertFalse($db->isRollbackOnly());
+        }
+
+        $fixture->unit()->clear();
+        $fixture->rows->withKey('after')->insert();
+        $fixture->unit()->flush();
+        $db->commit();
+        static::assertSame(
+            ['after', 'b', 'before'],
+            $db->fetchFirstColumn('SELECT id FROM ' . $fixture->tableName . ' ORDER BY id'),
+        );
+    }
+
+    #[TestWith([1, 0, 0], 'one command at a time')]
+    #[TestWith([3, 0, 1], 'one later insert executed in the conflicting group')]
+    #[TestWith([64, 1_048_576, 0], 'byte limit ends the conflicting group')]
+    public function test_a_conflict_leaves_group_writes_for_the_caller_to_roll_back_and_blocks_the_next_group(
+        int $size,
+        int $bytes,
+        int $sequenceCalls,
+    ): void {
+        $fixture = $this->pipelineFixture($size);
+        $db = $fixture->connection();
+        $table = $fixture->tableName;
+        // The sequence records insert attempts even after the caller rolls back.
+        $db->executeStatement("ALTER TABLE {$table} ADD COLUMN attempt bigint GENERATED ALWAYS AS IDENTITY");
+        $db->beginTransaction();
+        $fixture->rows->withKey('a')->setColumn('status', 'first');
+        $fixture->rows->withKey('b')->setColumn('note', 'second');
+        $fixture->rows->withKey('c')->insert()->setColumn('note', str_repeat('x', $bytes));
+        $fixture->rows->withKey('d')->upsert()->setColumn('status', 'next');
+
+        try {
+            $fixture->unit()->flush();
+            static::fail('Both updates must miss their rows.');
+        } catch (ConcurrencyException $error) {
+            static::assertStringContainsString('{"id":"a"}', $error->getMessage());
+            static::assertNull($error->getPrevious());
+            static::assertSame(1 === $sequenceCalls ? ['c'] : [], $db->fetchFirstColumn("SELECT id FROM {$table}"));
         } finally {
             $db->rollBack();
+            $fixture->unit()->clear();
         }
-        static::assertFalse($fixture->stored('a'));
+        static::assertSame(0, $db->fetchOne("SELECT count(*) FROM {$table}"));
+        static::assertSame(
+            $sequenceCalls,
+            $db->fetchOne("SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM {$table}_attempt_seq"),
+        );
     }
 
     #[DataProvider('backends')]

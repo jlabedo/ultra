@@ -403,6 +403,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         yield 'in memory without absence protection' => ['memory', false];
         yield 'Postgres' => ['postgres', true];
         yield 'Postgres without absence protection' => ['postgres', false];
+        yield 'Postgres pipeline' => ['pipeline', true];
     }
 
     #[DataProvider('creationBackends')]
@@ -485,7 +486,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         }
     }
 
-    #[DataProvider('backends')]
+    #[DataProvider('flushBackends')]
     public function test_multiple_deletions_preserve_other_rows_and_roll_back_when_a_row_is_missing(string $backend): void
     {
         $fixture = $this->fixture($backend);
@@ -512,7 +513,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     /** @return iterable<string, array{string, string}> */
     public static function replacements(): iterable
     {
-        foreach (['memory', 'postgres'] as $backend) {
+        foreach (self::flushBackends() as [$backend]) {
             foreach (['insert', 'upsert'] as $operation) {
                 yield $backend . ' ' . $operation => [$backend, $operation];
             }

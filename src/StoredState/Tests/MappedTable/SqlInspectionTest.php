@@ -1136,6 +1136,27 @@ final class SqlInspectionTest extends TestCase
         static::assertStringNotContainsString("\033[", $output);
     }
 
+    #[Group('slow')]
+    public function test_benchmark_repeats_a_pipeline_conflict_and_counts_the_sequential_prefix(): void
+    {
+        $process = new Process([
+            PHP_BINARY,
+            dirname(__DIR__, 4) . '/examples/mapped-table-sql/bin/benchmark-flush.php',
+            'update-alternating',
+            '--dsn=ultra-pgsql' . substr($this->dsn, strpos($this->dsn, ':')),
+            '--pipeline-size=3',
+            '--rows=8',
+            '--conflict-at=4',
+            '--samples=2',
+            '--no-ansi',
+        ]);
+        $process->mustRun();
+        $output = $process->getOutput();
+        static::assertStringContainsString('Pipeline size 3', $output);
+        static::assertStringContainsString('Expected conflict at position 4', $output);
+        static::assertMatchesRegularExpression('/update-alternating\s+8\s+4\s+[0-9.]+\s+-/', $output);
+    }
+
     private function inspect(string $name): Inspection
     {
         $scenario = require dirname(__DIR__, 4) . '/examples/mapped-table-sql/scenarios/' . $name . '.php';
