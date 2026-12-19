@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal;
 
-/** @template T */
+/** @template-covariant T */
 interface Future
 {
     /** @return T */
