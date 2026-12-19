@@ -145,12 +145,12 @@ cannot be removed implicitly.
 
 ### Apply from Symfony
 
-Install an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection) for PostgreSQL.
+Choose an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection) for PostgreSQL.
 The commands resolve `Ultra\Dbal\Connection` when run. Listing commands, requesting help,
 generating migrations and validating history work without the service.
 
 When migrating from `database_connection`, wrap the existing Doctrine connection in
-`ultra/dbal-doctrine`. An application that already registers the shared adapter can
+the Doctrine adapter. An application that already registers the shared adapter can
 reuse that service. With DoctrineBundle the registration in `config/services.yaml` is
 
 ```yaml
@@ -160,7 +160,7 @@ services:
         arguments: ['@doctrine.dbal.default_connection']
 ```
 
-For a native connection, install `ultra/dbal-postgres` and register the client and adapter
+For a native connection, register the client and adapter
 with a PostgreSQL DSN in `DATABASE_URL`.
 
 ```yaml

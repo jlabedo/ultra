@@ -39,7 +39,13 @@ see [in-memory test sessions](testing/in-memory.md).
 
 ### Composer consumers
 
-The complete package's installation guarantee is owned by [ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php). It installs Ultra in a separate application without development dependencies and exercises mapper compilation, Symfony assembly, stores, and projection commands. The test belongs to `slow`, requires Composer on `PATH` and network access to resolve its public dependencies. Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
+[ComposerConsumerTest](../src/Testing/Tests/ComposerConsumerTest.php) installs `ultra/ultra` in
+two separate applications without development dependencies. The first compiles the mapper and
+Symfony container and commits a native PostgreSQL pipeline without Doctrine. The second explicitly
+requires Doctrine DBAL 4 and rolls back writes from both adapters in one Doctrine transaction.
+The suite requires Composer on `PATH`, network access and the [PostgreSQL test database](#postgresql-tests).
+Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
+
 The same suite exercises standalone packages, including in-memory test services and
 read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
 The Schema cases validate history without a database adapter and exercise Symfony migration
@@ -314,7 +320,17 @@ application’s root `composer.json`. Composer reads repositories only from the 
 The [Git driver](https://getcomposer.org/doc/05-repositories.md#vcs) fetches Ultra over
 HTTPS without GitHub API metadata requests. Other dependencies use their own download mechanisms.
 
-Composer installs the monorepo as one package with its runtime dependencies. The root
-`replace` entries satisfy individual component requirements. Nested manifests under
+Composer installs the monorepo as one package with its runtime dependencies. Nested manifests under
 `src/` do not become separate VCS packages. Ultra’s development dependencies,
 development autoload mappings and repository scripts stay outside the consuming application.
+
+`ultra/ultra` includes the native PostgreSQL driver and both [Ultra DBAL adapters](dbal/README.md#choose-a-connection).
+Native applications need no additional database package. If you previously relied on Ultra to
+install Doctrine, add `"doctrine/dbal": "^4.0"` to your application's `require` before updating.
+Use `require-dev` if only your PostgreSQL test helpers need Doctrine.
+
+The root `replace` entries satisfy individual component requirements except for the three
+packages that require Doctrine DBAL. When upgrading an application that directly requires
+`ultra/dbal-doctrine`, `ultra/postgres-dbal` or `ultra/testing-postgres` alongside `ultra/ultra`,
+replace those requirements with the explicit Doctrine dependency. The complete package already
+ships their classes.

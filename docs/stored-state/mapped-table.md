@@ -586,7 +586,7 @@ Writes are applied directly to the in-memory tables, `commit()` simply closes th
 
 Pass an [Ultra DBAL connection](../dbal/README.md#choose-a-connection) to
 `PostgresMappedTableAdapter`. For sequential execution on an existing Doctrine connection,
-install `ultra/dbal-doctrine` and wrap the connection once.
+wrap the connection once with the Doctrine adapter.
 
 ```php
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -606,7 +606,7 @@ For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL 
 
 ### Pipelined flushes
 
-Install `ultra/dbal-postgres` to run a native pipeline. Select the execution mode and group
+Use the [native adapter](../dbal/README.md#choose-a-connection) to run a pipeline. Select the execution mode and group
 size when constructing the connection. The same Mapped Table adapter works with either mode.
 
 ```php

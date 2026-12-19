@@ -121,6 +121,9 @@ the outcome of a write unknown.
 
 ## Doctrine DBAL
 
+With `ultra/ultra`, require `doctrine/dbal:^4.0` explicitly. With individual packages, install
+`ultra/postgres-dbal`. See [connection choices](../dbal/README.md#choose-a-connection) for sharing a session.
+
 ```php
 $dbal = Doctrine\DBAL\DriverManager::getConnection([
     'driverClass' => Ultra\Postgres_DBAL\Driver::class,

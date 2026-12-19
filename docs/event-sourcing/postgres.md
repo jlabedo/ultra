@@ -15,17 +15,18 @@ The events table uses a `sequence BIGINT` identity primary key and an explicit `
 
 ### Choose a connection
 
-Install `ultra/event-store-postgres` and an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection).
+Use `ultra/ultra` or install `ultra/event-store-postgres` with an
+[Ultra DBAL adapter](../dbal/README.md#choose-a-connection).
 Both storage variants take `Ultra\Dbal\Connection` as their first constructor argument.
 When migrating an existing call, remove the unused `logger` argument. The optional
-`lockStrategy` now follows `tablePrefix`. For a standalone journal, install `ultra/dbal-postgres` and use the native driver directly.
+`lockStrategy` now follows `tablePrefix`. For a standalone journal, use the native driver directly.
 
 ```php
 $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn));
 $store = new Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams($db, 'journal_');
 ```
 
-For an existing Doctrine session, install `ultra/dbal-doctrine` and use
+For an existing Doctrine session, use
 `$db = new Ultra\Dbal_Doctrine\Connection($doctrine)`. To keep Doctrine transaction ownership
 and enable native pipelining, [borrow the Ultra driver's session](../dbal/README.md#choose-a-connection).
 Use the same session for the journal, Mapped Table and projection worker. Selecting an adapter
@@ -102,7 +103,7 @@ ultra:
 The bundle configures `EventStore` and its schema provider from this block. Both services receive the
 same prefix and strategy. The default `connection` service ID is `Ultra\Dbal\Connection`.
 Register the [shared adapter](../stored-state/symfony.md#adapter-and-transaction-connection)
-once in `config/services.yaml`. For example, with DoctrineBundle and `ultra/dbal-doctrine` use
+once in `config/services.yaml`. For example, with DoctrineBundle use
 
 ```yaml
 services:

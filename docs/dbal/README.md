@@ -24,12 +24,20 @@ with the other participants.
 
 Ultra DBAL consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
 the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
-dialect. Install individual packages with `ultra/dbal-postgres` to run without Doctrine.
-The complete `ultra/ultra` package includes both adapters and requires `doctrine/dbal`.
+dialect.
 
 ## Choose a connection
 
-Install `ultra/dbal-doctrine` to keep an existing Doctrine DBAL 4 connection, its middleware
+The [complete package](../development.md#what-composer-installs) includes both adapters.
+Choose the dependencies for your installation before configuring the connection.
+
+| Connection | Add to `ultra/ultra` | Install with individual packages |
+| --- | --- | --- |
+| Native PostgreSQL | Nothing | `ultra/dbal-postgres` |
+| Existing Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-doctrine` |
+| Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-postgres` and `ultra/postgres-dbal` |
+
+Use the Doctrine adapter to keep an existing Doctrine DBAL 4 connection, its middleware
 and its transaction manager semantics. This adapter executes each command immediately.
 It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
 does not open a database connection.
@@ -38,16 +46,16 @@ does not open a database connection.
 $db = new Ultra\Dbal_Doctrine\Connection($doctrine);
 ```
 
-Install `ultra/dbal-postgres` for a standalone [native client](../postgres/README.md).
-The native adapter streams commands within a pipeline and synchronizes groups of up to
+For a standalone [native client](../postgres/README.md), the native adapter streams commands
+within a pipeline and synchronizes groups of up to
 64 commands by default. Set `pipelineSize: 1` for validation before each subsequent command.
 
 ```php
 $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 64);
 ```
 
-If other participants need Doctrine, install both `ultra/dbal-postgres` and `ultra/postgres-dbal`.
-Configure the [Ultra driver for Doctrine](../postgres/README.md#doctrine-dbal) and borrow its
+If other participants need Doctrine and you want native pipelining,
+configure the [Ultra driver for Doctrine](../postgres/README.md#doctrine-dbal) and borrow its
 current session. Doctrine owns the transaction. The native adapter bypasses Doctrine middleware
 and follows reconnections. Opening a second connection to the same DSN would split the transaction.
 

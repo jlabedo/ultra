@@ -22,7 +22,8 @@ the property's Mapper type, for example `list<OrderLineState>`.
 ## Adapter and transaction connection
 
 The application provides `MappedTableAdapter` and a configured mapper. The adapter handles query guard
-locks and row sets on the same connection. For PostgreSQL with DoctrineBundle, install `ultra/dbal-doctrine` and share the Doctrine service.
+locks and row sets on the same connection. For PostgreSQL with DoctrineBundle, use the
+[Doctrine adapter](../dbal/README.md#choose-a-connection) and share the Doctrine service.
 
 ```yaml
 services:
@@ -42,8 +43,8 @@ services:
         arguments: ['@Ultra\Dbal\Connection']
 ```
 
-For native pipelining with Doctrine, configure the [Ultra PostgreSQL driver](../postgres/README.md#doctrine-dbal),
-install `ultra/dbal-postgres` and replace the `Ultra\Dbal\Connection` definition above with these services.
+For native pipelining with Doctrine, configure the [Ultra PostgreSQL driver](../postgres/README.md#doctrine-dbal)
+and replace the `Ultra\Dbal\Connection` definition above with these services.
 
 ```yaml
     Ultra\Postgres_DBAL\Pipeline:
