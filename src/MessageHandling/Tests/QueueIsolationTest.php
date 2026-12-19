@@ -39,11 +39,12 @@ final class QueueIsolationTest extends QueueTestCase
     public function test_queue_names_isolate_reservation_replacement_and_acknowledgement(): void
     {
         $f = $this->fixture('postgres');
-        $other = $f->peer($f->connection, 'other');
+        $name = 'other,"queue\\{}';
+        $other = $f->peer($f->connection, $name);
         $f->queue->enqueue($this->envelope('default'), new AsyncEnqueueOptions(key: 'refresh', replace: true));
         $id = $other->enqueue($this->envelope('other'), new AsyncEnqueueOptions(key: 'refresh', replace: true));
         static::assertSame(2, $f->count());
-        $delivery = $f->queue->reserve(queues: ['other']);
+        $delivery = $f->queue->reserve(queues: ['NULL', $name]);
         static::assertNotNull($delivery);
         static::assertSame($id->value, $delivery->messageId->value);
         $f->queue->acknowledge($delivery);

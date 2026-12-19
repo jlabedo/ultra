@@ -4,28 +4,30 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_PostgresQueue;
 
-use Doctrine\DBAL\ArrayParameterType;
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
+use Ultra\Dbal\Connection;
+use Ultra\Dbal\Pipeline;
 use Ultra\MessageHandling\Async\AsyncDelivery;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaders;
+use Ultra\MessageHandling\Async\AsyncMessageBatchSender;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
-use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\DeadLetter;
 use Ultra\MessageHandling\Async\DeadLetterQueue;
+use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 /** @implements DeadLetterQueue<EncodedAsyncEnvelope> */
-final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMessageReceiver, DeadLetterQueue
+final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, AsyncMessageReceiver, DeadLetterQueue
 {
     public const string DEFAULT_TABLE_PREFIX = 'async_queue_';
+
+    private const int ENCODING_BATCH_SIZE = 64;
 
     private string $workerId;
 
@@ -44,61 +46,84 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     public function enqueue(AsyncEnvelope $envelope, ?AsyncEnqueueOptions $options = null): AsyncMessageId
     {
         $options ??= new AsyncEnqueueOptions();
+        [$id, $sql, $params] = $this->prepare($envelope, $options);
+        if ($options->replace) {
+            // A conflicting replacement must leave the caller's transaction usable.
+            $this->connection->atomic(fn() => $this->connection->execute($sql, $params));
+        } else {
+            $this->connection->execute($sql, $params);
+        }
+
+        return $id;
+    }
+
+    public function enqueueBatch(array $messages): void
+    {
+        $active = $this->connection->transactions()->isTransactionActive();
+        $commands = [];
+        foreach ($messages as ['envelope' => $envelope, 'options' => $options]) {
+            if (!$active || $options->replace) {
+                // A replacement may remove earlier messages and needs its own recovery scope.
+                $this->submit($commands);
+                $commands = [];
+                $this->enqueue($envelope, $options);
+                continue;
+            }
+
+            // Encode outside the pipeline so a custom codec can still use the session.
+            [, $sql, $params] = $this->prepare($envelope, $options);
+            $commands[] = [$sql, $params];
+            if (self::ENCODING_BATCH_SIZE === count($commands)) {
+                $this->submit($commands);
+                $commands = [];
+            }
+        }
+        $this->submit($commands);
+    }
+
+    /** @param list<array{string, list<mixed>}> $commands */
+    private function submit(array $commands): void
+    {
+        if ([] === $commands) {
+            return;
+        }
+        $this->connection->pipeline(static function (Pipeline $pipe) use ($commands): void {
+            foreach ($commands as [$sql, $params]) {
+                $pipe->execute($sql, $params);
+            }
+        });
+    }
+
+    /** @return array{AsyncMessageId, string, list<mixed>} */
+    private function prepare(AsyncEnvelope $envelope, AsyncEnqueueOptions $options): array
+    {
         $messageId = $options->messageId ?? AsyncMessageId::generate();
         $encoded = $this->codec->encode($envelope);
         $now = $this->clock->instant();
         $availableAt =
             $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
 
-        $this->insertMessage($messageId, $encoded, $options->key, $availableAt, $now, $options->replace);
-
-        return $messageId;
-    }
-
-    private function insertMessage(
-        AsyncMessageId $messageId,
-        EncodedAsyncEnvelope $encoded,
-        ?string $key,
-        Instant $availableAt,
-        Instant $now,
-        bool $replace,
-    ): void {
         $table = $this->messagesTable();
         $insert = "INSERT INTO {$table} (
             id, queue_name, body, headers, attributes, schedule_key, available_at, created_at, updated_at, max_attempts, retry_delay_us
         )";
-        $values = '?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), ?,
-            CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), ?, ?';
+        $values = "?, ?, decode(?, 'hex'), CAST(? AS JSONB), CAST(? AS JSONB), ?,
+            CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), ?, ?";
         $parameters = [
             $messageId->value,
             $this->queueName,
-            $encoded->body,
+            bin2hex($encoded->body),
             $this->encodeJsonObject($encoded->headers->all(), 'async headers'),
             $this->encodeJsonObject($encoded->attributes, 'async attributes'),
-            $key,
+            $options->key,
             (string) $availableAt,
             (string) $now,
             (string) $now,
             $this->retryPolicy->maxAttempts,
             $this->retryPolicy->retryDelay?->inMicroseconds() ?? 0,
         ];
-        $types = [
-            ParameterType::STRING,
-            ParameterType::STRING,
-            ParameterType::BINARY,
-            ParameterType::STRING,
-            ParameterType::STRING,
-            ParameterType::STRING,
-            ParameterType::STRING,
-            ParameterType::STRING,
-            ParameterType::STRING,
-            ParameterType::INTEGER,
-            ParameterType::INTEGER,
-        ];
-        if (!$replace) {
-            $this->connection->executeStatement("{$insert} VALUES ({$values})", $parameters, $types);
-
-            return;
+        if (!$options->replace) {
+            return [$messageId, "{$insert} VALUES ({$values})", $parameters];
         }
 
         // Consume the complete DELETE result before inserting so the replacement can reuse a deleted ID.
@@ -109,19 +134,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         {$insert}
         SELECT {$values}
         WHERE (SELECT count(*) FROM removed) >= 0";
-        $parameters = [$this->queueName, $key, ...$parameters];
-        $types = [ParameterType::STRING, ParameterType::STRING, ...$types];
-
-        // A failed replacement must leave the caller's transaction usable.
-        if (!$this->connection->isAutoCommit() || $this->connection->isTransactionActive()) {
-            $this->connection->transactional(function () use ($sql, $parameters, $types): void {
-                $this->connection->executeStatement($sql, $parameters, $types);
-            });
-
-            return;
-        }
-
-        $this->connection->executeStatement($sql, $parameters, $types);
+        return [$messageId, $sql, [$this->queueName, $options->key, ...$parameters]];
     }
 
     /** @param list<string> $queues Empty selects all queues in this store. */
@@ -159,13 +172,12 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function acknowledge(AsyncDelivery $delivery): void
     {
-        $this->connection->executeStatement(
+        $this->connection->execute(
             sprintf(
                 'DELETE FROM %s WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
                 $this->messagesTable(),
             ),
             [$delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
-            [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
         );
     }
 
@@ -178,7 +190,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     {
         $now = $this->clock->instant();
 
-        $this->connection->executeStatement(
+        $this->connection->execute(
             sprintf(
                 'UPDATE %s
                  SET leased_until = CAST(? AS TIMESTAMPTZ),
@@ -193,23 +205,20 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 $delivery->queueName,
                 $delivery->leaseId,
             ],
-            [
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-            ],
         );
     }
 
     public function countFailed(): int
     {
-        return (int) $this->connection->fetchOne(
-            sprintf('SELECT COUNT(*) FROM %s WHERE queue_name = ? AND failed_at IS NOT NULL', $this->messagesTable()),
-            [$this->queueName],
-            [ParameterType::STRING],
-        );
+        return (int) $this->connection
+            ->query(
+                sprintf(
+                    'SELECT COUNT(*) FROM %s WHERE queue_name = ? AND failed_at IS NOT NULL',
+                    $this->messagesTable(),
+                ),
+                [$this->queueName],
+            )
+            ->fetchOne();
     }
 
     /** @return list<DeadLetter<EncodedAsyncEnvelope>> */
@@ -219,15 +228,15 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             throw new \InvalidArgumentException('Dead-letter limit must be positive and offset must be non-negative.');
         }
 
-        $rows = $this->connection->fetchAllAssociative(
-            sprintf('SELECT id, body, headers, attributes, attempts, failed_at, failure_class, failure_message
+        $rows = $this->connection->query(sprintf('SELECT id, encode(body, \'hex\') AS body, headers, attributes, attempts, failed_at, failure_class, failure_message
                  FROM %s
                  WHERE queue_name = ? AND failed_at IS NOT NULL
                  ORDER BY failed_at ASC, id ASC
-                 LIMIT ? OFFSET ?', $this->messagesTable()),
-            [$this->queueName, $limit, $offset],
-            [ParameterType::STRING, ParameterType::INTEGER, ParameterType::INTEGER],
-        );
+                 LIMIT ? OFFSET ?', $this->messagesTable()), [
+            $this->queueName,
+            $limit,
+            $offset,
+        ])->fetchAllAssociative();
 
         return array_map($this->readDeadLetter(...), $rows);
     }
@@ -235,16 +244,17 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     /** @return DeadLetter<EncodedAsyncEnvelope>|null */
     public function inspectFailed(AsyncMessageId $messageId): ?DeadLetter
     {
-        $row = $this->connection->fetchAssociative(
-            sprintf(
-                'SELECT id, body, headers, attributes, attempts, failed_at, failure_class, failure_message
+        $row = $this->connection
+            ->query(
+                sprintf(
+                    'SELECT id, encode(body, \'hex\') AS body, headers, attributes, attempts, failed_at, failure_class, failure_message
                  FROM %s
                  WHERE queue_name = ? AND id = ? AND failed_at IS NOT NULL',
-                $this->messagesTable(),
-            ),
-            [$this->queueName, $messageId->value],
-            [ParameterType::STRING, ParameterType::STRING],
-        );
+                    $this->messagesTable(),
+                ),
+                [$this->queueName, $messageId->value],
+            )
+            ->fetchAssociative();
 
         return false === $row ? null : $this->readDeadLetter($row);
     }
@@ -253,7 +263,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     {
         $now = $this->clock->instant();
 
-        return 1 === (int) $this->connection->executeStatement(
+        return 1 === $this->connection->execute(
             sprintf(
                 'UPDATE %s
                  SET enqueue_position = DEFAULT, failed_at = NULL,
@@ -267,7 +277,6 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 $this->messagesTable(),
             ),
             [(string) $now, (string) $now, $this->queueName, $messageId->value],
-            [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
         );
     }
 
@@ -275,13 +284,14 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
      * @return array<string, mixed>|false */
     private function leaseNextMessage(string $leaseId, Duration $leaseDuration, array $queues): array|false
     {
-        $filter = [] === $queues ? '' : 'AND queue_name IN (?)';
+        $filter = [] === $queues ? '' : 'AND queue_name = ANY(?::text[])';
         // The selected row is locked before either granting a new lease or quarantining an exhausted delivery.
         $now = $this->clock->instant();
 
-        return $this->connection->fetchAssociative(
-            sprintf(
-                "WITH next_message AS (
+        return $this->connection
+            ->query(
+                sprintf(
+                    "WITH next_message AS (
                     SELECT id, attempts >= COALESCE(max_attempts, ?) AS exhausted
                     FROM %s
                     WHERE failed_at IS NULL {$filter}
@@ -305,35 +315,25 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 FROM next_message
                 WHERE q.id = next_message.id
                 RETURNING q.id, q.queue_name, q.attempts, q.leased_until, q.failed_at,
-                    CASE WHEN NOT next_message.exhausted THEN q.body END AS body,
+                    CASE WHEN NOT next_message.exhausted THEN encode(q.body, 'hex') END AS body,
                     CASE WHEN NOT next_message.exhausted THEN q.headers END AS headers,
                     CASE WHEN NOT next_message.exhausted THEN q.attributes END AS attributes",
-                $this->messagesTable(),
-                $this->messagesTable(),
-            ),
-            [
-                $this->retryPolicy->maxAttempts,
-                ...([] === $queues ? [] : [$queues]),
-                (string) $now,
-                (string) $now,
-                $leaseId,
-                (string) $now->add($leaseDuration),
-                $this->workerId,
-                (string) $now,
-                (string) $now,
-            ],
-            [
-                ParameterType::INTEGER,
-                ...([] === $queues ? [] : [ArrayParameterType::STRING]),
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-            ],
-        );
+                    $this->messagesTable(),
+                    $this->messagesTable(),
+                ),
+                [
+                    $this->retryPolicy->maxAttempts,
+                    ...([] === $queues ? [] : [new ArrayCodec()->encode($queues)]),
+                    (string) $now,
+                    (string) $now,
+                    $leaseId,
+                    (string) $now->add($leaseDuration),
+                    $this->workerId,
+                    (string) $now,
+                    (string) $now,
+                ],
+            )
+            ->fetchAssociative();
     }
 
     private function releaseLease(
@@ -350,7 +350,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             ? $this->postgresText($reason->getMessage())
             : 'Delivery was released after its final attempt.';
 
-        $this->connection->executeStatement(
+        $this->connection->execute(
             sprintf(
                 'UPDATE %s
                  SET lease_id = NULL,
@@ -376,17 +376,6 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
                 $queueName,
                 $leaseId,
             ],
-            [
-                null === $delayUs ? ParameterType::NULL : ParameterType::INTEGER,
-                ParameterType::INTEGER,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::INTEGER,
-                ParameterType::STRING,
-                ParameterType::STRING,
-                ParameterType::STRING,
-            ],
         );
     }
 
@@ -410,7 +399,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     private function readEncodedEnvelope(array $row): EncodedAsyncEnvelope
     {
         return new EncodedAsyncEnvelope(
-            $this->normalizeBody($row['body']),
+            pack('H*', (string) $row['body']),
             AsyncHeaders::fromArray($this->decodeJsonObject($row['headers'], 'async headers')),
             $this->decodeJsonObject($row['attributes'], 'async attributes'),
         );
@@ -471,24 +460,6 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         }
 
         return $decoded;
-    }
-
-    private function normalizeBody(mixed $body): string
-    {
-        if (is_resource($body)) {
-            $contents = stream_get_contents($body);
-            if (false === $contents) {
-                throw new \RuntimeException('Unable to read async message body stream.');
-            }
-
-            return $contents;
-        }
-
-        if (!is_string($body)) {
-            throw new \RuntimeException('Postgres returned non-string async message body.');
-        }
-
-        return $body;
     }
 
     /**

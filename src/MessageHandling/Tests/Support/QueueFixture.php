@@ -15,6 +15,7 @@ use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Messages\MessageTypeMap;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\PostgresTestSupport;
 use Ultra\Time\StatickClock;
 
 final readonly class QueueFixture
@@ -55,7 +56,7 @@ final readonly class QueueFixture
         ?AsyncRetryPolicy $policy = null,
     ): PostgresAsyncQueue {
         return new PostgresAsyncQueue(
-            $connection,
+            PostgresTestSupport::sql($connection),
             $codec ?? new MapperAsyncEnvelopeCodec(
                 new UltraNormalizer(),
                 new MessageTypeMap(['test.message' => QueueMessage::class]),

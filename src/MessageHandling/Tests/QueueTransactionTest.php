@@ -7,11 +7,13 @@ namespace Ultra\MessageHandling\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\Container;
+use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
 use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
 use Ultra\MessageHandling\Async\InMemoryQueue;
@@ -24,6 +26,7 @@ use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\Messages\Attribute\Command;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
 use Ultra\Testing\UltraLightContainerFactoryInterface;
@@ -170,6 +173,69 @@ final class QueueTransactionTest extends QueueTestCase
         } finally {
             $other->close();
         }
+    }
+
+    public function test_buffered_batches_preserve_ids_and_order_across_groups_and_replacements(): void
+    {
+        $f = $this->fixture('postgres');
+        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $work = new UnitOfWork([$buffer], PostgresTestSupport::sql($f->connection)->transactions());
+        $ids = $work->run(function () use ($buffer): array {
+            $ids = [];
+            for ($i = 0; $i < 67; ++$i) {
+                $ids[] = $buffer->enqueue($this->envelope((string) $i))->value;
+            }
+            return $ids;
+        });
+        $work->run(function () use ($buffer): void {
+            $buffer->enqueue($this->envelope('old'), new AsyncEnqueueOptions(key: 'refresh'));
+            $buffer->enqueue($this->envelope('other'));
+            $buffer->enqueue($this->envelope('new'), new AsyncEnqueueOptions(key: 'refresh', replace: true));
+            $buffer->enqueue($this->envelope('last'), new AsyncEnqueueOptions(key: 'refresh'));
+        });
+
+        $rows = $f->connection->fetchAllNumeric(
+            "SELECT id, convert_from(body, 'UTF8')::json->>'value' FROM {$f->tablePrefix}messages ORDER BY enqueue_position",
+        );
+        static::assertSame($ids, array_slice(array_column($rows, 0), 0, 67));
+        static::assertSame([...array_map(strval(...), range(0, 66)), 'other', 'new', 'last'], array_column($rows, 1));
+        static::assertFalse($buffer->hasPendingChanges());
+    }
+
+    public function test_a_standalone_buffer_can_still_flush_without_a_transaction(): void
+    {
+        $f = $this->fixture('postgres');
+        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $buffer->enqueue($this->envelope('first'));
+        $buffer->enqueue($this->envelope('second'));
+        $buffer->flush();
+
+        static::assertFalse($f->connection->isTransactionActive());
+        static::assertSame('first', $f->queue->reserve()?->envelope->message->value);
+        static::assertSame('second', $f->queue->reserve()?->envelope->message->value);
+    }
+
+    public function test_a_failed_outbox_batch_rolls_back_prior_groups_and_clears_the_buffer(): void
+    {
+        $f = $this->fixture('postgres');
+        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $work = new UnitOfWork([$buffer], PostgresTestSupport::sql($f->connection)->transactions());
+        try {
+            $work->run(function () use ($buffer): void {
+                $id = $buffer->enqueue($this->envelope('first'));
+                for ($i = 0; $i < 64; ++$i) {
+                    $buffer->enqueue($this->envelope('more'));
+                }
+                $buffer->enqueue($this->envelope('duplicate'), new AsyncEnqueueOptions(messageId: $id));
+            });
+            static::fail('The final insert must reject the duplicate ID.');
+        } catch (DatabaseException $failure) {
+            static::assertSame('23505', $failure->sqlState);
+        }
+        static::assertSame(0, $f->count());
+        static::assertFalse($buffer->hasPendingChanges());
+        $work->run(fn() => $buffer->enqueue($this->envelope('retry')));
+        static::assertSame('retry', $f->queue->reserve()?->envelope->message->value);
     }
 
     public function test_async_messages_are_only_visible_after_unit_of_work_flush(): void

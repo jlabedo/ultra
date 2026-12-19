@@ -8,6 +8,7 @@ use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Container\ContainerExtension;
+use Ultra\Dbal\Connection;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
@@ -18,7 +19,7 @@ use Ultra\Messages\MessageTypeMap;
 final readonly class PostgresQueueStorage implements ContainerExtension
 {
     public function __construct(
-        private string $connection = 'database_connection',
+        private string $connection = Connection::class,
         private string $tablePrefix = PostgresAsyncQueue::DEFAULT_TABLE_PREFIX,
     ) {}
 

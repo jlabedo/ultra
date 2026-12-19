@@ -6,6 +6,7 @@ namespace Ultra\SymfonyBundle\MessageHandling;
 
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\Dbal\Connection;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 
@@ -21,7 +22,7 @@ final class PostgresAsyncQueueConfiguration
             ->children()
             ->arrayNode('postgres')
             ->children();
-        $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
+        $postgres->scalarNode('connection')->defaultValue(Connection::class)->cannotBeEmpty();
         $postgres->scalarNode('table_prefix')->defaultValue(PostgresAsyncQueue::DEFAULT_TABLE_PREFIX);
     }
 

@@ -31,6 +31,7 @@ use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\PostgresTestSupport;
 
 final class PostgresInfrastructureMigrationTest extends TestCase
 {
@@ -54,7 +55,7 @@ final class PostgresInfrastructureMigrationTest extends TestCase
                 new UltraNormalizer(),
                 new MessageTypeMap(['test.message' => QueueMessage::class]),
             );
-            $queue = new PostgresAsyncQueue($connection, $codec);
+            $queue = new PostgresAsyncQueue(PostgresTestSupport::sql($connection), $codec);
             $queue->enqueue(new AsyncEnvelope(new QueueMessage('pending'), MessageContext::empty()));
             $second = [
                 'async_queue' => ['postgres' => ['table_prefix' => 'worker_']],
@@ -69,7 +70,7 @@ final class PostgresInfrastructureMigrationTest extends TestCase
             );
             $this->applyMigration($connection, $update);
 
-            $queue = new PostgresAsyncQueue($connection, $codec, tablePrefix: 'worker_');
+            $queue = new PostgresAsyncQueue(PostgresTestSupport::sql($connection), $codec, tablePrefix: 'worker_');
             $delivery = $queue->reserve();
             self::assertNotNull($delivery);
             self::assertEquals(new QueueMessage('pending'), $delivery->envelope->message);
@@ -143,7 +144,11 @@ final class PostgresInfrastructureMigrationTest extends TestCase
             self::assertIsString($update);
             $this->applyMigration($connection, $update);
 
-            $queue = new PostgresAsyncQueue($connection, $codec, retryPolicy: new AsyncRetryPolicy(maxAttempts: 2));
+            $queue = new PostgresAsyncQueue(
+                PostgresTestSupport::sql($connection),
+                $codec,
+                retryPolicy: new AsyncRetryPolicy(maxAttempts: 2),
+            );
             $delivery = $queue->reserve();
             self::assertNotNull($delivery);
             self::assertEquals($id, $delivery->messageId);

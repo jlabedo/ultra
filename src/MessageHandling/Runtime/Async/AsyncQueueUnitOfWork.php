@@ -41,8 +41,12 @@ final class AsyncQueueUnitOfWork implements AsyncMessageSender, UnitOfWorkPartic
 
     public function flush(): void
     {
-        foreach ($this->pendingEnqueues as $pending) {
-            $this->inner->enqueue($pending['envelope'], $pending['options']);
+        if (count($this->pendingEnqueues) > 1 && $this->inner instanceof AsyncMessageBatchSender) {
+            $this->inner->enqueueBatch($this->pendingEnqueues);
+        } else {
+            foreach ($this->pendingEnqueues as $pending) {
+                $this->inner->enqueue($pending['envelope'], $pending['options']);
+            }
         }
 
         $this->pendingEnqueues = [];
