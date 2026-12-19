@@ -159,14 +159,23 @@ final class FutureTest extends PostgresTestCase
         $value = 'a';
         $this->db->beginTransaction();
         new Native($this->db)->pipeline(static function (Pipeline $pipe) use ($statement, &$value): void {
-            $large = $pipe->query("SELECT repeat('x', 4000000)");
+            $resolved = false;
+            $large = $pipe->query("SELECT repeat('x', 4000000)")->then(static function (Result $rows) use (
+                &$resolved,
+            ): Result {
+                $resolved = true;
+                return $rows;
+            });
             $first = $pipe->query($statement, [$value]);
             $value = str_repeat('y', 120_000);
             for ($n = 0; $n < 8; ++$n) {
                 $pipe->query($statement, [$value]);
             }
+            // Reading ahead to unblock the server must not settle futures before Sync.
+            self::assertFalse($resolved);
             $value = str_repeat('z', 140_000);
             $last = $pipe->query($statement, [$value]);
+            self::assertTrue($resolved);
             self::assertSame(1, $first->await()->fetchOne());
             self::assertSame(str_repeat('x', 4_000_000), $large->await()->fetchOne());
             self::assertSame(140_000, $last->await()->fetchOne());

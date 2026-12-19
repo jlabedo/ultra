@@ -156,6 +156,20 @@ final class PipelineTest extends PostgresTestCase
         }
     }
 
+    public function test_small_batch_drains_a_large_first_reply_before_the_last_bind_and_sync(): void
+    {
+        // The entire request fits below 16 KiB, but can exceed a Unix socket's send buffer.
+        $value = str_repeat('z', 15_900);
+        [$first, $last] = $this->db->pipeline([
+            "SELECT repeat('x', 2000000)",
+            ['SELECT ?::text', [$value]],
+        ]);
+
+        self::assertSame($value, $last->fetchColumn());
+        self::assertSame(str_repeat('x', 2_000_000), $first->fetchColumn());
+        self::assertSame(42, $this->db->query('SELECT 42')->fetchColumn());
+    }
+
     public function test_large_bidirectional_batches_keep_frame_boundaries(): void
     {
         $statement = $this->db->prepare('SELECT ?::text');

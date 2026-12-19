@@ -147,7 +147,7 @@ final class Wire
         $this->submit($bytes, true, true);
     }
 
-    /** Keep progressive submissions non-blocking until the entire Sync frame is written. */
+    /** Keep the socket non-blocking from the first pipeline byte through the final Sync. */
     public function submit(string $bytes, bool $first, bool $last = false): void
     {
         if ($first && !stream_set_blocking($this->socket, false)) {
@@ -158,18 +158,17 @@ final class Wire
             $this->fail('PostgreSQL write failed.');
         }
         if ($sent < strlen($bytes)) {
-            $this->duplex(substr($bytes, $sent));
+            $this->duplex($bytes, $sent);
         }
         if ($last && !stream_set_blocking($this->socket, true)) {
             $this->fail('Cannot resume blocking PostgreSQL reads.');
         }
     }
 
-    /** Drain early results while writing large batches so neither TCP window can stall the peer. */
-    private function duplex(string $bytes): void
+    /** Drain early results while sending the remaining bytes, without copying the entire tail. */
+    private function duplex(string $bytes, int $offset): void
     {
         $socket = $this->socket;
-        $offset = 0;
         $length = strlen($bytes);
         while ($offset < $length) {
             $read = [$socket];

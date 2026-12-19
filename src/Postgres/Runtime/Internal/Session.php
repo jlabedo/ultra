@@ -293,11 +293,15 @@ final class Session
         $current = $preparation?->rowSet();
         $failure = null;
         try {
-            if (null !== $group) {
-                $wire->submit($request, false, true);
-            } else {
-                $wire->write('' === $this->closing ? $request : $this->closing . $request);
+            if (null === $group && '' !== $this->closing) {
+                $request = $this->closing . $request;
                 $this->closing = '';
+            }
+            if (null === $pipeline) {
+                $wire->write($request);
+            } else {
+                // Even a small batch can fill both sockets before its final Sync.
+                $wire->submit($request, first: null === $group, last: true);
             }
             while (true) {
                 $body = $wire->read($current, null === $preparation ? $this->descriptions : null);
