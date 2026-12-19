@@ -6,7 +6,6 @@ namespace IamExample\Tests;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
-use Doctrine\DBAL\TransactionIsolationLevel;
 use IamExample\AccessDenied;
 use IamExample\Domain\BindingId;
 use IamExample\Domain\LocalId;
@@ -24,11 +23,14 @@ use IamExample\State\SubjectState;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal\LockNotAvailable;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Postgres\Connection as NativeConnection;
+use Ultra\Postgres\Connection as Client;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\StatickClock;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\ManagesTransactions;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
@@ -38,6 +40,9 @@ final class IamFlowTest extends TestCase
 {
     private Connection $connection;
     private Connection $other;
+    private DoctrineConnection $db;
+    private DoctrineConnection $competitor;
+    private string $dsn;
     private string $schema;
     private Runtime $runtime;
     private StatickClock $clock;
@@ -50,17 +55,20 @@ final class IamFlowTest extends TestCase
         if (false === $dsn || '' === $dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run IAM Postgres tests.');
         }
+        $this->dsn = $dsn;
         $this->connection = PostgresConnectionSupport::sharedConnection($dsn, self::class);
         $this->other = PostgresConnectionSupport::sharedConnection($dsn, self::class . '.competitor');
+        $this->db = new DoctrineConnection($this->connection);
+        $this->competitor = new DoctrineConnection($this->other);
         $this->schema = 'iam_test_' . bin2hex(random_bytes(8));
         $this->connection->transactional(function (Connection $connection): void {
             $connection->executeStatement('CREATE SCHEMA ' . $this->schema);
             $connection->executeStatement('SET search_path TO ' . $this->schema);
-            Schema::install($connection);
+            Schema::install($this->db);
         });
         $this->other->executeStatement('SET search_path TO ' . $this->schema);
         $this->clock = new StatickClock(new \DateTimeImmutable('2026-10-05 12:00:00 UTC'));
-        $this->runtime = new Runtime($this->connection, $this->clock);
+        $this->runtime = new Runtime($this->db, $this->clock);
         $this->admin = new LocalId('acme', 'admin');
         $this->ada = new LocalId('acme', 'ada');
         $this->runtime->provisioning->createTenant($this->admin);
@@ -136,7 +144,7 @@ final class IamFlowTest extends TestCase
         foreach ($before as $table => $rows) {
             self::assertNotEmpty($rows, sprintf('Expected IAM data in %s before reinstalling.', $table));
         }
-        Schema::install($this->connection);
+        Schema::install($this->db);
         self::assertSame($before, $this->tableRows());
         self::assertTrue($this->allows($this->ada));
     }
@@ -218,6 +226,18 @@ final class IamFlowTest extends TestCase
         );
         $this->runtime->administration->setGroup($this->admin, 'staff', false);
         self::assertFalse($this->allows($this->ada));
+    }
+
+    public function test_native_and_doctrine_sessions_see_each_others_committed_permission_changes(): void
+    {
+        $db = new NativeConnection(new Client($this->dsn));
+        $db->execute('SET search_path TO ' . $this->schema);
+        $native = new Runtime($db, $this->clock);
+        $binding = $this->readerBinding();
+        $native->administration->grant($this->admin, $binding);
+        self::assertTrue($this->allows($this->ada));
+        $this->runtime->administration->revoke($this->admin, $binding);
+        self::assertFalse($native->authorization->allows($this->ada, Permission::ReadDocument, Scope::tenant()));
     }
 
     public function test_revocation_and_regrant_are_immediately_visible_and_idempotent(): void
@@ -408,7 +428,7 @@ final class IamFlowTest extends TestCase
             $this->admin,
             BindingId::forPrincipal($this->ada, 'subject', 'administrator', Scope::tenant()),
         );
-        $competitor = new Runtime($this->other, $this->clock);
+        $competitor = new Runtime($this->competitor, $this->clock);
         $stale = $this->runtimeBeforeFlush(function () use ($competitor): void {
             $competitor->administration->revoke(
                 $this->admin,
@@ -440,7 +460,7 @@ final class IamFlowTest extends TestCase
             $this->admin,
             BindingId::forPrincipal($this->ada, 'subject', 'delegated-admin', Scope::tenant()),
         );
-        $competitor = new Runtime($this->other, $this->clock);
+        $competitor = new Runtime($this->competitor, $this->clock);
         $stale = $this->runtimeBeforeFlush(fn() => $competitor->administration->defineRole(
             $this->admin,
             'delegated-admin',
@@ -467,7 +487,7 @@ final class IamFlowTest extends TestCase
     public function test_grant_only_depends_on_referenced_role_existence(): void
     {
         $binding = $this->readerBinding();
-        $competitor = new Runtime($this->other, $this->clock);
+        $competitor = new Runtime($this->competitor, $this->clock);
         $pending = $this->runtimeBeforeFlush(fn() => $competitor->administration->defineRole(
             $this->admin,
             'reader',
@@ -489,7 +509,7 @@ final class IamFlowTest extends TestCase
         $id = new LocalId('acme', 'reader');
         $original = $this->runtime->states->observe(RoleState::class, $id);
         $this->runtime->states->save(new RoleState($id, 'Stale', $original->permissions));
-        new Runtime($this->other, $this->clock)->administration->defineRole(
+        new Runtime($this->competitor, $this->clock)->administration->defineRole(
             $this->admin,
             'reader',
             'Reader',
@@ -538,7 +558,7 @@ final class IamFlowTest extends TestCase
     {
         $this->runtime->administration->setGroup($this->admin, 'staff');
         $this->runtime->administration->setMembership($this->admin, new MembershipId('acme', 'staff', 'ada'), true);
-        $writer = new Runtime($this->other, $this->clock);
+        $writer = new Runtime($this->competitor, $this->clock);
         $write = function () use ($writer, $mutation): void {
             $writer->unitOfWork->run(function () use ($writer, $mutation): void {
                 [$class, $id] = match ($mutation) {
@@ -576,7 +596,7 @@ final class IamFlowTest extends TestCase
                 try {
                     $write();
                     self::fail('A direct writer must participate without calling Administration or a query.');
-                } catch (DatabaseException $exception) {
+                } catch (LockNotAvailable $exception) {
                     self::assertSame('55P03', $exception->sqlState);
                     self::assertFalse($this->other->isTransactionActive());
                 }
@@ -621,17 +641,13 @@ final class IamFlowTest extends TestCase
 
     private function runtimeBeforeFlush(callable $beforeFlush): Runtime
     {
-        $transactions = new class($this->connection, $beforeFlush) implements TransactionManager {
+        $transactions = new class($this->db->transactions(), $beforeFlush) implements TransactionManager {
             use ManagesTransactions;
 
-            private DbalTransactionManager $manager;
-
             public function __construct(
-                Connection $connection,
+                private TransactionManager $manager,
                 private mixed $beforeFlush,
-            ) {
-                $this->manager = new DbalTransactionManager($connection, TransactionIsolationLevel::READ_COMMITTED);
-            }
+            ) {}
 
             public function isTransactionActive(): bool
             {
@@ -659,7 +675,7 @@ final class IamFlowTest extends TestCase
                 $this->manager->setRollbackOnly();
             }
         };
-        return new Runtime($this->connection, $this->clock, $transactions);
+        return new Runtime($this->db, $this->clock, $transactions);
     }
 
     private function readerBinding(?Scope $scope = null): BindingId

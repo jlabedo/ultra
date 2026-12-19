@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace IamExample;
 
-use Doctrine\DBAL\Connection;
 use IamExample\Domain\LocalId;
 use IamExample\Domain\Permission;
 use IamExample\Domain\Scope;
+use Ultra\Dbal\Connection;
 use Ultra\Time\ClockInterface;
 
 /** Policy decision point: one indexed SQL query, no state hydration or permission cache. */
@@ -20,7 +20,7 @@ final readonly class Authorization
 
     public function allows(LocalId $subject, Permission $permission, Scope $resource): bool
     {
-        return 1 === (int) $this->connection->fetchOne(
+        $result = $this->connection->query(
             <<<'SQL'
                 WITH principals AS (
                     SELECT 'subject' AS type, subject_id AS id
@@ -54,6 +54,8 @@ final readonly class Authorization
                 $resource->id,
             ],
         );
+
+        return 1 === (int) $result->fetchOne();
     }
 
     public function require(LocalId $subject, Permission $permission, Scope $resource): void

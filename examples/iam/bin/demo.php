@@ -2,8 +2,6 @@
 
 declare(strict_types=1);
 
-use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Tools\DsnParser;
 use IamExample\Domain\BindingId;
 use IamExample\Domain\LocalId;
 use IamExample\Domain\MembershipId;
@@ -11,12 +9,15 @@ use IamExample\Domain\Permission;
 use IamExample\Domain\Scope;
 use IamExample\Infrastructure\Runtime;
 use IamExample\Infrastructure\Schema;
+use Ultra\Dbal_Postgres\Connection;
+use Ultra\Postgres\Connection as Client;
 use Ultra\Time\SystemClock;
 
 require dirname(__DIR__).'/bootstrap.php';
 
 $dsn = getenv('IAM_DATABASE_DSN') ?: throw new RuntimeException('Set IAM_DATABASE_DSN to a Postgres connection URL.');
-$connection = DriverManager::getConnection(new DsnParser(['postgres' => 'pdo_pgsql', 'postgresql' => 'pdo_pgsql', 'pgsql' => 'pdo_pgsql'])->parse($dsn));
+$connection = new Connection(new Client($dsn));
+$connection->execute('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED');
 Schema::install($connection);
 $runtime = new Runtime($connection, new SystemClock());
 // A fresh tenant makes the demonstration repeatable without deleting existing data.
@@ -41,4 +42,4 @@ $print('Ada edits another document', $authorization->allows($ada, Permission::Ed
 $print('Ada administers IAM', $authorization->allows($ada, Permission::ManageIam, Scope::tenant()));
 $commands->revoke($administrator, $binding);
 $print('Ada edits the handbook after revocation', $authorization->allows($ada, Permission::EditDocument, Scope::resource('document', 'handbook')));
-echo 'Audit entries: '.$connection->fetchOne('SELECT count(*) FROM iam_audit WHERE tenant_id = ?', [$tenant]).PHP_EOL;
+echo 'Audit entries: '.$connection->query('SELECT count(*) FROM iam_audit WHERE tenant_id = ?', [$tenant])->fetchOne().PHP_EOL;

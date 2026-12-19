@@ -1,15 +1,33 @@
 # Ultra DBAL
 
-[ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
-[Mapped Table](../stored-state/mapped-table.md), the [PostgreSQL Event Store](../event-sourcing/postgres.md),
-[Projection](../projections/README.md), [CacheRefresh](../cache-refresh/README.md),
-the [message queue](../message-handling/async.md), [personal data](../personal-data/README.md)
-and [schema migrations](../schema/README.md#apply-from-symfony).
-The application chooses how to execute them
-and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
-with the other participants.
+[Ultra DBAL](../../src/Dbal/Runtime/composer.json) is a public PostgreSQL API for application
+queries and ordered pipelines. Inject [`Ultra\Dbal\Connection`](../../src/Dbal/Runtime/Connection.php)
+into repositories and pass the same connection to Ultra storage components. Use
+`$db->transactions()` for the [unit of work](../transactions/README.md#transaction-manager).
+
+For example, the [IAM application](../../examples/iam/README.md#lecture-et-intégration-applicative)
+uses the same session for its [authorization query](../../examples/iam/src/Authorization.php)
+and its [mapped writes](../../examples/iam/src/Infrastructure/Runtime.php).
+The [standalone demo](../../examples/iam/bin/demo.php) runs without Doctrine.
+
+## Which API am I calling?
+
+| Entry point | SQL errors |
+| --- | --- |
+| `Ultra\Dbal\Connection` with either adapter | [`Ultra\Dbal\DatabaseException` and its subclasses](#sql-errors) |
+| `Doctrine\DBAL\Connection` or `Ultra\Postgres_DBAL\Pipeline::execute()` | Doctrine DBAL exceptions |
+| [`Ultra\Postgres\Connection`](../postgres/README.md) | `Ultra\Postgres\PostgresException` |
+
+`ultra/dbal-doctrine` lets Ultra DBAL use a Doctrine session. In the other direction,
+`ultra/postgres-dbal` lets Doctrine use the native Ultra driver. Calling
+`Ultra\Postgres_DBAL\Pipeline::connection()` returns an Ultra DBAL connection on that session.
 
 ## Scope of the contract
+
+The same contract supports [Mapped Table](../stored-state/mapped-table.md),
+[Event Store](../event-sourcing/postgres.md), [Projection](../projections/README.md),
+[CacheRefresh](../cache-refresh/README.md), [message queues](../message-handling/async.md),
+[personal data](../personal-data/README.md) and [schema migrations](../schema/README.md#apply-from-symfony).
 
 | Consumer | PostgreSQL requirements | Integration |
 | --- | --- | --- |
@@ -37,15 +55,6 @@ Choose the dependencies for your installation before configuring the connection.
 | Existing Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-doctrine` |
 | Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-postgres` and `ultra/postgres-dbal` |
 
-Use the Doctrine adapter to keep an existing Doctrine DBAL 4 connection, its middleware
-and its transaction manager semantics. This adapter executes each command immediately.
-It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
-does not open a database connection.
-
-```php
-$db = new Ultra\Dbal_Doctrine\Connection($doctrine);
-```
-
 For a standalone [native client](../postgres/README.md), the native adapter streams commands
 within a pipeline and synchronizes groups of up to 64 commands by default. Set `pipelineSize: 1`
 for validation before each subsequent command. The adapter also synchronizes before adding a
@@ -59,6 +68,15 @@ capacity or for a previous group to finish.
 
 ```php
 $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 64);
+```
+
+Use the Doctrine adapter to keep an existing Doctrine DBAL 4 connection, its middleware
+and its transaction manager semantics. This adapter executes each command immediately.
+It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
+does not open a database connection.
+
+```php
+$db = new Ultra\Dbal_Doctrine\Connection($doctrine);
 ```
 
 If other participants need Doctrine and you want native pipelining,

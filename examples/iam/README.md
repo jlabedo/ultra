@@ -82,6 +82,17 @@ exemple ne définit pas de politique de récupération ni de compte de secours.
 
 ## Lecture et intégration applicative
 
+[`Authorization`](src/Authorization.php) et [`Runtime`](src/Infrastructure/Runtime.php)
+reçoivent la même connexion [Ultra DBAL](../../docs/dbal/README.md#choose-a-connection).
+La [démonstration](bin/demo.php) utilise le pilote natif et configure la session en
+`READ COMMITTED`. Les lectures et le flush partagent ainsi une session, y compris
+lorsque MappedTable envoie ses écritures en pipeline.
+
+Pour intégrer IAM à une application Doctrine, passer
+`new Ultra\Dbal_Doctrine\Connection($doctrine)` à `Runtime` et à `Schema::install()`
+sur une session en `READ COMMITTED`. Les [exceptions SQL](../../docs/dbal/README.md#sql-errors)
+exposées par IAM restent les mêmes. Les appels directs à Doctrine gardent leurs propres exceptions.
+
 `Authorization::allows()` est le point de décision ; `require()` lève
 `AccessDenied` pour un refus. La requête joint les attributions et permissions
 courantes à partir du sujet et des groupes. Les clés commencent par le tenant et
@@ -221,11 +232,15 @@ JSON restent inchangés. Le schéma neuf utilise directement les nouveaux types.
 
 ### Installation autonome et tests
 
-L'exemple peut aussi être installé indépendamment avec `composer install` puis
-`ULTRA_TEST_POSTGRES_DSN=... composer test` depuis `examples/iam`. Depuis la racine,
+Depuis `examples/iam`, `composer install --no-dev` suffit pour exécuter `bin/demo.php`
+sans Doctrine. Pour les tests, lancer `composer install` puis
+`ULTRA_TEST_POSTGRES_DSN=... composer test`. Les tests utilisent l’adaptateur Doctrine
+pour partager la session avec les fixtures. Depuis la racine,
 utiliser la configuration PHPUnit IAM comme ci-dessus. Les tests utilisent un schéma Postgres neuf par cas
 et deux connexions partagées pour simuler les décisions concurrentes, via le
-[support de test commun](../../docs/development.md#postgresql-tests). La création du schéma
+[support de test commun](../../docs/development.md#postgresql-tests). Un test ouvre aussi
+une connexion native pour vérifier que les deux adaptateurs voient les attributions et les
+révocations après commit. La création du schéma
 et des tables est validée dans une transaction avant les commandes IAM, qui
 gardent leurs propres transactions. Le nettoyage termine les transactions restantes,
 restaure les paramètres de session et supprime le schéma dans une transaction.
