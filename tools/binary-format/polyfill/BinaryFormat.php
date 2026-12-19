@@ -106,68 +106,6 @@ final readonly class BinaryFormat
         return $rows;
     }
 
-    /** @return array{list<Record>, int} */
-    public function unpackMany(
-        string $buffer,
-        int $limit,
-        int $offset = 0,
-        string $marker = '',
-        ?string $sizeFormat = null,
-        int $sizeIncludes = 0,
-    ): array {
-        $length = strlen($buffer);
-        $width = null === $sizeFormat ? 0 : self::width($sizeFormat);
-        $prefix = strlen($marker);
-        if (
-            $limit < 0
-            || $offset < 0
-            || $offset > $length
-            || $sizeIncludes < 0
-            || 0 === $width && 0 !== $sizeIncludes
-            || 0 === $width && 0 === $prefix && [] === $this->layout && null === $this->countFormat
-        ) {
-            throw new ValueError('Invalid limit, offset or framing.');
-        }
-
-        $rows = [];
-        while ($limit-- > 0 && $offset < $length) {
-            if (
-                $prefix > ($length - $offset)
-                || 0 !== $prefix && 0 !== substr_compare($buffer, $marker, $offset, $prefix)
-            ) {
-                break;
-            }
-            $position = $offset + $prefix;
-            $end = $length;
-            if (null !== $sizeFormat) {
-                if ($width > ($length - $position)) {
-                    break;
-                }
-                $size = (int) unpack($sizeFormat, $buffer, $position)[1] - $sizeIncludes;
-                if ($size < 0) {
-                    throw new ValueError("Invalid record at byte {$offset}.");
-                }
-                $position += $width;
-                if ($size > ($length - $position)) {
-                    break;
-                }
-                $end = $position + $size;
-            }
-
-            $row = $this->read($buffer, $position, $end);
-            if (null === $sizeFormat && null === $row) {
-                break;
-            }
-            if (null === $row || null !== $sizeFormat && $position !== $end) {
-                throw new ValueError("Invalid record at byte {$offset}.");
-            }
-            $rows[] = $row;
-            $offset = $position;
-        }
-
-        return [$rows, $offset];
-    }
-
     private static function width(string $format): int
     {
         return match ($format) {

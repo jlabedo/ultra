@@ -38,7 +38,7 @@ final class Wire
         array $options,
         private readonly int $timeout,
     ) {
-        $this->nativeLengths = extension_loaded('binary_format') && function_exists('unpack_uint32_be');
+        $this->nativeLengths = extension_loaded('binary') && function_exists('Binary\\read_uint32_be');
         $host = $options['host'] ?? 'localhost';
         $port = (int) ($options['port'] ?? 5432);
         $unix = str_starts_with($host, '/');
@@ -273,8 +273,11 @@ final class Wire
                 break;
             }
             $length =
-                ($this->nativeLengths ? \unpack_uint32_be($buffer, $offset + 1) : unpack('N', $buffer, $offset + 1)[1])
-                - 4;
+                (
+                    $this->nativeLengths
+                        ? \Binary\read_uint32_be($buffer, $offset + 1)
+                        : unpack('N', $buffer, $offset + 1)[1]
+                ) - 4;
             if ($length < 0 || $length > 1_073_741_823) {
                 $this->fail('Invalid PostgreSQL frame length.');
             }

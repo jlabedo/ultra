@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Postgres\Internal;
 
-use BinaryFormat;
+use Binary\Format;
 use Ultra\Postgres\PostgresException;
 
 use function array_combine;
@@ -44,8 +44,8 @@ final class Columns
     private ?array $namedDecoders = [];
 
     private bool $native = false;
-    private ?BinaryFormat $numericFormat = null;
-    private ?BinaryFormat $associativeFormat = null;
+    private ?Format $numericFormat = null;
+    private ?Format $associativeFormat = null;
 
     public function __construct(string $description = '')
     {
@@ -87,28 +87,38 @@ final class Columns
         $this->namedDecoders = count($named) === $count ? $named : null;
 
         // A single field needs no length scan. Both bytea representations need PHP decoding.
-        $this->native =
-            $count > 1 && extension_loaded('binary_format') && !in_array(self::BYTEA, $this->decoders, true);
+        $this->native = $count > 1 && extension_loaded('binary') && !in_array(self::BYTEA, $this->decoders, true);
     }
 
     /** @param array<array-key, int> $decoders */
-    private static function compile(array $decoders): BinaryFormat
+    private static function compile(array $decoders): Format
     {
+        // Only the keys and column order vary between result descriptions.
+        static $count = Format::uint16BE();
+        static $length = Format::int32BE();
+        static $types = [
+            self::TEXT => Format::lengthPrefixed(Format::bytes(), $length, nullLength: -1),
+            self::INTEGER => Format::lengthPrefixed(Format::decimalInteger(), $length, nullLength: -1),
+            self::BOOLEAN => Format::lengthPrefixed(
+                Format::variant(Format::uint8(), [0x74 => true, 0x66 => false]),
+                $length,
+                nullLength: -1,
+            ),
+            self::FLOAT => Format::lengthPrefixed(Format::decimalFloat(), $length, nullLength: -1),
+        ];
         $fields = [];
         foreach ($decoders as $key => $decoder) {
-            $fields[$key] = match ($decoder) {
-                self::INTEGER => 'int',
-                self::BOOLEAN => '=t',
-                self::FLOAT => 'float',
-                default => 'string',
-            };
+            $fields[$key] = $types[$decoder];
         }
 
-        return new BinaryFormat($fields, 'N', 0xffff_ffff, 'n');
+        return Format::record($fields, countPrefix: $count);
     }
 
-    /** Duplicate names require positional decoding so every field is consumed. */
-    public function format(bool $associative): ?BinaryFormat
+    /**
+     * Duplicate names require positional decoding so every field is consumed.
+     * @return Format<array<array-key, null|bool|int|float|string>>|null
+     */
+    public function format(bool $associative): ?Format
     {
         if (!$this->native || $associative && null === $this->namedDecoders) {
             return null;

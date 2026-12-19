@@ -18,7 +18,7 @@
         }
     },
     "suggest": {
-        "ext-binary_format": "Accelerates frame lengths and multi-column result decoding",
+        "ext-binary": "Accelerates frame lengths and multi-column result decoding",
         "ext-openssl": "For TLS connections"
     }
 }
