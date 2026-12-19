@@ -584,11 +584,14 @@ Writes are applied directly to the in-memory tables, `commit()` simply closes th
 
 ## PostgreSQL Adapter
 
-When `doctrine/dbal` is installed, you can use `Ultra\MappedTable\PostgresMappedTableAdapter`:
+Pass an [Ultra DBAL connection](../dbal/README.md#choose-a-connection) to
+`PostgresMappedTableAdapter`. For sequential execution on an existing Doctrine connection,
+install `ultra/dbal-doctrine` and wrap the connection once.
 
 ```php
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 
+$connection = new Ultra\Dbal_Doctrine\Connection($doctrine);
 $adapter = new PostgresMappedTableAdapter($connection);
 $table = $adapter->compileRowSet($definition)();
 ```
@@ -603,17 +606,18 @@ For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL 
 
 ### Pipelined flushes
 
-Install `ultra/postgres-dbal` and configure the [Ultra DBAL driver](../postgres/README.md#doctrine-dbal).
-Enable pipelining on the shared adapter when assembling the row sets.
+Install `ultra/dbal-postgres` to run a native pipeline. Select the execution mode and group
+size when constructing the connection. The same Mapped Table adapter works with either mode.
 
 ```php
-$adapter = new PostgresMappedTableAdapter($connection, pipeline: true);
+$connection = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn));
+$adapter = new PostgresMappedTableAdapter($connection);
 ```
 
-The default is sequential DBAL execution. With pipelining enabled, a non-empty flush checks the
-native connection before acquiring guards. An incompatible driver raises `LogicException`.
-DBAL continues to own the transaction, including nesting and rollback. No database function or
-schema change is required.
+Use `$connection->transactions()` for the unit of work. If other participants already use
+Doctrine, [borrow its session](../dbal/README.md#choose-a-connection) instead. This requires
+the Ultra PostgreSQL driver and leaves transaction control and nesting with Doctrine.
+Neither mode requires a database function or schema change.
 
 Pipelining preserves [SQL batching](#statement-batching), predicates and command order. By default
 the adapter sends up to 64 SQL commands per group, targeting 1 MiB of SQL and parameter data.
@@ -625,7 +629,9 @@ stay synchronous.
 PHP checks affected row counts in order after each group. A mismatch raises `ConcurrencyException`
 and prevents the next group from running. **Later commands in the same group may already have run.**
 A later SQL error is attached as the cause of the earlier conflict when PostgreSQL has acknowledged
-the mismatched command. SQL errors with no preceding mismatch retain their DBAL exception type.
+the mismatched command. SQL errors with no preceding mismatch raise
+`Ultra\Dbal\DatabaseException`. Inspect `$sqlState` for the PostgreSQL error code and
+`getPrevious()` for the original driver exception.
 Native commands bypass DBAL middleware, including [SQL inspection](#sql-inspection).
 
 Choose a smaller positive `pipelineSize` to bound the work done after a mismatch. Set it to 1
@@ -633,7 +639,8 @@ when a later command must never run after a conflict, for example to avoid advan
 The limit applies to commands after SQL batching, so it leaves multi-row statements intact.
 
 ```php
-$adapter = new PostgresMappedTableAdapter($connection, pipeline: true, pipelineSize: 1);
+$connection = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 1);
+$adapter = new PostgresMappedTableAdapter($connection);
 ```
 
 The pipeline automatically reuses identical parameterized SQL across groups within a flush.
@@ -653,14 +660,14 @@ it appears as the cause of a `ConcurrencyException`. A direct caller of
 Sequence increments and other nontransactional effects can survive a rollback.
 
 `UnitOfWork::run()` rolls back a transaction it owns and marks a joined transaction rollback-only.
-To preserve earlier work in an existing transaction, wrap
-[runInTransaction()](../transactions/README.md#recommended-ownership) in a nested DBAL transaction.
+When Doctrine owns the session, you can preserve earlier work in an existing transaction by wrapping
+[runInTransaction()](../transactions/README.md#recommended-ownership) in a nested Doctrine DBAL transaction.
 DBAL creates a savepoint covering all participants on that connection. Catch the conflict
 outside `transactional()` so DBAL rolls back to the savepoint first.
 
 ```php
 try {
-    $connection->transactional(static fn() => $unitOfWork->runInTransaction($work));
+    $doctrine->transactional(static fn() => $unitOfWork->runInTransaction($work));
 } catch (\Ultra\UnitOfWork\Exception\ConcurrencyException $conflict) {
     // The caller can continue in its original transaction with fresh state.
 }

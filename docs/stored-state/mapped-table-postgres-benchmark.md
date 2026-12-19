@@ -53,9 +53,30 @@ in the sorted row plan, counting from 1. The timer ends when the exception reach
 Outside the timer, the benchmark checks the failed key, clears the buffers, rolls back the
 transaction and verifies that every row has its original values. Failed flushes report latency only.
 
+#### Ultra DBAL adapters
+
+On the direct Docker network, the benchmark used PostgreSQL 18.6, PHP 8.5.13 and the
+Ultra driver for Doctrine DBAL 4.6.0. Each cell reports the median of three run medians
+in milliseconds, each with 21 samples after five warm-ups. Each workload used 1,000 rows.
+The native adapter borrowed the same type of Doctrine session used for sequential execution.
+All pipelined variants used groups of 64.
+
+| Execution | Optional updates | Conditional updates | Owner memberships |
+| --- | ---: | ---: | ---: |
+| Ultra DBAL through Doctrine, sequential | 44.912 | 47.660 | 8.479 |
+| Mapped Table pipeline before Ultra DBAL (`7e2e1d6b`) | 16.308 | 15.946 | 8.352 |
+| Native futures prototype (`f1c2cd63`) | 12.401 | 13.599 | 7.951 |
+| Ultra DBAL through the native adapter | 13.389 | 13.992 | 7.771 |
+
+The first two workloads issued 1,000 SQL commands each. The membership workload already
+grouped its work into eight commands. On this host the new native adapter took about a third
+of the sequential time for the updates. Its conditional update medians ranged from 13.035
+to 14.328 ms, overlapping the prototype's 13.272 to 14.208 ms. In a separate run with a
+conflict on the first update, groups of 1 and 64 took 1.688 and 2.481 ms respectively.
+
 #### Pipeline size and conflict position
 
-One direct Docker run used PostgreSQL 18.6, PHP 8.5.13 and DBAL 4.6.0 with the Ultra driver.
+Before the Ultra DBAL migration, one direct Docker run used PostgreSQL 18.6, PHP 8.5.13 and DBAL 4.6.0 with the Ultra driver.
 Each cell is the median in milliseconds of 21 flushes after five warm-ups, with 1,000
 alternating conditional updates on a temporary table. The positions identify the stale row.
 

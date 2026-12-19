@@ -21,6 +21,56 @@ The first consumer needs positional parameters and PostgreSQL SQL. Statement cac
 the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
 dialect. Packages still using Doctrine keep their existing dependencies.
 
+## Choose a connection
+
+Install `ultra/dbal-doctrine` to keep an existing Doctrine DBAL 4 connection, its middleware
+and its transaction manager semantics. This adapter executes each command immediately.
+
+```php
+$db = new Ultra\Dbal_Doctrine\Connection($doctrine);
+```
+
+Install `ultra/dbal-postgres` for a standalone [native client](../postgres/README.md).
+The native adapter streams commands within a pipeline and synchronizes groups of up to
+64 commands by default. Set `pipelineSize: 1` for validation before each subsequent command.
+
+```php
+$db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 64);
+```
+
+If other participants need Doctrine, install both `ultra/dbal-postgres` and `ultra/postgres-dbal`.
+Configure the [Ultra driver for Doctrine](../postgres/README.md#doctrine-dbal) and borrow its
+current session. Doctrine owns the transaction. The native adapter bypasses Doctrine middleware
+and follows reconnections. Opening a second connection to the same DSN would split the transaction.
+
+```php
+$db = new Ultra\Postgres_DBAL\Pipeline($doctrine)->connection(64);
+```
+
+## Validating writes
+
+The same code works with each connection. The transaction manager commits after the final
+validation and rolls back an owned transaction if a command or validation fails.
+
+```php
+use Ultra\Dbal\Pipeline;
+
+$db->transactions()->transactional(static function () use ($db, $changes): void {
+    $db->pipeline(static function (Pipeline $pipe) use ($changes): void {
+        foreach ($changes as [$id, $version, $title]) {
+            $pipe->execute(
+                'UPDATE documents SET title = ?, version = version + 1 WHERE id = ? AND version = ?',
+                [$title, $id, $version],
+            )->then(static function (int $affected) use ($id): void {
+                if (1 !== $affected) {
+                    throw new RuntimeException("Stale document $id");
+                }
+            });
+        }
+    });
+});
+```
+
 ## Execution
 
 Outside a pipeline, `query()` returns a buffered forward cursor and `execute()` returns a count.
@@ -46,5 +96,5 @@ nor establishes a savepoint. Roll back after any failure.
   over a later server error in that group. A callback can read `$pipeline->error` to chain it.
   Commands after the conflict in the same group may already have executed. Do not rely on
   rollback to undo sequence increments or external effects.
-- A `DatabaseException` reports SQLSTATE, the command and its explicit parameters when known.
+- For a failed SQL command, `DatabaseException` reports SQLSTATE, the command and its explicit parameters when known.
   Its cause preserves the original driver exception. Application exceptions retain their type.

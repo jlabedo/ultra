@@ -154,7 +154,10 @@ $select = $pipeline->client()->prepare('SELECT ?::int');
 [$first, $second] = $pipeline->execute([[$select, [1]], [$select, [2]]]);
 ```
 
-[Mapped Table](../stored-state/mapped-table.md#pipelined-flushes) can use this mode during flush.
+With `ultra/dbal-postgres`, `$pipeline->connection(64)` exposes that same session through
+[Ultra DBAL](../dbal/README.md#choose-a-connection). [Mapped Table](../stored-state/mapped-table.md#pipelined-flushes)
+uses its futures to validate affected row counts. This API reports `Ultra\Dbal\DatabaseException`
+for failed SQL commands.
 
 ## Persistent connections for test suites
 
