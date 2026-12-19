@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Benchmark;
 
 use Doctrine\DBAL\Connection;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\Event;
 use Ultra\MappedTable\MappedRowSet;
@@ -33,6 +33,7 @@ final class AsyncProjectionWorkload
         private readonly Connection $connection,
         UltraNormalizer $normalizer,
         string $itemStock,
+        ?SqlConnection $sql = null,
     ) {
         foreach ([ItemStockProjection::TABLE, SupplierStockProjection::TABLE] as $table) {
             $connection->executeStatement(sprintf(
@@ -44,7 +45,7 @@ final class AsyncProjectionWorkload
         $this->warehouse = new WarehouseStockProjection();
         $this->supplier = new SupplierStockProjection($connection);
         $itemRuntime = 'mapped' === $itemStock
-            ? $this->mappedItemStockRuntime($normalizer)
+            ? $this->mappedItemStockRuntime($normalizer, $sql)
             : new ProjectionRuntime(new ItemStockProjection($connection), $normalizer);
         $this->runtimes = [
             new ProjectionRuntime($this->warehouse, $normalizer),
@@ -53,10 +54,10 @@ final class AsyncProjectionWorkload
         ];
     }
 
-    private function mappedItemStockRuntime(UltraNormalizer $normalizer): ProjectionRuntime
+    private function mappedItemStockRuntime(UltraNormalizer $normalizer, ?SqlConnection $sql): ProjectionRuntime
     {
         $table = ItemStockProjection::TABLE;
-        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
+        $adapter = new PostgresMappedTableAdapter($sql ?? $this->connection);
         $rows = $adapter->compileRowSet(
             new TableDefinition(
                 $table,

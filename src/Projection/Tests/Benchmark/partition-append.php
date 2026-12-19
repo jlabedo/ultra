@@ -52,7 +52,7 @@ try {
     $eventStore = PostgresTestSupport::storeForImplementation($db, $prefix, $variant);
     $model = new PartitionCounter($db);
     $runtime = new ProjectionRuntime($model, new UltraNormalizer());
-    $implementation = new PostgresProjectionImplementation($db);
+    $implementation = new PostgresProjectionImplementation(PostgresTestSupport::sql($db));
     $refresh = $implementation->createRefresh($eventStore, new ProjectionCatalog($runtime));
     $projection = new ProjectingEventStore($eventStore, $refresh);
     $refresh->activate($runtime->projectionId());

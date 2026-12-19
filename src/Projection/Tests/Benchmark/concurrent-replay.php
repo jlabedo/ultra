@@ -52,7 +52,9 @@ try {
     }
     $events = PostgresTestSupport::storeForImplementation($db, 'bench_', 'query-streams');
     $runtime = new ProjectionRuntime(new PartitionCounter($db), new UltraNormalizer());
-    $refresh = new PostgresProjectionImplementation($db)->createRefresh($events, new ProjectionCatalog($runtime), 32);
+    $refresh = new PostgresProjectionImplementation(
+        method_exists(PostgresProjectionImplementation::class, 'createCache') ? PostgresTestSupport::sql($db) : $db,
+    )->createRefresh($events, new ProjectionCatalog($runtime), 32);
     $worker = $refresh->worker();
     if ($child) {
         if (!$worker->processOne()) {

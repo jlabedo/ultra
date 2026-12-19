@@ -12,6 +12,8 @@ use Ultra\Coordination\MessageHandling\ReadModelMessageHandler;
 use Ultra\Coordination\MessageHandling\WakeReadModelCoordinator;
 use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLeaseSchema;
 use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTrackerSchema;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaderNames;
@@ -87,13 +89,22 @@ try {
         }
     }
 
-    $events = PostgresTestSupport::storeForImplementation($db, 'bench_event_', 'query-streams');
+    $adapter = getenv('ULTRA_BENCH_DBAL') ?: null;
+    $sql = method_exists(PostgresTestSupport::class, 'sql')
+        ? ('doctrine' === $adapter ? new DoctrineConnection($db) : PostgresTestSupport::sql($db))
+        : null;
+    if (null !== $adapter && $adapter !== ($sql instanceof NativeConnection ? 'native' : 'doctrine')) {
+        throw new \InvalidArgumentException('Use doctrine or, with the Ultra driver and no trace, native.');
+    }
+    $events = PostgresTestSupport::storeForImplementation($sql ?? $db, 'bench_event_', 'query-streams');
     $normalizer = new UltraNormalizer();
-    $workload = new AsyncProjectionWorkload($db, $normalizer, 'mapped');
+    $workload = new AsyncProjectionWorkload($db, $normalizer, 'mapped', $sql);
     $catalog = new ProjectionCatalog(...$workload->runtimes);
     $projection = $usesQueue
         ? new PostgresProjectionImplementation($db, 'bench_proj_')
-        : new PostgresProjectionImplementation($db);
+        : new PostgresProjectionImplementation(
+            method_exists(PostgresProjectionImplementation::class, 'createCache') ? $sql : $db,
+        );
     $container = new Container();
     if ($legacy) {
         $queue = new PostgresAsyncQueue($db, new MapperAsyncEnvelopeCodec($normalizer));
@@ -188,6 +199,7 @@ try {
         json_encode([
             'runtime' => $legacy ? 'coordination' : 'cache_refresh',
             'scenario' => $scenario,
+            'adapter' => $sql instanceof NativeConnection ? 'native' : 'doctrine',
             'append_ms' => $appendNs / 1e6,
             'drain_ms' => $drainNs / 1e6,
             $usesQueue ? 'messages' : 'refresh_batches' => $processed,
