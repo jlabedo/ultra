@@ -19,8 +19,7 @@ final readonly class RefreshExecutor
      */
     public function refreshScopes(array $scopes, ?string $cursor): bool
     {
-        $this->cache->lockTags($this->locks($scopes));
-        return $this->applyScopes($scopes, $cursor, $this->cache->tagCursors($this->instance->id, $scopes));
+        return $this->applyScopes($scopes, $cursor, $this->cache->tagCursors($this->instance->id, $scopes, lock: true));
     }
 
     /**
@@ -79,8 +78,7 @@ final readonly class RefreshExecutor
         }
         $locked = [];
         $pass = new TraversalContext($this->instance->key, $cursor, function (array $scopes) use (&$locked): array {
-            $this->cache->lockTags($this->locks($scopes));
-            return self::entries($scopes, $locked, $this->cache->tagCursors($this->instance->id, $scopes));
+            return self::entries($scopes, $locked, $this->cache->tagCursors($this->instance->id, $scopes, lock: true));
         });
         $result = $this->cache->pending()->producing(
             $this->instance->family,

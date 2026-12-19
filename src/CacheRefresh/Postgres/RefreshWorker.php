@@ -4,15 +4,14 @@ declare(strict_types=1);
 
 namespace Ultra\CacheRefresh_Postgres;
 
-use Doctrine\DBAL\ArrayParameterType;
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
 use Ultra\CacheRefresh\RefreshExecutor;
 use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
-use Ultra\UnitOfWork\DbalUnitOfWork;
+use Ultra\Dbal\Connection;
+use Ultra\Schema\Codec\ArrayCodec;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final readonly class RefreshWorker
 {
@@ -40,16 +39,14 @@ final readonly class RefreshWorker
               )
           ))';
 
-    private Connection $connection;
-
     /** @param array<array-key, TargetedRefresh|Traversal> $families */
     public function __construct(
-        private DbalUnitOfWork $unitOfWork,
+        private Connection $connection,
+        private UnitOfWork $unitOfWork,
         private array $families,
         private PostgresCacheRefresh $cache,
         private int $batchSize = 100,
     ) {
-        $this->connection = $unitOfWork->connection();
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
@@ -70,7 +67,7 @@ final readonly class RefreshWorker
         }
 
         $receiptFilter = json_encode([$receipt], JSON_THROW_ON_ERROR);
-        return RefreshBatchOutcome::Attempted === $this->connection->transactional(
+        return RefreshBatchOutcome::Attempted === $this->connection->atomic(
             fn() => $this->processBatch($families, $receiptFilter, $deadline),
         );
     }
@@ -86,7 +83,7 @@ final readonly class RefreshWorker
             return false;
         }
         do {
-            $outcome = $this->connection->transactional(fn(): RefreshBatchOutcome => $this->processBatch($families));
+            $outcome = $this->connection->atomic(fn(): RefreshBatchOutcome => $this->processBatch($families));
         } while (RefreshBatchOutcome::StaleSelection === $outcome);
 
         return RefreshBatchOutcome::Attempted === $outcome;
@@ -111,13 +108,11 @@ final readonly class RefreshWorker
         if ($this->unitOfWork->isActive()) {
             throw new \LogicException('Drain cache refreshes outside application work.');
         }
-        $parameters = [$families];
-        $types = [ArrayParameterType::STRING];
+        $parameters = [new ArrayCodec()->encode(array_map(strval(...), $families))];
         $receiptCondition = '';
         if (null !== $receipt) {
             $receiptCondition = ' AND w.id IN (' . self::RECEIPT_WORKS . ')';
             $parameters[] = $receipt;
-            $types[] = ParameterType::STRING;
         }
         $selection =
             "SELECT first.id AS request_id, w.id, w.family, w.work_key, encode(w.cursor, 'hex') AS cursor
@@ -129,7 +124,7 @@ final readonly class RefreshWorker
             . '
                 ORDER BY r.id LIMIT 1
             ) first ON true
-            WHERE w.family IN (?)'
+            WHERE w.family = ANY(?::text[])'
             . $receiptCondition
             . ' ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED';
         if (null === $receipt) {
@@ -148,7 +143,7 @@ final readonly class RefreshWorker
                     FOR NO KEY UPDATE OF r
                 ) single_request ON true';
         }
-        $work = $this->connection->fetchAssociative($selection, $parameters, $types);
+        $work = $this->connection->query($selection, $parameters)->fetchAssociative();
         if (false === $work) {
             return RefreshBatchOutcome::Idle;
         }
@@ -166,16 +161,16 @@ final readonly class RefreshWorker
         }
 
         $handler = $this->families[$work['family']];
+        $ids = new ArrayCodec()->encode(array_map(strval(...), array_column($rows, 'id')));
         try {
-            $this->connection->transactional(fn() => $this->applyBatch($id, $work, $rows, $handler));
+            $this->connection->atomic(fn() => $this->applyBatch($id, $work, $rows, $ids, $handler));
         } catch (\Throwable $failure) {
-            $this->connection->executeStatement(
-                "UPDATE cache_refresh_request SET failures = failures + 1, last_error = ?,
+            $this->connection->execute("UPDATE cache_refresh_request SET failures = failures + 1, last_error = ?,
                  retry_at = clock_timestamp() + interval '1 second' * power(2, least(8, failures))
-                 WHERE id IN (?)",
-                [str_replace("\0", '', $failure->getMessage()), array_column($rows, 'id')],
-                [ParameterType::STRING, ArrayParameterType::STRING],
-            );
+                 WHERE id = ANY(?::bigint[])", [
+                str_replace("\0", '', $failure->getMessage()),
+                $ids,
+            ]);
         }
         return RefreshBatchOutcome::Attempted;
     }
@@ -184,16 +179,13 @@ final readonly class RefreshWorker
     private function batch(string $work, ?string $receipt): array
     {
         $parameters = [$work];
-        $types = [ParameterType::STRING];
         $receiptCondition = '';
         if (null !== $receipt) {
             // Recheck the receipt in the snapshot taken after locking the work.
             $receiptCondition = ' AND r.work IN (' . self::RECEIPT_WORKS . ')';
             $parameters[] = $receipt;
-            $types[] = ParameterType::STRING;
         }
         $parameters[] = $this->batchSize;
-        $types[] = ParameterType::INTEGER;
 
         // Oldest eligible request chooses the batch kind. A failing input retries alone.
         $sql = 'WITH ready AS NOT MATERIALIZED (
@@ -207,21 +199,25 @@ final readonly class RefreshWorker
         )
         ORDER BY r.id LIMIT ?';
         /** @var list<array{id: int|string, tag: ?string}> */
-        return $this->connection->fetchAllAssociative($sql, $parameters, $types);
+        return $this->connection->query($sql, $parameters)->fetchAllAssociative();
     }
 
     /** @param array<string,mixed> $record
      * @param non-empty-list<array{id: int|string, tag: ?string}> $rows
      */
-    private function applyBatch(string $work, array $record, array $rows, TargetedRefresh|Traversal $handler): void
-    {
+    private function applyBatch(
+        string $work,
+        array $record,
+        array $rows,
+        string $ids,
+        TargetedRefresh|Traversal $handler,
+    ): void {
         $executor = new RefreshExecutor(
             $this->cache,
             new RefreshInstance((string) $record['family'], (string) $record['work_key'], $work),
             $handler,
         );
         $cursor = null === $record['cursor'] ? null : pack('H*', (string) $record['cursor']);
-        $ids = array_column($rows, 'id');
         // Child requests precede the parent's follow-up traversal or continuation.
         $queue = $this->cache->pending();
         if (null !== $rows[0]['tag']) {
@@ -231,15 +227,11 @@ final readonly class RefreshWorker
                 static fn() => $executor->refreshScopes($tags, $cursor),
             ));
             // Only tagged rows are consumed. They cannot affect the pending traversal check.
-            $this->connection->executeStatement(
-                'WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
+            $this->connection->execute('WITH consumed AS (DELETE FROM cache_refresh_request WHERE id = ANY(?::bigint[]))
                  INSERT INTO cache_refresh_request (work)
                  SELECT ? WHERE CAST(? AS boolean) AND NOT EXISTS (
                      SELECT 1 FROM cache_refresh_request WHERE work = ? AND tag IS NULL
-                 )',
-                [$ids, $work, $schedule, $work],
-                [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN, ParameterType::STRING],
-            );
+                 )', [$ids, $work, $schedule, $work]);
             return;
         }
         $progress = $queue->isolated(fn() => $this->unitOfWork->runInTransaction(
@@ -248,7 +240,7 @@ final readonly class RefreshWorker
         // Consume only the selected IDs. A successor continuation must follow deletion of its predecessor.
         $sql = $progress->more ? <<<'SQL'
                 WITH consumed AS (
-                    DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING receipts
+                    DELETE FROM cache_refresh_request WHERE id = ANY(?::bigint[]) RETURNING receipts
                 ), advanced AS (
                     UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
                     WHERE id = ? RETURNING id
@@ -260,17 +252,13 @@ final readonly class RefreshWorker
                 ) FROM advanced
                 WHERE EXISTS (SELECT 1 FROM consumed)
                 SQL : <<<'SQL'
-                WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
+                WITH consumed AS (DELETE FROM cache_refresh_request WHERE id = ANY(?::bigint[]))
                 UPDATE cache_refresh_work SET cursor = decode(?, 'hex') WHERE id = ?
                 SQL;
-        $this->connection->executeStatement(
-            $sql,
-            [
-                $ids,
-                null === $progress->cursor ? null : bin2hex($progress->cursor),
-                $work,
-            ],
-            [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
-        );
+        $this->connection->execute($sql, [
+            $ids,
+            null === $progress->cursor ? null : bin2hex($progress->cursor),
+            $work,
+        ]);
     }
 }

@@ -6,7 +6,6 @@ namespace Ultra\CacheRefresh\Tests;
 
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Ultra\CacheRefresh\RefreshExecutor;
@@ -24,15 +23,15 @@ use Ultra\CacheRefresh\TraversalResult;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
+use Ultra\Dbal\DatabaseException;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
-use Ultra\Transaction\DbalTransactionManager;
-use Ultra\UnitOfWork\DbalUnitOfWork;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class PostgresCacheRefreshTest extends TestCase
 {
-    private SqlTrace $trace;
     private Connection $db;
     private Connection $peer;
     private string $schema;
@@ -43,8 +42,9 @@ final class PostgresCacheRefreshTest extends TestCase
 
     public function test_tag_locks_survive_intermediate_flush_until_the_scope_commits(): void
     {
-        $unit = new DbalUnitOfWork([], new DbalTransactionManager($this->db));
-        $cache = new PostgresCacheRefresh($unit);
+        $sql = PostgresTestSupport::sql($this->db);
+        $unit = new UnitOfWork([], $sql->transactions());
+        $cache = new PostgresCacheRefresh($sql, $unit);
         $lock = function (): void {
             $this->peer->executeStatement("SET LOCAL lock_timeout = '20ms'");
             $this->producer->lockTags([$this->alice()]);
@@ -55,12 +55,35 @@ final class PostgresCacheRefreshTest extends TestCase
             try {
                 $this->peer->transactional($lock);
                 self::fail('The tag lock was released before commit.');
-            } catch (DriverException $failure) {
-                self::assertSame('55P03', $failure->getSQLState());
+            } catch (DatabaseException $failure) {
+                self::assertSame('55P03', $failure->sqlState);
             }
         });
         $this->peer->transactional($lock);
         self::assertFalse($this->db->isTransactionActive());
+    }
+
+    public function test_locked_cursor_reads_serialize_competing_workers_and_preserve_opaque_values(): void
+    {
+        $this->cache->activate('work', 'counts', 'day', schedule: false);
+        $tag = 'a,"b\\{c}';
+        $tags = [$tag, 'NULL', '7'];
+        $read = fn(): array => $this->producer->tagCursors('work', $tags, lock: true);
+        $this->peer->executeStatement("SET lock_timeout = '30ms'");
+        $this->db->transactional(function () use ($tags, $tag, $read): void {
+            self::assertSame([], $this->cache->tagCursors('work', $tags, lock: true));
+            $this->cache->saveTagCursors('work', [$tag => "\0\xff", 'NULL' => '', 7 => 'value']);
+            try {
+                $this->peer->transactional($read);
+                self::fail('A second worker must wait for the first one to commit.');
+            } catch (DatabaseException $failure) {
+                self::assertSame('55P03', $failure->sqlState);
+            }
+        });
+        $cursors = $this->peer->transactional($read);
+        self::assertSame("\0\xff", $cursors[$tag]);
+        self::assertSame('', $cursors['NULL']);
+        self::assertSame('value', $cursors[7]);
     }
 
     protected function setUp(): void
@@ -69,10 +92,7 @@ final class PostgresCacheRefreshTest extends TestCase
         if (!$dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN for the cache refresh guarantees.');
         }
-        $this->trace = new SqlTrace();
-        $configuration = new Configuration();
-        $configuration->setMiddlewares([new SqlTraceMiddleware($this->trace)]);
-        $this->db = PostgresConnectionSupport::connection($dsn, $configuration);
+        $this->db = PostgresConnectionSupport::connection($dsn);
         $this->peer = PostgresConnectionSupport::connection($dsn);
         $this->schema = 'refresh_test_' . bin2hex(random_bytes(6));
         $this->db->executeStatement('CREATE SCHEMA ' . $this->schema);
@@ -88,8 +108,8 @@ final class PostgresCacheRefreshTest extends TestCase
         $this->db->executeStatement(
             'CREATE TABLE daily_total (username text, day date, total bigint, PRIMARY KEY (username, day))',
         );
-        $this->cache = new PostgresCacheRefresh(new DbalUnitOfWork([], new DbalTransactionManager($this->db)));
-        $this->producer = new PostgresCacheRefresh(new DbalUnitOfWork([], new DbalTransactionManager($this->peer)));
+        $this->cache = new PostgresCacheRefresh(PostgresTestSupport::sql($this->db));
+        $this->producer = new PostgresCacheRefresh(PostgresTestSupport::sql($this->peer));
         $this->counts = new DailyCounts($this->db);
         $this->worker = $this->cache->worker(['counts' => $this->counts]);
     }
@@ -139,11 +159,19 @@ final class PostgresCacheRefreshTest extends TestCase
 
     private function processWithoutQueueReread(): void
     {
-        $this->trace->clear();
-
-        self::assertTrue($this->worker->processOne());
+        $trace = new SqlTrace();
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $db = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'), $configuration);
+        try {
+            $db->executeStatement('SET search_path TO ' . $this->schema);
+            $cache = new PostgresCacheRefresh(PostgresTestSupport::sql($db));
+            self::assertTrue($cache->worker(['counts' => new DailyCounts($db)])->processOne());
+        } finally {
+            $db->close();
+        }
         $queueStatements = array_filter(
-            array_column($this->trace->entries(), 'sql'),
+            array_column($trace->entries(), 'sql'),
             static fn(?string $sql): bool => str_contains($sql ?? '', 'cache_refresh_request'),
         );
         self::assertCount(2, $queueStatements);
@@ -392,8 +420,8 @@ final class PostgresCacheRefreshTest extends TestCase
                 try {
                     $this->peer->transactional(fn() => $this->producer->lockTags([$target]));
                     self::fail('A competing worker acquired the producer lock.');
-                } catch (DriverException $failure) {
-                    self::assertSame('55P03', $failure->getSQLState());
+                } catch (DatabaseException $failure) {
+                    self::assertSame('55P03', $failure->sqlState);
                 }
             }
         });
@@ -441,8 +469,9 @@ final class PostgresCacheRefreshTest extends TestCase
                 $this->pending = false;
             }
         };
-        $unit = new DbalUnitOfWork($participant, new DbalTransactionManager($this->db));
-        $cache = new PostgresCacheRefresh($unit);
+        $sql = PostgresTestSupport::sql($this->db);
+        $unit = new UnitOfWork($participant, $sql->transactions());
+        $cache = new PostgresCacheRefresh($sql, $unit);
         $worker = $cache->worker(['counts' => $this->counts]);
         $cache->activate('daily', 'counts', 'all', false);
         $cache->invalidate([$this->alice()]);
@@ -745,8 +774,8 @@ final class PostgresCacheRefreshTest extends TestCase
                 $this->producer->invalidate([$this->alice()]);
             });
             self::fail('Invalidation must fail.');
-        } catch (DriverException $failure) {
-            self::assertSame('23514', $failure->getSQLState());
+        } catch (DatabaseException $failure) {
+            self::assertSame('23514', $failure->sqlState);
         }
         foreach (['action', 'cache_refresh_request'] as $table) {
             self::assertSame(0, (int) $this->db->fetchOne('SELECT count(*) FROM ' . $table));

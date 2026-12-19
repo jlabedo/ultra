@@ -45,7 +45,6 @@ use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
 use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
-use Ultra\UnitOfWork\DbalUnitOfWork;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
@@ -89,7 +88,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $container = $this
             ->projectionUltraLight(
                 $fixture->store,
-                new PostgresProjectionImplementation($connection),
+                new PostgresProjectionImplementation($fixture->sql),
                 extensionsBefore: [
                     new SchemaExtension(),
                     new MappedTableExtension(),
@@ -97,11 +96,8 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             )
             ->withExtension(new UnitOfWorkExtension())
             ->withService($connection, Connection::class)
-            ->withService(new DbalTransactionManager($connection), TransactionManager::class)
-            ->withService(
-                new PostgresMappedTableAdapter(new DoctrineConnection($connection)),
-                MappedTableAdapter::class,
-            )
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withService(new PostgresMappedTableAdapter($fixture->sql), MappedTableAdapter::class)
             ->withClass(
                 $projection,
                 ProjectionCourseRows::class,
@@ -111,15 +107,12 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             ->withAlias('test.application_rows', ProjectionTablesSchema::APPLICATION)
             ->withAlias('test.projection_rows', ProjectionTablesSchema::COURSES)
             ->withAlias('test.runner', UnitOfWork::class)
-            ->withAlias('test.dbal', DbalUnitOfWork::class)
             ->withAlias('test.direct_store', EventStoreUnitOfWork::class . '.inner')
             ->boot();
         $applicationRows = $container->get('test.application_rows');
         $projectionRows = $container->get('test.projection_rows');
         $runner = $container->get('test.runner');
-        static::assertSame($runner, $container->get('test.dbal'));
-        static::assertInstanceOf(DbalUnitOfWork::class, $runner);
-        static::assertSame($connection, $runner->connection());
+        static::assertInstanceOf(UnitOfWork::class, $runner);
         $worker = $container->get(\Ultra\CacheRefresh_Postgres\RefreshWorker::class);
         $store = $container->eventStore();
 
@@ -213,6 +206,11 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             MappedTableAdapter::class,
             true,
         ];
+        yield 'projection on a separate connection' => [
+            PostgresEventStoreQueryStreams::class,
+            ProjectionImplementationInterface::class,
+            true,
+        ];
         yield 'transaction manager on a separate connection' => [
             PostgresEventStoreQueryStreams::class,
             TransactionManager::class,
@@ -254,12 +252,10 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
                     ->setFactory([new Reference(Pipeline::class), 'connection']);
                 $definition = $container->register(Pipeline::class)->setAutowired(true);
             }
-            if (EventStore::class === $id) {
+            if (EventStore::class === $id || ProjectionImplementationInterface::class === $id) {
                 $owner = $separate === $id ? 'test.different_connection' : 'test.shared_connection_alias';
-                $container
-                    ->register('test.event_sql', DoctrineConnection::class)
-                    ->setArguments([new Reference($owner)]);
-                $definition->setArgument('$connection', new Reference('test.event_sql'));
+                $container->register($id . '.sql', DoctrineConnection::class)->setArguments([new Reference($owner)]);
+                $definition->setArgument('$connection', new Reference($id . '.sql'));
             } elseif ($id === (MappedTableAdapter::class === $separate ? SqlConnection::class : $separate)) {
                 $definition->setArgument('$connection', new Reference('test.different_connection'));
             }

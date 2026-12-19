@@ -38,7 +38,7 @@ $container
     ->setPublic(true);
 $container
     ->register(ProjectionImplementationInterface::class, PostgresProjectionImplementation::class)
-    ->setArguments([$connection]);
+    ->setArguments([new Reference(DoctrineConnection::class)]);
 $container->register(TransactionManager::class, DbalTransactionManager::class)->setArguments([$connection]);
 $container->register(UltraNormalizer::class)->setArgument('$allowRuntimeGeneration', false);
 $container->compile();

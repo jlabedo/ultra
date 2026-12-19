@@ -13,6 +13,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Ultra\Container\ContainerExtension;
+use Ultra\Dbal\Connection;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
@@ -64,7 +65,7 @@ final class UltraBundle extends AbstractBundle
             $projection->enumNode('default_mode')->values(['asynchronous', 'synchronous']);
             if (class_exists(PostgresProjectionImplementation::class)) {
                 $postgres = $projection->arrayNode('postgres')->children();
-                $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
+                $postgres->scalarNode('connection')->defaultValue(Connection::class)->cannotBeEmpty();
             }
         }
         if (class_exists(PostgresAsyncQueueSchema::class)) {

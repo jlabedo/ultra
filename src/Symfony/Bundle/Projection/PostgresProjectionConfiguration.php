@@ -8,7 +8,6 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 
 /** @internal */
@@ -31,8 +30,8 @@ final class PostgresProjectionConfiguration
             ->setArguments([new Reference($connection)]);
         $container->setAlias(ProjectionImplementationInterface::class, self::IMPLEMENTATION);
         $container
-            ->register(self::TRANSACTION_MANAGER, DbalTransactionManager::class)
-            ->setArguments([new Reference($connection)]);
+            ->register(self::TRANSACTION_MANAGER, TransactionManager::class)
+            ->setFactory([new Reference(self::IMPLEMENTATION), 'transactions']);
         $container->setAlias(TransactionManager::class, self::TRANSACTION_MANAGER);
     }
 }

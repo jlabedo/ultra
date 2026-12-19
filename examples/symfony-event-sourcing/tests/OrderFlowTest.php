@@ -10,13 +10,13 @@ use App\Kernel;
 use App\Projection\OrderSummarySchema;
 use App\Schema;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception as DbalException;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\CacheRefresh\RefreshReceipt;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
+use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
@@ -161,7 +161,8 @@ final class OrderFlowTest extends KernelTestCase
         try {
             $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
             self::fail('The activity write must fail.');
-        } catch (DbalException) {
+        } catch (DatabaseException $failure) {
+            self::assertSame('23514', $failure->sqlState);
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM event_store_events'));
             self::assertSame([], self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events);
         }

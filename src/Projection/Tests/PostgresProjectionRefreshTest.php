@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
+use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
@@ -42,7 +42,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f->installRefreshStorage();
         $model = $f->durableProjection();
         $container = $this
-            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection))
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->sql))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
@@ -65,7 +65,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $durable = $f->durableProjection();
         $model = new CourseProjection();
         $container = $this
-            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection))
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->sql))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($model)
@@ -146,7 +146,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f = $this->fixture('postgres');
         $f->installRefreshStorage();
         $container = $this
-            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->connection))
+            ->projectionUltraLight($f->store, new PostgresProjectionImplementation($f->sql))
             ->withService($f->connection, Connection::class)
             ->withService($f->transactions, TransactionManager::class)
             ->withService($f->durableProjection())
@@ -158,8 +158,8 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         try {
             $container->eventStore()->append([self::courseCreatedEvent('A', 'Rolled back')]);
             self::fail('Invalidation must fail.');
-        } catch (DriverException $failure) {
-            self::assertSame('23514', $failure->getSQLState());
+        } catch (DatabaseException $failure) {
+            self::assertSame('23514', $failure->sqlState);
         }
 
         self::assertSame([], $f->store->load(StreamQuery::all())->events);
@@ -173,7 +173,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f->installRefreshStorage();
         $db = $f->connection;
         $model = $f->durableProjection();
-        $pg = new PostgresProjectionImplementation($db);
+        $pg = new PostgresProjectionImplementation(PostgresTestSupport::sql($db));
         $container = $this
             ->projectionUltraLight($f->store, $pg)
             ->withService($f->connection, Connection::class)
@@ -211,7 +211,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $f = $this->fixture($backend);
         $f->installRefreshStorage();
         $model = $f->durableProjection();
-        $pg = new PostgresProjectionImplementation($f->connection);
+        $pg = new PostgresProjectionImplementation($f->sql);
         $container = $this
             ->projectionUltraLight($f->store, $pg)
             ->withService($f->connection, Connection::class)
@@ -232,7 +232,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
                 $f->prefix . 'event_',
                 'hstore' === $backend ? 'hstore' : 'query-streams',
             );
-            $producer = new PostgresProjectionImplementation($peer);
+            $producer = new PostgresProjectionImplementation(PostgresTestSupport::sql($peer));
             $refresh = $producer->createRefresh($events, $container->projectionCatalog());
             $peer->beginTransaction();
             new \Ultra\Projection\ProjectingEventStore($events, $refresh)->append([self::courseCreatedEvent(

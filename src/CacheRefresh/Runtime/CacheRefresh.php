@@ -32,10 +32,11 @@ interface CacheRefresh
      */
     public function lockTags(array $targets): void;
 
-    /** @param list<string> $tags
+    /** With lock enabled, serialize these scopes and read the cursors visible after any wait.
+     * @param list<string> $tags
      * @return array<array-key, string> opaque cursors keyed by tag
      */
-    public function tagCursors(string $work, array $tags): array;
+    public function tagCursors(string $work, array $tags, bool $lock = false): array;
 
     /** Store opaque cursors or remove them with null in the same transaction as the refreshed data.
      * @param array<array-key, ?string> $cursors

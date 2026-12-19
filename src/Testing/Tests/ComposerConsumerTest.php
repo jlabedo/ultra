@@ -71,6 +71,23 @@ final class ComposerConsumerTest extends TestCase
         ], 'native-event-store.php');
     }
 
+    public function test_native_projection_recovers_a_failed_worker_batch_without_doctrine(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/native-projection-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => [
+                'ultra/dbal-postgres' => '*',
+                'ultra/event-store-postgres' => '*',
+                'ultra/events' => '*',
+                'ultra/mapper-compiler' => '*',
+                'ultra/projection-postgres' => '*',
+            ],
+        ], 'native-projection.php');
+    }
+
     public function test_postgres_runtime_compiles_without_in_memory_storage_or_a_queue(): void
     {
         $this->runConsumer([

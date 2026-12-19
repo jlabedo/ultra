@@ -6,6 +6,7 @@ namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
+use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Projection\ProjectionCatalog;
@@ -22,6 +23,7 @@ final class ProjectionFixture
     public readonly TransactionManager $transactions;
     private readonly \Ultra\Projection\InMemory\InMemoryProjectionImplementation $memory;
     public readonly ?Connection $connection;
+    public readonly ?SqlConnection $sql;
     public readonly string $prefix;
     private readonly ClockInterface $clock;
     private ?string $previousSearchPath = null;
@@ -38,6 +40,7 @@ final class ProjectionFixture
 
         if ('memory' === $backend) {
             $this->connection = null;
+            $this->sql = null;
             $storage = new \Ultra\InMemory\InMemoryStorage();
             $this->memory = new \Ultra\Projection\InMemory\InMemoryProjectionImplementation($storage);
             $this->store = new InMemoryEventStore(storage: $storage);
@@ -48,6 +51,7 @@ final class ProjectionFixture
                 TestCase::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN for Postgres projection guarantees.');
             }
             $this->connection = PostgresConnectionSupport::sharedConnection($dsn);
+            $this->sql = PostgresTestSupport::sql($this->connection);
             $eventPrefix = $this->prefix . 'event_';
             $eventStoreImplementation = 'hstore' === $backend ? 'hstore' : 'query-streams';
             $this->schemas = [
@@ -59,11 +63,11 @@ final class ProjectionFixture
             }
             $this->executeSchemaStatements($statements);
             $this->store = PostgresTestSupport::storeForImplementation(
-                $this->connection,
+                $this->sql,
                 $eventPrefix,
                 $eventStoreImplementation,
             );
-            $this->transactions = new \Ultra\Transaction\DbalTransactionManager($this->connection);
+            $this->transactions = $this->sql->transactions();
         }
         if (null !== $this->connection) {
             $this->installRefreshStorage();
@@ -75,7 +79,7 @@ final class ProjectionFixture
         if (null === $this->connection) {
             return $this->memory->createRefresh($this->store, $catalog, $this->transactions);
         }
-        $pg = new PostgresProjectionImplementation($this->connection);
+        $pg = new PostgresProjectionImplementation($this->sql);
         return $pg->createRefresh($this->store, $catalog, 1);
     }
 
@@ -108,7 +112,7 @@ final class ProjectionFixture
             );
         }
         return new BufferedProjection(
-            $this->connection ?? throw new \LogicException('A buffered projection needs Postgres.'),
+            $this->sql ?? throw new \LogicException('A buffered projection needs Postgres.'),
             $courses,
             $index,
         );

@@ -16,7 +16,10 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Filesystem\Filesystem;
+use Ultra\Dbal\Connection as SqlConnection;
+use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\Mapper\UltraNormalizer;
@@ -70,6 +73,7 @@ final class PostgresProjectionSchemaTest extends TestCase
             self::assertTrue($transactions->isTransactionActive());
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
+            self::assertSame($transactions, $before->transactions());
             self::assertTrue($first->get('test.projection_catalog')->definition('stub_projection')->synchronous);
             self::assertSame('[]', $connection->fetchOne('SELECT work_key FROM cache_refresh_work'));
             self::assertSame('stub_projection', $connection->fetchOne('SELECT family FROM cache_refresh_work'));
@@ -105,6 +109,11 @@ final class PostgresProjectionSchemaTest extends TestCase
         $builder->register(EventStore::class, InMemoryEventStore::class);
         $builder->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
         $builder->setAlias('database_connection', 'test.connection');
+        $builder
+            ->register(SqlConnection::class, DoctrineConnection::class)
+            ->setArguments([
+                new Reference('test.connection'),
+            ]);
         $builder->setAlias('test.projection_implementation', ProjectionImplementationInterface::class)->setPublic(true);
         $builder->setAlias('test.projection_catalog', ProjectionCatalog::class)->setPublic(true);
         $builder->setAlias('test.transactions', TransactionManager::class)->setPublic(true);

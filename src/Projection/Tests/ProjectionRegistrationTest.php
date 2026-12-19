@@ -303,7 +303,7 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         }
         $implementation = null === $fixture->connection
             ? new InMemoryProjectionImplementation()
-            : new PostgresProjectionImplementation($fixture->connection);
+            : new PostgresProjectionImplementation($fixture->sql);
         $ultra = $this->projectionUltraLight($fixture->store, $implementation);
         if (null !== $fixture->connection) {
             $ultra = $ultra->withService($fixture->connection, Connection::class);

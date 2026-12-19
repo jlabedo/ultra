@@ -150,7 +150,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
         $fixture = $this->fixture('postgres');
         $model = $fixture->durableProjection(synchronous: true);
         $container = $this
-            ->projectionUltraLight($fixture->store, new PostgresProjectionImplementation($fixture->connection))
+            ->projectionUltraLight($fixture->store, new PostgresProjectionImplementation($fixture->sql))
             ->withExtension(new UnitOfWorkExtension())
             ->withService($fixture->connection, Connection::class)
             ->withService($fixture->transactions, TransactionManager::class)
@@ -285,11 +285,9 @@ final class PartitionProjectionTest extends ProjectionTestCase
             $fixture->connection->executeStatement("SET lock_timeout = '500ms'");
             $events = PostgresTestSupport::storeForImplementation($peer, $fixture->prefix . 'event_', 'query-streams');
             $runtime = new ProjectionRuntime(new DurableProjection($peer, $model->table), $normalizer);
-            $late = new ProjectingEventStore($events, new PostgresProjectionImplementation($peer)->createRefresh(
-                $events,
-                new ProjectionCatalog($runtime),
-                1,
-            ));
+            $late = new ProjectingEventStore($events, new PostgresProjectionImplementation(PostgresTestSupport::sql(
+                $peer,
+            ))->createRefresh($events, new ProjectionCatalog($runtime), 1));
             $peer->beginTransaction();
             $late->append([self::courseCreatedEvent('A', 'Late'), self::courseCreatedEvent('D', 'Also late')]);
             $projection->append([
@@ -316,7 +314,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
         $model = $fixture->durableProjection($synchronous);
         $normalizer = $this->projectionUltraLight()->boot()->normalizer();
         $runtime = new ProjectionRuntime($model, $normalizer);
-        $refresh = new PostgresProjectionImplementation($fixture->connection)->createRefresh(
+        $refresh = new PostgresProjectionImplementation($fixture->sql)->createRefresh(
             $fixture->store,
             new ProjectionCatalog($runtime),
             $batchSize,

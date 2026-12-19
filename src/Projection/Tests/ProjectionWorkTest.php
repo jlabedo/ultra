@@ -80,7 +80,7 @@ final class ProjectionWorkTest extends ProjectionTestCase
         $catalog = new ProjectionCatalog(new ProjectionRuntime($orders, new UltraNormalizer()));
         $refresh = null === $fixture->connection
             ? $fixture->refresh($catalog)
-            : new PostgresProjectionImplementation($fixture->connection)->createRefresh($fixture->store, $catalog);
+            : new PostgresProjectionImplementation($fixture->sql)->createRefresh($fixture->store, $catalog);
         $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
         $history = [];
         for ($i = 1; $i <= 1025; ++$i) {
@@ -104,7 +104,7 @@ final class ProjectionWorkTest extends ProjectionTestCase
             new ProjectionRuntime($orders, new UltraNormalizer()),
             new ProjectionRuntime($nested, new UltraNormalizer()),
         );
-        $postgres = new PostgresProjectionImplementation($fixture->connection);
+        $postgres = new PostgresProjectionImplementation($fixture->sql);
         $refresh = $postgres->createRefresh($fixture->store, $catalog);
         $fixture->store->append([self::courseCreatedEvent('A', 'history')]);
         $refresh->activate('orders');

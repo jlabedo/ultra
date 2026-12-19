@@ -35,7 +35,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
     public function test_a_projection_worker_refreshes_synchronous_children_and_records_the_others(string $backend): void
     {
         $fixture = $this->fixture($backend);
-        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->sql);
         $container = $this
             ->projectionUltraLight($fixture->store, $postgres)
             ->withExtension(new UnitOfWorkExtension())
@@ -73,7 +73,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
     {
         $fixture = $this->fixture('postgres');
         $boot = fn(string $search) => $this
-            ->projectionUltraLight($fixture->store, new PostgresProjectionImplementation($fixture->connection))
+            ->projectionUltraLight($fixture->store, new PostgresProjectionImplementation($fixture->sql))
             ->withExtension(new UnitOfWorkExtension())
             ->withClass($search)
             ->withAlias('search', $search)

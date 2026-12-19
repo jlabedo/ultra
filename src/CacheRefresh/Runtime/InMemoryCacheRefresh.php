@@ -139,8 +139,11 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         }
     }
 
-    public function tagCursors(string $work, array $tags): array
+    public function tagCursors(string $work, array $tags, bool $lock = false): array
     {
+        if ($lock && [] !== $tags && !$this->transactions->isTransactionActive()) {
+            throw new \LogicException('Tag locks require an active transaction.');
+        }
         return array_intersect_key($this->tagCursors->values[$work] ?? [], array_flip($tags));
     }
 

@@ -4,32 +4,34 @@ declare(strict_types=1);
 
 namespace Ultra\Projection_Postgres;
 
-use Doctrine\DBAL\Connection;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
+use Ultra\Dbal\Connection;
 use Ultra\EventStore\EventStore;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectionCatalog;
-use Ultra\Transaction\DbalTransactionManager;
-use Ultra\UnitOfWork\DbalUnitOfWork;
+use Ultra\Transaction\TransactionManager;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final readonly class PostgresProjectionImplementation implements ProjectionImplementationInterface
 {
-    private DbalTransactionManager $transactions;
-
-    public function __construct(Connection $connection)
-    {
-        $this->transactions = new DbalTransactionManager($connection);
-    }
+    public function __construct(
+        private Connection $connection,
+    ) {}
 
     public static function registerServices(ContainerBuilder $container): void
     {
         PostgresProjectionServices::register($container);
     }
 
-    public function transactions(): DbalTransactionManager
+    public function transactions(): TransactionManager
     {
-        return $this->transactions;
+        return $this->connection->transactions();
+    }
+
+    public function createCache(?UnitOfWork $unitOfWork = null): PostgresCacheRefresh
+    {
+        return new PostgresCacheRefresh($this->connection, $unitOfWork);
     }
 
     public function createRefresh(
@@ -38,7 +40,7 @@ final readonly class PostgresProjectionImplementation implements ProjectionImple
         int $batchSize = PostgresProjectionRefresh::DEFAULT_TRAVERSAL_BATCH_SIZE,
     ): PostgresProjectionRefresh {
         return new PostgresProjectionRefresh(
-            new PostgresCacheRefresh(new DbalUnitOfWork([], $this->transactions)),
+            $this->createCache(),
             $this->transactions(),
             $events,
             $catalog,
