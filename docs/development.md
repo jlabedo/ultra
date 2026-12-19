@@ -46,6 +46,8 @@ requires Doctrine DBAL 4 and rolls back writes from both adapters in one Doctrin
 The suite requires Composer on `PATH`, network access and the [PostgreSQL test database](#postgresql-tests).
 Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
 
+With `pdo_sqlite`, a standalone `ultra/dbal-doctrine` consumer commits a SQLite write in a
+pipeline without installing the PostgreSQL packages or `ultra/unit-of-work`.
 The same suite exercises [SQL composition](sql/README.md) without a database package, in-memory test services and
 read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
 The Schema cases validate history without a database adapter and exercise Symfony migration

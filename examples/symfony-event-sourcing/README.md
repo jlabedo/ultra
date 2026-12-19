@@ -63,8 +63,9 @@ $work->run(function () use ($mediator): void {
 ```
 
 Les appels imbriqués partagent les événements en attente. Le flush persiste les
-événements et leur activité de projection avec le même `DbalTransactionManager`
-et la même connexion DBAL, fournie par DoctrineBundle et configurée dans
+événements et leur activité de projection dans la même transaction. Le gestionnaire
+provient de `$db->transactions()` sur la connexion Ultra DBAL partagée. DoctrineBundle
+fournit la session configurée dans
 [doctrine.yaml](config/packages/doctrine.yaml). Voir les contrats de
 [l'Unit of Work](../../docs/transactions/README.md) et de son
 [intégration Symfony](../../docs/transactions/symfony.md).

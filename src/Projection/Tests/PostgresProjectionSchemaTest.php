@@ -30,7 +30,6 @@ use Ultra\Projection\Tests\Support\StubProjection;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\SymfonyBundle\UltraBundle;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
@@ -69,7 +68,7 @@ final class PostgresProjectionSchemaTest extends TestCase
             self::assertSame(0, $register->execute(['projection-id' => 'stub_projection']));
             self::assertSame(1, (int) $connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
             $transactions = $first->get('test.transactions');
-            self::assertInstanceOf(DbalTransactionManager::class, $transactions);
+            self::assertSame($first->get('test.sql')->transactions(), $transactions);
             self::assertTrue($transactions->isTransactionActive());
             $before = $first->get('test.projection_implementation');
             self::assertInstanceOf(PostgresProjectionImplementation::class, $before);
@@ -116,6 +115,7 @@ final class PostgresProjectionSchemaTest extends TestCase
             ]);
         $builder->setAlias('test.projection_implementation', ProjectionImplementationInterface::class)->setPublic(true);
         $builder->setAlias('test.projection_catalog', ProjectionCatalog::class)->setPublic(true);
+        $builder->setAlias('test.sql', SqlConnection::class)->setPublic(true);
         $builder->setAlias('test.transactions', TransactionManager::class)->setPublic(true);
 
         $builder->loadFromExtension('ultra', [

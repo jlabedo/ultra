@@ -42,13 +42,20 @@ exception. Callbacks leave finalization to the transaction owner. The manager ex
 `isTransactionActive()` so decorators can determine whether they can observe finalization.
 `Ultra\Transaction\NoTransactionManager` runs callbacks directly and always reports an inactive transaction.
 
-`Ultra\Transaction\DbalTransactionManager` is the optional Doctrine DBAL adapter (requires `doctrine/dbal`):
+For [Ultra DBAL](../dbal/README.md#choose-a-connection), obtain the manager from
+`$db->transactions()`. The connection coordinates transaction commands with pending pipeline
+work and applies [SQL error mapping](../dbal/README.md#sql-errors). The unit of work only needs
+`Ultra\Transaction\TransactionManager`. Inject the database connection directly into repositories.
+
+For an existing Doctrine session, install `ultra/dbal-doctrine`. An optional isolation override
+applies to transactions the adapter owns.
 
 ```php
-$transactions = new DbalTransactionManager(
-    $connection,
-    isolationLevel: TransactionIsolationLevel::READ_COMMITTED,
-);
+use Doctrine\DBAL\TransactionIsolationLevel;
+use Ultra\Dbal_Doctrine\Connection;
+
+$db = new Connection($doctrine, isolationLevel: TransactionIsolationLevel::READ_COMMITTED);
+$transactions = $db->transactions();
 ```
 
 Without an explicit isolation level, the connection's configuration is used. When the
@@ -57,11 +64,14 @@ and restores the previous level after commit or rollback. Joined work uses the a
 transaction's isolation. Configure isolation through DBAL so its cached connection
 configuration remains consistent with the database session.
 
-For Ultra DBAL work, use `$db->transactions()` so that [SQL error mapping](../dbal/README.md#sql-errors)
-also covers transaction control. Constructing `DbalTransactionManager` directly keeps Doctrine's
-exceptions by default. Its optional `convertException` callback converts driver failures during
-transaction control and enables `LogicException` for invalid transaction state. Exceptions from
-the work callback pass through unchanged.
+Applications working directly with Doctrine can construct
+[`Ultra\Dbal_Doctrine\TransactionManager`](../../src/Dbal/Doctrine/TransactionManager.php)
+with the Doctrine connection. This standalone manager preserves Doctrine exceptions by default
+and operates outside Ultra DBAL's pipeline coordination.
+
+When migrating from `Ultra\Transaction\DbalTransactionManager`, use the manager from the shared
+Ultra DBAL connection where available. Replace `DbalUnitOfWork` with `UnitOfWork` and inject
+the connection separately where code previously called `$unitOfWork->connection()`.
 
 ### Shared in-memory storage
 
@@ -92,9 +102,11 @@ For Symfony test lifecycle and clocks, see [in-memory test sessions](../testing/
 ## UnitOfWork
 
 ```php
-$unitOfWork = new DbalUnitOfWork(
+use Ultra\UnitOfWork\UnitOfWork;
+
+$unitOfWork = new UnitOfWork(
     [$eventStoreUnitOfWork, $mappedTableUnitOfWork],
-    new DbalTransactionManager($connection),
+    $db->transactions(),
 );
 
 $unitOfWork->run(function () use ($mediator, $context): void {
@@ -118,8 +130,7 @@ same `$db->transactions()` so pending reads finish before the transaction starts
 validations finish before commit.
 
 Call `ensureTransaction()` inside `run()` before taking locks or making immediate writes.
-`DbalUnitOfWork` extends `UnitOfWork`. Its `connection()` method returns the configured connection without opening a transaction.
-Use that same connection for every participant. `isActive()` reports a work scope, which
+Use the same connection for every database participant. `isActive()` reports a work scope, which
 may still be transaction-free. Use `isTransactionActive()` to check the transaction itself. An intermediate `flush()` keeps the transaction open.
 
 The unit commits only a transaction it started. If the application already has a transaction,
@@ -147,7 +158,7 @@ its registry:
 
 ```php
 $orm = new DoctrineUnitOfWork($registry, managerName: null);
-$unitOfWork = new DbalUnitOfWork([$eventStoreUnitOfWork, $orm], new DbalTransactionManager($connection));
+$unitOfWork = new UnitOfWork([$eventStoreUnitOfWork, $orm], $db->transactions());
 ```
 
 The optional name selects a manager; `null` selects the registry's default manager. The selected ORM

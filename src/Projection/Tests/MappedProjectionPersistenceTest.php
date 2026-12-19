@@ -13,6 +13,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
@@ -43,7 +44,6 @@ use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
@@ -239,7 +239,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         $container->setAlias(Connection::class, 'test.projection_connection');
         $container->setAlias('test.shared_connection_alias', 'test.projection_connection');
         foreach ([
-            TransactionManager::class => DbalTransactionManager::class,
+            TransactionManager::class => DoctrineTransactionManager::class,
             EventStore::class => $eventStore,
             ProjectionImplementationInterface::class => PostgresProjectionImplementation::class,
             SqlConnection::class => DoctrineConnection::class,

@@ -16,7 +16,6 @@ use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 
 require __DIR__ . '/vendor/autoload.php';
@@ -39,7 +38,7 @@ $container
 $container
     ->register(ProjectionImplementationInterface::class, PostgresProjectionImplementation::class)
     ->setArguments([new Reference(DoctrineConnection::class)]);
-$container->register(TransactionManager::class, DbalTransactionManager::class)->setArguments([$connection]);
+$container->register(TransactionManager::class)->setFactory([new Reference(DoctrineConnection::class), 'transactions']);
 $container->register(UltraNormalizer::class)->setArgument('$allowRuntimeGeneration', false);
 $container->compile();
 

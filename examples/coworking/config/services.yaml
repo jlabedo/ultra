@@ -27,9 +27,8 @@ services:
         class: Ultra\MappedTable\PostgresMappedTableAdapter
         arguments: ['@Ultra\Dbal\Connection']
 
-    Ultra\Transaction\DbalTransactionManager:
-        arguments: ['@doctrine.dbal.default_connection']
-    Ultra\Transaction\TransactionManager: '@Ultra\Transaction\DbalTransactionManager'
+    Ultra\Transaction\TransactionManager:
+        factory: ['@Ultra\Dbal\Connection', 'transactions']
 
     Ultra\Time\ClockInterface:
         class: Ultra\Time\SystemClock

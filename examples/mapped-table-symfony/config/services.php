@@ -15,7 +15,6 @@ use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Symfony\SchemaExtension;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
@@ -30,13 +29,13 @@ $capacityGuard = new QueryGuardDefinition(WorkshopRegistration::CAPACITY_GUARD, 
 new MappedTableExtension(queryGuards: [$capacityGuard])->build($container);
 
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
-$container->register(DoctrineConnection::class)->setArguments([new Reference(Connection::class)]);
+$container
+    ->register(DoctrineConnection::class)
+    ->setArguments([new Reference(Connection::class), TransactionIsolationLevel::READ_COMMITTED]);
 $container
     ->register(MappedTableAdapter::class, PostgresMappedTableAdapter::class)
     ->setArguments([new Reference(DoctrineConnection::class)]);
-$container
-    ->register(TransactionManager::class, DbalTransactionManager::class)
-    ->setArguments([new Reference(Connection::class), TransactionIsolationLevel::READ_COMMITTED]);
+$container->register(TransactionManager::class)->setFactory([new Reference(DoctrineConnection::class), 'transactions']);
 
 $container->register(WorkshopSchema::class)->setAutoconfigured(true);
 $container->register(WorkshopRegistration::class)->setAutowired(true)->setPublic(true);

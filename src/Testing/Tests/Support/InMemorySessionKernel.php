@@ -12,6 +12,7 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Events\Attribute\Event;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
@@ -36,7 +37,6 @@ use Ultra\Testing\InMemory\InMemoryTestBundle;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\StatickClock;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -101,8 +101,8 @@ final class InMemorySessionKernel extends AbstractKernel
                 ->factory([PostgresConnectionSupport::class, 'connection'])
                 ->args(['%env(ULTRA_TEST_POSTGRES_DSN)%'])
                 ->public();
-            $services->set(DbalTransactionManager::class)->args([service(Connection::class)]);
-            $services->alias(TransactionManager::class, DbalTransactionManager::class);
+            $services->set(DoctrineTransactionManager::class)->args([service(Connection::class)]);
+            $services->alias(TransactionManager::class, DoctrineTransactionManager::class);
         }
 
         if ('test_custom_cache_refresh' === $this->getEnvironment()) {

@@ -7,7 +7,7 @@ INSERT INTO "plain_records" ("id", "status", "note")
 -- Bind 1 [STRING] "a"
 -- Bind 2 [STRING] "ready"
 -- Bind 3 [STRING] "b"
--- Bind 4 [STRING] null
+-- Bind 4 [NULL] null
 
 -- 03 EXECUTE
 INSERT INTO "plain_records" ("id", "status")

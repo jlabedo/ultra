@@ -1,6 +1,6 @@
 # Ultra DBAL
 
-[Ultra DBAL](../../src/Dbal/Runtime/composer.json) is a public PostgreSQL API for application
+[Ultra DBAL](../../src/Dbal/Runtime/composer.json) provides one connection interface for application
 queries and ordered pipelines. Inject [`Ultra\Dbal\Connection`](../../src/Dbal/Runtime/Connection.php)
 into repositories and pass the same connection to Ultra storage components. Use
 `$db->transactions()` for the [unit of work](../transactions/README.md#transaction-manager).
@@ -40,9 +40,14 @@ The same contract supports [Mapped Table](../stored-state/mapped-table.md),
 | Schema | Session locks, migration scripts and atomic journal entries | Ultra DBAL |
 | Unit of work | Transaction ownership, joining, rollback-only state and isolation | Transaction manager |
 
-Ultra DBAL consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
-the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
-dialect. For dynamic queries, [compose SQL fragments](../sql/README.md) and pass their SQL and parameters to either adapter.
+The connection contract covers positional parameters, results, futures and transaction
+coordination. Each adapter owns its parameter bindings, driver diagnostics and statement caching.
+The native adapter targets PostgreSQL. The Doctrine adapter executes SQL for the configured
+Doctrine driver. Both PostgreSQL and SQLite exercise this adapter in the DBAL tests.
+
+SQL still has to match the database. The Ultra storage implementations listed above use
+PostgreSQL SQL and locking semantics. Switching their connection to SQLite will not translate
+their statements. For dynamic queries, [compose SQL fragments](../sql/README.md).
 
 ## Choose a connection
 
@@ -53,7 +58,7 @@ Choose the dependencies for your installation before configuring the connection.
 | --- | --- | --- |
 | Native PostgreSQL | Nothing | `ultra/dbal-postgres` |
 | Existing Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-doctrine` |
-| Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-postgres` and `ultra/postgres-dbal` |
+| Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/dbal-postgres`, `ultra/dbal-doctrine` and `ultra/postgres-dbal` |
 
 The [native adapter](../postgres/README.md#pipeline) sends each command as it is submitted.
 By default it synchronizes before accepting a 65th outstanding command. Set `pipelineSize: 1`
@@ -71,8 +76,8 @@ $db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pi
 
 Use the Doctrine adapter to keep an existing Doctrine DBAL 4 connection, its middleware
 and its transaction manager semantics. This adapter executes each command immediately.
-It checks that Doctrine uses PostgreSQL when executing SQL, so constructing the adapter
-does not open a database connection.
+Constructing the adapter and obtaining its transaction manager keep the connection lazy.
+Pass an optional `isolationLevel` to override isolation for transactions that the manager owns.
 
 ```php
 $db = new Ultra\Dbal_Doctrine\Connection($doctrine);
@@ -135,8 +140,9 @@ or transaction end.
 Use `$db->atomic($work)` for work whose caller needs to recover inside a transaction. It opens a
 transaction when idle and uses a savepoint when one is already active. Let exceptions escape
 the callback. After rollback, the caller can catch the failure and continue the outer transaction.
-Both adapters issue savepoint commands on the shared session. A nested `atomic()` call leaves
-Doctrine's transaction nesting level unchanged. Reserve the name `ultra_dbal_atomic` for Ultra.
+Nested work requires savepoint support. The Doctrine adapter uses the platform's savepoint
+operations without changing Doctrine's transaction nesting level. Reserve the savepoint name
+prefix `ultra_dbal_atomic_` for Ultra.
 For example, a [refresh worker](../cache-refresh/README.md#transaction-lifetime) holds a work
 lock, rolls back a failed batch and records the retry before committing.
 
@@ -150,6 +156,8 @@ Pipelines only group commands. They add no transaction boundaries or savepoints.
 Both adapters classify failures from `query()` and `execute()`, including pipeline commands,
 by SQLSTATE. All exceptions below extend [DatabaseException](../../src/Dbal/Runtime/DatabaseException.php)
 in `Ultra\Dbal`. An unknown or missing SQLSTATE yields `DatabaseException` itself.
+The table lists the codes used by PostgreSQL. A different driver may return a less specific
+code for the same failure, such as a duplicate key.
 
 | SQLSTATE | Exception | Catch together with |
 | --- | --- | --- |
@@ -227,9 +235,11 @@ forward cursor at its current position. `fetchAllAssociative()` and `fetchAllNum
 only the remaining rows and return an empty list once the cursor is exhausted.
 
 Use positional `?` markers and a list of scalar values or null. Encode domain values, arrays,
-dates and binary payloads explicitly before submission. Booleans use PostgreSQL text and floats
-use PHP string conversion. Row values follow the driver's PostgreSQL decoding. Use SQL casts or
-column codecs when types matter. `Sql::identifier()` quotes a single name, including literal dots.
+dates and binary payloads explicitly before submission. Floats use PHP string conversion.
+The native adapter sends booleans as PostgreSQL text. The Doctrine adapter binds booleans,
+integers and nulls with their corresponding Doctrine parameter types. Returned values follow
+the driver's decoding. Use SQL casts or column codecs when types matter. `Sql::identifier()`
+double-quotes a single name, including literal dots, for dialects that use SQL identifier quotes.
 
 Call `$db->pipeline($work)` to submit several commands before reading their results.
 The callback takes no arguments. All repositories using the same connection instance

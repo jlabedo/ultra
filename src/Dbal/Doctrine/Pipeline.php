@@ -4,21 +4,35 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal_Doctrine;
 
-use LogicException;
+use Closure;
+use Doctrine\DBAL\Connection as Doctrine;
 use Throwable;
 use Ultra\Dbal\Future;
+use Ultra\Dbal\Internal\Completed as Immediate;
+use Ultra\Dbal\Internal\Pipeline as BasePipeline;
 
 /** @internal Doctrine executes immediately. Remember the first failure even when its future is discarded. */
-final class Pipeline
+final class Pipeline extends BasePipeline
 {
     private ?Throwable $firstFailure = null;
-    private bool $checking = false;
-    private bool $closed = false;
-    public private(set) ?Throwable $error = null;
+    private int $generation = 0;
 
     public function __construct(
-        private readonly bool $deferErrors,
+        private Doctrine $connection,
     ) {}
+
+    protected function close(): void
+    {
+        unset($this->connection);
+    }
+
+    protected function executeControl(Closure $operation): void
+    {
+        // Futures completed before this boundary retain their own outcome.
+        ++$this->generation;
+        $this->firstFailure = null;
+        $operation();
+    }
 
     /**
      * @template T
@@ -29,10 +43,10 @@ final class Pipeline
     {
         $this->assertAvailable();
         try {
-            return new Completed($this, $work(), $afterFailure ?? null !== $this->firstFailure);
+            return new Completed($this, $this->generation, $work(), $afterFailure ?? null !== $this->firstFailure);
         } catch (Throwable $failure) {
             $this->firstFailure ??= $failure;
-            if (!$this->deferErrors) {
+            if ($this->connection->isTransactionActive()) {
                 $this->observeFailure();
                 throw $failure;
             }
@@ -55,21 +69,6 @@ final class Pipeline
         $this->error = $this->firstFailure;
     }
 
-    public function assertAvailable(): void
-    {
-        $this->assertOpen();
-        if (null !== $this->error) {
-            throw $this->error;
-        }
-    }
-
-    public function assertOpen(): void
-    {
-        if ($this->checking || $this->closed) {
-            throw new LogicException('The pipeline is closed or running a callback.');
-        }
-    }
-
     /**
      * @template T
      * @template U
@@ -77,23 +76,18 @@ final class Pipeline
      * @param T $value
      * @return Future<U>
      */
-    public function apply(callable $callback, mixed $value, bool $afterFailure): Future
+    public function apply(callable $callback, mixed $value, bool $afterFailure, int $generation): Future
     {
-        if ($this->closed) {
-            return new Completed($this, $callback($value));
+        if ($this->closed || $generation !== $this->generation) {
+            return new Immediate($callback($value));
         }
         return $this->submit(function () use ($callback, $value) {
-            $this->checking = true;
+            $this->busy = true;
             try {
                 return $callback($value);
             } finally {
-                $this->checking = false;
+                $this->busy = false;
             }
         }, $afterFailure);
-    }
-
-    public function close(): void
-    {
-        $this->closed = true;
     }
 }

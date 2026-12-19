@@ -50,9 +50,8 @@ services:
         class: Ultra\Dbal_Doctrine\Connection
         arguments: ['@doctrine.dbal.default_connection']
 
-    Ultra\Transaction\DbalTransactionManager:
-        arguments: ['@doctrine.dbal.default_connection']
-    Ultra\Transaction\TransactionManager: '@Ultra\Transaction\DbalTransactionManager'
+    Ultra\Transaction\TransactionManager:
+        factory: ['@Ultra\Dbal\Connection', 'transactions']
 
     test.queue_worker:
         alias: Ultra\MessageHandling\Async\QueueWorker

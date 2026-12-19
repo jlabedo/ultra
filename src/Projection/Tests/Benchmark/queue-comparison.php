@@ -13,6 +13,7 @@ use Ultra\Coordination\MessageHandling\WakeReadModelCoordinator;
 use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLeaseSchema;
 use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTrackerSchema;
 use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
@@ -38,7 +39,6 @@ use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
-use Ultra\UnitOfWork\DbalTransactionManager;
 
 // One isolated sample. Run the same script against each installed checkout.
 if (
@@ -132,7 +132,7 @@ try {
         $activity = new ProjectionActivity($projection->createDirtyKeyTracker());
         $leases = $projection->createCoordinatorLease();
         $states = $projection->createStateRepository();
-        $tx = new DbalTransactionManager($db);
+        $tx = new DoctrineTransactionManager($db);
         $runner = new ProjectionRunner($events, $projection->createSegmentRepository(), $tx, $activity, $states);
         foreach ($workload->runtimes as $runtime) {
             $runner->ensureInitialized($runtime);

@@ -18,7 +18,7 @@ services:
         autowire: false
 
     Ultra\Transaction\TransactionManager:
-        class: Ultra\Transaction\DbalTransactionManager
+        factory: ['@Ultra\Dbal\Connection', 'transactions']
 
     Ultra\Dbal\Connection:
         class: Ultra\Dbal_Doctrine\Connection

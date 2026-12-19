@@ -19,7 +19,6 @@ use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 require dirname(__DIR__) . '/bootstrap.php';
@@ -142,7 +141,8 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
             attributes: [new RowMapping(ownerColumns: ['owner'])],
         ),
     ]);
-    $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($connection));
+    $db = new DoctrineConnection($connection);
+    $adapter = new PostgresMappedTableAdapter($db);
     $rows = $adapter->compileRowSet($schema->table(BENCHMARK_TABLE))();
     $guarded = 'guarded-100' === $workload;
     $unit = new MappedTableUnitOfWork(
@@ -153,7 +153,7 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
                 new QueryGuardDependency(BENCHMARK_TABLE, 'owner'),
             ])] : [],
     );
-    $unitOfWork = new UnitOfWork($unit, new DbalTransactionManager($connection));
+    $unitOfWork = new UnitOfWork($unit, $db->transactions());
     $milliseconds = [];
     $peakBytes = [];
     $statements = [];

@@ -163,9 +163,9 @@ collection vidée, le provisioning et les writers utilisant directement
 déjà préparée sont rejetées. Les gardes restent **par tenant** : les mutations
 affectant l'autorisation d'un même tenant se sérialisent, les readers peuvent
 partager leur garde et les autres tenants restent indépendants. Les vérifications
-ordinaires via `Authorization::allows()` restent des lectures SQL sans garde. Le
-`Ultra\Transaction\DbalTransactionManager` possède sa transaction et est
-configuré ici à `READ COMMITTED`, afin que
+ordinaires via `Authorization::allows()` restent des lectures SQL sans garde. Le gestionnaire
+fourni par `$connection->transactions()` ouvre sa transaction sur une session
+configurée à `READ COMMITTED`, afin que
 la relecture voie les révocations validées pendant l'attente de la garde. Les
 commandes ne peuvent pas être imbriquées dans un autre appel à UnitOfWork : une requête SQL
 ne verrait pas les révocations encore bufferisées dans la même unité de travail.

@@ -6,7 +6,7 @@ UPDATE "documents"
     WHERE "id" = ?
 -- Bind 1 [STRING] "attempts"
 -- Bind 2 [STRING] "attempts"
--- Bind 3 [STRING] 1
+-- Bind 3 [INTEGER] 1
 -- Bind 4 [STRING] "doc"
 
 -- 03 COMMIT

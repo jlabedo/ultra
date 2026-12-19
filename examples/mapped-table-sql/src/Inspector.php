@@ -13,7 +13,6 @@ use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\SqlTrace;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 /** Runs one row-set scenario on a dedicated, already instrumented connection. */
@@ -29,7 +28,8 @@ final readonly class Inspector
         $this->trace->clear();
         $tableName = 'ultra_sql_' . bin2hex(random_bytes(8));
         $quoted = $this->connection->quoteSingleIdentifier($tableName);
-        $adapter = new PostgresMappedTableAdapter(new DoctrineConnection($this->connection));
+        $db = new DoctrineConnection($this->connection);
+        $adapter = new PostgresMappedTableAdapter($db);
         $schema = new SchemaDefinition([
             new TableDefinition(
                 $tableName,
@@ -46,7 +46,7 @@ final readonly class Inspector
         $rows = $adapter->compileRowSet($schema->table($tableName))();
         $unitOfWork = new UnitOfWork(new MappedTableUnitOfWork([
             $tableName => $rows,
-        ], $adapter), new DbalTransactionManager($this->connection));
+        ], $adapter), $db->transactions());
         $plan = null;
         $error = null;
         $cleanupError = null;

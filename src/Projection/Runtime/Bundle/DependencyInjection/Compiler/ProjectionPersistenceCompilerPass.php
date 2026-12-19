@@ -8,13 +8,13 @@ use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\Postgres_DBAL\Pipeline;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 
 /** @internal Checks references once Symfony has resolved autowiring, aliases and decorators. */
@@ -23,7 +23,7 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $services = [
-            TransactionManager::class => [DbalTransactionManager::class],
+            TransactionManager::class => [DoctrineTransactionManager::class],
             ProjectionImplementationInterface::class => [PostgresProjectionImplementation::class],
             ProjectingEventStore::class . '.inner' => [
                 PostgresEventStoreQueryStreams::class,

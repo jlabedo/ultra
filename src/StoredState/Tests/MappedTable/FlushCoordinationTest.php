@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\Dbal\DatabaseException;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedKey;
@@ -26,7 +27,6 @@ use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -40,7 +40,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         $first = $this->fixture('pipeline');
         $second = $this->fixture('pipeline', storage: $first->storage, adapter: $first->adapter);
         $db = $first->connection();
-        $unit = new UnitOfWork([$first->unit(), $second->unit()], new DbalTransactionManager($db));
+        $unit = new UnitOfWork([$first->unit(), $second->unit()], new DoctrineTransactionManager($db));
         $db->beginTransaction();
         $first->seed(['id' => 'prior']);
         try {
@@ -435,7 +435,7 @@ final class FlushCoordinationTest extends RowSetTestCase
 
     private function transactions(Connection|InMemoryRowDatabase $storage): TransactionManager
     {
-        return $storage instanceof Connection ? new DbalTransactionManager($storage) : $storage;
+        return $storage instanceof Connection ? new DoctrineTransactionManager($storage) : $storage;
     }
 }
 

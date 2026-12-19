@@ -16,6 +16,7 @@ final readonly class Completed implements Future
     /** @param T $value */
     public function __construct(
         private Pipeline $pipeline,
+        private int $generation,
         private mixed $value,
         private bool $afterFailure = false,
     ) {}
@@ -30,6 +31,6 @@ final readonly class Completed implements Future
 
     public function then(callable $callback): Future
     {
-        return $this->pipeline->apply($callback, $this->value, $this->afterFailure);
+        return $this->pipeline->apply($callback, $this->value, $this->afterFailure, $this->generation);
     }
 }

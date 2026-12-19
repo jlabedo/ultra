@@ -24,8 +24,8 @@ UPDATE "plain_stock" AS mapped_target
     (?::text, ?::bigint)) AS incoming (key_0, delta_0)
     WHERE mapped_target."id" = incoming.key_0
 -- Bind 1 [STRING] "c"
--- Bind 2 [STRING] 2
+-- Bind 2 [INTEGER] 2
 -- Bind 3 [STRING] "d"
--- Bind 4 [STRING] -3
+-- Bind 4 [INTEGER] -3
 
 -- 05 COMMIT

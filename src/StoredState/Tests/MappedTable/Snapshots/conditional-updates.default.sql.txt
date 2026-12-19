@@ -24,25 +24,25 @@ UPDATE "conditional_rows" AS mapped_target
 -- Bind 1 [STRING] "a"
 -- Bind 2 [STRING] "done"
 -- Bind 3 [STRING] "draft"
--- Bind 4 [STRING] 2
--- Bind 5 [STRING] 4
--- Bind 6 [STRING] 1
+-- Bind 4 [INTEGER] 2
+-- Bind 5 [INTEGER] 4
+-- Bind 6 [INTEGER] 1
 -- Bind 7 [STRING] "draft"
--- Bind 8 [STRING] 2
--- Bind 9 [STRING] 4
--- Bind 10 [STRING] 1
--- Bind 11 [STRING] 5
+-- Bind 8 [INTEGER] 2
+-- Bind 9 [INTEGER] 4
+-- Bind 10 [INTEGER] 1
+-- Bind 11 [INTEGER] 5
 -- Bind 12 [STRING] "b"
 -- Bind 13 [STRING] "done"
 -- Bind 14 [STRING] "draft"
--- Bind 15 [STRING] 7
--- Bind 16 [STRING] 3
--- Bind 17 [STRING] 1
+-- Bind 15 [INTEGER] 7
+-- Bind 16 [INTEGER] 3
+-- Bind 17 [INTEGER] 1
 -- Bind 18 [STRING] "draft"
--- Bind 19 [STRING] 7
--- Bind 20 [STRING] 3
--- Bind 21 [STRING] 1
--- Bind 22 [STRING] 4
+-- Bind 19 [INTEGER] 7
+-- Bind 20 [INTEGER] 3
+-- Bind 21 [INTEGER] 1
+-- Bind 22 [INTEGER] 4
 
 -- 03 EXECUTE
 UPDATE "conditional_rows" AS mapped_target
@@ -51,9 +51,9 @@ UPDATE "conditional_rows" AS mapped_target
     (?::text, ?::bigint)) AS incoming (key_0, delta_0)
     WHERE mapped_target."id" = incoming.key_0
 -- Bind 1 [STRING] "c"
--- Bind 2 [STRING] 2
+-- Bind 2 [INTEGER] 2
 -- Bind 3 [STRING] "d"
--- Bind 4 [STRING] -2
+-- Bind 4 [INTEGER] -2
 
 -- 04 EXECUTE
 UPDATE "conditional_rows" AS mapped_target
@@ -79,25 +79,25 @@ UPDATE "conditional_rows" AS mapped_target
 -- Bind 1 [STRING] "e"
 -- Bind 2 [STRING] "done"
 -- Bind 3 [STRING] "draft"
--- Bind 4 [STRING] 3
--- Bind 5 [STRING] 9
--- Bind 6 [STRING] 1
+-- Bind 4 [INTEGER] 3
+-- Bind 5 [INTEGER] 9
+-- Bind 6 [INTEGER] 1
 -- Bind 7 [STRING] "draft"
--- Bind 8 [STRING] 3
--- Bind 9 [STRING] 9
--- Bind 10 [STRING] 1
--- Bind 11 [STRING] 4
+-- Bind 8 [INTEGER] 3
+-- Bind 9 [INTEGER] 9
+-- Bind 10 [INTEGER] 1
+-- Bind 11 [INTEGER] 4
 -- Bind 12 [STRING] "f"
 -- Bind 13 [STRING] "done"
 -- Bind 14 [STRING] "queue"
--- Bind 15 [STRING] 1
--- Bind 16 [STRING] 6
--- Bind 17 [STRING] 1
+-- Bind 15 [INTEGER] 1
+-- Bind 16 [INTEGER] 6
+-- Bind 17 [INTEGER] 1
 -- Bind 18 [STRING] "queue"
--- Bind 19 [STRING] 1
--- Bind 20 [STRING] 6
--- Bind 21 [STRING] 1
--- Bind 22 [STRING] 7
+-- Bind 19 [INTEGER] 1
+-- Bind 20 [INTEGER] 6
+-- Bind 21 [INTEGER] 1
+-- Bind 22 [INTEGER] 7
 
 -- 05 EXECUTE
 UPDATE "conditional_rows"
@@ -120,14 +120,14 @@ UPDATE "conditional_rows"
     ELSE mapped_expression_0.mapped_value END IS NOT DISTINCT FROM ?::integer) FROM mapped_expression_0)
 -- Bind 1 [STRING] "done"
 -- Bind 2 [STRING] "draft"
--- Bind 3 [STRING] 1
--- Bind 4 [STRING] 5
--- Bind 5 [STRING] 1
+-- Bind 3 [INTEGER] 1
+-- Bind 4 [INTEGER] 5
+-- Bind 5 [INTEGER] 1
 -- Bind 6 [STRING] "g"
 -- Bind 7 [STRING] "draft"
--- Bind 8 [STRING] 1
--- Bind 9 [STRING] 5
--- Bind 10 [STRING] 1
--- Bind 11 [STRING] 4
+-- Bind 8 [INTEGER] 1
+-- Bind 9 [INTEGER] 5
+-- Bind 10 [INTEGER] 1
+-- Bind 11 [INTEGER] 4
 
 -- 06 COMMIT

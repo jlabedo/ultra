@@ -118,17 +118,51 @@ final class ConnectionTest extends TestCase
         self::assertSame([['immediate'], ['pipeline']], $last->await()->fetchAllNumeric());
     }
 
-    public function test_doctrine_defers_platform_validation_and_rejects_non_postgres_sql(): void
+    public function test_constructing_the_doctrine_adapter_and_obtaining_the_manager_are_lazy(): void
     {
         $postgres = DriverManager::getConnection(['driver' => 'pdo_pgsql']);
-        new Doctrine($postgres);
+        $db = new Doctrine($postgres);
+        self::assertFalse($db->transactions()->isTransactionActive());
         self::assertFalse($postgres->isConnected());
+    }
 
+    public function test_sqlite_uses_native_scalar_bindings_and_recovers_inside_a_pipeline(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('Enable pdo_sqlite to exercise a second SQL dialect.');
+        }
         $sqlite = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $db = new Doctrine($sqlite);
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('Ultra DBAL requires PostgreSQL.');
-        $db->execute('CREATE TABLE documents (id int)');
+        $tx = $db->transactions();
+        $db->execute('CREATE TABLE entries (id INTEGER PRIMARY KEY, enabled INTEGER, label TEXT)');
+        $insert = 'INSERT INTO entries VALUES (?, ?, ?)';
+        $result = $db->pipeline(static function () use ($db, $tx, $insert, $sqlite): Future {
+            $db->execute($insert, [1, false, null]);
+            $tx->transactional(static function () use ($db, $insert, $sqlite): void {
+                try {
+                    $db->atomic(static function () use ($db, $insert): void {
+                        $db->execute($insert, [2, true, 'discarded']);
+                        $db->execute($insert, [1, true, 'duplicate']);
+                    });
+                    self::fail('The primary key must reject the duplicate.');
+                } catch (DatabaseException $failure) {
+                    self::assertSame($insert, $failure->sql);
+                    self::assertSame([1, true, 'duplicate'], $failure->params);
+                    self::assertInstanceOf(DriverException::class, $failure->getPrevious());
+                }
+                self::assertSame(1, $sqlite->getTransactionNestingLevel());
+                self::assertSame(1, $db->execute($insert, [3, true, 'saved'])->await());
+            });
+            return $db->query('SELECT * FROM entries ORDER BY id')->then(
+                static fn(Result $rows): array => $rows->fetchAllNumeric(),
+            );
+        });
+        self::assertSame([[1, 0, null], [3, 1, 'saved']], $result->await());
+        self::assertFalse($tx->isTransactionActive());
+        self::assertSame(
+            ['integer', 0, 1],
+            $db->query('SELECT typeof(?), ?, ?', [42, false, true])->await()->fetchAllNumeric()[0],
+        );
     }
 
     #[DataProvider('adapters')]
@@ -669,6 +703,14 @@ final class ConnectionTest extends TestCase
             $tx->rollBack();
             self::assertFalse($tx->isTransactionActive());
             self::assertSame(1, $discarded->await());
+            $failure = new RuntimeException('late validation');
+            try {
+                $discarded->then(static fn() => throw $failure);
+                self::fail('A settled future must run its callback immediately.');
+            } catch (RuntimeException $error) {
+                self::assertSame($failure, $error);
+                self::assertNull($db->pipelineError);
+            }
 
             $saved = $tx->transactional(static fn() => $db->pipeline(
                 static fn() => $db->execute('INSERT INTO pending VALUES (3)'),

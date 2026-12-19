@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Ultra\Dbal_Postgres;
 
 use Closure;
-use LogicException;
 use Throwable;
 use Ultra\Dbal\Future;
+use Ultra\Dbal\Internal\Pipeline as BasePipeline;
 use Ultra\Dbal\Result as QueryResult;
 use Ultra\Dbal\Sql;
 use Ultra\Postgres\Connection as Client;
@@ -18,16 +18,13 @@ use Ultra\Postgres\Result as Rows;
 use Ultra\Postgres\Statement;
 
 /** @internal One reserved session, with ordered validation after each ReadyForQuery. */
-final class Pipeline
+final class Pipeline extends BasePipeline
 {
     /** @var array<array-key, Statement|null> The first occurrence runs anonymously. */
     private array $statements = [];
     /** @var list<array{string, list<mixed>, Pending<mixed>, bool}> */
     private array $commands = [];
     private ?Batch $batch = null;
-    private bool $draining = false;
-    private bool $closed = false;
-    public private(set) ?Throwable $error = null;
     private Closure $synchronize;
 
     public function __construct(
@@ -38,78 +35,18 @@ final class Pipeline
         $this->synchronize = $this->synchronize(...);
     }
 
-    /**
-     * @template T
-     * @param callable(): T $work
-     * @return T
-     */
-    public function run(callable $work): mixed
+    protected function close(): void
     {
-        $failure = null;
-        try {
-            try {
-                $value = $work();
-            } catch (Throwable $exception) {
-                $failure = $exception;
-                $value = null;
-            }
-            // Even after a failure, drain submitted commands before returning the session.
-            try {
-                $this->synchronize();
-            } catch (Throwable $exception) {
-                $failure ??= $exception;
-            }
-            if (null !== $failure) {
-                throw $failure;
-            }
-
-            return $value;
-        } finally {
-            $this->closed = true;
-            unset($this->synchronize);
-            foreach ($this->statements as $statement) {
-                $statement?->release();
-            }
-            $this->statements = [];
+        unset($this->synchronize);
+        foreach ($this->statements as $statement) {
+            $statement?->release();
         }
+        $this->statements = [];
     }
 
-    /** @param Closure(): void $operation */
-    public function control(Closure $operation, bool $rollback): void
+    protected function executeControl(Closure $operation): void
     {
-        $this->assertOpen();
-        try {
-            $this->synchronize();
-        } catch (Throwable $failure) {
-            // A rejected group must not prevent rollback or mask the caller's exception.
-            if (!$rollback || $failure !== $this->error) {
-                throw $failure;
-            }
-        }
-        $this->draining = true;
-        try {
-            $this->group->control($operation);
-            if ($rollback) {
-                $this->error = null;
-            }
-        } finally {
-            $this->draining = false;
-        }
-    }
-
-    private function assertOpen(): void
-    {
-        if ($this->closed || $this->draining) {
-            throw new LogicException('The pipeline is closed or synchronizing.');
-        }
-    }
-
-    public function assertAvailable(): void
-    {
-        $this->assertOpen();
-        if (null !== $this->error) {
-            throw $this->error;
-        }
+        $this->group->control($operation);
     }
 
     /**
@@ -177,7 +114,7 @@ final class Pipeline
     private function drain(?Batch $target): void
     {
         $this->assertOpen();
-        $this->draining = true;
+        $this->busy = true;
         try {
             while ([] !== $this->commands) {
                 [$sql, $params, $future, $countOnly] = array_shift($this->commands);
@@ -195,7 +132,7 @@ final class Pipeline
                 }
             }
         } finally {
-            $this->draining = false;
+            $this->busy = false;
         }
     }
 
@@ -218,7 +155,7 @@ final class Pipeline
         if (null === $this->batch) {
             return;
         }
-        $this->draining = true;
+        $this->busy = true;
         try {
             try {
                 $rows = $this->group->receive();
@@ -242,7 +179,7 @@ final class Pipeline
             throw $failure;
         } finally {
             $this->finish();
-            $this->draining = false;
+            $this->busy = false;
         }
     }
 

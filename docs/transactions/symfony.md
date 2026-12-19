@@ -45,12 +45,12 @@ services:
             $registry: '@doctrine'
             $managerName: null
 
-    Ultra\Transaction\DbalTransactionManager:
-        arguments:
-            $connection: '@doctrine.dbal.default_connection'
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Doctrine\Connection
+        arguments: ['@doctrine.dbal.default_connection']
 
     Ultra\Transaction\TransactionManager:
-        alias: Ultra\Transaction\DbalTransactionManager
+        factory: ['@Ultra\Dbal\Connection', 'transactions']
 ```
 
 For a named ORM manager, set `$managerName` and select its matching DBAL connection. Use a normal

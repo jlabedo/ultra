@@ -1,6 +1,6 @@
 {
     "name": "ultra/dbal",
-    "description": "PostgreSQL execution and pipeline contracts for Ultra",
+    "description": "SQL execution and pipeline contracts for Ultra",
     "type": "library",
     "license": "MIT",
     "require": {

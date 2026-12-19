@@ -9,12 +9,12 @@ use Doctrine\DBAL\Exception\CommitFailedRollbackOnly;
 use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Testing\PostgresConnectionSupport;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\NoTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\Transaction\TransactionMode;
-use Ultra\UnitOfWork\DbalUnitOfWork;
+use Ultra\UnitOfWork\UnitOfWork;
 
 final class TransactionOwnershipTest extends TestCase
 {
@@ -39,7 +39,7 @@ final class TransactionOwnershipTest extends TestCase
         $result = null;
         $caught = null;
         try {
-            $result = new DbalTransactionManager($this->connection, $override)->transactional(function () use (
+            $result = new DoctrineTransactionManager($this->connection, $override)->transactional(function () use (
                 $fails,
                 $override,
                 $failure,
@@ -91,7 +91,7 @@ final class TransactionOwnershipTest extends TestCase
         $this->connection->insert('unit_of_work_values', ['value' => 'external']);
         $called = false;
         try {
-            new DbalTransactionManager(
+            new DoctrineTransactionManager(
                 $this->connection,
                 TransactionIsolationLevel::READ_COMMITTED,
             )->transactional(static function () use (&$called): void {
@@ -134,7 +134,7 @@ final class TransactionOwnershipTest extends TestCase
     public function test_a_caught_joined_failure_prevents_the_owning_transaction_from_committing(TransactionMode $mode): void
     {
         $this->connect();
-        $manager = new DbalTransactionManager($this->connection);
+        $manager = new DoctrineTransactionManager($this->connection);
         $failure = new \RuntimeException('failed joined work');
         try {
             $manager->transactional(function () use ($manager, $mode, $failure): void {
@@ -166,7 +166,7 @@ final class TransactionOwnershipTest extends TestCase
     public function test_join_if_active_does_not_start_a_transaction(): void
     {
         $this->connect();
-        $manager = new DbalTransactionManager($this->connection);
+        $manager = new DoctrineTransactionManager($this->connection);
 
         self::assertFalse($manager->transactional(
             $this->connection->isTransactionActive(...),
@@ -182,12 +182,11 @@ final class TransactionOwnershipTest extends TestCase
     public function test_lazy_transaction_survives_flush_and_rolls_back_caught_nested_failures(): void
     {
         $this->connect();
-        $unit = new DbalUnitOfWork([], new DbalTransactionManager($this->connection));
+        $unit = new UnitOfWork([], new DoctrineTransactionManager($this->connection));
         $unit->run(function () use ($unit): void {
-            self::assertSame($this->connection, $unit->connection());
             self::assertFalse($this->connection->isTransactionActive());
             $unit->ensureTransaction();
-            $unit->connection()->insert('unit_of_work_values', ['value' => 'abandoned']);
+            $this->connection->insert('unit_of_work_values', ['value' => 'abandoned']);
             $unit->flush();
             self::assertSame(1, $this->connection->getTransactionNestingLevel());
             try {
@@ -197,9 +196,9 @@ final class TransactionOwnershipTest extends TestCase
             }
         });
         self::assertFalse($this->connection->isTransactionActive());
-        $unit->run(static function () use ($unit): void {
+        $unit->run(function () use ($unit): void {
             $unit->ensureTransaction();
-            $unit->connection()->insert('unit_of_work_values', ['value' => 'next']);
+            $this->connection->insert('unit_of_work_values', ['value' => 'next']);
         });
         self::assertSame(['next'], $this->connection->fetchFirstColumn('SELECT value FROM unit_of_work_values'));
     }

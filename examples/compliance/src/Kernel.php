@@ -18,6 +18,7 @@ use Doctrine\DBAL\Connection;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
@@ -28,7 +29,6 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\SymfonyBundle\UltraBundle;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -60,13 +60,15 @@ final class Kernel extends BaseKernel
 
             foreach ([
                 EventStore::class => PostgresEventStoreQueryStreams::class,
-                TransactionManager::class => DbalTransactionManager::class,
                 ProjectionImplementationInterface::class => PostgresProjectionImplementation::class,
                 SqlConnection::class => DoctrineConnection::class,
                 MappedTableAdapter::class => PostgresMappedTableAdapter::class,
             ] as $id => $class) {
                 $container->register($id, $class)->setAutowired(true);
             }
+            $container
+                ->register(TransactionManager::class)
+                ->setFactory([new Reference(SqlConnection::class), 'transactions']);
             foreach ([
                 DefineQualification::class,
                 ProvideEvidence::class,

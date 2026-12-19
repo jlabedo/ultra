@@ -6,10 +6,10 @@ namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -34,7 +34,7 @@ final class RewriteScenariosTest extends RowSetTestCase
         $unit = $fixture->unit($rows);
         $runner = new UnitOfWork(
             $unit,
-            $storage instanceof Connection ? new DbalTransactionManager($storage) : $storage,
+            $storage instanceof Connection ? new DoctrineTransactionManager($storage) : $storage,
         );
 
         foreach ($steps as $index => $step) {

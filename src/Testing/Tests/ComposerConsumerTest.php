@@ -50,6 +50,20 @@ final class ComposerConsumerTest extends TestCase
         ];
     }
 
+    public function test_the_doctrine_adapter_runs_without_postgres_or_a_unit_of_work(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('Enable pdo_sqlite to exercise the standalone Doctrine adapter.');
+        }
+        $this->runConsumer([
+            'name' => 'ultra-verification/doctrine-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'prefer-stable' => true,
+            'require' => ['ultra/dbal-doctrine' => '*'],
+        ], 'doctrine-sqlite.php');
+    }
+
     public function test_sql_composes_queries_without_a_database_package(): void
     {
         $this->runConsumer([

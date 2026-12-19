@@ -20,9 +20,9 @@ use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
+use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class InMemoryCacheRefreshTest extends TestCase
@@ -34,7 +34,7 @@ final class InMemoryCacheRefreshTest extends TestCase
         $connection->method('getTransactionIsolation')->willReturn(TransactionIsolationLevel::READ_COMMITTED);
         $connection->expects(self::once())->method('beginTransaction');
         $connection->expects(self::once())->method('commit');
-        $transactions = new InMemoryTransactionManager($storage, new DbalTransactionManager($connection));
+        $transactions = new InMemoryTransactionManager($storage, new DoctrineTransactionManager($connection));
         $cache = new InMemoryCacheRefresh($storage, $transactions);
         $work = $this->createMock(Traversal::class);
         $work

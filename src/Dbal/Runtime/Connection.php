@@ -7,7 +7,7 @@ namespace Ultra\Dbal;
 use Throwable;
 use Ultra\Transaction\TransactionManager;
 
-/** One PostgreSQL session. Immediate operations and pipeline groups share any active transaction. */
+/** One database session. Immediate operations and pipeline groups share any active transaction. */
 interface Connection
 {
     public function transactions(): TransactionManager;

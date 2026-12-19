@@ -6,26 +6,20 @@ namespace Ultra\Dbal_Postgres;
 
 use Closure;
 use InvalidArgumentException;
-use Throwable;
-use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Future;
-use Ultra\Dbal\Internal\Atomic;
 use Ultra\Dbal\Internal\Completed;
-use Ultra\Dbal\Internal\PipelineTransactions;
+use Ultra\Dbal\Internal\Connection as BaseConnection;
 use Ultra\Dbal\Sql;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\Internal\PipelineGroup;
 use Ultra\Postgres\PostgresException;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 
-final class Connection implements Contract
+/** @extends BaseConnection<Pipeline> */
+final class Connection extends BaseConnection
 {
     public const int DEFAULT_PIPELINE_SIZE = 64;
-
-    private readonly DbalTransactionManager|PipelineTransactions $transactions;
-    private ?Pipeline $pipeline = null;
 
     /**
      * A borrowed session must resolve the owner's current client and use its transaction manager.
@@ -45,23 +39,7 @@ final class Connection implements Contract
             }
             $transactions = new Transactions($client);
         }
-        $this->transactions = $transactions instanceof DbalTransactionManager
-            ? $transactions
-            : new PipelineTransactions($transactions);
-    }
-
-    public ?Throwable $pipelineError {
-        get => $this->pipeline?->error;
-    }
-
-    public function synchronize(): void
-    {
-        $this->pipeline?->synchronize();
-    }
-
-    public function transactions(): TransactionManager
-    {
-        return $this->transactions;
+        parent::__construct($transactions);
     }
 
     private function client(): Client
@@ -69,15 +47,25 @@ final class Connection implements Contract
         return $this->client instanceof Client ? $this->client : ($this->client)();
     }
 
-    public function atomic(callable $work): mixed
+    protected function createSavepoint(string $name): void
     {
-        return Atomic::run($this->transactions, $work, $this->write(...));
+        $this->write("SAVEPOINT {$name}");
+    }
+
+    protected function rollbackSavepoint(string $name): void
+    {
+        $this->write("ROLLBACK TO SAVEPOINT {$name}");
+    }
+
+    protected function releaseSavepoint(string $name): void
+    {
+        $this->write("RELEASE SAVEPOINT {$name}");
     }
 
     public function query(string $sql, array $params = []): Future
     {
-        if (null !== $this->pipeline) {
-            return $this->pipeline->query($sql, $params);
+        if (null !== $this->session->pipeline) {
+            return $this->session->pipeline->query($sql, $params);
         }
         try {
             return new Completed(new Result($this->client()->query($sql, Sql::parameters($params))));
@@ -88,8 +76,8 @@ final class Connection implements Contract
 
     public function execute(string $sql, array $params = []): Future
     {
-        if (null !== $this->pipeline) {
-            return $this->pipeline->execute($sql, $params);
+        if (null !== $this->session->pipeline) {
+            return $this->session->pipeline->execute($sql, $params);
         }
         return new Completed($this->write($sql, $params));
     }
@@ -113,25 +101,12 @@ final class Connection implements Contract
         return DatabaseException::fromSqlState($error->sqlState, $sql, $params, $error, $error->fields['n'] ?? null);
     }
 
-    public function pipeline(callable $work): mixed
+    protected function openPipeline(callable $work): mixed
     {
-        if (null !== $this->pipeline) {
-            $this->pipeline->assertAvailable();
-            return $work();
-        }
         $client = $this->client();
-
-        return $client->withPipeline(function (PipelineGroup $group) use ($client, $work) {
-            $pipeline = new Pipeline($client, $group, $this->pipelineSize);
-            $this->pipeline = $pipeline;
-            try {
-                return $this->transactions->withTransactionControl(
-                    $pipeline->control(...),
-                    static fn() => $pipeline->run($work),
-                );
-            } finally {
-                $this->pipeline = null;
-            }
-        });
+        return $client->withPipeline(fn(PipelineGroup $group) => $this->session->run(
+            new Pipeline($client, $group, $this->pipelineSize),
+            $work,
+        ));
     }
 }

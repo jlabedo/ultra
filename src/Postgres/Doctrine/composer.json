@@ -15,7 +15,8 @@
         "ultra/postgres": "self.version"
     },
     "suggest": {
-        "ultra/dbal-postgres": "Use Pipeline::connection() to borrow the Doctrine session for Ultra DBAL."
+        "ultra/dbal-doctrine": "Use with ultra/dbal-postgres to share the Doctrine transaction manager.",
+        "ultra/dbal-postgres": "Use with ultra/dbal-doctrine to borrow the session via Pipeline::connection()."
     },
     "autoload": {
         "psr-4": {
