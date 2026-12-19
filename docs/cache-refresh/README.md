@@ -131,6 +131,9 @@ owner commits or rolls back. Outside `run()`, open a transaction before requesti
 The worker uses `tagCursors($work, $tags, lock: true)` in a transaction. It acquires ordered
 advisory locks and reads cursors in two separate statements. This gives the read a fresh
 snapshot after a lock wait. The native adapter can send both statements in one pipeline group.
+The read joins an existing [application pipeline](../dbal/README.md#transactions-inside-a-pipeline).
+A pipeline alone cannot hold transaction-scoped locks. For nonempty tags, the locked read
+requests the unit's transaction or raises `LogicException` if no transaction is available.
 The default `lock: false` reads cursors without acquiring locks.
 
 Run the worker outside application work. It holds the work row lock in an outer transaction

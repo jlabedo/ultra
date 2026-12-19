@@ -656,22 +656,129 @@ final class ConnectionTest extends TestCase
     }
 
     #[DataProvider('adapters')]
-    public function test_scopes_are_exclusive_and_restore_immediate_execution(string $adapter): void
+    public function test_a_pipeline_can_span_transactions_and_join_inner_pipelines(string $adapter): void
     {
         $db = $this->connection($adapter);
-        $db->transactions()->beginTransaction();
-        $db->pipeline(static function () use ($db): void {
-            foreach ([$db->pipeline(...), $db->atomic(...)] as $nested) {
-                try {
-                    $nested(static fn() => null);
-                    self::fail('Nested scope accepted.');
-                } catch (LogicException $error) {
-                    self::assertNotSame('', $error->getMessage());
-                }
-            }
+        $tx = $db->transactions();
+        $db->execute('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
+        $last = $db->pipeline(static function () use ($db, $tx): Future {
+            $db->execute('INSERT INTO pending VALUES (1)');
+            $tx->beginTransaction();
+            self::assertTrue($tx->isTransactionActive());
+            $discarded = $db->pipeline(static fn() => $db->execute('INSERT INTO pending VALUES (2)'));
+            $tx->rollBack();
+            self::assertFalse($tx->isTransactionActive());
+            self::assertSame(1, $discarded->await());
+
+            $saved = $tx->transactional(static fn() => $db->pipeline(
+                static fn() => $db->execute('INSERT INTO pending VALUES (3)'),
+            ));
+            self::assertSame(1, $saved->await());
+            self::assertFalse($tx->isTransactionActive());
+            $db->execute('INSERT INTO pending VALUES (4)');
+            return $db->query('TABLE pending ORDER BY id');
         });
-        $db->transactions()->rollBack();
+        self::assertSame([[1], [3], [4]], $last->await()->fetchAllNumeric());
         $this->expectException(DatabaseException::class);
         $db->query('SELECT 1 / 0');
+    }
+
+    #[DataProvider('adapters')]
+    public function test_commit_checks_ignored_validations_and_rollback_allows_more_work(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int)');
+        $failure = new RuntimeException('missed row');
+        $db->pipeline(static function () use ($db, $failure): void {
+            $tx = $db->transactions();
+            try {
+                $tx->transactional(static function () use ($db, $failure): void {
+                    $db->execute('INSERT INTO pending VALUES (1)')->then(static fn() => throw $failure);
+                });
+                self::fail('A failed validation must prevent commit.');
+            } catch (RuntimeException $error) {
+                self::assertSame($failure, $error);
+            }
+            self::assertFalse($tx->isTransactionActive());
+            self::assertNull($db->pipelineError);
+            $db->atomic(static fn() => $db->execute('INSERT INTO pending VALUES (2)'));
+        });
+        self::assertSame([[2]], $db->query('TABLE pending')->await()->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_validation_cannot_reenter_transaction_control(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $tx = $db->transactions();
+        $db->pipeline(static fn() => $tx->transactional(static function () use ($db, $tx): void {
+            $db->query('SELECT 1')->then(static function () use ($tx): void {
+                try {
+                    $tx->rollBack();
+                    self::fail('A validation cannot roll back its own group.');
+                } catch (LogicException) {
+                    self::assertTrue($tx->isTransactionActive());
+                }
+            });
+        }));
+        self::assertFalse($tx->isTransactionActive());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_atomic_rolls_back_only_the_failed_pipeline_work_to_its_savepoint(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int PRIMARY KEY)');
+        $db->pipeline(static fn() => $db->atomic(static function () use ($db): void {
+            $db->execute('INSERT INTO pending VALUES (1)');
+            try {
+                $db->atomic(static function () use ($db): void {
+                    $db->execute('INSERT INTO pending VALUES (2)');
+                    $db->execute('INSERT INTO pending VALUES (1)');
+                });
+                self::fail('An ignored duplicate must prevent savepoint release.');
+            } catch (UniqueConstraintViolation $error) {
+                self::assertSame('23505', $error->sqlState);
+            }
+            self::assertTrue($db->transactions()->isTransactionActive());
+            self::assertNull($db->pipelineError);
+            $db->execute('INSERT INTO pending VALUES (3)');
+        }));
+        self::assertSame([[1], [3]], $db->query('TABLE pending ORDER BY id')->await()->fetchAllNumeric());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_failed_autocommit_work_prevents_begin_even_if_the_future_is_ignored(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        try {
+            $db->pipeline(static function () use ($db): void {
+                $db->query('SELECT 1 / 0');
+                $db->transactions()->transactional(static fn() => self::fail('The transaction must not start.'));
+            });
+            self::fail('The pending error must escape.');
+        } catch (DatabaseException $failure) {
+            self::assertSame('22012', $failure->sqlState);
+        }
+        self::assertFalse($db->transactions()->isTransactionActive());
+        self::assertSame(1, $db->query('SELECT 1')->await()->fetchOne());
+    }
+
+    #[DataProvider('adapters')]
+    public function test_a_failed_commit_restores_autocommit_in_the_same_pipeline(string $adapter): void
+    {
+        $db = $this->connection($adapter);
+        $db->execute('CREATE TEMP TABLE pending (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)');
+        $db->pipeline(static function () use ($db): void {
+            try {
+                $db->transactions()->transactional(static fn() => $db->execute('INSERT INTO pending VALUES (1), (1)'));
+                self::fail('The deferred constraint must fail at commit.');
+            } catch (UniqueConstraintViolation $failure) {
+                self::assertNull($failure->sql);
+            }
+            self::assertFalse($db->transactions()->isTransactionActive());
+            $db->execute('INSERT INTO pending VALUES (2)');
+        });
+        self::assertSame([[2]], $db->query('TABLE pending')->await()->fetchAllNumeric());
     }
 }

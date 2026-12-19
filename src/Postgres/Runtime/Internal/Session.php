@@ -248,6 +248,20 @@ final class Session
         }
     }
 
+    /** @param Closure(): void $operation Let the transaction owner use the idle session between groups. */
+    public function control(PipelineGroup $owner, Closure $operation): void
+    {
+        if ($this->busy !== $owner || $owner->pending()) {
+            throw new LogicException('Connection is busy.');
+        }
+        $this->busy = null;
+        try {
+            $operation();
+        } finally {
+            $this->busy = $owner;
+        }
+    }
+
     public function send(PipelineGroup $owner, string $request, bool $first): void
     {
         if ($this->busy !== $owner) {

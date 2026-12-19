@@ -49,6 +49,62 @@ final class FutureTest extends PostgresTestCase
         self::assertSame(5, $last->await());
     }
 
+    public function test_transaction_boundaries_switch_resolution_modes_without_closing_the_pipeline(): void
+    {
+        $db = new Native($this->db);
+        $tx = $db->transactions();
+        $order = [];
+        $submit = static function (int $id) use ($db, &$order): Future {
+            return $db->query('SELECT ?::int', [$id])->then(static function (Result $row) use (&$order): void {
+                $order[] = $row->fetchOne();
+            });
+        };
+        $db->pipeline(static function () use ($db, $submit, $tx, &$order): void {
+            $db->pipeline(static fn() => $submit(1));
+            self::assertSame([], $order);
+            $tx->beginTransaction();
+            self::assertSame([1], $order);
+            $first = $submit(2);
+            $submit(3);
+            $first->await();
+            self::assertSame([1, 2, 3], $order);
+            $submit(4);
+            $tx->commit();
+            self::assertSame([1, 2, 3, 4], $order);
+            $next = $submit(5);
+            $submit(6);
+            $next->await();
+            self::assertSame([1, 2, 3, 4, 5], $order);
+        });
+        self::assertSame([1, 2, 3, 4, 5, 6], $order);
+    }
+
+    public function test_rollback_drains_a_failed_group_without_masking_the_application_error(): void
+    {
+        $db = new Native($this->db);
+        $failure = new RuntimeException('abandon transaction');
+        $db->pipeline(static function () use ($db, $failure): void {
+            $pending = null;
+            try {
+                $db->transactions()->transactional(static function () use ($db, $failure, &$pending): void {
+                    $pending = $db->query('SELECT 1 / 0');
+                    throw $failure;
+                });
+            } catch (RuntimeException $error) {
+                self::assertSame($failure, $error);
+            }
+            self::assertNull($db->pipelineError);
+            self::assertFalse($db->transactions()->isTransactionActive());
+            try {
+                $pending->await();
+                self::fail('The failed future must retain its own error after rollback.');
+            } catch (DatabaseException $error) {
+                self::assertSame('22012', $error->sqlState);
+            }
+            self::assertSame(1, $db->query('SELECT 1')->await()->fetchOne());
+        });
+    }
+
     public function test_autocommit_preserves_column_metadata_after_a_failed_bind_of_the_same_sql(): void
     {
         $db = new Native($this->db);

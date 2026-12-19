@@ -26,6 +26,8 @@ final class PostgresFlush
             $this->active = true;
             try {
                 $work();
+                // A surrounding pipeline can outlive the flush. Validate before consuming the plans.
+                $this->connection->synchronize();
             } finally {
                 $this->active = false;
             }

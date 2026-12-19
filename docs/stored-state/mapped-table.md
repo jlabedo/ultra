@@ -626,6 +626,8 @@ A lock and its dependent read can travel together. Reads whose results determine
 end their group. Check-only expectations complete before writes. Query guard acquisition and replay
 stay synchronous.
 
+The flush joins an existing [application pipeline](../dbal/README.md#execution) and
+synchronizes before returning so callers see conflicts before consuming the plans.
 PHP checks affected row counts in order after each group. A mismatch raises `ConcurrencyException`
 and prevents the next group from running. **Later commands in the same group may already have run.**
 A later SQL error is attached as the cause of the earlier conflict when PostgreSQL has acknowledged

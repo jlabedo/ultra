@@ -233,8 +233,11 @@ column codecs when types matter. `Sql::identifier()` quotes a single name, inclu
 
 Call `$db->pipeline($work)` to submit several commands before reading their results.
 The callback takes no arguments. All repositories using the same connection instance
-participate automatically. Keep transaction control outside the callback. Nesting another
-`pipeline()` or `atomic()` on that connection raises `LogicException`.
+participate automatically. A nested `pipeline()` joins the active scope and returns its
+callback's value without synchronizing. Only the outermost call finishes all outstanding
+work on exit. Use `await()` or `synchronize()` when a component must validate its work before
+returning. A nested pipeline provides no isolation. Use [atomic()](#recovering-from-a-failed-operation)
+to recover from a failed operation inside a transaction.
 
 When migrating, remove the pipeline argument from callbacks and use the injected connection
 for all submissions. Move any pipeline-specific overrides into the [connection decorator](#decorating-sql-operations).
@@ -291,13 +294,51 @@ their results. The first failing validation takes precedence over a later server
 the same group. A callback can read `$db->pipelineError` to chain that error. Doctrine
 executes each command and validation immediately and throws on failure.
 
+### Transactions inside a pipeline
+
+An application pipeline can span several transactions. Use the same connection's
+`$db->transactions()` or `$db->atomic()` for every boundary, including in an injected
+[unit of work](../transactions/README.md#recommended-ownership). Direct calls to the
+underlying client, another manager or SQL transaction commands bypass coordination.
+
+```php
+$tx = $db->transactions();
+[$before, $after] = $db->pipeline(static function () use ($db, $tx): array {
+    $sql = 'SELECT value FROM counters WHERE id = ?';
+    $before = $db->query($sql, [1]);
+    $tx->transactional(static function () use ($db): void {
+        $db->execute('UPDATE counters SET value = value + 1 WHERE id = ?', [1])
+            ->then(static function (int $count): void {
+                if (1 !== $count) {
+                    throw new RuntimeException('Missing counter');
+                }
+            });
+    });
+    $after = $db->query($sql, [1]);
+
+    return [$before->await()->fetchOne(), $after->await()->fetchOne()];
+});
+```
+
+- Before opening a transaction or creating a savepoint, the adapter finishes earlier commands.
+  A pending failure prevents entry. Earlier autocommit writes stay committed.
+- Before commit or savepoint release, all pending SQL and validations must succeed.
+  `transactional()` rolls back a transaction it owns on failure. With manual transaction
+  control, roll back if the transaction remains active.
+- Rollback drains outstanding replies and permits recovery even if a command or validation
+  failed. The failed futures retain their errors. After successful recovery the pipeline
+  can continue in the enclosing transaction or in autocommit.
+
+Finishing a pipeline does not commit or roll back an open transaction. A transaction that
+committed inside a pipeline stays committed if a later command fails.
+
 ### Synchronization
 
 `$db->synchronize()` finishes pending work and does nothing outside a pipeline. The native
 adapter also synchronizes at its [submission limits](#choose-a-connection). A failed
-synchronization stops new submissions. Scope exit finishes outstanding work and propagates
-the first pending failure even if its future was ignored or the error was caught inside the
-scope. An exception escaping the callback takes precedence. Futures can outlive the scope.
+synchronization stops new submissions until rollback or scope exit. Outermost scope exit
+finishes outstanding work and propagates the first unrecovered failure even if its future
+was ignored or the error was caught inside the scope. An exception escaping the callback takes precedence. Futures can outlive the scope.
 
 [SQL errors](#sql-errors) preserve the original driver exception. Application exceptions
 retain their type. Rollback cannot undo sequence increments or external effects.

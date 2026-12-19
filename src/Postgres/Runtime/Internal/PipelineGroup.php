@@ -20,13 +20,19 @@ final class PipelineGroup
     /** @var list<RowSet> Only completed commands preceding an ErrorResponse. */
     public array $completed = [];
     private int $bytes = 0;
-    public readonly bool $independent;
+    public bool $independent {
+        get => 'I' === $this->session->transaction;
+    }
 
     public function __construct(
         private readonly Connection $client,
         private readonly Session $session,
-    ) {
-        $this->independent = 'I' === $session->transaction;
+    ) {}
+
+    /** @param Closure(): void $operation */
+    public function control(Closure $operation): void
+    {
+        $this->session->control($this, $operation);
     }
 
     public function pending(): bool

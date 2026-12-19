@@ -28,9 +28,6 @@ final class Pipeline
     public function submit(callable $work, ?bool $afterFailure = null): Future
     {
         $this->assertAvailable();
-        if (null !== $this->error) {
-            throw $this->error;
-        }
         try {
             return new Completed($this, $work(), $afterFailure ?? null !== $this->firstFailure);
         } catch (Throwable $failure) {
@@ -45,7 +42,7 @@ final class Pipeline
 
     public function synchronize(): void
     {
-        $this->assertAvailable();
+        $this->assertOpen();
         $this->observeFailure();
         if (null !== $this->error) {
             throw $this->error;
@@ -58,7 +55,15 @@ final class Pipeline
         $this->error = $this->firstFailure;
     }
 
-    private function assertAvailable(): void
+    public function assertAvailable(): void
+    {
+        $this->assertOpen();
+        if (null !== $this->error) {
+            throw $this->error;
+        }
+    }
+
+    public function assertOpen(): void
     {
         if ($this->checking || $this->closed) {
             throw new LogicException('The pipeline is closed or running a callback.');

@@ -63,6 +63,31 @@ final class PostgresCacheRefreshTest extends TestCase
         self::assertFalse($this->db->isTransactionActive());
     }
 
+    public function test_locked_cursor_reads_join_an_application_pipeline_and_start_the_unit_transaction(): void
+    {
+        $sql = PostgresTestSupport::sql($this->db);
+        $unit = new UnitOfWork([], $sql->transactions());
+        $cache = new PostgresCacheRefresh($sql, $unit);
+        $cache->activate('work', 'counts', 'day', schedule: false);
+        $sql->pipeline(static function () use ($cache, $unit): void {
+            $unit->run(static function () use ($cache, $unit): void {
+                self::assertFalse($unit->isTransactionActive());
+                self::assertSame([], $cache->tagCursors('work', ['alice'], lock: true));
+                self::assertTrue($unit->isTransactionActive());
+                $cache->saveTagCursors('work', ['alice' => 'saved']);
+            });
+            self::assertFalse($unit->isTransactionActive());
+            self::assertSame(['alice' => 'saved'], $cache->tagCursors('work', ['alice']));
+        });
+    }
+
+    public function test_a_pipeline_alone_cannot_hold_transaction_scoped_tag_locks(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Tag locks require an active transaction.');
+        $this->cache->tagCursors('work', ['alice'], lock: true);
+    }
+
     public function test_locked_cursor_reads_serialize_competing_workers_and_preserve_opaque_values(): void
     {
         $this->cache->activate('work', 'counts', 'day', schedule: false);

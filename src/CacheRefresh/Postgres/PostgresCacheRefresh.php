@@ -141,11 +141,10 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         $sql = "SELECT tag, encode(cursor, 'hex') FROM cache_refresh_tag_cursor WHERE work = ? AND tag = ANY(?::text[])";
         $params = [$work, new ArrayCodec()->encode($tags)];
         if ($lock) {
-            $this->joinWork();
             $targets = array_map(static fn(string $tag): array => ['work' => $work, 'tag' => $tag], $tags);
             $result = $this->connection->pipeline(function () use ($targets, $sql, $params): Result {
                 // A separate statement sees commits made while waiting for the ordered locks.
-                $this->connection->query(self::LOCK_TAGS, [json_encode($targets, JSON_THROW_ON_ERROR)]);
+                $this->lockTags($targets);
                 return $this->connection->query($sql, $params)->await();
             });
         } else {

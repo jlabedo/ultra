@@ -74,6 +74,29 @@ final class Pipeline
         }
     }
 
+    /** @param Closure(): void $operation */
+    public function control(Closure $operation, bool $rollback): void
+    {
+        $this->assertOpen();
+        try {
+            $this->synchronize();
+        } catch (Throwable $failure) {
+            // A rejected group must not prevent rollback or mask the caller's exception.
+            if (!$rollback || $failure !== $this->error) {
+                throw $failure;
+            }
+        }
+        $this->draining = true;
+        try {
+            $this->group->control($operation);
+            if ($rollback) {
+                $this->error = null;
+            }
+        } finally {
+            $this->draining = false;
+        }
+    }
+
     private function assertOpen(): void
     {
         if ($this->closed || $this->draining) {
@@ -203,6 +226,7 @@ final class Pipeline
                 [$sql, $params] = $this->commands[$failure->pipelineIndex ?? -1] ?? [null, []];
                 $this->error = Connection::failure($failure, $sql, $params);
                 $rows = $this->group->completed;
+                $this->group->completed = [];
             }
 
             foreach ($rows as $index => $set) {

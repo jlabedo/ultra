@@ -6,24 +6,25 @@ namespace Ultra\Dbal_Postgres;
 
 use Closure;
 use InvalidArgumentException;
-use LogicException;
 use Throwable;
 use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Future;
 use Ultra\Dbal\Internal\Atomic;
 use Ultra\Dbal\Internal\Completed;
+use Ultra\Dbal\Internal\PipelineTransactions;
 use Ultra\Dbal\Sql;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\Internal\PipelineGroup;
 use Ultra\Postgres\PostgresException;
+use Ultra\Transaction\DbalTransactionManager;
 use Ultra\Transaction\TransactionManager;
 
 final class Connection implements Contract
 {
     public const int DEFAULT_PIPELINE_SIZE = 64;
 
-    private readonly TransactionManager $transactions;
+    private readonly DbalTransactionManager|PipelineTransactions $transactions;
     private ?Pipeline $pipeline = null;
 
     /**
@@ -44,7 +45,9 @@ final class Connection implements Contract
             }
             $transactions = new Transactions($client);
         }
-        $this->transactions = $transactions;
+        $this->transactions = $transactions instanceof DbalTransactionManager
+            ? $transactions
+            : new PipelineTransactions($transactions);
     }
 
     public ?Throwable $pipelineError {
@@ -68,8 +71,7 @@ final class Connection implements Contract
 
     public function atomic(callable $work): mixed
     {
-        $this->assertIdle();
-        return Atomic::run($this, $work);
+        return Atomic::run($this->transactions, $work, $this->write(...));
     }
 
     public function query(string $sql, array $params = []): Future
@@ -89,8 +91,14 @@ final class Connection implements Contract
         if (null !== $this->pipeline) {
             return $this->pipeline->execute($sql, $params);
         }
+        return new Completed($this->write($sql, $params));
+    }
+
+    /** @param list<mixed> $params */
+    private function write(string $sql, array $params = []): int
+    {
         try {
-            return new Completed($this->client()->exec($sql, Sql::parameters($params)));
+            return $this->client()->exec($sql, Sql::parameters($params));
         } catch (PostgresException $error) {
             throw self::failure($error, $sql, $params);
         }
@@ -107,23 +115,23 @@ final class Connection implements Contract
 
     public function pipeline(callable $work): mixed
     {
-        $this->assertIdle();
+        if (null !== $this->pipeline) {
+            $this->pipeline->assertAvailable();
+            return $work();
+        }
         $client = $this->client();
 
         return $client->withPipeline(function (PipelineGroup $group) use ($client, $work) {
-            $this->pipeline = new Pipeline($client, $group, $this->pipelineSize);
+            $pipeline = new Pipeline($client, $group, $this->pipelineSize);
+            $this->pipeline = $pipeline;
             try {
-                return $this->pipeline->run($work);
+                return $this->transactions->withTransactionControl(
+                    $pipeline->control(...),
+                    static fn() => $pipeline->run($work),
+                );
             } finally {
                 $this->pipeline = null;
             }
         });
-    }
-
-    private function assertIdle(): void
-    {
-        if (null !== $this->pipeline) {
-            throw new LogicException('Connection is busy.');
-        }
     }
 }

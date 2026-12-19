@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\Dbal_Doctrine;
 
+use Closure;
 use Doctrine\DBAL\Connection as Doctrine;
 use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
-use LogicException;
 use Throwable;
 use Ultra\Dbal\Connection as Contract;
 use Ultra\Dbal\DatabaseException;
@@ -46,8 +46,8 @@ final class Connection implements Contract
 
     public function atomic(callable $work): mixed
     {
-        $this->assertAvailable();
-        return Atomic::run($this, $work);
+        $this->assertPostgres();
+        return Atomic::run($this->transactions, $work, $this->write(...));
     }
 
     public function query(string $sql, array $params = []): Future
@@ -55,7 +55,7 @@ final class Connection implements Contract
         if (null !== $this->pipeline) {
             return $this->pipeline->submit(fn() => $this->read($sql, $params));
         }
-        $this->assertAvailable();
+        $this->assertPostgres();
         return new Immediate($this->read($sql, $params));
     }
 
@@ -74,12 +74,12 @@ final class Connection implements Contract
         if (null !== $this->pipeline) {
             return $this->pipeline->submit(fn() => $this->write($sql, $params));
         }
-        $this->assertAvailable();
+        $this->assertPostgres();
         return new Immediate($this->write($sql, $params));
     }
 
     /** @param list<mixed> $params */
-    private function write(string $sql, array $params): int
+    private function write(string $sql, array $params = []): int
     {
         try {
             return (int) $this->connection->executeStatement($sql, Sql::parameters($params));
@@ -105,24 +105,45 @@ final class Connection implements Contract
 
     public function pipeline(callable $work): mixed
     {
-        $this->assertAvailable();
+        if (null !== $this->pipeline) {
+            $this->pipeline->assertAvailable();
+            return $work();
+        }
+        $this->assertPostgres();
         $this->pipeline = new Pipeline(deferErrors: !$this->transactions->isTransactionActive());
         try {
-            $value = $work();
-            $this->pipeline->synchronize();
+            return $this->transactions->withTransactionControl($this->control(...), function () use ($work) {
+                $value = $work();
+                $this->synchronize();
 
-            return $value;
+                return $value;
+            });
         } finally {
             $this->pipeline->close();
             $this->pipeline = null;
         }
     }
 
-    private function assertAvailable(): void
+    /** @param Closure(): void $operation */
+    private function control(Closure $operation, bool $rollback): void
     {
-        if (null !== $this->pipeline) {
-            throw new LogicException('Connection is busy.');
+        $pipeline = $this->pipeline ?? throw new \LogicException('No pipeline is active.');
+        if ($rollback) {
+            $pipeline->assertOpen();
+        } else {
+            $pipeline->synchronize();
         }
+        $pipeline->close();
+        try {
+            $operation();
+        } finally {
+            // Futures from the preceding transaction keep their own outcome.
+            $this->pipeline = new Pipeline(deferErrors: !$this->transactions->isTransactionActive());
+        }
+    }
+
+    private function assertPostgres(): void
+    {
         // Platform discovery can open the session. Keep construction and offline tooling lazy.
         try {
             $platform = $this->connection->getDatabasePlatform();

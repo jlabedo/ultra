@@ -33,6 +33,8 @@ interface Connection
     public function execute(string $sql, array $params = []): Future;
 
     /**
+     * Join an existing pipeline or finish outstanding work on exit from the outermost scope.
+     * Use transactions() or atomic() for transaction boundaries within the pipeline.
      * Without an explicit transaction, writes can commit before validation or scope exit.
      * @template T
      * @param callable(): T $work

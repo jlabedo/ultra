@@ -112,6 +112,11 @@ are discarded. Start each independent operation with clean buffers.
 ### Recommended ownership
 
 By default, the transaction starts at the first flush. A clean run needs no transaction.
+An [Ultra DBAL pipeline](../dbal/README.md#transactions-inside-a-pipeline) can surround
+`run()` without moving the transaction start. Give `UnitOfWork` the manager returned by the
+same `$db->transactions()` so pending reads finish before the transaction starts and deferred
+validations finish before commit.
+
 Call `ensureTransaction()` inside `run()` before taking locks or making immediate writes.
 `DbalUnitOfWork` extends `UnitOfWork`. Its `connection()` method returns the configured connection without opening a transaction.
 Use that same connection for every participant. `isActive()` reports a work scope, which

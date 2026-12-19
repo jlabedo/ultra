@@ -14,6 +14,7 @@ use Doctrine\DBAL\TransactionIsolationLevel;
 /** Shares a DBAL transaction and optionally overrides isolation for transactions it owns. */
 final class DbalTransactionManager implements TransactionManager
 {
+    use ControlsTransactions;
     use ManagesTransactions;
 
     private ?TransactionIsolationLevel $previousIsolation = null;
@@ -35,7 +36,7 @@ final class DbalTransactionManager implements TransactionManager
         if ($this->isTransactionActive()) {
             throw new \LogicException('The transaction manager must own its database transaction.');
         }
-        $this->control($this->beginWithIsolation(...));
+        $this->control(fn() => $this->convert($this->beginWithIsolation(...)));
     }
 
     private function beginWithIsolation(): void
@@ -54,31 +55,35 @@ final class DbalTransactionManager implements TransactionManager
 
     public function commit(): void
     {
-        try {
-            $this->control($this->connection->commit(...));
-        } finally {
-            if (!$this->isTransactionActive()) {
-                $this->restoreIsolation();
+        $this->control(function (): void {
+            try {
+                $this->convert($this->connection->commit(...));
+            } finally {
+                if (!$this->isTransactionActive()) {
+                    $this->restoreIsolation();
+                }
             }
-        }
+        });
     }
 
     public function rollBack(): void
     {
-        try {
-            $this->control($this->connection->rollBack(...));
-        } finally {
-            $this->restoreIsolation();
-        }
+        $this->control(function (): void {
+            try {
+                $this->convert($this->connection->rollBack(...));
+            } finally {
+                $this->restoreIsolation();
+            }
+        }, rollback: true);
     }
 
     public function setRollbackOnly(): void
     {
-        $this->control($this->connection->setRollbackOnly(...));
+        $this->convert($this->connection->setRollbackOnly(...));
     }
 
     /** @param Closure(): void $operation */
-    private function control(Closure $operation): void
+    private function convert(Closure $operation): void
     {
         if (null === $this->convertException) {
             $operation();
@@ -99,7 +104,7 @@ final class DbalTransactionManager implements TransactionManager
         if (null !== $this->previousIsolation) {
             $previous = $this->previousIsolation;
             $this->previousIsolation = null;
-            $this->control(fn() => $this->connection->setTransactionIsolation($previous));
+            $this->convert(fn() => $this->connection->setTransactionIsolation($previous));
         }
     }
 }
