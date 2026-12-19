@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Ultra\Schema\Migration;
 
-use Doctrine\DBAL\Connection;
 use Psr\Container\ContainerInterface;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
+use Ultra\Dbal\Connection;
 
 /** @internal */
 final class RunMigrationCommand extends Command
@@ -42,8 +42,9 @@ final class RunMigrationCommand extends Command
             : null;
         if (!$connection instanceof Connection) {
             throw new \LogicException(sprintf(
-                'Configure ultra.schema.connection with the ID of a Doctrine DBAL connection service. "%s" is unavailable or is not a DBAL connection.',
+                'Configure ultra.schema.connection with the ID of an Ultra DBAL connection service. Expected "%s" to provide %s.',
                 $this->connectionId,
+                Connection::class,
             ));
         }
         $runner = new PostgresMigrationRunner($connection, $this->directory, $this->metadataTable);

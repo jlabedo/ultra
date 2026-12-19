@@ -12,6 +12,7 @@ use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\Filesystem\Filesystem;
+use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\Migration\MigrationGenerator;
@@ -20,6 +21,7 @@ use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
 use Ultra\SymfonyBundle\UltraBundle;
 use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Testing\PostgresTestSupport;
 
 final class PostgresMigrationCommandTest extends TestCase
 {
@@ -43,17 +45,20 @@ final class PostgresMigrationCommandTest extends TestCase
         $this->console = $this->createConsole($this->connection, $this->schema);
     }
 
-    private function createConsole(Connection $connection, string $schema): ApplicationTester
+    private function createConsole(Connection $connection, string $schema, ?string $service = null): ApplicationTester
     {
         $container = new ContainerBuilder();
         $bundle = new UltraBundle([new SchemaExtension()]);
         $bundle->build($container);
         $container->registerExtension($bundle->getContainerExtension());
         $container->addCompilerPass(new AddConsoleCommandPass());
-        $container->register('test.connection', Connection::class)->setSynthetic(true)->setPublic(true);
-        $container->setAlias('database_connection', 'test.connection');
+        $container
+            ->register($service ?? SqlConnection::class, SqlConnection::class)
+            ->setSynthetic(true)
+            ->setPublic(true);
         $container->setParameter('kernel.project_dir', $this->directory);
         $container->loadFromExtension('ultra', ['schema' => [
+            ...(null === $service ? [] : ['connection' => $service]),
             'metadata_table' => $schema . '.migration_journal',
         ]]);
         $container->compile();
@@ -64,7 +69,7 @@ final class PostgresMigrationCommandTest extends TestCase
         $application->setCommandLoader($loader);
         $tester = new ApplicationTester($application);
         self::assertSame(0, $tester->run(['command' => 'ultra:schema:migrate', '--help' => true]));
-        $container->set('test.connection', $connection);
+        $container->set($service ?? SqlConnection::class, PostgresTestSupport::sql($connection));
 
         return $tester;
     }
@@ -80,6 +85,59 @@ final class PostgresMigrationCommandTest extends TestCase
             }
         }
         parent::tearDown();
+    }
+
+    public function test_migrations_refuse_to_join_an_existing_transaction(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $connection->beginTransaction();
+        try {
+            foreach (['migrate', 'baseline', 'adopt'] as $name) {
+                $arguments = 'adopt' === $name ? ['migration' => '000001-orders'] : [];
+                self::assertStringContainsString('outside a transaction', $this->runCommand($name, 1, $arguments));
+            }
+            self::assertTrue($connection->isTransactionActive());
+            self::assertSame(1, (int) $connection->fetchOne('SELECT 1'));
+        } finally {
+            $connection->rollBack();
+        }
+    }
+
+    public function test_competing_sessions_cannot_apply_the_same_journal_and_failure_releases_the_lock(): void
+    {
+        $connection = $this->connection;
+        self::assertInstanceOf(Connection::class, $connection);
+        $generator = new MigrationGenerator($this->directory . '/migrations/schema');
+        $generator->generate(new SchemaDefinition([self::table('orders')]), 'orders');
+        $key = 'ultra.schema.migrations:"' . $this->schema . '"."migration_journal"';
+        $peer = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
+        try {
+            $peer->fetchOne('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$key]);
+            $connection->executeStatement("SET lock_timeout = '50ms'");
+            $this->runCommand('migrate', expectedExit: 1);
+            self::assertNull($connection->fetchOne("SELECT to_regclass('migration_journal')"));
+            self::assertNull($connection->fetchOne("SELECT to_regclass('orders')"));
+            $peer->fetchOne('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$key]);
+
+            // The script succeeds but writing the journal must roll it back.
+            $connection->executeStatement('CREATE TABLE migration_journal (
+                id text PRIMARY KEY, snapshot_sha256 text, sql_sha256 text, executed_at timestamptz,
+                CONSTRAINT reject_entry CHECK (false)
+            )');
+            self::assertStringContainsString('reject_entry', $this->runCommand('migrate', expectedExit: 1));
+            self::assertFalse($connection->isTransactionActive());
+            self::assertNull($connection->fetchOne("SELECT to_regclass('orders')"));
+            self::assertSame(0, (int) $connection->fetchOne('SELECT count(*) FROM migration_journal'));
+            self::assertTrue($peer->fetchOne('SELECT pg_try_advisory_lock(hashtextextended(?, 0))', [$key]));
+            $peer->fetchOne('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$key]);
+
+            $connection->executeStatement('ALTER TABLE migration_journal DROP CONSTRAINT reject_entry');
+            self::assertStringContainsString('Applied 000001-orders.', $this->runCommand('migrate'));
+            self::assertTrue($peer->fetchOne('SELECT pg_try_advisory_lock(hashtextextended(?, 0))', [$key]));
+        } finally {
+            $peer->close();
+        }
     }
 
     public function test_records_a_baseline_and_adopts_a_doctrine_table_with_only_a_comment(): void
@@ -178,7 +236,7 @@ final class PostgresMigrationCommandTest extends TestCase
         $connection->executeStatement('CREATE SCHEMA ' . $fresh);
         try {
             $connection->executeStatement('SET search_path TO ' . $fresh);
-            $this->console = $this->createConsole($connection, $fresh);
+            $this->console = $this->createConsole($connection, $fresh, 'app.migrations_connection');
             $output = $this->runCommand('migrate');
             self::assertStringContainsString('Applied 000001-initial-schema.', $output);
             self::assertStringContainsString('Applied 000002-add-invoices.', $output);

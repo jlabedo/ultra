@@ -46,6 +46,10 @@ services:
             $storage: '@app.faculty.storage'
             $tablePrefix: '%app.faculty_event_store_table_prefix%'
 
+    Ultra\Dbal\Connection:
+        class: Ultra\Dbal_Doctrine\Connection
+        arguments: ['@doctrine.dbal.default_connection']
+
     Ultra\Transaction\DbalTransactionManager:
         arguments: ['@doctrine.dbal.default_connection']
     Ultra\Transaction\TransactionManager: '@Ultra\Transaction\DbalTransactionManager'

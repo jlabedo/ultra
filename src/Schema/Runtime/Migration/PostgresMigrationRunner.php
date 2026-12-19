@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\Schema\Migration;
 
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Ultra\Dbal\Connection;
+use Ultra\Dbal\Pipeline;
+use Ultra\Dbal\Sql;
 
 /**
  * @internal
@@ -37,13 +38,12 @@ final readonly class PostgresMigrationRunner
                 'The migration metadata table must be a lowercase PostgreSQL table name, optionally schema-qualified.',
             );
         }
-        $this->journal = '"' . implode('"."', $parts) . '"';
+        $this->journal = implode('.', array_map(Sql::identifier(...), $parts));
     }
 
     /** @return list<array{id: string, status: string, executedAt: ?string}> */
     public function status(): array
     {
-        $this->assertPostgres();
         $migrations = $this->history->migrations();
         $applied = $this->verifiedJournal($migrations);
         $status = [];
@@ -67,7 +67,8 @@ final readonly class PostgresMigrationRunner
     {
         return $this->locked(function (): array {
             $migrations = $this->history->migrations();
-            $pending = array_slice($migrations, count($this->verifiedJournal($migrations)));
+            $journal = $this->verifiedJournal($migrations);
+            $pending = array_slice($migrations, count($journal ?? []));
             if ([] !== $pending && null === $pending[0]['sql']) {
                 throw new \LogicException(
                     'Record 000000-baseline with ultra:schema:baseline before applying migrations.',
@@ -75,9 +76,9 @@ final readonly class PostgresMigrationRunner
             }
 
             $applied = [];
-            foreach ($pending as $migration) {
+            foreach ($pending as $index => $migration) {
                 try {
-                    $this->apply($migration);
+                    $this->apply($migration, createJournal: null === $journal && 0 === $index);
                 } catch (\Throwable $exception) {
                     throw new \RuntimeException(
                         sprintf('Migration "%s" failed: %s', $migration['id'], $exception->getMessage()),
@@ -99,11 +100,12 @@ final readonly class PostgresMigrationRunner
             if (null === $baseline || null !== $baseline['sql']) {
                 throw new \LogicException('The migration history has no 000000-baseline entry.');
             }
-            if ([] !== $this->verifiedJournal($migrations)) {
+            $journal = $this->verifiedJournal($migrations);
+            if (null !== $journal && [] !== $journal) {
                 return false;
             }
 
-            $this->apply($baseline);
+            $this->apply($baseline, createJournal: null === $journal);
 
             return true;
         });
@@ -120,29 +122,36 @@ final readonly class PostgresMigrationRunner
             if ($id !== $initial['id']) {
                 throw new \LogicException(sprintf('Only the first migration "%s" can be adopted.', $initial['id']));
             }
-            if ([] !== $this->verifiedJournal($migrations)) {
+            $journal = $this->verifiedJournal($migrations);
+            if (null !== $journal && [] !== $journal) {
                 throw new \LogicException('Adoption requires an empty migration journal.');
             }
 
-            $this->apply($initial, executeSql: false);
+            $this->apply($initial, createJournal: null === $journal, executeSql: false);
         });
     }
 
     /**
      * @param list<Migration> $migrations
-     * @return list<string> Applied timestamps in history order.
+     * @return list<string>|null Applied timestamps in history order, or null if the journal does not exist.
      */
-    private function verifiedJournal(array $migrations): array
+    private function verifiedJournal(array $migrations): ?array
     {
-        if (!$this->journalExists()) {
-            return [];
+        if (
+            false === $this->connection->query('SELECT 1 WHERE to_regclass(?) IS NOT NULL', [
+                $this->journal,
+            ])->fetchOne()
+        ) {
+            return null;
         }
 
         $executed = [];
-        $rows = $this->connection->fetchAllAssociative(sprintf(
-            'SELECT id, snapshot_sha256, sql_sha256, executed_at::text AS executed_at FROM %s ORDER BY id COLLATE "C"',
-            $this->journal,
-        ));
+        $rows = $this->connection
+            ->query(sprintf(
+                'SELECT id, snapshot_sha256, sql_sha256, executed_at::text AS executed_at FROM %s ORDER BY id COLLATE "C"',
+                $this->journal,
+            ))
+            ->fetchAllAssociative();
         foreach ($rows as $index => $row) {
             $migration = $migrations[$index] ?? null;
             if (null === $migration || $migration['id'] !== $row['id']) {
@@ -168,32 +177,32 @@ final readonly class PostgresMigrationRunner
         return $executed;
     }
 
-    private function journalExists(): bool
-    {
-        return false !== $this->connection->fetchOne('SELECT 1 WHERE to_regclass(?) IS NOT NULL', [$this->journal]);
-    }
-
     /** @param Migration $migration */
-    private function apply(array $migration, bool $executeSql = true): void
+    private function apply(array $migration, bool $createJournal, bool $executeSql = true): void
     {
-        $this->connection->transactional(function (Connection $connection) use ($migration, $executeSql): void {
-            if (!$this->journalExists()) {
-                $connection->executeStatement(sprintf('CREATE TABLE %s (
+        $write = function (Pipeline $pipe) use ($migration, $createJournal, $executeSql): void {
+            if ($createJournal) {
+                $pipe->execute(<<<SQL
+                    CREATE TABLE {$this->journal} (
                         id text PRIMARY KEY,
                         snapshot_sha256 text,
                         sql_sha256 text,
                         executed_at timestamptz NOT NULL DEFAULT clock_timestamp()
-                    )', $this->journal));
-                $connection->executeStatement(sprintf("COMMENT ON TABLE %s IS 'managed-by:ultra'", $this->journal));
+                    )
+                    SQL);
+                $pipe->execute("COMMENT ON TABLE {$this->journal} IS 'managed-by:ultra'");
             }
             if ($executeSql && null !== $migration['sql']) {
-                $connection->executeStatement(self::transactionalScript($migration['sql']));
+                $pipe->execute(self::transactionalScript($migration['sql']));
             }
-            $connection->executeStatement(
-                sprintf('INSERT INTO %s (id, snapshot_sha256, sql_sha256) VALUES (?, ?, ?)', $this->journal),
+            $pipe->execute(
+                "INSERT INTO {$this->journal} (id, snapshot_sha256, sql_sha256) VALUES (?, ?, ?)",
                 [$migration['id'], $migration['snapshotHash'], $migration['sqlHash']],
             );
-        });
+        };
+
+        // Finish and commit this entry before submitting any part of the next one.
+        $this->connection->transactions()->transactional(fn() => $this->connection->pipeline($write));
     }
 
     private static function transactionalScript(string $sql): string
@@ -219,24 +228,16 @@ final readonly class PostgresMigrationRunner
      */
     private function locked(\Closure $operation): mixed
     {
-        $this->assertPostgres();
-        if ($this->connection->isTransactionActive()) {
+        if ($this->connection->transactions()->isTransactionActive()) {
             throw new \LogicException('Schema migrations require a connection outside a transaction.');
         }
 
         $key = 'ultra.schema.migrations:' . $this->journal;
-        $this->connection->fetchOne('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$key]);
+        $this->connection->query('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$key]);
         try {
             return $operation();
         } finally {
-            $this->connection->fetchOne('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$key]);
-        }
-    }
-
-    private function assertPostgres(): void
-    {
-        if (!$this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
-            throw new \InvalidArgumentException('Schema migrations require PostgreSQL.');
+            $this->connection->query('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$key]);
         }
     }
 }

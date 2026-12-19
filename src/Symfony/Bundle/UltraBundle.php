@@ -48,7 +48,7 @@ final class UltraBundle extends AbstractBundle
     {
         $schema = $definition->rootNode()->children()->arrayNode('schema')->addDefaultsIfNotSet()->children();
         $schema->scalarNode('migrations_directory')->defaultValue('migrations/schema')->cannotBeEmpty();
-        $schema->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
+        $schema->scalarNode('connection')->defaultValue(Connection::class)->cannotBeEmpty();
         $schema->scalarNode('metadata_table')->defaultValue('public.ultra_schema_migrations')->cannotBeEmpty();
 
         if (class_exists(MapperExtension::class)) {
