@@ -176,20 +176,20 @@ $work->run(fn() => $data->erase($student));
 
 ## Assembly and transactions
 
-Use `ultra/personal-data` with `ultra/in-memory-storage` or install `ultra/personal-data-postgres`.
-The runtime requires UnitOfWork. It can also be used without events. A standalone PostgreSQL assembly
-with a persistent event store on the same connection looks like this.
+Use `ultra/personal-data` with `ultra/in-memory-storage` or install `ultra/personal-data-postgres`
+with an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection). The runtime requires UnitOfWork.
+It can also be used without events. For a standalone PostgreSQL assembly, pass the journal's
+`Ultra\Dbal\Connection` to the personal data store and share its transaction manager.
 
 ```php
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
-use Ultra\Transaction\DbalTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 $events = new EventStoreUnitOfWork($persistentStore);
 $data = new PersonalData(new PostgresPersonalDataStorage($connection), $mapper, $types);
-$work = new UnitOfWork([$events, $data], new DbalTransactionManager($connection));
+$work = new UnitOfWork([$events, $data], $connection->transactions());
 ```
 
 Record and append inside one `$work->run(...)`. Use the buffered `$events` there.
@@ -212,7 +212,7 @@ services:
                 student.identity: App\Faculty\StudentIdentity
     Ultra\PersonalData\PersonalDataStorage:
         class: Ultra\PersonalData_Postgres\PostgresPersonalDataStorage
-        arguments: ['@doctrine.dbal.default_connection']
+        arguments: ['@Ultra\Dbal\Connection']
 ```
 
 With `StatefulMessageHandlingExtension`, register `PersonalData` under its class name.
@@ -244,10 +244,11 @@ $schema = PostgresPersonalDataStorage::schema(indexes: [$byName]);
 // For a fresh installation, execute createStatements(indexes: [$byName]).
 $storage = new PostgresPersonalDataStorage($connection);
 $matches = $storage->matchingReferences($byName);
-$ids = $connection->fetchFirstColumn(
+$rows = $connection->query(
     "SELECT customer_id FROM directory WHERE tenant_id = ? AND identity_ref IN ({$matches})",
     [$tenantId, $lastName],
-);
+)->fetchAllNumeric();
+$ids = array_column($rows, 0);
 ```
 
 - `matchingReferences()` returns UUIDs through a SQL subquery with one positional parameter.
@@ -342,10 +343,10 @@ given an existing parcel row, a standalone update can use the application unit o
 $work->run(function () use ($work, $data, $connection, $reference, $parcel): void {
     $work->ensureTransaction();
     $recipient = $data->resolveForCopy($reference);
-    $connection->update('parcels', [
-        'recipient_ref' => $reference->id,
-        'recipient' => $recipient?->text,
-    ], ['parcel' => $parcel]);
+    $connection->execute(
+        'UPDATE parcels SET recipient_ref = ?, recipient = ? WHERE parcel = ?',
+        [$reference->id, $recipient?->text, $parcel],
+    );
 });
 ```
 
@@ -358,6 +359,8 @@ and already flushed references. Flush new records first in the same transaction.
 PostgreSQL takes shared locks in UUID order in the single batch read. Ordinary reads
 remain unlocked. Erasure waits for outstanding copies, clears the private versions,
 then executes a separate statement per rule for the entire set of newly erased IDs.
+The native adapter can pipeline those statements in declaration order once the erasure
+returns the IDs. This boundary lets cleanup see copies committed during a lock wait.
 An erasure that wins the race makes the waiting copy reader see `null` after commit.
 Cleanup requires `READ COMMITTED`. The adapter checks the transaction isolation on
 erasure and passes the affected IDs as one UUID array. Budget for the number of
@@ -387,6 +390,8 @@ checks both cleanup modes and replay.
   The application owns release of the claim. It cannot be rebuilt from the journal.
 - Values are stored in clear in the dedicated store. Application code controls access, logging, traces,
   [queued commands and dead letters](../message-handling/async.md), exports, backups and restoration.
+  Database errors can include SQL parameters containing private values. Keep those parameters and
+  driver diagnostics out of application logs.
   Erasure affects subsequent storage reads. It cannot revoke values already read into an object or an older
   database snapshot. This is logical erasure with retained identifiers, without a guarantee of anonymity.
 

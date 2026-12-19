@@ -2,7 +2,8 @@
 
 [ultra/dbal](../../src/Dbal/Runtime/composer.json) defines the PostgreSQL operations used by
 [Mapped Table](../stored-state/mapped-table.md), the [PostgreSQL Event Store](../event-sourcing/postgres.md),
-[Projection](../projections/README.md) and [CacheRefresh](../cache-refresh/README.md).
+[Projection](../projections/README.md), [CacheRefresh](../cache-refresh/README.md),
+the [message queue](../message-handling/async.md) and [personal data](../personal-data/README.md).
 The application chooses how to execute them
 and shares the connection's [transaction manager](../transactions/README.md#transaction-manager)
 with the other participants.
@@ -15,8 +16,8 @@ with the other participants.
 | Event store | Conditional appends, ordered locking, JSONB event data and paginated stream reads | Ultra DBAL |
 | Projection | Checkpoints and transaction ownership shared with the event store | Ultra DBAL |
 | CacheRefresh | Ordered locks, cursor reads and recovery of failed worker batches | Ultra DBAL |
-| Message queue | Typed parameters, lists, reservation locks and transaction scopes | Doctrine |
-| Personal data | Reads and writes in the application transaction | Doctrine |
+| Message queue | Ordered outbox inserts, binary envelopes, reservation locks and replacement recovery | Ultra DBAL |
+| Personal data | Subject locks, version reads and transactional cleanup of copies | Ultra DBAL |
 | Schema | Migration execution, platform checks and identifier quoting | Doctrine |
 | Unit of work | Transaction ownership, joining, rollback-only state and isolation | Transaction manager |
 

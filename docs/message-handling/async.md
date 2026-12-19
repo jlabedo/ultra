@@ -145,6 +145,10 @@ policy to the queue constructor to choose the total number of attempts and a fix
 failure. Each enqueue records the sending queue’s policy for that message. A manual `release()` can specify
 its own delay.
 
+Install `ultra/message-handling-postgres-queue` with an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection).
+Pass the application's `Ultra\Dbal\Connection` to the queue. Use `$connection->transactions()`
+when constructing the unit of work on that session.
+
 ```php
 $queue = new PostgresAsyncQueue(
     $connection,
@@ -200,6 +204,16 @@ the send in `run()` or flush explicitly before draining the queue.
 Both buffers consume completed operations after a successful flush, following the
 [unit-of-work lifecycle](../transactions/README.md#core-contract).
 
+For multiple buffered messages, `AsyncQueueUnitOfWork` uses
+[AsyncMessageBatchSender](../../src/MessageHandling/Runtime/Async/AsyncMessageBatchSender.php)
+when the sender supports it. The PostgreSQL sender encodes up to 64 ordinary messages at a
+time in an active transaction. The native adapter pipelines the inserts in enqueue order.
+Doctrine executes them sequentially. A replacement by key first completes earlier inserts,
+then runs in its own [atomic scope](../dbal/README.md#recovering-from-a-failed-operation).
+An error escaping the flush rolls back the entire owned transaction, including earlier groups.
+A standalone buffer flushed outside a transaction sends each envelope individually and
+can leave earlier messages committed if a later one fails.
+
 An external action can succeed before queue acknowledgement fails. An outbox does not make that action atomic with acknowledgement. Use a stable idempotency key or reliable reconciliation when the external service supports it. Without that support, retrying an ambiguous outcome can duplicate the action, while avoiding retry can lose it.
 
 ## Deployment compatibility
@@ -211,10 +225,13 @@ To include the PostgreSQL queue table and its partial indexes in
 ultra:
     async_queue:
         postgres:
-            connection: database_connection
+            connection: Ultra\Dbal\Connection
             table_prefix: async_queue_
 ```
 
+`connection` defaults to `Ultra\Dbal\Connection`. When migrating a custom service ID, point
+it at the adapter sharing the producer's transaction. The schema command keeps its own
+[connection setting](../schema/README.md#from-symfony). Existing `bytea` bodies remain readable.
 `table_prefix` defaults to `async_queue_`. Use the same unqualified prefix when constructing
 `PostgresAsyncQueue`. This configuration wires the PostgreSQL sender, receiver, mapper codec and migration schema. The sender and receiver participate in the unit of work when it is installed. Standalone containers can install `PostgresQueueStorage` with the connection service ID and table prefix.
 
@@ -228,6 +245,15 @@ Deploy workers that recognize a new type or route before producers start sending
 Applications must still handle duplicate delivery.
 
 See [QueueWorker](../../src/MessageHandling/Runtime/Async/QueueWorker.php) and [PostgresAsyncQueue](../../src/MessageHandling/PostgresQueue/PostgresAsyncQueue.php).
+
+## Measure outbox flushes
+
+Run the [outbox benchmark](../../src/MessageHandling/Tests/Benchmark/outbox.php) with
+`ULTRA_TEST_POSTGRES_DSN` set to an `ultra-pgsql://` test database.
+`php src/MessageHandling/Tests/Benchmark/outbox.php` compares the adapters on one PostgreSQL
+session for 1, 16 and 128 small messages. It alternates their order for 20 measured flushes
+each after warmup. Timing includes encoding, inserts and transaction control. The script checks
+the committed IDs and order outside the timed interval. It does not measure worker delivery.
 
 ## Guarantee suites
 
@@ -246,7 +272,7 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Standalone type names and reverse lookup | [MessageTypeMapTest](../../src/MessageHandling/Tests/MessageTypeMapTest.php) |
 | Missing and conflicting message types at compilation | [CompilationContractTest](../../src/MessageHandling/Tests/CompilationContractTest.php) |
 | Stable message types across builds, persistent bodies, headers and propagated attributes | [EnvelopeRepresentationTest](../../src/MessageHandling/Tests/EnvelopeRepresentationTest.php) |
-| Buffered enqueues/acknowledgements, transaction visibility and assembly with the unit of work | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
+| Buffered enqueues and acknowledgements, batch order, rollback across groups and transaction visibility | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
 
 Lease, scheduling and replacement cases run against memory and Postgres through providers. Persistence cases use independent connections to observe transaction visibility and competing reservations. Transaction ordering and EventStore behavior remain owned by their respective contexts; these suites verify queue participation in that composition.
 
