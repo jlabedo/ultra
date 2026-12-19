@@ -50,6 +50,16 @@ final class ComposerConsumerTest extends TestCase
         ];
     }
 
+    public function test_sql_composes_queries_without_a_database_package(): void
+    {
+        $this->runConsumer([
+            'name' => 'ultra-verification/sql-consumer',
+            'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
+            'minimum-stability' => 'dev',
+            'require' => ['ultra/sql' => '*'],
+        ], 'sql.php');
+    }
+
     public function test_schema_generates_and_validates_history_without_a_database_adapter(): void
     {
         $this->runConsumer([

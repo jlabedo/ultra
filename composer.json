@@ -57,6 +57,7 @@
         "ultra/projection": "self.version",
         "ultra/projection-postgres": "self.version",
         "ultra/schema": "self.version",
+        "ultra/sql": "self.version",
         "ultra/state-store": "self.version",
         "ultra/state-store-bundle": "self.version",
         "ultra/stateful-message-handling": "self.version",
@@ -73,6 +74,7 @@
     "prefer-stable": true,
     "bin": ["src/Schema/Runtime/bin/ultra-schema"],
     "autoload": {
+        "files": ["src/Sql/Runtime/functions.php"],
         "psr-4": {
             "Ultra\\CacheRefresh\\": "src/CacheRefresh/Runtime/",
             "Ultra\\CacheRefresh_Postgres\\": "src/CacheRefresh/Postgres/",
@@ -102,6 +104,7 @@
             "Ultra\\Projection\\": "src/Projection/Runtime/",
             "Ultra\\Projection_Postgres\\": "src/Projection/Postgres/",
             "Ultra\\Schema\\": "src/Schema/Runtime/",
+            "Ultra\\Sql\\": "src/Sql/Runtime/",
             "Ultra\\StateStore\\": "src/StoredState/StateStore/",
             "Ultra\\StateStore_Bundle\\": "src/StoredState/Symfony/",
             "Ultra\\StatefulMessageHandling\\": "src/MessageHandling/Stateful/",
@@ -136,6 +139,7 @@
             "Ultra\\Projection\\Tests\\": "src/Projection/Tests/",
             "Ultra\\Projection_Postgres\\Tests\\": "src/Projection/Tests/Postgres/",
             "Ultra\\Schema\\Tests\\": "src/Schema/Tests/",
+            "Ultra\\Sql\\Tests\\": "src/Sql/Tests/",
             "Ultra\\StateStore\\Tests\\": "src/StoredState/Tests/",
             "Ultra\\StatefulMessageHandling\\Tests\\": "src/MessageHandling/Tests/Stateful/",
             "Ultra\\Testing\\Tests\\": "src/Testing/Tests/",

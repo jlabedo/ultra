@@ -46,7 +46,7 @@ requires Doctrine DBAL 4 and rolls back writes from both adapters in one Doctrin
 The suite requires Composer on `PATH`, network access and the [PostgreSQL test database](#postgresql-tests).
 Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
 
-The same suite exercises standalone packages, including in-memory test services and
+The same suite exercises [SQL composition](sql/README.md) without a database package, in-memory test services and
 read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
 The Schema cases validate history without a database adapter and exercise Symfony migration
 commands on a native PostgreSQL session. The native Mapped Table, Event Store, Projection and
@@ -181,6 +181,7 @@ The published port can change which implementation appears faster.
 After setup, run [bin/phpbench](../bin/phpbench). [phpbench.json](../phpbench.json) owns runner settings;
 `bin/phpbench run --help` lists selection and reporting options. For EventStore scenarios, dataset overrides
 and GIN maintenance comparisons, read [Postgres workloads](event-sourcing/postgres.md#benchmarks).
+For SQL templates, filters and dynamic joins, run the [composition benchmark](sql/README.md#composition-benchmark).
 For conditional write statement counts and throughput, use the
 [Mapped Table PostgreSQL benchmark](stored-state/mapped-table-postgres-benchmark.md).
 For cross-revision measurements of append and worker execution with asynchronous projections,

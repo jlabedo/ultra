@@ -1,0 +1,15 @@
+{
+    "name": "ultra/sql",
+    "description": "Compose PostgreSQL fragments and positional parameters without a connection",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ultra\\Sql\\": ""
+        },
+        "files": ["functions.php"]
+    }
+}

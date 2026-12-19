@@ -24,7 +24,7 @@ with the other participants.
 
 Ultra DBAL consumers use positional parameters and PostgreSQL SQL. Statement caching belongs to
 the adapter. The contract does not expose a query builder, schema introspection or a portable SQL
-dialect.
+dialect. For dynamic queries, [compose SQL fragments](../sql/README.md) and pass their SQL and parameters to either adapter.
 
 ## Choose a connection
 
