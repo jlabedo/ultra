@@ -65,6 +65,18 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame(2, $statement->columnCount());
     }
 
+    public function test_releasing_a_named_statement_preserves_results_and_allows_preparing_it_again(): void
+    {
+        $statement = $this->db->prepare('SELECT ?::integer AS n');
+        $statement->execute([1]);
+        $statement->release();
+        $statement->release();
+        self::assertSame(0, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+        self::assertSame(['n' => 1], $statement->fetch());
+        self::assertSame(['n' => 2], $statement->executeQuery([2])->fetch());
+        self::assertSame(1, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
+    }
+
     public function test_first_execution_can_be_retried_after_parse_and_bind_errors(): void
     {
         $statement = $this->db->prepare('SELECT n FROM pg_temp.retry WHERE n = ?');

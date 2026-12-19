@@ -289,7 +289,13 @@ final class Session
                         break;
                     case 'E':
                         $index = null !== $pipeline && count($results) < count($pipeline) ? count($results) : null;
-                        $this->error ??= PostgresException::server($body, $index);
+                        $this->error ??= PostgresException::server(
+                            $body,
+                            $index,
+                            null === $pipeline
+                                ? []
+                                : array_map(static fn(RowSet $set): int => $set->rowCount(), $results),
+                        );
                         if (in_array($this->error->fields['V'] ?? '', ['FATAL', 'PANIC'], true)) {
                             throw $this->error;
                         }

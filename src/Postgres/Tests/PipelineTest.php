@@ -55,12 +55,14 @@ final class PipelineTest extends PostgresTestCase
         try {
             $this->db->pipeline([
                 "INSERT INTO numbers VALUES (nextval('seen'))",
+                'UPDATE numbers SET n = 2 WHERE false',
                 ['INSERT INTO numbers VALUES (?)', [1]],
                 "SELECT nextval('seen')",
             ]);
             self::fail('Expected unique violation.');
         } catch (PostgresException $error) {
-            self::assertSame(1, $error->pipelineIndex);
+            self::assertSame(2, $error->pipelineIndex);
+            self::assertSame([1, 0], $error->completedRowCounts);
             self::assertSame('23505', $error->sqlState);
         }
         self::assertFalse($this->db->inTransaction());
@@ -77,6 +79,7 @@ final class PipelineTest extends PostgresTestCase
             self::fail('Expected division by zero.');
         } catch (PostgresException $error) {
             self::assertSame(0, $error->pipelineIndex);
+            self::assertSame([], $error->completedRowCounts);
         }
         self::assertSame(1, $this->db->query('SELECT count(*) FROM pg_prepared_statements')->fetchColumn());
         [$a, $b, $c] = $this->db->pipeline([[$last, [3]], [$first, [2]], [$last, [4]]]);
@@ -96,6 +99,7 @@ final class PipelineTest extends PostgresTestCase
         } catch (PostgresException $error) {
             self::assertSame(1, $error->pipelineIndex);
             self::assertSame('22012', $error->sqlState);
+            self::assertSame([4], $error->completedRowCounts);
         }
 
         $statement->execute([5]);
@@ -112,6 +116,7 @@ final class PipelineTest extends PostgresTestCase
         } catch (PostgresException $error) {
             self::assertSame('23505', $error->sqlState);
             self::assertNull($error->pipelineIndex);
+            self::assertSame([1, 1], $error->completedRowCounts);
         }
 
         self::assertFalse($this->db->inTransaction());

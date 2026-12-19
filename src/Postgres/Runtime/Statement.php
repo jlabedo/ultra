@@ -46,8 +46,17 @@ final class Statement extends Result
 
     public function __destruct()
     {
-        if ('' !== $this->preparation->name && $this->preparation->parsed) {
-            $this->session->release($this->preparation->name);
+        $this->release();
+    }
+
+    /** Queue Close even if an exception trace still holds this statement. The next use prepares it again. */
+    public function release(): void
+    {
+        $preparation = $this->preparation;
+        if ('' !== $preparation->name && $preparation->parsed) {
+            $this->session->release($preparation->name);
+            $preparation->parsed = false;
+            $preparation->columns = null;
         }
     }
 

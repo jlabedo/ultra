@@ -48,14 +48,17 @@ final class DbalTest extends PostgresTestCase
             self::fail('The deferred constraint must fail at Sync.');
         } catch (UniqueConstraintViolationException $error) {
             self::assertNull($error->getQuery());
+            self::assertSame([1, 1], Pipeline::completedRowCounts($error));
         }
 
         $dbal->beginTransaction();
         try {
             $dbal->executeStatement('SET CONSTRAINTS ALL IMMEDIATE');
-            $pipeline->execute([[$insert, [2]], [$insert, [2]]]);
+            $prepared = $pipeline->client()->prepare($insert);
+            $pipeline->execute([[$prepared, [2]], [$prepared, [2]]]);
             self::fail('The immediate constraint must fail on the second insert.');
         } catch (UniqueConstraintViolationException $error) {
+            self::assertSame([1], Pipeline::completedRowCounts($error));
             self::assertSame($insert, $error->getQuery()->getSQL());
             self::assertSame([2], $error->getQuery()->getParams());
         } finally {

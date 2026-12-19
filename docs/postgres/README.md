@@ -41,8 +41,10 @@ before execution requests a separate server description and can surface those er
 
 By default, the server retains a named statement and the client caches its column description.
 PostgreSQL decides whether to reuse a generic plan according to `plan_cache_mode`.
-Releasing a prepared name queues a protocol Close on the next exchange. Avoid manually deallocating
-live statements. Use `prepare($sql, named: false)` to parse an unnamed statement on each execution.
+Destroying the statement or calling `$statement->release()` queues a protocol Close on the next
+exchange. Explicit release preserves buffered results and bindings. The next execution prepares
+the statement again. Avoid manually deallocating live statements.
+Use `prepare($sql, named: false)` to parse an unnamed statement on each execution.
 Both modes send parameters separately from SQL.
 
 `exec()` returns the last command's affected row count. Simple queries without parameters can contain
@@ -98,7 +100,10 @@ PostgreSQL skips the remaining commands and rolls back that transaction. Within 
 the caller must roll back or recover to a savepoint. Keep transaction control outside the batch for
 predictable recovery. The driver consumes ReadyForQuery before throwing `PostgresException`.
 Its `pipelineIndex` is zero-based, or null for errors outside a command such as a deferred constraint
-failure at Sync. Inspect `sqlState` and `fields` for server diagnostics. Connections and statements also
+failure at Sync. The `completedRowCounts` list contains the row counts of commands acknowledged
+before the error, in order. It excludes any partial result of the failed command. These counts
+describe execution even when the transaction rolls back.
+Inspect `sqlState` and `fields` for server diagnostics. Connections and statements also
 expose `errorCode()` and `errorInfo()`. Transport failures close the connection. A lost reply can leave
 the outcome of a write unknown.
 
@@ -137,13 +142,16 @@ Native calls bypass DBAL middleware, value conversion and exception translation.
 
 Use `Ultra\Postgres_DBAL\Pipeline` to translate server errors to the same DBAL exceptions as
 ordinary queries. It resolves the current native connection at execution time. Each command
-is a pair of SQL and positional values. Parameters and results use the native driver and
-the calls bypass DBAL middleware. When PostgreSQL identifies the failed command, the exception's
-`getQuery()` includes its SQL and parameters. A failure at Sync has no associated query.
+pairs a SQL string or a native statement from the same session with positional values.
+Parameters and results use the native driver and the calls bypass DBAL middleware. When PostgreSQL
+identifies the failed command, the exception's `getQuery()` includes its SQL and parameters.
+A failure at Sync has no associated query. Use `Pipeline::completedRowCounts($error)` on a DBAL
+driver exception to inspect the acknowledged commands as described [above](#pipeline).
 
 ```php
 $pipeline = new Ultra\Postgres_DBAL\Pipeline($dbal);
-[$first, $second] = $pipeline->execute([['SELECT ?::int', [1]], ['SELECT ?::int', [2]]]);
+$select = $pipeline->client()->prepare('SELECT ?::int');
+[$first, $second] = $pipeline->execute([[$select, [1]], [$select, [2]]]);
 ```
 
 [Mapped Table](../stored-state/mapped-table.md#pipelined-flushes) can use this mode during flush.

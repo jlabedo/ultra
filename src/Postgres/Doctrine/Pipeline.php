@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Ultra\Postgres_DBAL;
 
 use Doctrine\DBAL\Connection as DbalConnection;
+use Doctrine\DBAL\Exception\DriverException;
 use Ultra\Postgres\Connection as Client;
 use Ultra\Postgres\PostgresException;
 use Ultra\Postgres\Result;
+use Ultra\Postgres\Statement;
 
 /** Runs native commands on the current DBAL session with DBAL exception translation. */
 final readonly class Pipeline
@@ -26,10 +28,18 @@ final readonly class Pipeline
         return $client;
     }
 
+    /** @return list<int> Counts for commands completed before the failure, in submission order. */
+    public static function completedRowCounts(DriverException $error): array
+    {
+        $native = $error->getPrevious()?->getPrevious();
+
+        return $native instanceof PostgresException ? $native->completedRowCounts : [];
+    }
+
     /**
      * Native parameters and results bypass DBAL conversions and middleware.
      *
-     * @param list<array{string, list<mixed>}> $queries
+     * @param list<array{string|Statement, list<mixed>}> $queries
      * @return list<Result>
      */
     public function execute(array $queries): array
@@ -43,7 +53,11 @@ final readonly class Pipeline
             }
 
             [$sql, $params] = $queries[$error->pipelineIndex];
-            throw $this->connection->convertExceptionDuringQuery($exception, $sql, $params);
+            throw $this->connection->convertExceptionDuringQuery(
+                $exception,
+                $sql instanceof Statement ? $sql->queryString : $sql,
+                $params,
+            );
         }
     }
 }
