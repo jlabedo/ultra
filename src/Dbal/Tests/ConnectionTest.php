@@ -10,9 +10,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Ultra\Dbal\Connection;
+use Ultra\Dbal\ConnectionDecorator;
 use Ultra\Dbal\DatabaseException;
 use Ultra\Dbal\Future;
 use Ultra\Dbal\Pipeline;
+use Ultra\Dbal\PipelineDecorator;
 use Ultra\Dbal\Result;
 use Ultra\Dbal\Sql;
 use Ultra\Dbal_Doctrine\Connection as Doctrine;
@@ -54,6 +56,49 @@ final class ConnectionTest extends TestCase
         }
 
         return new Doctrine($connection);
+    }
+
+    #[DataProvider('adapters')]
+    public function test_decorators_can_interleave_commands_on_the_same_session(string $adapter): void
+    {
+        $inner = $this->connection($adapter);
+        $db = new class($inner) extends ConnectionDecorator {
+            public function query(string $sql, array $params = []): Result
+            {
+                $this->inner->execute("SET LOCAL ultra.source = 'immediate'");
+
+                return parent::query($sql, $params);
+            }
+
+            public function pipeline(callable $work): mixed
+            {
+                return parent::pipeline(static fn(Pipeline $pipe) => $work(new class($pipe) extends PipelineDecorator {
+                    public function query(string $sql, array $params = []): Future
+                    {
+                        $this->inner->execute("SET LOCAL ultra.source = 'pipeline'");
+
+                        return parent::query($sql, $params);
+                    }
+                }));
+            }
+        };
+        self::assertSame($inner->transactions(), $db->transactions());
+        $last = $db->atomic(static function () use ($db): Future {
+            $db->execute('CREATE TEMP TABLE log (source text) ON COMMIT DROP');
+            self::assertSame('immediate', $db->query('SELECT current_setting(?)', ['ultra.source'])->fetchOne());
+
+            return $db->pipeline(static function (Pipeline $pipe): Future {
+                $insert = "INSERT INTO log VALUES (current_setting('ultra.source'))";
+                $pipe->execute($insert);
+                $read = $pipe->query('SELECT current_setting(?)', ['ultra.source']);
+                $pipe->execute($insert);
+                $pipe->synchronize();
+                self::assertSame('pipeline', $read->await()->fetchOne());
+
+                return $pipe->query('SELECT source FROM log ORDER BY source');
+            });
+        });
+        self::assertSame([['immediate'], ['pipeline']], $last->await()->fetchAllNumeric());
     }
 
     public function test_doctrine_defers_platform_validation_and_rejects_non_postgres_sql(): void
@@ -185,12 +230,15 @@ final class ConnectionTest extends TestCase
         $failure = new RuntimeException('check failed');
         try {
             $db->transactions()->transactional(static function () use ($db, $failure): void {
-                $db->pipeline(static function (Pipeline $pipe) use ($failure): void {
+                $db->pipeline(static function (Pipeline $inner) use ($failure): void {
+                    $pipe = new class($inner) extends PipelineDecorator {};
+                    self::assertNull($pipe->error);
                     try {
                         $pipe->execute('INSERT INTO pending VALUES (1)')->then(static fn() => throw $failure);
                         $pipe->synchronize();
                     } catch (RuntimeException $error) {
                         self::assertSame($failure, $error);
+                        self::assertSame($failure, $pipe->error);
                     }
                 });
             });

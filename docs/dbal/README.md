@@ -70,6 +70,75 @@ and follows reconnections. Opening a second connection to the same DSN would spl
 $db = new Ultra\Postgres_DBAL\Pipeline($doctrine)->connection(64);
 ```
 
+## Decorating SQL operations
+
+Extend [ConnectionDecorator](../../src/Dbal/Runtime/ConnectionDecorator.php) and pass the decorated
+connection to Ultra. It forwards every operation to `$this->inner`, including transaction management.
+Inside `pipeline()`, callers submit SQL directly to the pipeline. Wrap that argument in a
+[PipelineDecorator](../../src/Dbal/Runtime/PipelineDecorator.php) to intercept those submissions too.
+
+For example, an application can share its role selection policy across both paths.
+
+```php
+use Ultra\Dbal\{Connection, ConnectionDecorator, Future, Pipeline, PipelineDecorator, Result};
+
+final class RlsConnection extends ConnectionDecorator
+{
+    public function __construct(Connection $inner, private readonly Roles $roles)
+    {
+        parent::__construct($inner);
+    }
+
+    public function query(string $sql, array $params = []): Result
+    {
+        $this->roles->apply($this->inner);
+        return parent::query($sql, $params);
+    }
+
+    public function execute(string $sql, array $params = []): int
+    {
+        $this->roles->apply($this->inner);
+        return parent::execute($sql, $params);
+    }
+
+    public function pipeline(callable $work): mixed
+    {
+        return parent::pipeline(fn(Pipeline $pipe) => $work(new RlsPipeline($pipe, $this->roles)));
+    }
+}
+
+final class RlsPipeline extends PipelineDecorator
+{
+    public function __construct(Pipeline $inner, private readonly Roles $roles)
+    {
+        parent::__construct($inner);
+    }
+
+    public function query(string $sql, array $params = []): Future
+    {
+        $this->roles->apply($this->inner);
+        return parent::query($sql, $params);
+    }
+
+    public function execute(string $sql, array $params = []): Future
+    {
+        $this->roles->apply($this->inner);
+        return parent::execute($sql, $params);
+    }
+}
+
+$db = new RlsConnection($db, $roles);
+```
+
+The application supplies `Roles::apply(Connection|Pipeline $inner)`. Check the desired role on each
+submission. Use `$inner->execute()` for a role change to avoid recursion and preserve command order
+without forcing synchronization. Choose roles from an application allowlist.
+
+Only skip a change while the tracked role is reliable for that session. A queued change can still
+fail. Invalidate tracked state on failure, rollback (including to a savepoint), reconnection or
+external role changes. If using `SET LOCAL ROLE`, require an active transaction and discard the
+tracked role when it ends.
+
 ## Recovering from a failed operation
 
 Use `$db->atomic($work)` for work whose caller needs to recover inside a transaction. It opens a
