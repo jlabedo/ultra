@@ -452,4 +452,23 @@ final class CheckpointReplayTest extends StorageTestCase
         static::assertSame([], $store->load($query, $caughtUp)->sequences);
         static::assertSame([$first, $second, $third], $store->load($query, to: $caughtUp)->sequences);
     }
+
+    public function test_a_position_between_in_memory_events_splits_replay_from_catch_up(): void
+    {
+        $store = $this->store();
+        $other = $this->store();
+        $query = StreamQuery::all();
+        $first = self::event('created', ['course' => 'c1']);
+        $last = self::event('archived', ['course' => 'c1']);
+        $store->append([$first]);
+        $other->append([self::event('created', ['course' => 'c2'])]);
+        $between = $other->load($query)->checkpoint;
+        $store->append([$last]);
+
+        $replay = $store->load($query, to: $between, batchSize: 1);
+        static::assertSame([$first], $replay->events);
+        static::assertFalse($replay->hasMore);
+        static::assertSame($between, $replay->checkpoint);
+        static::assertSame([$last], $store->load($query, from: $between)->events);
+    }
 }

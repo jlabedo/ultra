@@ -10,19 +10,26 @@ use Ultra\Transaction\TransactionManager;
 /**
  * In-memory backing store for `InMemoryMappedTableAdapter`.
  *
- * Storage is a single list of rows per table — the same shape Postgres has.
- * Row keys and scopes filter that list by column predicates. Transactions
- * snapshot the table map and restore it on rollback.
+ * Row positions stay stable across deletes. Indexes are built on demand for
+ * each set of lookup columns and discarded when a snapshot is restored.
  */
 final class InMemoryRowDatabase implements TransactionManager
 {
     use ManagesTransactions;
 
-    /** @var array<string, list<array<string, mixed>>> */
+    /** @var array<string, array<int, array<string, mixed>>> */
     private array $tables = [];
 
-    /** @var list<array{tables: array<string, list<array<string, mixed>>>, rollbackOnly: bool}> */
+    /** @var array<string, array<string, InMemoryRowIndex>> */
+    private array $indexes = [];
+
+    /** @var list<array{tables: array<string, array<int, array<string, mixed>>>, rollbackOnly: bool}> */
     private array $transactionSnapshots = [];
+
+    public function __clone(): void
+    {
+        $this->indexes = [];
+    }
 
     /**
      * Idempotent insert by id (used to seed tests). If a row with the same
@@ -40,8 +47,18 @@ final class InMemoryRowDatabase implements TransactionManager
             ));
         }
 
-        $this->removeWhere($tableName, static fn(array $r): bool => ($r[$idColumn] ?? null) === $row[$idColumn]);
-        $this->tables[$tableName][] = $row;
+        $id = $row[$idColumn];
+        if (is_int($id) || is_string($id)) {
+            $this->deleteRow($tableName, $idColumn, $id);
+        } else {
+            foreach ($this->tables[$tableName] ?? [] as $position => $existing) {
+                if (($existing[$idColumn] ?? null) !== $id) {
+                    continue;
+                }
+                $this->removeAt($tableName, $position);
+            }
+        }
+        $this->insert($tableName, $row);
     }
 
     public function beginTransaction(): void
@@ -76,6 +93,7 @@ final class InMemoryRowDatabase implements TransactionManager
         }
 
         $this->tables = $snapshot['tables'];
+        $this->indexes = [];
     }
 
     public function isTransactionActive(): bool
@@ -92,13 +110,9 @@ final class InMemoryRowDatabase implements TransactionManager
      */
     public function rowByKey(string $tableName, MappedKey $key, array $columns = []): array|false
     {
-        foreach ($this->tables[$tableName] ?? [] as $row) {
-            if (self::rowMatches($row, $key->values)) {
-                return self::project($row, $columns);
-            }
-        }
+        $position = array_key_first($this->matching($tableName, $key->values));
 
-        return false;
+        return null === $position ? false : self::project($this->tables[$tableName][$position], $columns);
     }
 
     /**
@@ -179,13 +193,14 @@ final class InMemoryRowDatabase implements TransactionManager
     public function writeRowByKey(string $tableName, MappedKey $key, array $columns): void
     {
         $this->deleteRowByKey($tableName, $key);
-        $this->tables[$tableName][] = [...$key->values, ...$columns];
+        $this->insert($tableName, [...$key->values, ...$columns]);
     }
 
     public function deleteRowByKey(string $tableName, MappedKey $key): void
     {
-        $this->removeWhere($tableName, static fn(array $row): bool => self::rowMatches($row, $key->values));
-        $this->compactIfEmpty($tableName);
+        foreach ($this->matching($tableName, $key->values) as $position => $_) {
+            $this->removeAt($tableName, $position);
+        }
     }
 
     /**
@@ -202,13 +217,9 @@ final class InMemoryRowDatabase implements TransactionManager
         array $scopeColumns = [],
     ): array|false {
         $predicate = [...$scopeColumns, $idColumn => $id];
-        foreach ($this->tables[$tableName] ?? [] as $row) {
-            if (self::rowMatches($row, $predicate)) {
-                return self::project($row, $columns);
-            }
-        }
+        $position = array_key_first($this->matching($tableName, $predicate));
 
-        return false;
+        return null === $position ? false : self::project($this->tables[$tableName][$position], $columns);
     }
 
     /**
@@ -252,7 +263,7 @@ final class InMemoryRowDatabase implements TransactionManager
         $id = $row[$idColumn];
         assert(is_int($id) || is_string($id), 'Validated rows have an integer or string identifier.');
         $this->deleteRow($tableName, $idColumn, $id, $scopeColumns);
-        $this->tables[$tableName][] = $row;
+        $this->insert($tableName, $row);
     }
 
     /**
@@ -261,8 +272,9 @@ final class InMemoryRowDatabase implements TransactionManager
     public function deleteRow(string $tableName, string $idColumn, int|string $id, array $scopeColumns = []): void
     {
         $predicate = [...$scopeColumns, $idColumn => $id];
-        $this->removeWhere($tableName, static fn(array $r): bool => self::rowMatches($r, $predicate));
-        $this->compactIfEmpty($tableName);
+        foreach ($this->matching($tableName, $predicate) as $position => $_) {
+            $this->removeAt($tableName, $position);
+        }
     }
 
     // --- shared internals ------------------------------------------------------
@@ -302,24 +314,40 @@ final class InMemoryRowDatabase implements TransactionManager
         return $projected;
     }
 
-    private function removeWhere(string $tableName, callable $predicate): void
+    /**
+     * @param array<string, int|string> $predicate
+     * @return array<int, true>
+     */
+    private function matching(string $tableName, array $predicate): array
     {
-        if (!isset($this->tables[$tableName])) {
-            $this->tables[$tableName] = [];
-
-            return;
+        $columns = array_keys($predicate);
+        $name = serialize($columns);
+        if (!isset($this->indexes[$tableName][$name])) {
+            $index = new InMemoryRowIndex($columns);
+            foreach ($this->tables[$tableName] ?? [] as $position => $row) {
+                $index->add($position, $row);
+            }
+            $this->indexes[$tableName][$name] = $index;
         }
 
-        $this->tables[$tableName] = array_values(array_filter(
-            $this->tables[$tableName],
-            static fn(array $row): bool => !$predicate($row),
-        ));
+        return $this->indexes[$tableName][$name]->matching($predicate);
     }
 
-    private function compactIfEmpty(string $tableName): void
+    /** @param array<string, mixed> $row */
+    private function insert(string $tableName, array $row): void
     {
-        if (isset($this->tables[$tableName]) && [] === $this->tables[$tableName]) {
-            unset($this->tables[$tableName]);
+        $this->tables[$tableName][] = $row;
+        $position = array_key_last($this->tables[$tableName]);
+        foreach ($this->indexes[$tableName] ?? [] as $index) {
+            $index->add($position, $row);
         }
+    }
+
+    private function removeAt(string $tableName, int $position): void
+    {
+        foreach ($this->indexes[$tableName] ?? [] as $index) {
+            $index->remove($position, $this->tables[$tableName][$position]);
+        }
+        unset($this->tables[$tableName][$position]);
     }
 }

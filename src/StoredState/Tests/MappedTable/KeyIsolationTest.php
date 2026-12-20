@@ -356,6 +356,27 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertCount(1, $database->rows('unscoped', 'id'));
     }
 
+    public function test_rollback_restores_scoped_rows_after_an_unscoped_delete(): void
+    {
+        $database = new InMemoryRowDatabase();
+        $first = new MappedKey(['owner' => 'one', 'id' => 1]);
+        $second = new MappedKey(['owner' => 'two', 'id' => 1]);
+        $database->writeRowByKey('rows', $first, ['status' => 'first']);
+        $database->writeRowByKey('rows', $second, ['status' => 'second']);
+        static::assertSame('first', $database->row('rows', 'id', 1)['status']);
+
+        $database->beginTransaction();
+        $database->deleteRow('rows', 'id', 1);
+        static::assertFalse($database->rowByKey('rows', $first));
+        static::assertFalse($database->rowByKey('rows', $second));
+        $database->seedRow('rows', 'id', ['id' => 1, 'status' => 'replacement']);
+        static::assertSame('replacement', $database->row('rows', 'id', 1)['status']);
+        $database->rollBack();
+
+        static::assertSame('first', $database->row('rows', 'id', 1)['status']);
+        static::assertSame('second', $database->rowByKey('rows', $second)['status']);
+    }
+
     private static function stringable(string $value): \Stringable
     {
         return new readonly class($value) implements \Stringable {

@@ -88,6 +88,7 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     {
         $now = $this->clock->instant();
 
+        $selected = null;
         foreach ($this->state->values['messages'] as $id => $message) {
             if (
                 [] !== $queues && !in_array($message['queue'], $queues, true)
@@ -104,11 +105,10 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
                 continue;
             }
 
-            $messageId = new AsyncMessageId((string) $id);
             if ($message['attempts'] >= $message['policy']->maxAttempts) {
                 $this->quarantine(
                     new DeadLetter(
-                        $messageId,
+                        new AsyncMessageId((string) $id),
                         $message['envelope'],
                         $message['attempts'],
                         $now,
@@ -120,27 +120,34 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
                 continue;
             }
 
-            $leaseId = bin2hex(random_bytes(16));
-            $leasedUntil = $now->add($leaseDuration);
-            ++$message['attempts'];
-
-            $this->state->values['messages'][$id] = [
-                ...$message,
-                'leaseId' => $leaseId,
-                'leasedUntil' => $leasedUntil,
-            ];
-
-            return new AsyncDelivery(
-                $messageId,
-                $message['envelope'],
-                $leaseId,
-                $message['attempts'],
-                $leasedUntil,
-                $message['queue'],
-            );
+            // End iteration before writing the lease to avoid copying the entire queue.
+            $selected = $id;
+            break;
         }
 
-        return null;
+        if (null === $selected) {
+            return null;
+        }
+
+        $message = $this->state->values['messages'][$selected];
+        $leaseId = bin2hex(random_bytes(16));
+        $leasedUntil = $now->add($leaseDuration);
+        ++$message['attempts'];
+
+        $this->state->values['messages'][$selected] = [
+            ...$message,
+            'leaseId' => $leaseId,
+            'leasedUntil' => $leasedUntil,
+        ];
+
+        return new AsyncDelivery(
+            new AsyncMessageId((string) $selected),
+            $message['envelope'],
+            $leaseId,
+            $message['attempts'],
+            $leasedUntil,
+            $message['queue'],
+        );
     }
 
     public function acknowledge(AsyncDelivery $delivery): void

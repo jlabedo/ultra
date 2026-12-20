@@ -14,13 +14,13 @@ final class InMemoryEventStore implements EventStore
 
     private static ?int $nextSequence = null;
 
-    /** @var InMemoryArray<array<int, Event>> */
+    /** @var InMemoryArray<array{sequences: list<int>, events: list<Event>}> */
     private readonly InMemoryArray $events;
 
     public function __construct(?InMemoryStorage $storage = null, string $name = 'default')
     {
-        /** @var array<int, Event> $events */
-        $events = [];
+        /** @var array{sequences: list<int>, events: list<Event>} $events */
+        $events = ['sequences' => [], 'events' => []];
         $this->events = $storage?->array(self::class . ':' . $name, $events) ?? new InMemoryArray($events);
     }
 
@@ -55,55 +55,82 @@ final class InMemoryEventStore implements EventStore
 
         self::$nextSequence ??= (int) (microtime(true) * 1_000_000);
         foreach ($events as $event) {
-            $this->events->values[self::$nextSequence++] = $event;
+            $this->events->values['sequences'][] = self::$nextSequence++;
+            $this->events->values['events'][] = $event;
         }
     }
 
     private function loadEvents(StreamQuery $query, ?Checkpoint $from, ?Checkpoint $to, int $batchSize): LoadResult
     {
-        $rows = [];
-        $limit = $batchSize + 1;
+        $journal = $this->events->values;
+        $start = null === $from ? 0 : $this->offsetAfter($from);
+        $end = null === $to ? count($journal['events']) : $this->offsetAfter($to);
+        $checkVisibility = false;
+        if (null === $start || null === $end) {
+            $checkVisibility = true;
+            $start = 0;
+            $end = count($journal['events']);
+        }
 
-        foreach ($this->events->values as $number => $event) {
-            $sequence = new Sequence($number);
-            if (
-                !$query->matches($event)
-                || $this->wasAlreadySeen($sequence, $from)
-                || $this->isOutsideBound($sequence, $to)
-            ) {
+        $events = [];
+        $sequences = [];
+        $hasMore = false;
+        for ($i = $start; $i < $end; ++$i) {
+            $event = $journal['events'][$i];
+            if (!$query->matches($event)) {
                 continue;
             }
 
-            $rows[] = [$sequence, $event];
-            if (count($rows) === $limit) {
+            $number = $journal['sequences'][$i];
+            if ($checkVisibility) {
+                $sequence = new Sequence($number);
+                if ($from?->contains($sequence) || null !== $to && !$to->contains($sequence)) {
+                    continue;
+                }
+            }
+            if (count($events) === $batchSize) {
+                $hasMore = true;
                 break;
             }
+            $events[] = $event;
+            $sequences[] = $number;
         }
-
-        $hasMore = count($rows) > $batchSize;
-        if ($hasMore) {
-            array_pop($rows);
-        }
-
-        $events = array_map(static fn(array $row): Event => $row[1], $rows);
-        $sequences = array_map(static fn(array $row): int => $row[0]->value, $rows);
 
         if (null !== $to && !$hasMore) {
             return new LoadResult($events, $to, $query, sequences: $sequences);
         }
 
-        $checkpoint = [] === $rows ? $from ?? Checkpoint::beginning() : Checkpoint::at($rows[array_key_last($rows)][0]);
+        $checkpoint = [] === $sequences
+            ? $from ?? Checkpoint::beginning()
+            : Checkpoint::at(new Sequence($sequences[array_key_last($sequences)]));
 
         return new LoadResult($events, $checkpoint, $query, $hasMore, $sequences);
     }
 
-    private function wasAlreadySeen(Sequence $sequence, ?Checkpoint $from): bool
+    /** Other stores and rolled-back appends leave gaps in the sequence numbers. */
+    private function offsetAfter(Checkpoint $checkpoint): ?int
     {
-        return null !== $from && $from->contains($sequence);
-    }
+        if ([] === $checkpoint->snapshots) {
+            return 0;
+        }
+        $snapshot = $checkpoint->snapshots[0];
+        if (1 !== count($checkpoint->snapshots) || null !== $snapshot->xmax) {
+            // Transaction visibility requires the full membership check.
+            return null;
+        }
 
-    private function isOutsideBound(Sequence $sequence, ?Checkpoint $to): bool
-    {
-        return null !== $to && !$to->contains($sequence);
+        $sequences = $this->events->values['sequences'];
+        $low = 0;
+        $high = count($sequences);
+        while ($low < $high) {
+            $middle = ($low + $high) >> 1;
+            if ($sequences[$middle] <= $snapshot->through) {
+                $low = $middle + 1;
+            } else {
+                $high = $middle;
+            }
+        }
+
+        return $low;
     }
 }
