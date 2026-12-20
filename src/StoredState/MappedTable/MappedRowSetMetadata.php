@@ -165,7 +165,9 @@ readonly class MappedRowSetMetadata
     {
         $copy = [];
         foreach ($values as $column => $value) {
-            $copy[$column] = $this->column($column)->copy($value);
+            $copy[$column] = is_scalar($value) && isset($this->columns[$column])
+                ? $value
+                : $this->column($column)->copy($value);
         }
 
         return $copy;
