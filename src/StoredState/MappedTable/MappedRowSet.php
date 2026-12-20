@@ -592,8 +592,8 @@ final class MappedRowSet
         $initializedColumns = [];
         foreach ($projection as $column) {
             $observe = $trackStorage && (null === $observedColumns || isset($observedColumns[$column]));
-            if ($key->contains($column)) {
-                $values[$column] = $key->value($column);
+            if (isset($key->values[$column])) {
+                $values[$column] = $key->values[$column];
                 continue;
             }
             if (array_key_exists($column, $written)) {
