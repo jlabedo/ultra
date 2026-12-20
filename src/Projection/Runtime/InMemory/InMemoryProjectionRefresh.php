@@ -27,7 +27,9 @@ final readonly class InMemoryProjectionRefresh extends ProjectionRefresh
 
     public function processOne(): bool
     {
-        return $this->memory->processOne($this->handlers($this->catalog->enabledDefinitions()) + $this->families);
+        return $this->memory->processOne(
+            $this->handlers($this->catalog->definitions(enabledOnly: true)) + $this->families,
+        );
     }
 
     public function drain(): int

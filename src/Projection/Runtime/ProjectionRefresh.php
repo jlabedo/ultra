@@ -64,16 +64,19 @@ readonly class ProjectionRefresh
     {
         /** @var array<array-key, non-empty-array<array-key, string>> $partitions */
         $partitions = [];
-        foreach ($this->catalog->enabledDefinitions() as $definition) {
-            foreach ($events as $event) {
-                if (!$definition->handles($event)) {
-                    continue;
-                }
-                $tag = $event->domainIds[$definition->partitionDimension] ?? null;
+        foreach ($events as $event) {
+            foreach ($this->catalog->routesFor($event->eventType) as $id => $dimension) {
+                $tag = $event->domainIds[$dimension] ?? null;
                 if (null !== $tag) {
-                    $partitions[$definition->projectionId][$tag] = $tag;
+                    $partitions[$id][$tag] = $tag;
                 }
             }
+        }
+        foreach ($partitions as $id => $_) {
+            if ($this->catalog->isEnabled((string) $id)) {
+                continue;
+            }
+            unset($partitions[$id]);
         }
         if ([] === $partitions) {
             $this->transactions->transactional($persist, TransactionMode::JoinIfActive);

@@ -135,8 +135,14 @@ Direct application -> ProjectingEventStore -> persistent EventStore
 Buffered application -> EventStoreUnitOfWork -> ProjectingEventStore -> persistent EventStore
 ```
 
-The decorator uses event types and partition identifiers to determine which works to
-invalidate. For matching work it opens or joins the source transaction, registers any
+Symfony compiles an index from each event type to the projections that handle it and
+their partition dimensions. A manually assembled `ProjectionCatalog` maintains the same
+index when you add or replace a runtime. On append, the decorator collects distinct
+partitions for matching events and checks which projections are enabled. In a compiled
+container, routing resolves only those definitions. Asynchronous projections can wait
+until replay to instantiate their handlers.
+
+For matching work the decorator opens or joins the source transaction, registers any
 missing works, locks the affected partition tags and then persists events. It records tagged invalidations
 for asynchronous projections and applies synchronous projections during the same transaction.
 Use the same connection for the journal and refresh store. A failure rolls back the append and marks

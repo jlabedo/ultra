@@ -237,6 +237,52 @@ final class ProjectionRegistrationTest extends ProjectionTestCase
         );
     }
 
+    public function test_an_append_only_resolves_definitions_with_matching_events_and_partitions(): void
+    {
+        $container = $this
+            ->projectionUltraLight()
+            ->withClass(StubProjection::class, RuntimeProjection::class)
+            ->withAlias('test.stub_definition', 'ultra.projection.definition.' . StubProjection::class)
+            ->withAlias('test.course_definition', 'ultra.projection.definition.' . RuntimeProjection::class)
+            ->withAlias('test.stub_model', StubProjection::class)
+            ->boot();
+
+        $store = $container->eventStore();
+        static::assertFalse($container->initialized('test.stub_definition'));
+        $store->append([
+            new StoredEvent('course.created', [], ['other' => 'one']),
+            new StoredEvent('projection.stubbed', [], ['id' => 'two']),
+        ]);
+        static::assertTrue($container->initialized('test.stub_definition'));
+        static::assertFalse($container->initialized('test.course_definition'));
+        static::assertFalse($container->initialized('test.stub_model'));
+
+        $catalog = $container->projectionCatalog();
+        static::assertSame($container->get('test.stub_definition'), $catalog->runtime('stub_projection')->definition());
+        static::assertTrue($container->initialized('test.stub_model'));
+        static::assertFalse($container->initialized('test.course_definition'));
+    }
+
+    public function test_replacing_a_projection_removes_its_old_routes_and_preserves_other_subscribers(): void
+    {
+        $catalog = $this
+            ->projectionUltraLight()
+            ->withClass(StubProjection::class, OtherStubProjection::class)
+            ->boot()
+            ->projectionCatalog();
+        $course = ProjectionDefinition::fromClass(RuntimeProjection::class);
+        $definition = new ProjectionDefinition('stub_projection', 'courseId', null, [
+            'course.created' => $course->handlerFor('course.created'),
+        ]);
+        $replacement = new ProjectionRuntime(new RuntimeProjection(), new UltraNormalizer(), $definition);
+        $catalog->add($replacement);
+
+        static::assertSame(['other_stub_projection' => 'id'], $catalog->routesFor('projection.stubbed'));
+        static::assertSame(['stub_projection' => 'courseId'], $catalog->routesFor('course.created'));
+        static::assertSame($replacement, $catalog->runtime('stub_projection'));
+        static::assertSame($definition, $catalog->definitions()[0]);
+    }
+
     public function test_unknown_projection_ids_are_rejected(): void
     {
         $catalog = new ProjectionCatalog();

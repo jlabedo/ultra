@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Bundle\DependencyInjection\Compiler;
 
-use Symfony\Component\DependencyInjection\Argument\ServiceClosureArgument;
+use Symfony\Component\DependencyInjection\Argument\ServiceLocatorArgument;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
@@ -29,6 +29,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
         $families = CacheFamilyCompilerPass::handlers($container);
         $runtimes = [];
         $definitions = [];
+        $routes = [];
         $defaultMode = $container->hasParameter(ProjectionExtension::DEFAULT_MODE_PARAMETER)
             ? $container->getParameter(ProjectionExtension::DEFAULT_MODE_PARAMETER)
             : 'asynchronous';
@@ -63,15 +64,20 @@ final class ProjectionCompilerPass implements CompilerPassInterface
                 ]);
 
             $definitions[$metadata->projectionId] = new Reference($metadataId);
-            $runtimes[$metadata->projectionId] = new ServiceClosureArgument(new Reference($runtimeId));
+            $runtimes[$metadata->projectionId] = new Reference($runtimeId);
+            foreach ($metadata->handledEventTypes() as $type) {
+                $routes[$type][$metadata->projectionId] = $metadata->partitionDimension;
+            }
         }
 
         $container
             ->register(ProjectionCatalog::class, ProjectionCatalog::class)
             ->setFactory([ProjectionCatalog::class, 'fromCompiled'])
             ->setArguments([
-                $definitions,
-                $runtimes,
+                array_fill_keys(array_keys($definitions), true),
+                $routes,
+                new ServiceLocatorArgument($definitions),
+                new ServiceLocatorArgument($runtimes),
                 new Reference(ProjectionExecutionFilter::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             ]);
     }
