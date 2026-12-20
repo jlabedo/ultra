@@ -154,7 +154,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyInsert(RowUpdatePlan $update): void
     {
-        if (false !== $this->database->rowByKey($this->mapping->table, $this->mapping->physicalKey($update->key))) {
+        if (false !== $this->database->rowByKey($this->mapping->table, $this->mapping->withoutScope($update->key))) {
             throw $this->concurrency('Insert failed because the row already exists', $update);
         }
 
@@ -172,7 +172,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyUpsert(RowUpdatePlan $update): void
     {
-        $row = $this->database->rowByKey($this->mapping->table, $this->mapping->physicalKey($update->key));
+        $row = $this->database->rowByKey($this->mapping->table, $this->mapping->withoutScope($update->key));
         if (false === $row) {
             $this->writeValues($update, []);
 

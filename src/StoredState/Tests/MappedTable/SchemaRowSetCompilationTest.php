@@ -88,6 +88,53 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertSame(['internal' => 'raw value'], $row->get(['internal']));
     }
 
+    public function test_an_explicit_key_can_address_scoped_rows_without_a_declared_primary_key(): void
+    {
+        $table = new TableDefinition(
+            'entries',
+            columns: [
+                new ColumnDefinition('code', 'entry_code', ColumnType::Text),
+                new ColumnDefinition('tenant', type: ColumnType::Text),
+            ],
+            attributes: [new RowMapping(key: ['code'], scope: ['tenant'])],
+        );
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+        $rows = $adapter->compileRowSet($table)();
+        $rows->withKey('a', scope: ['tenant' => 'one'])->insert();
+
+        self::assertSame(
+            ['entry_code' => 'a', 'tenant' => 'one'],
+            $rows->withKey(['entry_code' => 'a', 'tenant' => 'one'])->get([]),
+        );
+        self::assertNull($rows->withKey('a', scope: ['tenant' => 'two'])->get([]));
+    }
+
+    /** @param list<string> $key */
+    #[TestWith([[], 'non-empty'])]
+    #[TestWith([['missing'], 'Unknown key column "missing"'])]
+    #[TestWith([['code', 'code'], 'distinct'])]
+    #[TestWith([['optional'], 'non-null'])]
+    #[TestWith([['instant'], 'non-null int or string'])]
+    public function test_invalid_explicit_keys_fail_at_compilation(array $key, string $message): void
+    {
+        $table = new TableDefinition(
+            'entries',
+            columns: [
+                new ColumnDefinition('id', type: 'integer'),
+                new ColumnDefinition('code', type: 'text'),
+                new ColumnDefinition('optional', type: 'text', nullable: true),
+                new ColumnDefinition('instant', type: 'timestamptz'),
+            ],
+            primaryKey: ['id'],
+            attributes: [new RowMapping(key: $key)],
+        );
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+        $adapter->compileRowSet($table);
+    }
+
     public function test_a_timestamp_column_cannot_be_a_mapped_key(): void
     {
         $schema = new SchemaDefinition([new TableDefinition(
@@ -192,7 +239,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $parents = $container->get('public.test.parents');
         $roots = $container->get('public.test.roots');
         $unit = $container->get('public.' . MappedTableUnitOfWork::class);
-        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insert();
+        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insert()->setColumn('child_id', 7);
         $parents->withKey(['root' => 1, 'id' => 2])->insert();
         $roots->withKey(1)->insert();
         $database->transactional($unit->flush(...));
@@ -370,16 +417,17 @@ final class MappedCollectionsSchema
                 columns: [
                     new ColumnDefinition('root', type: ColumnType::Int32),
                     new ColumnDefinition('parent', type: ColumnType::Int32),
+                    new ColumnDefinition('child_id', type: ColumnType::Int32),
                     new ColumnDefinition('id', type: ColumnType::Int32),
                 ],
-                primaryKey: ['root', 'parent', 'id'],
+                primaryKey: ['child_id'],
                 foreignKeys: [
                     'parent_reference' => new ForeignKeyDefinition('test.parents', [
                         'root' => 'root',
                         'parent' => 'id',
                     ]),
                 ],
-                attributes: [new RowMapping(owner: 'parent_reference')],
+                attributes: [new RowMapping(owner: 'parent_reference', key: ['root', 'parent', 'id'])],
             ),
         ]);
     }

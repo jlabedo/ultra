@@ -138,12 +138,12 @@ final readonly class StateRowSetBindings
             $context,
             $table,
         ));
-        if ($mapping->primaryKey !== $keys) {
+        if ($mapping->unscopedKey !== $keys) {
             throw new InvalidStateConfigurationException(sprintf(
                 '%s must map the complete key of table "%s" [%s].',
                 $context,
                 $table,
-                implode(', ', $mapping->primaryKey),
+                implode(', ', $mapping->unscopedKey),
             ));
         }
 

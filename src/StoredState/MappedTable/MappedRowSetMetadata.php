@@ -13,7 +13,7 @@ readonly class MappedRowSetMetadata
     /**
      * @param array<string, MappedColumn> $columns
      * @param array<string, true> $scopeColumnSet
-     * @param list<string> $primaryKey Physical uniqueness, independent of the scope used to address a row.
+     * @param list<string> $unscopedKey Mapped identity before adding scope columns.
      * @param array<string, true> $incrementableColumnSet
      * @param list<string> $scopeColumns
      * @param list<string> $foreignKeyTargets Other tables referenced by immediate foreign keys.
@@ -39,7 +39,7 @@ readonly class MappedRowSetMetadata
         public array $foreignKeyTargets,
         public bool $protectAbsentKeys,
         public array $scopeColumnSet,
-        public array $primaryKey,
+        public array $unscopedKey,
         public array $incrementableColumnSet,
     ) {}
 
@@ -117,7 +117,7 @@ readonly class MappedRowSetMetadata
         }
     }
 
-    public function physicalKey(MappedKey $key): MappedKey
+    public function withoutScope(MappedKey $key): MappedKey
     {
         return [] === $this->scopeColumns ? $key : new MappedKey(array_diff_key($key->values, $this->scopeColumnSet));
     }

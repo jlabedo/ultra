@@ -98,7 +98,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $columns = array_values(array_unique($columns));
         $scope = [] === $this->mapping->scopeColumns ? [] : $this->sharedScope($keys);
-        $keyColumns = [] === $scope ? $this->keyColumns : $this->mapping->primaryKey;
+        $keyColumns = [] === $scope ? $this->keyColumns : $this->mapping->unscopedKey;
         $filters = [];
         $scopeParams = [];
         foreach ($scope as $column => $value) {
@@ -653,7 +653,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         if ($scoped) {
             // Even a key-only upsert must distinguish a matching row from an occupied ID.
             if ([] === $assignments) {
-                $action = 'DO UPDATE SET ' . $this->conflictAssignment($this->mapping->primaryKey[0]);
+                $action = 'DO UPDATE SET ' . $this->conflictAssignment($this->mapping->unscopedKey[0]);
             }
             $action .= ' WHERE ' . $this->sql->scopePredicate;
         }

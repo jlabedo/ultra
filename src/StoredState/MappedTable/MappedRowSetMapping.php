@@ -44,7 +44,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         sort($scope, SORT_STRING);
         $keyColumns = [...$keyColumns, ...$scope];
         if (count($keyColumns) !== count(array_unique($keyColumns))) {
-            throw new \InvalidArgumentException('Scope columns must be distinct and outside the primary key.');
+            throw new \InvalidArgumentException('Scope columns must be distinct and outside the mapped key.');
         }
         foreach ($keyColumns as $name) {
             $column = $columns[$name] ?? null;

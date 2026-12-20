@@ -11,7 +11,7 @@ use Ultra\Schema\Codec\UuidCodec;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SqlType;
 
-/** @internal Validates that PostgreSQL uses the same primary-key identity as the buffer. */
+/** @internal Validates that PostgreSQL uses the same mapped key identity as the buffer. */
 final class PostgresKey
 {
     /** @param list<string> $keyColumns */
@@ -27,7 +27,7 @@ final class PostgresKey
                 ColumnType::Date => DateCodec::class,
                 ColumnType::Text, ColumnType::Varchar => TextCodec::class,
                 default => throw new \InvalidArgumentException(sprintf(
-                    'Cannot guarantee PostgreSQL key identity for "%s" with SQL type "%s". Use an integer, bigint, UUID, date, text or varchar primary key.',
+                    'Cannot guarantee PostgreSQL key identity for "%s" with SQL type "%s". Use an integer, bigint, UUID, date, text or varchar mapped key.',
                     $address,
                     $type->sql,
                 )),
@@ -44,7 +44,7 @@ final class PostgresKey
             }
             if (TextCodec::class === $defaultCodec && $column->hasExplicitCollation) {
                 throw new \InvalidArgumentException(sprintf(
-                    'Cannot guarantee PostgreSQL key identity for "%s" with an explicit collation. Use the database default collation for this column or use a UUID primary key.',
+                    'Cannot guarantee PostgreSQL key identity for "%s" with an explicit collation. Use the database default collation for this column or use a UUID mapped key.',
                     $address,
                 ));
             }

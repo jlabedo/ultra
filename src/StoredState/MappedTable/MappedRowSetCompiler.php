@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Ultra\Schema\ColumnCodec;
+use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
@@ -21,9 +22,9 @@ final class MappedRowSetCompiler
         array $codecServices = [],
     ): MappedRowSetMapping {
         $mapping = RowMapping::forTable($table) ?? new RowMapping();
-        if ([] === $table->primaryKey) {
+        if (null === $mapping->key && [] === $table->primaryKey) {
             throw new \InvalidArgumentException(sprintf(
-                'Mapped schema table "%s" requires a primary key.',
+                'Mapped schema table "%s" requires a primary key or an explicit mapped key.',
                 $table->id,
             ));
         }
@@ -48,17 +49,8 @@ final class MappedRowSetCompiler
         }
 
         $declared = $table->columnsById();
-        $key = array_map(static fn(string $id): string => $declared[$id]->name, $table->primaryKey);
-        $ownerColumns = array_map(
-            static fn(string $id): string => (
-                $declared[$id] ?? throw new \InvalidArgumentException(sprintf(
-                    'Unknown owner column "%s" in schema table "%s".',
-                    $id,
-                    $table->id,
-                ))
-            )->name,
-            $mapping->ownerColumns,
-        );
+        $key = self::columnNames($mapping->key ?? $table->primaryKey, $declared, $table->id, 'key');
+        $ownerColumns = self::columnNames($mapping->ownerColumns, $declared, $table->id, 'owner');
         $reference = $mapping->ownerReference($table);
         $owner = null;
         if (null !== $reference) {
@@ -104,5 +96,26 @@ final class MappedRowSetCompiler
             array_keys($targets),
             $mapping->protectAbsentKeys,
         );
+    }
+
+    /**
+     * @param list<string> $ids
+     * @param array<string, ColumnDefinition> $declared
+     * @return list<string>
+     */
+    private static function columnNames(array $ids, array $declared, string $table, string $role): array
+    {
+        $names = [];
+        foreach ($ids as $id) {
+            $column = $declared[$id] ?? throw new \InvalidArgumentException(sprintf(
+                'Unknown %s column "%s" in schema table "%s".',
+                $role,
+                $id,
+                $table,
+            ));
+            $names[] = $column->name;
+        }
+
+        return $names;
     }
 }

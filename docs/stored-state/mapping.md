@@ -131,9 +131,10 @@ Date properties use [Mapper's date representation](../mapping/README.md#dates). 
 use a temporal codec on the mapped column, or derive the [default codec from Schema](mapped-table.md#column-types).
 
 Each physical table has one coordinated row set with a complete canonical key. Every StateStore view of
-that table uses the same key columns and shares the row set's buffer. The key must be backed by a unique
-constraint in PostgreSQL. The [Symfony integration](symfony.md#services-and-state-discovery) verifies the
-mapping during compilation.
+that table uses the same key columns and shares the row set's buffer. The [Symfony integration](symfony.md#services-and-state-discovery)
+checks that the state identifier matches the [mapped key](mapped-table.md#compile-row-sets-from-schema)
+during compilation. When you override the primary key with `RowMapping(key: ...)`, you guarantee
+the uniqueness of the chosen columns.
 
 ## Embedded value objects
 

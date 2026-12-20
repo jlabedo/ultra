@@ -21,7 +21,7 @@ final class MappedRowSet
     /** @var array<string, BufferedRowUpdate> */
     private array $updates = [];
 
-    /** @var array<string, string>|null Physical key to the last write candidate on scoped tables. */
+    /** @var array<string, string>|null Unscoped key to the last write candidate on scoped tables. */
     private ?array $scopedWriters;
 
     /** @var array<string, true> Keys with conditional dependencies to check at the next owner read. */
@@ -46,7 +46,7 @@ final class MappedRowSet
     }
 
     /**
-     * Resolve a single-column primary key or a complete named key through the column codecs.
+     * Resolve a single-column mapped key or a complete named key through the column codecs.
      * @param array<string, mixed> $scope Physical column names and values shared by this row handle.
      */
     public function withKey(mixed $key, array $scope = []): MappedRowHandle
@@ -85,8 +85,8 @@ final class MappedRowSet
             return;
         }
 
-        $physical = $this->mapping->physicalKey($key)->fingerprint();
-        $previous = $this->scopedWriters[$physical] ?? null;
+        $unscoped = $this->mapping->withoutScope($key)->fingerprint();
+        $previous = $this->scopedWriters[$unscoped] ?? null;
         // An insertion can be cancelled and reconciliation can discard an earlier write.
         if (
             null !== $previous
@@ -94,11 +94,11 @@ final class MappedRowSet
             && ($this->updates[$previous] ?? null)?->hasWriteIntent()
         ) {
             throw new ConcurrencyException(sprintf(
-                'Conflicting scopes for the same primary key in "%s".',
+                'Conflicting scopes for the same mapped key in "%s".',
                 $this->mapping->table,
             ));
         }
-        $this->scopedWriters[$physical] = $fingerprint;
+        $this->scopedWriters[$unscoped] = $fingerprint;
     }
 
     /** @internal */
@@ -798,18 +798,18 @@ final class MappedRowSet
 
     private function scopedKey(mixed $key, MappedKey $scope): MappedKey
     {
-        $columns = $this->mapping->primaryKey;
+        $columns = $this->mapping->unscopedKey;
         $values = $key instanceof MappedKey ? $key->values : $key;
         if (!is_array($values)) {
             $values = [$columns[0] => $values];
         }
         if (count($values) !== count($columns)) {
-            throw new \InvalidArgumentException('Mapped key columns must match the declared primary key.');
+            throw new \InvalidArgumentException('Mapped key columns must match the declared unscoped key.');
         }
         $normalized = $scope->values;
         foreach ($columns as $column) {
             if (!array_key_exists($column, $values)) {
-                throw new \InvalidArgumentException(sprintf('Missing primary key column "%s".', $column));
+                throw new \InvalidArgumentException(sprintf('Missing mapped key column "%s".', $column));
             }
             $normalized[$column] = $this->mapping->keyValue($column, $values[$column]);
         }

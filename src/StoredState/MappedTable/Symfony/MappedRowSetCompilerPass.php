@@ -136,7 +136,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->foreignKeyTargets,
                 $mapping->protectAbsentKeys,
                 $mapping->scopeColumnSet,
-                $mapping->primaryKey,
+                $mapping->unscopedKey,
                 $mapping->incrementableColumnSet,
             ]);
             $rowSet = $postgres

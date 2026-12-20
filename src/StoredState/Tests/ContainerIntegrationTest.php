@@ -669,12 +669,13 @@ final class BundleOrdersSchema
                 self::ORDERS,
                 'sales_orders',
                 [
+                    new ColumnDefinition('surrogate', type: ColumnType::Int64),
                     new ColumnDefinition('id', 'order_id', ColumnType::Text),
                     new ColumnDefinition('status', type: ColumnType::Text),
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
-                primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                primaryKey: ['surrogate'],
+                attributes: [new RowMapping(key: ['id'])],
             ),
         ]);
     }

@@ -17,6 +17,7 @@ use Ultra\MappedTable\Guard\QueryGuardRules;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
+use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -341,6 +342,52 @@ final class DefinedRowSetsTest extends RowSetTestCase
 
         $rows->withKey($key)->insert()->setColumn('status', null);
         static::assertSame(['status' => null], $rows->withKey($key)->get(['status']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_owner_collection_uses_the_mapped_key_for_reads_writes_and_reconciliation(string $backend): void
+    {
+        $columns = [
+            'user_id' => new ColumnDefinition('user_id', type: 'text'),
+            'workspace_id' => new ColumnDefinition('workspace_id', type: 'text'),
+        ];
+        $fixture = $this->fixture($backend, columnTypes: $columns);
+        if ('postgres' === $backend) {
+            $connection = $fixture->connection();
+            $connection->executeStatement(sprintf(
+                'ALTER TABLE %s ALTER COLUMN id SET DEFAULT gen_random_uuid()::text, ADD UNIQUE (user_id, workspace_id)',
+                $connection->quoteSingleIdentifier($fixture->tableName),
+            ));
+        }
+        $rows = $fixture->adapter->compileRowSet(
+            new TableDefinition(
+                $fixture->tableName,
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    ...array_values($columns),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+                attributes: [new RowMapping(ownerColumns: ['user_id'], key: ['user_id', 'workspace_id'])],
+            ),
+        )();
+        $owner = ['user_id' => 'user'];
+        $key = $owner + ['workspace_id' => 'first'];
+        $fixture->seed(['id' => 'original', ...$key, 'status' => 'pending']);
+        $rows->withKey($key)->upsert()->setColumn('status', 'active');
+        $fixture->flush($rows);
+        static::assertSame(['status' => 'active'], $fixture->stored('original', ['status']));
+        static::assertSame(['id' => 'original'], $rows->withKey($key)->get(['id']));
+
+        $second = $owner + ['workspace_id' => 'second'];
+        $rows->withKey($second)->insert()->setColumn('id', 'other');
+        $fixture->flush($rows);
+        static::assertCount(2, $rows->rowsForOwner($owner));
+        $rows->reconcileForOwner($owner, [new MappedRow(new MappedKey($key), ['status' => 'retained'])]);
+        $fixture->flush($rows);
+        static::assertFalse($fixture->stored('other'));
+        static::assertSame(['status' => 'retained'], $fixture->stored('original', ['status']));
+        static::assertSame([$key], $rows->getMany([$key], []));
     }
 
     #[DataProvider('backends')]

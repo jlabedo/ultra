@@ -83,7 +83,7 @@ final readonly class PostgresRowSetSql
             implode(', ', array_map($identifier, $mapping->columnNames)),
             $rowSetColumns,
             $mapping->table . ':row',
-            implode(', ', array_map($identifier, $mapping->primaryKey)),
+            implode(', ', array_map($identifier, $mapping->unscopedKey)),
             implode(' AND ', array_map(
                 static fn(string $column): string => 'mapped_target.' . $columns[$column]['excluded'],
                 $mapping->scopeColumns,

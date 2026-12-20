@@ -14,7 +14,7 @@ orders and flushes its row sets through one adapter on one storage resource.
 
 ## Defined row sets and owner collections
 
-A row set uses the table's declared columns and complete primary key. SQL types select the default
+A row set uses the declared columns and defaults to the table's complete primary key. SQL types select the default
 [codecs](#column-codecs). Unrecognized SQL types use scalar values in the driver's representation.
 Each nullable column accepts null. Keys normalize to a non-null integer or string. Use a key codec
 when the same database identity has several application representations. Row writes assign only
@@ -98,14 +98,42 @@ Declare at most one `RowMapping` per table across all fragments. Compilation rej
 duplicates, including identical declarations. Symfony leaves tables without a mapping
 alone unless another mapped table names them as owners.
 
-A mapped table requires a structured primary key. The adapter receives the declared types and
-nullability. The row set uses physical column names and exposes every declared column. Use a
+The adapter receives the declared types and nullability. The row set uses physical column names
+and exposes every declared column. Use a
 [read projection](#reading-and-observing-rows) to request a subset. Schema selects default codecs
 for recognized SQL types and uses raw scalar values for other types. Override the default with
 `codec:` in a `ColumnDefinition`.
 
+To address rows by a business key, pass its stable column IDs to `key`. An explicit key also
+works when the table declaration omits the physical primary key. For example,
+`user_membership_workspace` can have a generated primary key `user_membership_workspace_id`
+and a unique pair of user and workspace IDs. Its table attributes can include this mapping.
+
+```php
+attributes: [
+    new RowMapping(
+        key: ['user_id', 'workspace_id'],
+        owner: self::MEMBERSHIP_FOREIGN_KEY,
+    ),
+],
+```
+
+The application guarantees that the mapped key is stable and unique across the table,
+independently of scope. Ultra does not inspect indexes or query the database to prove uniqueness.
+Duplicate keys can make reads ambiguous and cause writes to affect multiple rows. PostgreSQL
+inserts and upserts using `ON CONFLICT` require a compatible unique index or constraint on the
+mapped key. Deploy it before using the mapping.
+
+Compilation resolves column IDs to physical names. The key must be nonempty and contain
+distinct, non-nullable columns with key-compatible codecs. Runtime buffers use the compiled
+key for reads, writes, membership and locking. A physical primary key column outside the mapped
+key and scope is an ordinary writable column. Omit a database-generated ID from upserts to
+preserve the existing ID on conflict. Supply required IDs explicitly when using in-memory
+storage, which does not evaluate database defaults.
+
 Use `new RowMapping(owner: 'order_fk')` to select a named foreign key referencing the
-complete parent key. Symfony activates the parent and its ancestors in the same coordinator.
+complete parent primary key, which must also be its mapped key. Symfony activates the parent
+and its ancestors in the same coordinator.
 The foreign key must use immutable child key columns and leave at least one item key column.
 For a collection without a declared owner, use `ownerColumns:` with the stable
 IDs of its child key columns.
@@ -163,7 +191,7 @@ new TableDefinition(
 );
 ```
 
-Every scope column must be distinct, non-null, outside the primary key and support the
+Every scope column must be distinct, non-null, outside the mapped key and support the
 same codecs as keys. No additional unique index is required.
 
 ```php
@@ -176,17 +204,17 @@ if (null !== $row) {
 $names = $products->getMany($ids, ['name'], scope: $scope);
 ```
 
-The complete mapped key contains the primary key and scope. You can also supply both
+The complete address contains the mapped key and scope. You can also supply both
 in one named key. Every addressed row requires all of them. A row outside the supplied
 scope reads as missing, including in the buffer. A check-only absence protects that
 combination when [absent key protection](#protecting-absent-keys) is enabled. The ID can still be taken in another
 organization. Inserting that ID or upserting it under a different scope raises
-`ConcurrencyException` at flush. While a write is pending, attempting another write to that primary
+`ConcurrencyException` at flush. While a write is pending, attempting another write to that mapped
 key in a different scope raises `ConcurrencyException` immediately. Cancelling an
 insertion frees the ID. Separate observations of absence can coexist.
 
 Inserts take the scope from the key. Column writes cannot change it. PostgreSQL uses
-the primary key as its conflict target and checks the scope on the conflicting row.
+the mapped key as its conflict target and checks the scope on the conflicting row.
 Even an upsert with only key columns may fire update triggers on a matching row.
 Updates and deletes include the scope in their predicates. The optional
 `updateIfPresent()` and `deleteIfPresent()` skip rows outside the scope.
@@ -568,7 +596,7 @@ The final plan for each key determines whether the option is required.
 | Operation on a missing key | Requires `protectAbsentKeys: true`? |
 | --- | --- |
 | `get()` | No. A plain read registers no expectation. |
-| `expectAbsent()->insert()` | No. The primary key enforces the insertion's absence requirement. |
+| `expectAbsent()->insert()` | No. The unique mapped key enforces the insertion's absence requirement. |
 | `expectAbsent()` or `observe()` without a subsequent write | Yes. The adapter must check absence at flush. |
 | `expectAbsent()->insert()->delete()` | Yes. Cancelling the insertion leaves the explicit expectation in place. |
 
@@ -605,11 +633,11 @@ $table = $adapter->compileRowSet($definition)();
 ```
 
 The adapter validates the key declaration before creating the buffer. Declare the actual SQL type and
-collation of each primary-key column in Schema. PostgreSQL keys use the compatible built-in codecs
+collation of each mapped key column in Schema. PostgreSQL keys use the compatible built-in codecs
 for `integer`, `bigint`, `uuid`, `date`, `text`, or `varchar`. Remove a custom key codec to use the default.
 For text and varchar keys, use the database default collation, a UTF-8 database and a connection
 configured for UTF-8. These settings are the application's responsibility. A table that needs a
-different key collation can use a UUID primary key for Mapped Table.
+different key collation can use a UUID key for Mapped Table.
 For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL default.
 
 ### Concurrent membership checks
