@@ -44,35 +44,69 @@ final readonly class StoredStates
 
     /**
      * @param Plan $config
-     * @return list<?object>
+     * @param array<int, array<array-key,mixed>> $ids
+     * @return array<int,?object>
      */
-    public function load(array $config, object $message, bool $observe): array
+    public function loadRound(array $config, array $ids, bool $observe): array
     {
-        return StateBindings::load($config, $message, function (array $ids) use ($config, $observe): array {
-            $states = [];
-            foreach ($ids as $position => $values) {
-                $binding = $config['bindings'][$position];
-                $stateClass = $binding['stateClass'];
-                $id = self::stateId($binding['parameterName'], $values['']);
-                /** @var array<string, mixed> $scope */
-                $scope = 1 === count($values) ? [] : array_diff_key($values, ['' => true]);
-                $state = $this->stateStore->load($stateClass, $id, $scope);
-                if (null === $state && !$binding['allowsNull']) {
-                    throw new StateNotFoundException($stateClass, $id);
-                }
-                if ($observe) {
-                    if (null === $state) {
-                        $this->stateStore->expectMissing($stateClass, $id, $scope);
-                    } else {
-                        $this->stateStore->expect($state);
-                    }
-                }
-
-                $states[$position] = $state;
+        $groups = [];
+        $requests = [];
+        foreach ($ids as $position => $values) {
+            $binding = $config['bindings'][$position];
+            $class = $binding['stateClass'];
+            $id = self::stateId($binding['parameterName'], $values['']);
+            /** @var array<string, mixed> $scope */
+            $scope = 1 === count($values) ? [] : array_diff_key($values, ['' => true]);
+            if (1 === count($ids)) {
+                $state = $this->stateStore->load($class, $id, $scope)->await();
+                $this->check($state, $class, $id, $scope, $binding['allowsNull'], $observe);
+                return [$position => $state];
             }
+            $key = [] === $scope ? $class : $class . ':' . $this->stateStore->scopeFingerprint($class, $scope);
+            $groups[$key] ??= ['class' => $class, 'scope' => $scope, 'ids' => []];
+            $requests[$position] = [$key, count($groups[$key]['ids']), $id];
+            $groups[$key]['ids'][] = $id;
+        }
 
-            return $states;
-        });
+        $reads = [];
+        foreach ($groups as $key => $group) {
+            $reads[$key] = $this->stateStore->loadMany($group['class'], $group['ids'], $group['scope']);
+        }
+
+        // Register expectations in parameter order, only after ruling out a required miss.
+        $states = [];
+        foreach ($requests as $position => [$key, $offset, $id]) {
+            $state = $reads[$key]->await()[$offset];
+            $binding = $config['bindings'][$position];
+            $this->check($state, $binding['stateClass'], $id, $groups[$key]['scope'], $binding['allowsNull'], $observe);
+            $states[$position] = $state;
+        }
+        return $states;
+    }
+
+    /**
+     * @param class-string $class
+     * @param array<string,mixed> $scope
+     */
+    private function check(
+        ?object $state,
+        string $class,
+        int|string|object $id,
+        array $scope,
+        bool $allowsNull,
+        bool $observe,
+    ): void {
+        if (null === $state && !$allowsNull) {
+            throw new StateNotFoundException($class, $id);
+        }
+        if (!$observe) {
+            return;
+        }
+        if (null === $state) {
+            $this->stateStore->expectMissing($class, $id, $scope);
+        } else {
+            $this->stateStore->expect($state);
+        }
     }
 
     public function apply(object $effect): void

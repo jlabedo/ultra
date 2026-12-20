@@ -32,7 +32,7 @@ try {
     foreach ($schema->createStatements() as $statement) {
         $db->execute($statement)->await();
     }
-    $empty = $store->load($query)->appendCondition();
+    $empty = $store->load($query)->await()->appendCondition();
     $store->append([$event], $empty);
     try {
         $store->append([$event], $empty);
@@ -42,7 +42,7 @@ try {
             throw new LogicException('Standalone failure left an open transaction.');
         }
     }
-    $page = $store->load($query);
+    $page = $store->load($query)->await();
     if ([1] !== $page->sequences || $event->payload !== $page->events[0]->payload) {
         throw new LogicException('Expected exactly one event in the journal.');
     }

@@ -62,7 +62,7 @@ final class ReadConsistencyTest extends DecisionTestCase
             $store = $container->get('test.journal');
             static::assertSame(
                 ['dependent_binding.member_joined'],
-                array_column($store->load(StreamQuery::all())->events, 'eventType'),
+                array_column($store->load(StreamQuery::all())->await()->events, 'eventType'),
             );
         }
     }
@@ -84,7 +84,7 @@ final class ReadConsistencyTest extends DecisionTestCase
             new Send(new JoinDependentCompany('ada', 'acme')),
             new JoinDependentCompany('ada', 'globex'),
         ]));
-        $events = $container->get('test.journal')->load(StreamQuery::all())->events;
+        $events = $container->get('test.journal')->load(StreamQuery::all())->await()->events;
         static::assertSame(['acme', 'globex'], array_column(array_column($events, 'payload'), 'companyId'));
     }
 
@@ -137,7 +137,7 @@ final class ReadConsistencyTest extends DecisionTestCase
         } catch (EventConcurrencyException) {
             static::assertSame(
                 [],
-                $store->load(StreamQuery::forStream(new DomainIdentifier('course', 'course')))->events,
+                $store->load(StreamQuery::forStream(new DomainIdentifier('course', 'course')))->await()->events,
             );
         }
     }
@@ -178,7 +178,7 @@ final class ReadConsistencyTest extends DecisionTestCase
         } catch (EventConcurrencyException) {
             static::assertTrue($conflicts, 'A change outside both states must allow the append.');
         }
-        static::assertCount($conflicts ? 1 : 2, $store->load(StreamQuery::all())->events);
+        static::assertCount($conflicts ? 1 : 2, $store->load(StreamQuery::all())->await()->events);
     }
 
     public static function multiTagChanges(): iterable
@@ -235,10 +235,11 @@ final class ReadConsistencyTest extends DecisionTestCase
         } catch (EventConcurrencyException) {
             static::assertSame(
                 [],
-                $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-                    'companyMonth',
-                    'acme@2026-09',
-                )))->events,
+                $container
+                    ->get(InMemoryEventStore::class)
+                    ->load(StreamQuery::forStream(new DomainIdentifier('companyMonth', 'acme@2026-09')))
+                    ->await()
+                    ->events,
             );
         }
     }
@@ -255,10 +256,13 @@ final class ReadConsistencyTest extends DecisionTestCase
         } catch (EventConcurrencyException) {
             static::assertSame(
                 [],
-                $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-                    'day',
-                    'monday',
-                ))->ofTypes('alias_decision.desk_booked'))->events,
+                $container
+                    ->get(InMemoryEventStore::class)
+                    ->load(StreamQuery::forStream(new DomainIdentifier('day', 'monday'))->ofTypes(
+                        'alias_decision.desk_booked',
+                    ))
+                    ->await()
+                    ->events,
             );
         }
     }

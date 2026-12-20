@@ -12,11 +12,16 @@ The companion `ultra/event-sourced-state-compiler` package analyzes event-source
 
 ## Replay across pages
 
-`EventSourcedStateStore::load()` follows [event-store pagination](event-store.md#eventstore-interface)
-through `hasMore` and the returned checkpoints, passing a lazy event generator to `EventSourcedEntityLoader::hydrate(iterable $events, ...)`.
-The compiled loader creates one state and folds each page as it arrives, releasing the page before loading the next.
-Each persisted page is read once. Replay memory is bounded by the current page; the state and pending buffer retain their own data.
-With `EventStoreUnitOfWork`, the final page includes matching pending events, applied once after the persisted history.
+`EventSourcedStateStore::load()` submits the first page and returns a `Future<T>`.
+Await it to reconstruct the typed state, including all [continuation pages](event-store.md#eventstore-interface).
+The loader creates the state in `hydrate()`. It folds subsequent pages into the same
+instance with `apply()`, releasing each page before requesting the next. With
+`EventStoreUnitOfWork`, matching pending events appear once after persisted history.
+
+Decisions and state readers share one query per nonempty event-sourced round.
+Each loader applies its own filter. A decision keeps the final page's append
+condition for each round. Custom `EventSourcedEntityLoader` implementations must
+supply `apply()`. Rebuild generated loaders when upgrading.
 
 For command-side identifiers, see [decision bindings](../message-handling/decisions.md#multi-tag-states).
 

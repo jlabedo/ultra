@@ -20,6 +20,27 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
+    public function test_a_stale_check_only_read_prevents_even_the_first_insert_in_a_pipeline(): void
+    {
+        $fixture = $this->pipelineFixture(64);
+        $db = $fixture->connection();
+        $table = $fixture->tableName;
+        $db->executeStatement("ALTER TABLE {$table} ADD COLUMN attempt bigint GENERATED ALWAYS AS IDENTITY");
+        $fixture->rows->withKey('missing')->expectPresent();
+        $fixture->rows->withKey('new')->insert();
+        $db->beginTransaction();
+        try {
+            $fixture->unit()->flush();
+            static::fail('The stale read must stop writes.');
+        } catch (ConcurrencyException $error) {
+            static::assertStringContainsString('Row expectation failed', $error->getMessage());
+        } finally {
+            $db->rollBack();
+            $fixture->unit()->clear();
+        }
+        static::assertFalse($db->fetchOne("SELECT is_called FROM {$table}_attempt_seq"));
+    }
+
     #[TestWith([1, 0, false], 'strict validation')]
     #[TestWith([2, 0, false], 'conflict ends the group')]
     #[TestWith([3, 0, true], 'later constraint violation in the same group')]
@@ -129,7 +150,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             ->withKey('doc')
             ->incrementJsonKey('payload', 'n', -3)
             ->mergeJsonObject('payload', ['second' => true]);
-        static::assertEquals(['payload' => ['n' => 7, 'second' => true]], $second->get(['payload']));
+        static::assertEquals(['payload' => ['n' => 7, 'second' => true]], $second->get(['payload'])->await());
 
         $fixture->flush($first);
         $fixture->flush();
@@ -147,7 +168,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture->flush();
 
         $row = $fixture->rows->withKey('doc')->incrementJsonKey('payload', 'n', 1);
-        static::assertSame(['payload' => ['n' => 11]], $row->observe(['payload']));
+        static::assertSame(['payload' => ['n' => 11]], $row->observe(['payload'])->await());
         $other = $fixture->newRows();
         $other->withKey('doc')->mergeJsonObject('payload', ['status' => 'ready']);
         $fixture->flush($other);
@@ -162,7 +183,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture = $this->fixture($backend);
         $fixture->seed(['id' => 'row', 'status' => 'draft', 'note' => 'old']);
         $row = $fixture->rows->withKey('row')->setColumn('note', 'new', when: RowCondition::equals('status', 'draft'));
-        static::assertSame([['note' => 'new']], $fixture->rows->observeMany(['row'], ['note']));
+        static::assertSame([['note' => 'new']], $fixture->rows->observeMany(['row'], ['note'])->await());
         $row->setColumn('note', 'overwritten');
         $fixture->seed(['id' => 'row', 'status' => 'ready', 'note' => 'old']);
 
@@ -193,7 +214,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'row', 'units' => 10, 'event_count' => 1]);
         $row = $fixture->rows->withKey('row')->upsert()->incrementColumn('units', 6);
-        static::assertSame(['units' => 16], $row->observe(['units']));
+        static::assertSame(['units' => 16], $row->observe(['units'])->await());
         $row->setColumn('units', 17);
         $fixture->seed(['id' => 'row', 'units' => 16, 'event_count' => 1]);
 
@@ -217,7 +238,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     ): void {
         $fixture = $this->stock($backend, protectAbsentKeys: $cancel);
         $row = $fixture->rows->withKey('new')->upsert()->incrementColumn('units', 6)->incrementColumn('event_count', 1);
-        static::assertSame([['units' => 6]], $fixture->rows->observeMany(['new'], ['units']));
+        static::assertSame([['units' => 6]], $fixture->rows->observeMany(['new'], ['units'])->await());
         if ($cancel) {
             $row->delete();
         }
@@ -250,11 +271,11 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $b = ['tenant' => 'shop', 'owner' => 'b', 'id' => 'same'];
         $created = ['tenant' => 'shop', 'owner' => 'a', 'id' => 'new'];
         $missing = ['tenant' => 'shop', 'owner' => 'a', 'id' => 'missing'];
-        static::assertSame([], $rows->observeMany([]));
+        static::assertSame([], $rows->observeMany([])->await());
         static::assertFalse($rows->hasPendingChanges());
         $fixture->seed($a + ['status' => 'draft', 'note' => null]);
         $fixture->seed($b + ['status' => 'other', 'note' => 'removed']);
-        $rows->withKey($a)->observe(['status']);
+        $rows->withKey($a)->observe(['status'])->await();
         $rows->withKey($a)->setColumn('status', 'paid');
         $rows->withKey($b)->delete();
         $rows->withKey($created)->insert()->setColumn('status', 'local');
@@ -267,7 +288,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
                 null,
                 ['status' => 'paid', 'note' => null],
             ],
-            $rows->observeMany([$b, $a, $created, $missing, new MappedKey($a)], ['status', 'note']),
+            $rows->observeMany([$b, $a, $created, $missing, new MappedKey($a)], ['status', 'note'])->await(),
         );
 
         static::assertSame(
@@ -275,7 +296,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
                 new MappedKey($created)->values,
                 new MappedKey($a)->values,
             ],
-            $rows->observeMany([$created, $a], []),
+            $rows->observeMany([$created, $a], [])->await(),
         );
         $fixture->seed($a + ['status' => 'concurrent', 'note' => null]);
 
@@ -297,7 +318,10 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     {
         $fixture = $this->fixture($backend, protectAbsentKeys: true);
         $fixture->seed(['id' => 'present', 'note' => null]);
-        static::assertSame([null, ['note' => null]], $fixture->rows->observeMany(['missing', 'present'], ['note']));
+        static::assertSame(
+            [null, ['note' => null]],
+            $fixture->rows->observeMany(['missing', 'present'], ['note'])->await(),
+        );
         $fixture->seed(['id' => $create ? 'missing' : 'present', 'note' => 'concurrent']);
 
         $this->expectException(ConcurrencyException::class);
@@ -311,11 +335,11 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $rows = $fixture->rows;
         $fixture->seed(['id' => 'first', 'status' => 'old']);
         $fixture->seed(['id' => 'second', 'status' => 'old']);
-        $rows->withKey('second')->observe(['status']);
+        $rows->withKey('second')->observe(['status'])->await();
         $fixture->seed(['id' => 'second', 'status' => 'changed']);
 
         try {
-            $rows->observeMany(['first', 'second'], ['status']);
+            $rows->observeMany(['first', 'second'], ['status'])->await();
             static::fail('A conflicting observation must fail.');
         } catch (ConcurrencyException) {
             $fixture->seed(['id' => 'first', 'status' => 'new']);
@@ -354,12 +378,12 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $row = $fixture->rows->withKey('absent');
         match ($operation) {
             'expectAbsent' => $row->expectAbsent(),
-            'observe' => $row->observe([]),
+            'observe' => $row->observe([])->await(),
             'delete' => $row->expectAbsent()->delete(),
             'cancel' => $row->expectAbsent()->insert()->setColumn('status', 'cancelled')->delete(),
             'expect after cancel' => $row->insert()->delete()->expectAbsent(),
-            'observe after cancel' => $row->insert()->delete()->observe([]),
-            'observe insert' => $row->insert()->observe([]),
+            'observe after cancel' => $row->insert()->delete()->observe([])->await(),
+            'observe insert' => $row->insert()->observe([])->await(),
             'expect local column' => $row->insert()->setColumn('status', 'local')->expectColumnValue('status', 'local'),
         };
         if ('observe insert' === $operation || 'expect local column' === $operation) {
@@ -420,9 +444,9 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             }
 
             if ('columns' === $expectation) {
-                static::assertSame(['status' => 'pending', 'note' => null], $row->observe(['status', 'note']));
+                static::assertSame(['status' => 'pending', 'note' => null], $row->observe(['status', 'note'])->await());
             } else {
-                static::assertSame('present' === $expectation ? ['id' => 'row'] : null, $row->observe([]));
+                static::assertSame('present' === $expectation ? ['id' => 'row'] : null, $row->observe([])->await());
             }
         };
         $register();
@@ -452,12 +476,12 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture = $this->fixture($backend);
         $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => 'original']);
         $row = $fixture->rows->withKey(['id' => 'row']);
-        static::assertSame(['status' => 'pending'], $row->observe(['status']));
+        static::assertSame(['status' => 'pending'], $row->observe(['status'])->await());
         $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => 'allowed']);
         $fixture->flush();
 
         $row = $fixture->rows->withKey('row');
-        static::assertSame($row->get(), $row->observe());
+        static::assertSame($row->get()->await(), $row->observe()->await());
         $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => 'conflict']);
 
         $this->expectException(ConcurrencyException::class);
@@ -471,11 +495,17 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $key = new MappedKey(['tenant' => 'one', 'owner' => 'order', 'id' => 'new']);
         $row = $rows->withKey($key)->upsert()->setColumn('status', 'draft');
 
-        static::assertSame(['tenant' => 'one', 'owner' => 'order', 'id' => 'new', 'status' => 'draft'], $row->get());
-        static::assertSame([], $row->get(['note']));
-        static::assertSame([], $row->observe(['note']));
-        static::assertSame(['status' => 'draft'], $row->observe(['status', 'note']));
-        static::assertSame([], $rows->rowsForOwner(['tenant' => 'one', 'owner' => 'order'], ['note'])[0]->columns);
+        static::assertSame(
+            ['tenant' => 'one', 'owner' => 'order', 'id' => 'new', 'status' => 'draft'],
+            $row->get()->await(),
+        );
+        static::assertSame([], $row->get(['note'])->await());
+        static::assertSame([], $row->observe(['note'])->await());
+        static::assertSame(['status' => 'draft'], $row->observe(['status', 'note'])->await());
+        static::assertSame(
+            [],
+            $rows->rowsForOwner(['tenant' => 'one', 'owner' => 'order'], ['note'])->await()[0]->columns,
+        );
         $plan = $rows->updatePlan()->rowUpdates[0];
         static::assertSame(RowUpdatePlan::MODE_UPSERT, $plan->mode);
         static::assertNull($plan->expectedPresence);
@@ -494,11 +524,11 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture->seed([...$key->values, 'status' => 'pending', 'note' => null]);
         $row = $rows->withKey($key)->upsert()->setColumn('status', null);
 
-        static::assertSame(['status' => null, 'note' => null], $row->get(['status', 'note']));
-        static::assertSame(['status' => null, 'note' => null], $row->observe(['status', 'note']));
+        static::assertSame(['status' => null, 'note' => null], $row->get(['status', 'note'])->await());
+        static::assertSame(['status' => null, 'note' => null], $row->observe(['status', 'note'])->await());
         static::assertSame(
-            $row->get(['status', 'note']),
-            $rows->rowsForOwner(['tenant' => 'one', 'owner' => 'order'], ['status', 'note'])[0]->columns,
+            $row->get(['status', 'note'])->await(),
+            $rows->rowsForOwner(['tenant' => 'one', 'owner' => 'order'], ['status', 'note'])->await()[0]->columns,
         );
         $plan = $rows->updatePlan()->rowUpdates[0];
         static::assertSame(RowUpdatePlan::MODE_UPDATE, $plan->mode);
@@ -525,11 +555,11 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture->seed([...$key->values, 'status' => 'pending', 'note' => 'old']);
         $row = $rows->withKey($key)->delete()->insert()->setColumn('status', 'replacement');
 
-        static::assertSame(['status' => 'replacement'], $row->get(['status', 'note']));
-        static::assertSame(['status' => 'replacement'], $row->observe(['status', 'note']));
+        static::assertSame(['status' => 'replacement'], $row->get(['status', 'note'])->await());
+        static::assertSame(['status' => 'replacement'], $row->observe(['status', 'note'])->await());
         static::assertSame(
-            $row->get(['status', 'note']),
-            $rows->rowsForOwner(['tenant' => 'one', 'owner' => 'order'], ['status', 'note'])[0]->columns,
+            $row->get(['status', 'note'])->await(),
+            $rows->rowsForOwner(['tenant' => 'one', 'owner' => 'order'], ['status', 'note'])->await()[0]->columns,
         );
         $plan = $rows->updatePlan()->rowUpdates[0];
         static::assertSame(RowUpdatePlan::MODE_REPLACE, $plan->mode);
@@ -547,7 +577,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $row = $fixture->rows->withKey('row')->expectColumnValue('note', 'original');
 
         try {
-            $row->observe(['status', 'note']);
+            $row->observe(['status', 'note'])->await();
             static::fail('The previous expectation must be preserved.');
         } catch (ConcurrencyException) {
             static::assertSame(['note' => 'original'], $fixture->rows->updatePlan()->rowUpdates[0]->expectedColumns);
@@ -575,7 +605,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $rows = $fixture->rows;
         $rows->withKey('row')->expectColumnValue('status', 'pending')->setColumn('status', 'paid');
         $row = $rows->withKey('row');
-        static::assertSame(['status' => 'paid', 'note' => null], $row->observe(['status', 'note']));
+        static::assertSame(['status' => 'paid', 'note' => null], $row->observe(['status', 'note'])->await());
         static::assertSame(
             ['status' => 'pending', 'note' => null],
             $rows->updatePlan()->rowUpdates[0]->expectedColumns,
@@ -662,7 +692,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             $row->expectPresent()->deleteIfPresent();
         } else {
             $row->updateIfPresent()->setColumn('status', 'archived');
-            static::assertSame(['status' => 'archived'], $row->observe(['status']));
+            static::assertSame(['status' => 'archived'], $row->observe(['status'])->await());
         }
         $fixture->delete('row');
 
@@ -676,11 +706,11 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture = $this->fixture($backend, protectAbsentKeys: true);
         $row = $fixture->rows->withKey('row');
         if ('delete' === $operation) {
-            static::assertNull($row->observe([]));
+            static::assertNull($row->observe([])->await());
             $row->deleteIfPresent();
         } else {
             $row->updateIfPresent()->setColumn('status', 'archived');
-            static::assertNull($row->observe([]));
+            static::assertNull($row->observe([])->await());
         }
         $fixture->seed(['id' => 'row', 'status' => 'concurrent']);
 
@@ -781,10 +811,10 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $rows = $fixture->rows;
         $rows->withKey('created')->expectAbsent()->setColumn('status', 'new');
         $created = $rows->withKey('created');
-        static::assertSame(['status' => 'new'], $created->observe(['status', 'note']));
+        static::assertSame(['status' => 'new'], $created->observe(['status', 'note'])->await());
         $created->setColumn('note', 'draft');
         $rows->withKey('deleted')->expectColumnValue('status', 'pending')->delete();
-        static::assertNull($rows->withKey('deleted')->observe([]));
+        static::assertNull($rows->withKey('deleted')->observe([])->await());
         $fixture->flush();
         static::assertSame(['status' => 'new', 'note' => 'draft'], $fixture->stored('created', ['status', 'note']));
         static::assertFalse($fixture->stored('deleted'));
@@ -924,7 +954,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $owner = ['tenant' => 'tenant', 'owner' => 'order'];
         $key = new MappedKey([...$owner, 'id' => 'line']);
         $row = $rows->withKey($key)->insert();
-        static::assertEquals([$key], $rows->observeKeysForOwner($owner));
+        static::assertEquals([$key], $rows->observeKeysForOwner($owner)->await());
         $row->delete();
         $fixture->seed($key->values);
 
@@ -983,8 +1013,8 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $twoLine = $two->mergedWith(new MappedKey(['id' => 'line']));
         $fixture->seed([...$twoLine->values, 'status' => 'old']);
 
-        static::assertSame([], $rows->observeKeysForOwner($one->values));
-        static::assertEquals([$twoLine], $rows->observeKeysForOwner($two));
+        static::assertSame([], $rows->observeKeysForOwner($one->values)->await());
+        static::assertEquals([$twoLine], $rows->observeKeysForOwner($two)->await());
         $rows->reconcileForOwner($one->values, []);
         $rows->withKey($twoLine)->setColumn('status', 'local');
         $rows->expectSameRowKeysForOwner($two->values, [$twoLine->values]);
@@ -1000,7 +1030,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
 
         $rows->clear();
-        static::assertEquals([$oneLine], $rows->observeKeysForOwner($one->values));
+        static::assertEquals([$oneLine], $rows->observeKeysForOwner($one->values)->await());
         $fixture->seed([...$oneLine->values, 'status' => 'value change only']);
         $fixture->flush($rows);
         static::assertFalse($rows->hasPendingChanges());

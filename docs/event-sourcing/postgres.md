@@ -165,9 +165,9 @@ have become visible in an open checkpoint gap. The check returns the first stale
 It runs in a separate statement after lock acquisition so `READ COMMITTED` takes a fresh snapshot after
 any wait for the locks. The check reads no event payloads.
 
-The native driver can send the lock and first check in one pipeline group. PostgreSQL
-executes them in order. Doctrine runs them sequentially. Both adapters wait for each batch
-before checking another. A conflict raises `Ultra\EventStore\Exception\ConcurrencyException`
+The native adapter can send lock acquisition and several check batches in one
+pipeline group. PostgreSQL executes them in order. Doctrine runs them sequentially.
+Both report the first stale condition in caller order. A conflict raises `Ultra\EventStore\Exception\ConcurrencyException`
 before the insert runs, so it consumes no journal sequence. A failed SQL command raises
 `Ultra\Postgres\PostgresException` with its SQLSTATE and PostgreSQL diagnostics.
 

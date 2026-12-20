@@ -60,7 +60,7 @@ final class DecisionEffectsTest extends DecisionTestCase
         $delete = new Delete($order);
         static::assertSame($delete, $container->get('test.mediator')->send(new InspectDecisionOrder('order', $delete)));
         $this->flush($container);
-        static::assertNull($states->load(DecisionOrderState::class, 'order'));
+        static::assertNull($states->load(DecisionOrderState::class, 'order')->await());
     }
 
     public function test_delete_requires_a_state_store_even_without_injected_states(): void
@@ -126,7 +126,7 @@ final class DecisionEffectsTest extends DecisionTestCase
             #[Handles]
             public function ship(ShipOrder $command, StateStore $states, PersonalData $data): void
             {
-                $state = $states->load(DeliveryState::class, $command->orderId);
+                $state = $states->load(DeliveryState::class, $command->orderId)->await();
                 $this->seen[] = $data->resolve($state->address);
             }
         };
@@ -156,19 +156,19 @@ final class DecisionEffectsTest extends DecisionTestCase
         static::assertStringNotContainsString('New Street', serialize($result));
         static::assertSame([['street' => 'New Street']], $handler->seen);
         static::assertSame([$event], $bus->events);
-        $history = $events->load(StreamQuery::all())->events;
+        $history = $events->load(StreamQuery::all())->await()->events;
         static::assertSame(['orderId' => 'order', 'address' => $address->reference->id], $history[0]->payload);
         static::assertSame(
             $address->reference->id,
             $database->row(DecisionSchema::DELIVERIES, 'order_id', 'order')['address'],
         );
-        static::assertEquals($state, $states->load(DeliveryState::class, 'order'));
+        static::assertEquals($state, $states->load(DeliveryState::class, 'order')->await());
         static::assertFalse($data->hasPendingChanges());
 
         $mediator->send(new InspectDecisionWithoutState([$ship, new Erase($subject, 'address')]));
         static::assertSame([['street' => 'New Street'], null], $handler->seen);
         static::assertNull($data->resolve($event->address));
-        static::assertNull($data->resolve($states->load(DeliveryState::class, 'order')->address));
+        static::assertNull($data->resolve($states->load(DeliveryState::class, 'order')->await()->address));
 
         $late = new Record($subject, 'address', ['street' => 'Too late']);
         try {
@@ -179,8 +179,8 @@ final class DecisionEffectsTest extends DecisionTestCase
             ]));
             static::fail('The closed category must reject a new address at flush.');
         } catch (SubjectErased) {
-            static::assertSame($history, $events->load(StreamQuery::all())->events);
-            static::assertEquals($state, $states->load(DeliveryState::class, 'order'));
+            static::assertSame($history, $events->load(StreamQuery::all())->await()->events);
+            static::assertEquals($state, $states->load(DeliveryState::class, 'order')->await());
         }
     }
 
@@ -205,7 +205,9 @@ final class DecisionEffectsTest extends DecisionTestCase
             } catch (\LogicException $failure) {
                 static::assertStringContainsString('PersonalData', $failure->getMessage());
                 static::assertSame([], $bus->events);
-                static::assertNull($container->get('test.state_store')->load(DecisionOrderState::class, 'order'));
+                static::assertNull(
+                    $container->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
+                );
             }
         }
     }
@@ -449,8 +451,8 @@ final class DecisionEffectsTest extends DecisionTestCase
             static::assertSame('Order already exists.', $failure->getMessage());
         }
         $states = $container->get('test.state_store');
-        static::assertNull($states->load(DecisionOrderState::class, 'order'));
-        static::assertNull($states->load(DecisionOrderState::class, 'other'));
+        static::assertNull($states->load(DecisionOrderState::class, 'order')->await());
+        static::assertNull($states->load(DecisionOrderState::class, 'other')->await());
     }
 
     public function test_a_missing_command_handler_stops_later_dispatches(): void
@@ -491,8 +493,8 @@ final class DecisionEffectsTest extends DecisionTestCase
             {
                 $this->observations[] = [
                     $command,
-                    $states->load(DecisionOrderState::class, $command->orderId),
-                    count($events->load(StreamQuery::all())->events),
+                    $states->load(DecisionOrderState::class, $command->orderId)->await(),
+                    count($events->load(StreamQuery::all())->await()->events),
                     $this->bus->events,
                 ];
             }
@@ -528,14 +530,17 @@ final class DecisionEffectsTest extends DecisionTestCase
         $mediator = $container->get('test.mediator');
 
         static::assertSame($effects, $mediator->send($command));
-        static::assertEquals($state, $container->get('test.state_store')->load(DecisionOrderState::class, 'order'));
+        static::assertEquals(
+            $state,
+            $container->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
+        );
         static::assertCount(1, $store->appendCalls);
         static::assertSame([], $store->appendCalls[0]['appendConditions']);
         static::assertSame(
             ['course.created', 'decision.recorded'],
             array_map(
                 static fn(\Ultra\EventStore\Event $event): string => $event->eventType,
-                $store->load(StreamQuery::all())->events,
+                $store->load(StreamQuery::all())->await()->events,
             ),
         );
         static::assertSame([$notification, $event, $record], $bus->events);
@@ -580,7 +585,7 @@ final class DecisionEffectsTest extends DecisionTestCase
         static::assertSame($value, $container->get('test.mediator')->send($command));
         $hasEffect = in_array($shape, ['object', 'mixed list'], true);
         if ('stored' !== $family) {
-            $events = $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->events;
+            $events = $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events;
             static::assertCount($hasEffect ? ('mixed list' === $shape ? 2 : 1) : 0, $events);
             if ($hasEffect) {
                 static::assertSame('course.created', $events[0]->eventType);
@@ -593,11 +598,11 @@ final class DecisionEffectsTest extends DecisionTestCase
         if ('events' !== $family) {
             static::assertEquals(
                 $hasEffect ? $state : null,
-                $container->get('test.state_store')->load(DecisionOrderState::class, 'order'),
+                $container->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
             );
             static::assertEquals(
                 'mixed list' === $shape ? new DecisionOrderState('other', 'confirmed') : null,
-                $container->get('test.state_store')->load(DecisionOrderState::class, 'other'),
+                $container->get('test.state_store')->load(DecisionOrderState::class, 'other')->await(),
             );
         }
     }

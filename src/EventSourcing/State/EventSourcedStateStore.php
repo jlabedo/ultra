@@ -7,9 +7,10 @@ namespace Ultra\EventSourcedState;
 use Ultra\EventSourcedState\Exception\UnknownEventSourcedEntityException;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
-use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
-use Ultra\EventStore\StreamQuery;
+use Ultra\EventStore\LoadResult;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 
 final readonly class EventSourcedStateStore
 {
@@ -26,9 +27,9 @@ final readonly class EventSourcedStateStore
      *
      * @param class-string<T> $entityClass
      *
-     * @return T
+     * @return Future<T>
      */
-    public function load(string $entityClass, DomainIdentifier ...$identifiers): object
+    public function load(string $entityClass, DomainIdentifier ...$identifiers): Future
     {
         $loader = $this->loader($entityClass);
 
@@ -39,9 +40,25 @@ final readonly class EventSourcedStateStore
             ));
         }
 
-        $events = $this->loadEvents($this->eventStore, $loader->query(...$identifiers));
+        $store = $this->eventStore;
+        $query = $loader->query(...$identifiers);
+        $first = $store
+            ->load($query, from: Checkpoint::beginning())
+            ->then(static fn(LoadResult $page): array => [
+                $loader->hydrate($page->events, ...$identifiers),
+                $page->hasMore ? $page->checkpoint : null,
+            ]);
 
-        return $loader->hydrate($events, ...$identifiers);
+        return Futures::after($first, static function (array $start) use ($loader, $query, $store): object {
+            [$state, $from] = $start;
+            while (null !== $from) {
+                $page = $store->load($query, from: $from)->await();
+                $loader->apply($state, $page->events, $query);
+                $from = $page->hasMore ? $page->checkpoint : null;
+                unset($page);
+            }
+            return $state;
+        });
     }
 
     /**
@@ -58,23 +75,5 @@ final readonly class EventSourcedStateStore
 
         /** @var EventSourcedEntityLoader<T> $loader Registered loaders hydrate their indexed entity class. */
         return $loader;
-    }
-
-    /** @return \Generator<int, Event> */
-    private function loadEvents(EventStore $eventStore, StreamQuery $query): \Generator
-    {
-        $checkpoint = Checkpoint::beginning();
-
-        while (true) {
-            $result = $eventStore->load($query, from: $checkpoint);
-            yield from $result->events;
-
-            if (!$result->hasMore) {
-                return;
-            }
-
-            $checkpoint = $result->checkpoint;
-            unset($result);
-        }
     }
 }

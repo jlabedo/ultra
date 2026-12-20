@@ -53,7 +53,7 @@ final readonly class WorkshopRegistration
     public function reserve(string $workshop, string $reference, int $seats): void
     {
         $this->unitOfWork->run(function () use ($workshop, $reference, $seats): void {
-            $row = $this->workshops->withKey($workshop)->observe(['capacity']);
+            $row = $this->workshops->withKey($workshop)->observe(['capacity'])->await();
             if (null === $row) {
                 throw new \DomainException(sprintf('Workshop "%s" is unavailable.', $workshop));
             }
@@ -71,7 +71,7 @@ final readonly class WorkshopRegistration
     {
         $this->unitOfWork->run(function () use ($workshop): void {
             $owner = ['workshop_id' => $workshop];
-            $this->reservations->observeKeysForOwner($owner);
+            $this->reservations->observeKeysForOwner($owner)->await();
             $this->reservations->reconcileForOwner($owner, []);
             $this->workshops->withKey($workshop)->delete();
         });

@@ -18,4 +18,11 @@ interface EventSourcedEntityLoader
      * @return TState
      */
     public function hydrate(iterable $events, DomainIdentifier ...$identifiers): object;
+
+    /**
+     * Continue a shared replay using this loader's own query to filter the page.
+     * @param TState $state
+     * @param iterable<Event> $events
+     */
+    public function apply(object $state, iterable $events, StreamQuery $query): void;
 }

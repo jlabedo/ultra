@@ -47,14 +47,18 @@ final class DecisionStep
 
     public function thenState(int|string|object $id, object $expected): self
     {
-        Assert::assertEquals($expected, $this->stateStore()->load($expected::class, $id), 'Unexpected stored state.');
+        Assert::assertEquals(
+            $expected,
+            $this->stateStore()->load($expected::class, $id)->await(),
+            'Unexpected stored state.',
+        );
         return $this;
     }
 
     /** @param class-string $stateClass */
     public function thenMissing(string $stateClass, int|string|object $id): self
     {
-        Assert::assertNull($this->stateStore()->load($stateClass, $id), 'Expected the state to be absent.');
+        Assert::assertNull($this->stateStore()->load($stateClass, $id)->await(), 'Expected the state to be absent.');
         return $this;
     }
 

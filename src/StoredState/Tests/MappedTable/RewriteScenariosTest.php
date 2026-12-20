@@ -70,16 +70,15 @@ final class RewriteScenariosTest extends RowSetTestCase
                 default:
                     $owner = ['tenant' => 'shop', 'owner' => $address];
                     $actual = match ($operation) {
-                        'read' => $rows->withKey(self::key($address))->get($step['columns']),
-                        'observe' => $rows->withKey(self::key($address))->observe($step['columns']),
+                        'read' => $rows->withKey(self::key($address))->get($step['columns'])->await(),
+                        'observe' => $rows->withKey(self::key($address))->observe($step['columns'])->await(),
                         'stored' => $fixture->stored(new MappedKey(self::key($address)), $step['columns']),
-                        'keys' => array_map(
-                            static fn(MappedRow $row): int|string => $row->key->value('id'),
-                            $rows->rowsForOwner($owner, []),
-                        ),
+                        'keys' => array_map(static fn(MappedRow $row): int|string => $row->key->value(
+                            'id',
+                        ), $rows->rowsForOwner($owner, [])->await()),
                         'observeKeys' => array_map(static fn(MappedKey $key) => $key->value(
                             'id',
-                        ), $rows->observeKeysForOwner($owner)),
+                        ), $rows->observeKeysForOwner($owner)->await()),
                         default => throw new \LogicException('Unknown transfer scenario operation ' . $operation),
                     };
                     $expected = $step['returns'];

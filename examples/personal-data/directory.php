@@ -163,7 +163,7 @@ try {
         $runtime = new ProjectionRuntime(new CustomerDirectory($db), $mapper);
         $from = null;
         do {
-            $page = $store->load(StreamQuery::all(), $from, batchSize: 500);
+            $page = $store->load(StreamQuery::all(), $from, batchSize: 500)->await();
             $runtime->applyBatch($page->events);
             $from = $page->checkpoint;
         } while ($page->hasMore);

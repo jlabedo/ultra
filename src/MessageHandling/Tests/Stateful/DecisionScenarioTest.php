@@ -75,7 +75,7 @@ final class DecisionScenarioTest extends DecisionTestCase
             new CourseClosed('c', $closedAt),
         );
 
-        $history = $container->get('test.events')->load(StreamQuery::all())->events;
+        $history = $container->get('test.events')->load(StreamQuery::all())->await()->events;
         static::assertEquals($clock->instant(), $history[0]->occurredAt);
         static::assertEquals(Instant::fromDateTime($closedAt), $history[1]->occurredAt);
     }

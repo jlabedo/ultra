@@ -5,7 +5,7 @@
 
 | Decision depends on | Read | Protection |
 | --- | --- | --- |
-| Display only | `load()` or `exists()` | None |
+| Display only | `load()`, `loadMany()` or `exists()` | None |
 | Root presence | `observeExists()` | Creation or deletion |
 | State values and collection membership | `observe()` or `observeMany()` | Item keys and optimistic columns of the root and each item |
 | Rows selected by a predicate | [Query guard](query-guards.md) | Replay under cooperative locks |
@@ -16,7 +16,7 @@ For an absent order, the observation still needs a check at flush.
 Set [`protectAbsentKeys: true`](mapped-table.md#protecting-absent-keys) on the orders table's `RowMapping`.
 
 ```php
-$state = $stateStore->observe(OrderState::class, 'order-123');
+$state = $stateStore->observe(OrderState::class, 'order-123')->await();
 if (null !== $state) {
     $stateStore->save($state->withOrderStatus('shipped'));
 }
@@ -47,10 +47,10 @@ final readonly class Product
 }
 
 $scope = ['organizationId' => $organizationId];
-$product = $store->observe(Product::class, $productId, scope: $scope);
+$product = $store->observe(Product::class, $productId, scope: $scope)->await();
 ```
 
-Pass the same argument to `load()`, `exists()`, `observeExists()`, `observeMany()`,
+Pass the same argument to `load()`, `loadMany()`, `exists()`, `observeExists()`, `observeMany()`,
 `expectMissing()` and `delete()`. A batch can share one scope. Mapper normalizes
 value objects. A missing result means there is no visible row in this organization.
 The primary key may already exist elsewhere.
@@ -67,22 +67,35 @@ and supply the intended scope on returned effects.
 
 ## Reads and observations
 
-`load(StateClass::class, $id)` returns the unit of work's current view without registering expectations.
+`load()` and `observe()` return `Future<T|null>`. Their `Many` variants return
+`Future<list<T|null>>`. Both presence checks return `Future<bool>`. Call `await()`
+to obtain each value, including with in-memory storage. Writes remain synchronous.
+
+`load(StateClass::class, $id)` resolves to the unit of work's current view without registering expectations.
 `exists(StateClass::class, $id)` checks only the root row's presence in that view, without expectations,
 hydration or collection reads. It selects identifier columns and sees buffered inserts and deletions.
 Use it for informational reads; use an observation when the result must protect a later decision.
-`observe(StateClass::class, $id)` returns the same typed state or null. For an existing state it observes
+`observe(StateClass::class, $id)` resolves to the same typed state or null. For an existing state it observes
 root presence, the complete set of item keys in each collection and the optimistic columns read from
 storage on the root and each item. A concurrent change to an observed item value causes a
 `ConcurrencyException` at flush even if the collection still has the same keys.
 For a missing state it registers `expectMissing(StateClass::class, $id)`. A later save is an insert,
 and a competing creation causes a concurrency conflict.
 
-`observeMany(StateClass::class, $ids)` reads the root rows of one state class together and returns typed
-states or nulls in input order. It applies the same checks as `observe()`. Collections are loaded
-separately for each present root.
+`loadMany(StateClass::class, $ids)` reads the roots of one class and scope together.
+It returns typed states or nulls in input order, including repeated identifiers.
+`observeMany()` adds the same checks as `observe()`. PostgreSQL groups each collection
+by the distinct visible owners that need storage, in batches of up to 256 owners.
+An empty observed collection still protects membership.
 
-`observeExists(StateClass::class, $id)` returns a boolean and observes only the root row's
+Submit independent reads together in a [pipeline](../postgres/session.md#batching-store-reads).
+Await the results before using their values or leaving the unit of work. Mutating
+a row set or checking it for pending changes finishes outstanding reads on that set.
+The flush resolves outstanding observations, including collection checks, before
+building write plans. Awaiting a read directly also surfaces hydration errors at
+the call site.
+
+`observeExists(StateClass::class, $id)` resolves to a boolean and observes only the root row's
 presence or absence. It selects the identifier columns, without hydrating the state or loading
 its collections. Column changes and collection changes do not invalidate this observation;
 a competing deletion or creation does. It sees buffered writes and retains earlier expectations.
@@ -123,7 +136,7 @@ types, and reads neither the state nor its collections. It also works when store
 state representation.
 
 ```php
-if (null !== $stateStore->observe(OrderWithLinesState::class, 'order-123')) {
+if (null !== $stateStore->observe(OrderWithLinesState::class, 'order-123')->await()) {
     $stateStore->delete(OrderWithLinesState::class, 'order-123');
 }
 ```

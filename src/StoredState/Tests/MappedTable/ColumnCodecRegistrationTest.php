@@ -38,14 +38,14 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         ]);
         $rows = $fixture->rows;
         $row = $rows->withKey('entry')->insert()->setColumns(['level' => 7, 'note' => '007']);
-        self::assertSame(['level' => 'level:7'], $row->get(['level']));
+        self::assertSame(['level' => 'level:7'], $row->get(['level'])->await());
         $fixture->flush($rows);
 
         $row = $rows->withKey('entry');
-        self::assertSame(['level' => 'level:7', 'note' => '007'], $row->observe(['level', 'note']));
+        self::assertSame(['level' => 'level:7', 'note' => '007'], $row->observe(['level', 'note'])->await());
         $row->expectColumnValue('level', 7)->setColumn('level', 8);
         $fixture->flush($rows);
-        self::assertSame(['level' => 'level:8'], $rows->withKey('entry')->get(['level']));
+        self::assertSame(['level' => 'level:8'], $rows->withKey('entry')->get(['level'])->await());
     }
 
     public function test_postgres_reads_detach_nested_values_reused_by_a_custom_codec(): void
@@ -82,12 +82,12 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         $fixture->seed(['id' => 'b', 'note' => 'second']);
         $rows = $fixture->rows;
 
-        $first = $rows->withKey('a')->get(['note']);
-        $second = $rows->withKey('b')->get(['note']);
+        $first = $rows->withKey('a')->get(['note'])->await();
+        $second = $rows->withKey('b')->get(['note'])->await();
         self::assertSame('first', $first['note']->nested->value);
         self::assertSame('second', $second['note']->nested->value);
 
-        [$first, $second] = $rows->observeMany(['a', 'b'], ['note']);
+        [$first, $second] = $rows->observeMany(['a', 'b'], ['note'])->await();
         self::assertSame('first', $first['note']->nested->value);
         self::assertSame('second', $second['note']->nested->value);
         $first['note']->nested->value = 'changed by the caller';
@@ -120,8 +120,8 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         $compiled->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter(new InMemoryRowDatabase()));
         $entry = $compiled->get('public.levels')->withKey('entry')->insert()->setColumn('level', 12);
         $entry->setColumn('created_at', Instant::fromEpochMicroseconds(999999));
-        self::assertSame(['created_at' => '1970-01-01 00:00:00'], $entry->get(['created_at']));
-        self::assertSame(['level' => 'rank:12'], $entry->get(['level']));
+        self::assertSame(['created_at' => '1970-01-01 00:00:00'], $entry->get(['created_at'])->await());
+        self::assertSame(['level' => 'rank:12'], $entry->get(['level'])->await());
     }
 
     public function test_manual_compilation_requires_a_codec_instance(): void

@@ -12,14 +12,25 @@ use Ultra\Container\ContainerExtension;
 use Ultra\EventSourcedState\Tests\Example\Event\CourseCreated;
 use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\EventStore;
+use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\MutableDomainId;
+use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
+use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling_Compiler\DefaultMessageDeclarations;
 use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Session;
+use Ultra\Postgres\SessionDecorator;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\Schema\TableDefinition;
@@ -27,6 +38,8 @@ use Ultra\StatefulMessageHandling\Tests\Example\Command\CreateCourseCommand;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
 use Ultra\StateStore\Exception\StateNotFoundException;
 use Ultra\StateStore\StateDeclarations;
+use Ultra\StateStore_Bundle\StateStoreExtension;
+use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
 
@@ -191,10 +204,11 @@ final class StateInjectionTest extends DecisionTestCase
         static::assertNull($mediator->send(new InspectUuidCourse($id)));
         static::assertNull($mediator->send(new InspectBareUuidCourse($id)));
         static::assertEquals(new UuidCourseCreated($id, 'Math'), $mediator->send(new CreateUuidCourse($id, 'Math')));
-        $events = $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-            'course',
-            $id,
-        )))->events;
+        $events = $container
+            ->get(InMemoryEventStore::class)
+            ->load(StreamQuery::forStream(new DomainIdentifier('course', $id)))
+            ->await()
+            ->events;
         static::assertCount(1, $events);
         static::assertSame(['course' => (string) $id], $events[0]->domainIds);
         static::assertSame(['courseId' => (string) $id, 'name' => 'Math'], $events[0]->payload);
@@ -261,10 +275,11 @@ final class StateInjectionTest extends DecisionTestCase
             );
             static::assertSame(
                 'Math',
-                $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-                    'course',
-                    'course',
-                )))->events[0]->payload['name'],
+                $container
+                    ->get(InMemoryEventStore::class)
+                    ->load(StreamQuery::forStream(new DomainIdentifier('course', 'course')))
+                    ->await()
+                    ->events[0]->payload['name'],
             );
             $this->expectException(\InvalidArgumentException::class);
             $container->get('test.mediator')->send(new CreateCourseCommand('course', 'Other', 5));
@@ -281,10 +296,10 @@ final class StateInjectionTest extends DecisionTestCase
             $command = $separate ? new ConfirmDecisionOrderCommand('order') : new ShipDecisionOrderCommand('order');
             $expected = new DecisionOrderState('order', $separate ? 'confirmed' : 'shipped');
             static::assertEquals($expected, $container->get('test.mediator')->send($command));
-            static::assertEquals($expected, $container->get('test.state_store')->load(
-                DecisionOrderState::class,
-                'order',
-            ));
+            static::assertEquals(
+                $expected,
+                $container->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
+            );
         }
     }
 
@@ -328,10 +343,10 @@ final class StateInjectionTest extends DecisionTestCase
             );
             static::assertEquals(
                 new DecisionAcceptanceState($id, 'accepted'),
-                $container->get('test.state_store')->load(
-                    DecisionAcceptanceState::class,
-                    new DecisionAcceptanceId('identity', 'terms'),
-                ),
+                $container
+                    ->get('test.state_store')
+                    ->load(DecisionAcceptanceState::class, new DecisionAcceptanceId('identity', 'terms'))
+                    ->await(),
             );
             if ('reader' === $kind) {
                 static::assertFalse($container->get('test.state_tables')->hasPendingChanges());
@@ -468,7 +483,7 @@ final class StateInjectionTest extends DecisionTestCase
         $app->boot();
     }
 
-    public function test_reader_replays_only_the_requested_course_without_a_state_store(): void
+    public function test_reader_and_decisions_fold_the_final_page_and_guard_the_full_history(): void
     {
         $container = $this->courseApplication(IsCourseFull::class)->boot();
         $mediator = $container->get('test.mediator');
@@ -485,6 +500,128 @@ final class StateInjectionTest extends DecisionTestCase
 
         static::assertTrue($mediator->send(new IsCourseFull('course')));
         static::assertFalse($mediator->send(new IsCourseFull('other')));
+
+        try {
+            $mediator->send(new Example\Command\SubscribeStudentToCourseCommand('course', 'late'));
+            static::fail('The last subscription filled the course.');
+        } catch (\Ultra\StatefulMessageHandling\Exception\InvariantViolation $e) {
+            static::assertSame('course.full', $e->violations[0]->code);
+        }
+        // Both states need the second page. The final checkpoint must allow a legitimate append.
+        $mediator->send(new Example\Command\UnsubscribeStudentFromCourseCommand('course', '999'));
+        static::assertFalse($mediator->send(new IsCourseFull('course')));
+    }
+
+    public function test_message_completion_reports_unobserved_sql_errors_and_preserves_handler_failures(): void
+    {
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        if (false === $dsn || '' === $dsn) {
+            static::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run PostgreSQL decisions.');
+        }
+        $session = new \Ultra\Postgres\Connection($dsn);
+        $mediator = $this
+            ->storedApplication(InspectDecisionWithoutState::class, ShipDecisionOrderCommand::class)
+            ->withService($session, Session::class)
+            ->boot()
+            ->get('test.mediator');
+
+        $session->query('SELECT 1 / 0');
+        try {
+            $mediator->send(new InspectDecisionWithoutState('ok'));
+            static::fail('Pending SQL failures must prevent a successful response.');
+        } catch (\Ultra\Postgres\PostgresException $error) {
+            static::assertSame('22012', $error->sqlState);
+        }
+
+        $session->query('SELECT 1 / 0');
+        try {
+            $mediator->send(new ShipDecisionOrderCommand('missing'));
+            static::fail('The decision requires an existing order.');
+        } catch (StateNotFoundException) {
+            static::assertSame('ok', $mediator->send(new InspectDecisionWithoutState('ok')));
+        }
+    }
+
+    public function test_a_mixed_round_reads_the_journal_and_grouped_roots_in_one_autocommit_pipeline(): void
+    {
+        $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
+        if (false === $dsn || '' === $dsn) {
+            static::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run PostgreSQL decisions.');
+        }
+        $db = new class(new \Ultra\Postgres\Connection($dsn)) extends SessionDecorator {
+            public int $synchronizations = 0;
+            /** @var list<int> */
+            public array $outstanding = [];
+            private int $pending = 0;
+
+            public function synchronize(): void
+            {
+                ++$this->synchronizations;
+                parent::synchronize();
+            }
+
+            public function query(string $sql, array $params = []): Future
+            {
+                $future = parent::query($sql, $params);
+                $this->outstanding[] = ++$this->pending;
+                $future->then(function (): void {
+                    --$this->pending;
+                });
+                return $future;
+            }
+        };
+        $prefix = PostgresTestSupport::uniquePrefix();
+        $schema = new PostgresEventStoreQueryStreamsSchema($prefix);
+        try {
+            foreach ($schema->createStatements() as $sql) {
+                $db->execute($sql)->await();
+            }
+            $db->execute('CREATE TEMP TABLE decision_orders(order_id text PRIMARY KEY, status text)')->await();
+            $db->execute("INSERT INTO decision_orders VALUES ('one','paid'), ('two','sent')")->await();
+            $journal = new EventStoreUnitOfWork(new PostgresEventStoreQueryStreams($db, $prefix));
+            $journal->append([new \Ultra\EventStore\Event(
+                'course.created',
+                [
+                    'courseId' => 'c',
+                    'name' => 'Math',
+                    'maxCapacity' => 1,
+                ],
+                ['course' => 'c'],
+            )]);
+            $container = $this
+                ->application([
+                    DecisionOrderState::class,
+                    CourseCapacityState::class,
+                    ReadOrderForCourse::class,
+                    CompareCourseOrders::class,
+                ], [CourseCreated::class])
+                ->withBundle(new SchemaExtension(), new MappedTableExtension(), new StateStoreExtension())
+                ->withClass(DecisionSchema::class)
+                ->withService($db, Session::class)
+                ->withService(new PostgresMappedTableAdapter($db), PostgresMappedTableAdapter::class)
+                ->withAlias(MappedTableAdapter::class, PostgresMappedTableAdapter::class)
+                ->withAlias('tables', MappedTableUnitOfWork::class)
+                ->withService($journal, EventStoreUnitOfWork::class)
+                ->withAlias(EventStore::class, EventStoreUnitOfWork::class)
+                ->boot();
+            $mediator = $container->get('test.mediator');
+            $tables = $container->get('tables');
+            static::assertSame('paid', $mediator->send(new ReadOrderForCourse('one', 'c')));
+            static::assertFalse($tables->hasPendingChanges());
+            static::assertSame(1, $db->synchronizations);
+            static::assertSame(['sent', true, 'paid'], $mediator->send(new CompareCourseOrders('c', 'two', 'one')));
+            static::assertSame(2, $db->synchronizations);
+            static::assertSame([1, 2, 1, 2], $db->outstanding);
+            static::assertFalse($db->transactions()->isTransactionActive());
+            static::assertTrue($tables->hasPendingChanges());
+            $db->execute("UPDATE decision_orders SET status = 'cancelled' WHERE order_id = 'one'")->await();
+            $this->expectException(\Ultra\UnitOfWork\Exception\ConcurrencyException::class);
+            $db->transactions()->transactional($tables->flush(...));
+        } finally {
+            foreach ($schema->dropStatements() as $sql) {
+                $db->execute($sql)->await();
+            }
+        }
     }
 
     public function test_reader_injects_stored_and_event_sourced_states_in_signature_order(): void
@@ -566,10 +703,10 @@ final class StateInjectionTest extends DecisionTestCase
         static::assertNotSame($firstMediator::class, $secondMediator::class);
         static::assertNotSame($first->get(DecisionService::class), $second->get(DecisionService::class));
         if ('stored' !== $family) {
-            static::assertSame([], $second->get(InMemoryEventStore::class)->load(StreamQuery::all())->events);
+            static::assertSame([], $second->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events);
         }
         if ('events' !== $family) {
-            static::assertNull($second->get('test.state_store')->load(DecisionOrderState::class, 'order'));
+            static::assertNull($second->get('test.state_store')->load(DecisionOrderState::class, 'order')->await());
         }
 
         $secondEvent = new CourseCreated('course', 'Second', 24);
@@ -588,14 +725,20 @@ final class StateInjectionTest extends DecisionTestCase
             static::assertSame(
                 ['First'],
                 array_column(
-                    array_column($first->get(InMemoryEventStore::class)->load(StreamQuery::all())->events, 'payload'),
+                    array_column(
+                        $first->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events,
+                        'payload',
+                    ),
                     'name',
                 ),
             );
             static::assertSame(
                 ['Second'],
                 array_column(
-                    array_column($second->get(InMemoryEventStore::class)->load(StreamQuery::all())->events, 'payload'),
+                    array_column(
+                        $second->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events,
+                        'payload',
+                    ),
                     'name',
                 ),
             );
@@ -603,14 +746,14 @@ final class StateInjectionTest extends DecisionTestCase
             static::assertSame([$secondEvent], $second->get(EventBusInterface::class)->events);
         }
         if ('events' !== $family) {
-            static::assertEquals($firstState, $first->get('test.state_store')->load(
-                DecisionOrderState::class,
-                'order',
-            ));
-            static::assertEquals($secondState, $second->get('test.state_store')->load(
-                DecisionOrderState::class,
-                'order',
-            ));
+            static::assertEquals(
+                $firstState,
+                $first->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
+            );
+            static::assertEquals(
+                $secondState,
+                $second->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
+            );
         }
     }
 

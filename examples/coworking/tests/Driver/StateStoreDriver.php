@@ -77,6 +77,6 @@ final readonly class StateStoreDriver implements BookingDriver
 
     public function bookingStatus(string $bookingId): ?string
     {
-        return $this->states->load(BookingState::class, $bookingId)?->status;
+        return $this->states->load(BookingState::class, $bookingId)->await()?->status;
     }
 }

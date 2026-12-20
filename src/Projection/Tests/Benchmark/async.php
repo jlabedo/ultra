@@ -237,7 +237,7 @@ function measureAppends(
     $elapsed = (hrtime(true) - $started) / 1_000_000;
     $sql = sqlCounts($trace);
 
-    $loaded = $env->eventStore->load(StreamQuery::all(), batchSize: $eventCount + 1);
+    $loaded = $env->eventStore->load(StreamQuery::all(), batchSize: $eventCount + 1)->await();
     if ($eventCount !== count($loaded->events) || $loaded->hasMore) {
         throw new \RuntimeException('The append workload did not persist its complete dataset.');
     }

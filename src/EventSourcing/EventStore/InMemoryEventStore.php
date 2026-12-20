@@ -7,6 +7,8 @@ namespace Ultra\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\InMemory\InMemoryArray;
 use Ultra\InMemory\InMemoryStorage;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 
 final class InMemoryEventStore implements EventStore
 {
@@ -24,27 +26,35 @@ final class InMemoryEventStore implements EventStore
         $this->events = $storage?->array(self::class . ':' . $name, $events) ?? new InMemoryArray($events);
     }
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
         }
 
         if ($query->isEmpty()) {
-            return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: []);
+            return Futures::value(new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: []));
         }
 
-        return $this->loadEvents($query, $from, $to, $batchSize);
+        return Futures::value($this->loadEvents($query, $from, $to, $batchSize));
     }
 
     public function append(array $events, AppendCondition ...$appendConditions): void
     {
         foreach ($appendConditions as $appendCondition) {
-            if ([] !== $this->load($appendCondition->query, from: $appendCondition->checkpoint, batchSize: 1)->events) {
+            if (
+                []
+                !== $this->load(
+                    $appendCondition->query,
+                    from: $appendCondition->checkpoint,
+                    batchSize: 1,
+                )->await()->events
+            ) {
                 throw new ConcurrencyException($appendCondition->query->describe());
             }
         }

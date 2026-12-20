@@ -92,7 +92,7 @@ final class EventPublicationTest extends DecisionTestCase
                 . '::$orderId must be string or Stringable, got null.',
                 $exception->getMessage(),
             );
-            static::assertSame([], $store->load(StreamQuery::all())->events);
+            static::assertSame([], $store->load(StreamQuery::all())->await()->events);
             static::assertSame([], $bus->events);
         }
     }
@@ -110,7 +110,7 @@ final class EventPublicationTest extends DecisionTestCase
 
             public function publish(object $event, array|MessageContext $context = []): void
             {
-                $this->publications[] = [$event, $this->states->load(DecisionOrderState::class, 'order')];
+                $this->publications[] = [$event, $this->states->load(DecisionOrderState::class, 'order')->await()];
             }
         };
         $container = $app->withService($bus, EventBusInterface::class)->boot();
@@ -128,7 +128,10 @@ final class EventPublicationTest extends DecisionTestCase
         static::assertSame($event, $bus->publications[0][0]);
         static::assertEquals($state, $bus->publications[0][1]);
         if ($mixed) {
-            static::assertCount(1, $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->events);
+            static::assertCount(
+                1,
+                $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events,
+            );
         }
     }
 
@@ -153,7 +156,7 @@ final class EventPublicationTest extends DecisionTestCase
                 $this->publications[] = [
                     $event,
                     MessageContext::coerce($context),
-                    $this->store->load(StreamQuery::all())->events,
+                    $this->store->load(StreamQuery::all())->await()->events,
                 ];
             }
         };

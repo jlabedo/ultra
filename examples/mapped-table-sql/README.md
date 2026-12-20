@@ -73,7 +73,7 @@ use Ultra\MappedTable\MappedRowSet;
 return new Scenario(
     static function (MappedRowSet $rows): void {
         $pending = $rows->withKey('order-1');
-        $row = $pending->observe(['status']);
+        $row = $pending->observe(['status'])->await();
         if (null === $row) {
             throw new RuntimeException('Missing initial row.');
         }

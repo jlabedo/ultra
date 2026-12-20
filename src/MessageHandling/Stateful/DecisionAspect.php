@@ -63,18 +63,13 @@ final readonly class DecisionAspect
     })]
     public function around(callable $proceed, object $message, MessageContext $context, array $config): ProceedResult
     {
-        $states = [];
-        $appendConditions = [];
-        if (null !== $config['eventSourced']) {
-            $eventSourced = $this->eventSourcedStates ?? throw new \LogicException(
-                'Event-sourced decisions require an event store.',
-            );
-            [$states, $appendConditions] = $eventSourced->load($config['eventSourced'], $message);
-        }
-        if (null !== $config['stored']) {
-            $stored = $this->storedStates ?? throw new \LogicException('Stored-state decisions require a state store.');
-            $states = [...$states, ...$stored->load($config['stored'], $message, observe: true)];
-        }
+        [$states, $appendConditions] = StateBindings::load(
+            $config,
+            $message,
+            $this->eventSourcedStates,
+            $this->storedStates,
+            observe: true,
+        );
 
         /** @var list<AppendCondition> $inherited */
         $inherited = $context->local(self::PARENT_CONDITIONS, []);

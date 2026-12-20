@@ -102,7 +102,7 @@ final class InMemoryTestSessionTest extends TestCase
         $clock->sleep(Duration::seconds(8));
         self::assertNotNull($queue->reserve());
         $this->appendTransactionalEvent('after reboot');
-        $events = $this->service(EventStore::class)->load(StreamQuery::all())->events;
+        $events = $this->service(EventStore::class)->load(StreamQuery::all())->await()->events;
         self::assertCount(2, $events);
         self::assertSame('2026-09-01T09:00:02Z', (string) $events[0]->occurredAt);
         self::assertSame('2026-09-01T09:00:08Z', (string) $events[1]->occurredAt);
@@ -140,7 +140,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->reboot();
         self::assertNotSame($firstContainer, $this->kernel->getContainer());
         self::assertSame($firstContainer::class, $this->kernel->getContainer()::class);
-        $previous = $this->service(EventStore::class)->load(StreamQuery::all());
+        $previous = $this->service(EventStore::class)->load(StreamQuery::all())->await();
         self::assertCount(1, $previous->events);
         self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['first'], $this->projection()->applied);
@@ -152,7 +152,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->kernel->shutdown();
         InMemoryTestBundle::startStorage();
         $this->kernel->boot();
-        self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
+        self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->await()->events);
         self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
 
@@ -160,7 +160,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->service(UnitOfWork::class)->run(function () use ($next): void {
             $this->service(EventStore::class)->append([$next]);
         });
-        $current = $this->service(EventStore::class)->load(StreamQuery::all(), from: $previous->checkpoint);
+        $current = $this->service(EventStore::class)->load(StreamQuery::all(), from: $previous->checkpoint)->await();
         self::assertSame([$next], $current->events);
     }
 
@@ -227,7 +227,7 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertSame(2, $this->service(ProjectionRefresh::class)->drain());
         self::assertSame(['enabled projection'], $this->transactionalProjection()->readModel->applied);
         self::assertSame([], $this->projection()->applied);
-        self::assertCount(2, $this->service(EventStore::class)->load(StreamQuery::all())->events);
+        self::assertCount(2, $this->service(EventStore::class)->load(StreamQuery::all())->await()->events);
     }
 
     public function test_optional_storages_are_shared_by_the_kernels_in_one_session(): void
@@ -259,7 +259,7 @@ final class InMemoryTestSessionTest extends TestCase
         ]);
 
         $this->reboot();
-        self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
+        self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->await()->events);
         self::assertSame(0, $this->service(QueueWorker::class)->drain());
     }
 
@@ -298,7 +298,7 @@ final class InMemoryTestSessionTest extends TestCase
                 $check->schedule(function () use ($failure, $store, $rows, $key, $model, $queue): void {
                     self::assertTrue($rows->isTransactionActive());
                     $rows->seedRow('courses', 'id', [...$key->values, 'name' => 'new']);
-                    self::assertCount(3, $store->load(StreamQuery::all())->events);
+                    self::assertCount(3, $store->load(StreamQuery::all())->await()->events);
                     self::assertSame([], $model->applied);
                     self::assertSame(2, $queue->count());
                     if (null !== $failure) {
@@ -316,7 +316,10 @@ final class InMemoryTestSessionTest extends TestCase
             self::assertSame($failure, $caught);
         }
 
-        self::assertSame([['name' => 'history']], array_column($store->load(StreamQuery::all())->events, 'payload'));
+        self::assertSame(
+            [['name' => 'history']],
+            array_column($store->load(StreamQuery::all())->await()->events, 'payload'),
+        );
         self::assertSame(['name' => 'existing'], $rows->rowByKey('courses', $key, ['name']));
         self::assertSame([], $model->applied);
         self::assertSame(0, $this->service(ProjectionRefresh::class)->drain());
@@ -422,7 +425,7 @@ final class InMemoryTestSessionTest extends TestCase
             $sourceWrites = $applicationOwnsTransaction ? 0 : 1;
             self::assertCount(
                 $sourceWrites,
-                $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->events,
+                $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events,
             );
             self::assertSame([], $model->applied);
             self::assertSame($sourceWrites, $this->service(InMemoryQueue::class)->count());
@@ -438,7 +441,7 @@ final class InMemoryTestSessionTest extends TestCase
         self::assertFalse($process());
         self::assertSame(['new'], $connection->fetchFirstColumn('SELECT name FROM projection_rows'));
         self::assertSame(['new'], $model->applied);
-        self::assertCount(1, $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->events);
+        self::assertCount(1, $this->service(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events);
         self::assertSame(1, $this->service(InMemoryQueue::class)->count());
     }
 
@@ -482,7 +485,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->reboot();
         $second = $this->kernel->getContainer()->get(SessionRecordingEventStore::class);
         self::assertNotSame($first, $second);
-        $events = $this->service(EventStore::class)->load(StreamQuery::all())->events;
+        $events = $this->service(EventStore::class)->load(StreamQuery::all())->await()->events;
         self::assertCount(1, $events);
         self::assertSame($event->payload, $events[0]->payload);
         self::assertGreaterThan(0, $this->service(ProjectionRefresh::class)->drain());
@@ -491,7 +494,7 @@ final class InMemoryTestSessionTest extends TestCase
         $this->kernel->shutdown();
         InMemoryTestBundle::startStorage();
         $this->kernel->boot();
-        self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->events);
+        self::assertSame([], $this->service(EventStore::class)->load(StreamQuery::all())->await()->events);
     }
 
     private function reboot(): void

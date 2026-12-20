@@ -159,7 +159,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
             $compiled->get('test.orders')->withKey('one')->insert();
             static::assertSame(
                 ['tags' => ['one', 'two'], 'aliases' => ['third']],
-                $lines->rowsForOwner(new MappedKey(['owner' => 'one']))[0]->columns,
+                $lines->rowsForOwner(new MappedKey(['owner' => 'one']))->await()[0]->columns,
             );
             $unitOfWork = $compiled->get('test.unit_of_work');
             static::assertTrue($unitOfWork->hasPendingChanges());
@@ -168,16 +168,16 @@ final class DefinedRowSetsTest extends RowSetTestCase
             static::assertFalse($unitOfWork->hasPendingChanges());
             static::assertSame(
                 ['tags' => ['one', 'two'], 'aliases' => ['third']],
-                $lines->withKey($line)->get(['tags', 'aliases']),
+                $lines->withKey($line)->get(['tags', 'aliases'])->await(),
             );
             $lines->withKey($line)->expectColumnValue('tags', ['one', 'two'])->setColumn('tags', ['updated']);
             $fixture->flush($unitOfWork);
-            static::assertSame(['tags' => ['updated']], $lines->withKey($line)->get(['tags']));
+            static::assertSame(['tags' => ['updated']], $lines->withKey($line)->get(['tags'])->await());
             $owner = new MappedKey(['owner' => 'one']);
             $lines->expectSameRowKeysForOwner($owner, [$line]);
             $lines->reconcileForOwner($owner, []);
             $fixture->flush($unitOfWork);
-            static::assertSame([], $lines->rowsForOwner($owner));
+            static::assertSame([], $lines->rowsForOwner($owner)->await());
 
             $lines->withKey(['owner' => 'one', 'id' => 'b'])->insert();
             $lines->withKey(['owner' => 'one', 'id' => 'a'])->insert();
@@ -189,7 +189,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
                 ),
             );
             $fixture->flush($unitOfWork);
-            static::assertSame('a', $lines->rowsForOwner($owner)[0]->key->value('id'));
+            static::assertSame('a', $lines->rowsForOwner($owner)->await()[0]->key->value('id'));
             static::assertSame(1, CompileTimeRowsSchema::$definitions);
         } finally {
             if (!$storage instanceof InMemoryRowDatabase) {
@@ -307,12 +307,15 @@ final class DefinedRowSetsTest extends RowSetTestCase
         [, $rows] = $this->ownedRows('memory');
         $key = new MappedKey(['tenant' => 'one', 'owner' => 'order', 'id' => 'line']);
         $invalid = [
-            static fn() => $rows->withKey(new MappedKey(['tenant' => 'one', 'owner' => 1, 'id' => 'line']))->get(),
-            static fn() => $rows->rowsForOwner(new MappedKey(['owner' => 'order'])),
+            static fn() => $rows
+                ->withKey(new MappedKey(['tenant' => 'one', 'owner' => 1, 'id' => 'line']))
+                ->get()
+                ->await(),
+            static fn() => $rows->rowsForOwner(new MappedKey(['owner' => 'order']))->await(),
             static fn() => $rows->withKey($key)->setColumn('status', 3),
             static fn() => $rows->withKey($key)->setColumn('owner', 'moved'),
             static fn() => $rows->withKey($key)->expectColumnValue('unknown', 'value'),
-            static fn() => $rows->withKey($key)->get(['unknown']),
+            static fn() => $rows->withKey($key)->get(['unknown'])->await(),
         ];
         foreach ($invalid as $operation) {
             try {
@@ -324,7 +327,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
         }
 
         $rows->withKey($key)->insert()->setColumn('status', null);
-        static::assertSame(['status' => null], $rows->withKey($key)->get(['status']));
+        static::assertSame(['status' => null], $rows->withKey($key)->get(['status'])->await());
     }
 
     #[DataProvider('backends')]
@@ -349,9 +352,9 @@ final class DefinedRowSetsTest extends RowSetTestCase
             ),
         ]);
         $rows = $fixture->adapter->compileRowSet($schema->table($table))();
-        static::assertSame([], $rows->rowsForOwner($owner, [])[0]->columns);
-        static::assertSame($key->values, $rows->withKey($key)->get([]));
-        static::assertSame(['note' => null], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        static::assertSame([], $rows->rowsForOwner($owner, [])->await()[0]->columns);
+        static::assertSame($key->values, $rows->withKey($key)->get([])->await());
+        static::assertSame(['note' => null], $rows->rowsForOwner($owner, ['note'])->await()[0]->columns);
         $rows->withKey($key)->expectColumnValue('note', null);
         $fixture->flush($rows);
         static::assertFalse($rows->hasPendingChanges());

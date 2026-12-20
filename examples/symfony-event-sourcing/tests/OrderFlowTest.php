@@ -145,7 +145,10 @@ final class OrderFlowTest extends KernelTestCase
                 });
             self::fail('The duplicate order must fail.');
         } catch (\DomainException) {
-            self::assertSame([], self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events);
+            self::assertSame(
+                [],
+                self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->await()->events,
+            );
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM cache_refresh_request'));
         }
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
@@ -164,7 +167,10 @@ final class OrderFlowTest extends KernelTestCase
         } catch (PostgresException $failure) {
             self::assertSame('23514', $failure->sqlState);
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM event_store_events'));
-            self::assertSame([], self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events);
+            self::assertSame(
+                [],
+                self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->await()->events,
+            );
         }
         $this->connection->executeStatement('ALTER TABLE cache_refresh_request DROP CONSTRAINT reject_activity');
         $this->mediator->send(new PlaceOrder('order-1', 'Ada'));

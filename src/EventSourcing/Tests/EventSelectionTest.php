@@ -37,10 +37,16 @@ final class EventSelectionTest extends StorageTestCase
             new StreamQueryBranch(['tenant' => 'one'], ['created'], 'course'),
         ]), StreamQuery::forDimension('course')->ofTypes('renamed'));
 
-        static::assertSame([1, 5], array_column(array_column($store->load($query)->events, 'payload'), 'slot'));
+        static::assertSame(
+            [1, 5],
+            array_column(array_column($store->load($query)->await()->events, 'payload'), 'slot'),
+        );
         static::assertSame(
             [1, 2, 5],
-            array_column(array_column($store->load(StreamQuery::forDimension('course'))->events, 'payload'), 'slot'),
+            array_column(
+                array_column($store->load(StreamQuery::forDimension('course'))->await()->events, 'payload'),
+                'slot',
+            ),
         );
     }
 
@@ -62,7 +68,7 @@ final class EventSelectionTest extends StorageTestCase
         );
         static::assertSame(
             array_slice($values, 1),
-            array_column(array_column($store->load($selected)->events, 'payload'), 'id'),
+            array_column(array_column($store->load($selected)->await()->events, 'payload'), 'id'),
         );
 
         $query = StreamQuery::forDimension($dimension);
@@ -70,7 +76,7 @@ final class EventSelectionTest extends StorageTestCase
             $dimension,
             json_decode($query->describe(), true, flags: JSON_THROW_ON_ERROR)['branches'][0]['requiredDimension'],
         );
-        $result = $store->load($query);
+        $result = $store->load($query)->await();
         static::assertSame($values, array_column(array_column($result->events, 'payload'), 'id'));
 
         $this->expectException(\InvalidArgumentException::class);
@@ -109,7 +115,7 @@ final class EventSelectionTest extends StorageTestCase
             ],
             $query->branches[0]->domainIdentifiers,
         );
-        $events = $store->load($query)->events;
+        $events = $store->load($query)->await()->events;
         static::assertCount(1, $events);
         static::assertSame(['course' => (string) $uuid, 'student' => 'student-1'], $events[0]->domainIds);
     }
@@ -118,29 +124,31 @@ final class EventSelectionTest extends StorageTestCase
     public function test_empty_and_global_queries_keep_their_distinct_meanings(string $backend): void
     {
         $store = $this->fixture($backend)->store;
-        static::assertSame([], $store->load(StreamQuery::none())->events);
+        static::assertSame([], $store->load(StreamQuery::none())->await()->events);
         $store->append([
             self::event('course.created', ['course' => 'c1']),
             self::event('student.subscribed', ['student' => 's1']),
         ]);
 
-        static::assertSame([], $store->load(StreamQuery::none())->events);
-        static::assertSame([], $store->load(StreamQuery::forStream())->events);
+        static::assertSame([], $store->load(StreamQuery::none())->await()->events);
+        static::assertSame([], $store->load(StreamQuery::forStream())->await()->events);
         static::assertSame(
             ['course.created', 'student.subscribed'],
-            array_column($store->load(StreamQuery::all())->events, 'eventType'),
+            array_column($store->load(StreamQuery::all())->await()->events, 'eventType'),
         );
         static::assertSame(
             ['course.created'],
-            array_column($store->load(StreamQuery::all()->ofTypes('course.created'))->events, 'eventType'),
+            array_column($store->load(StreamQuery::all()->ofTypes('course.created'))->await()->events, 'eventType'),
         );
         static::assertSame(
             ['course.created', 'student.subscribed'],
             array_column(
-                $store->load(new StreamQuery([
-                    new StreamQueryBranch([]),
-                    new StreamQueryBranch(['course' => 'c1']),
-                ]))->events,
+                $store
+                    ->load(new StreamQuery([
+                        new StreamQueryBranch([]),
+                        new StreamQueryBranch(['course' => 'c1']),
+                    ]))
+                    ->await()->events,
                 'eventType',
             ),
         );
@@ -172,28 +180,43 @@ final class EventSelectionTest extends StorageTestCase
         );
         static::assertSame(
             [1, 3, 4, 5, 6],
-            array_column(array_column($store->load($courses)->events, 'payload'), 'slot'),
+            array_column(array_column($store->load($courses)->await()->events, 'payload'), 'slot'),
         );
         static::assertSame(
             [2, 6],
-            array_column(array_column($store->load($courses->ofTypes('unsubscribed'))->events, 'payload'), 'slot'),
+            array_column(
+                array_column($store->load($courses->ofTypes('unsubscribed'))->await()->events, 'payload'),
+                'slot',
+            ),
         );
 
-        static::assertSame([1, 2, 4], array_column(array_column($store->load($pair)->events, 'payload'), 'slot'));
-        static::assertSame([1, 2], array_column(array_column($store->load($triple)->events, 'payload'), 'slot'));
+        static::assertSame(
+            [1, 2, 4],
+            array_column(array_column($store->load($pair)->await()->events, 'payload'), 'slot'),
+        );
+        static::assertSame(
+            [1, 2],
+            array_column(array_column($store->load($triple)->await()->events, 'payload'), 'slot'),
+        );
         static::assertSame(
             [1],
-            array_column(array_column($store->load($triple->ofTypes('subscribed'))->events, 'payload'), 'slot'),
+            array_column(
+                array_column($store->load($triple->ofTypes('subscribed'))->await()->events, 'payload'),
+                'slot',
+            ),
         );
         $query = StreamQuery::anyOf(
             $pair->ofTypes('subscribed'),
             StreamQuery::anyOf($other, $triple->ofTypes('subscribed')),
         );
-        static::assertSame([1, 4, 6], array_column(array_column($store->load($query)->events, 'payload'), 'slot'));
+        static::assertSame(
+            [1, 4, 6],
+            array_column(array_column($store->load($query)->await()->events, 'payload'), 'slot'),
+        );
         static::assertSame(
             [1, 2, 4, 6],
             array_column(
-                array_column($store->load($query->ofTypes('subscribed', 'unsubscribed'))->events, 'payload'),
+                array_column($store->load($query->ofTypes('subscribed', 'unsubscribed'))->await()->events, 'payload'),
                 'slot',
             ),
         );
@@ -218,20 +241,20 @@ final class EventSelectionTest extends StorageTestCase
         $special = new StreamQueryBranch($ids($escaped), ['sold']);
         $literal = new StreamQueryBranch($ids('NULL'), ['sold']);
         $query = new StreamQuery([$empty, $empty, $special, $literal]);
-        $result = $store->load($query);
+        $result = $store->load($query)->await();
         static::assertSame([2, 3, 5], array_column(array_column($result->events, 'payload'), 'slot'));
-        $first = $store->load($query, to: $result->checkpoint, batchSize: 2);
+        $first = $store->load($query, to: $result->checkpoint, batchSize: 2)->await();
         static::assertTrue($first->hasMore);
-        static::assertEquals([$result->events[2]], $store->load($query, from: $first->checkpoint)->events);
+        static::assertEquals([$result->events[2]], $store->load($query, from: $first->checkpoint)->await()->events);
 
         $mixed = [$special, new StreamQueryBranch($ids('NULL', '01'), ['sold'])];
-        $events = $store->load(new StreamQuery($mixed))->events;
+        $events = $store->load(new StreamQuery($mixed))->await()->events;
         static::assertSame([1, 3], array_column(array_column($events, 'payload'), 'slot'));
         $reads = array_map(
             static fn(StreamQueryBranch $branch): StreamRead => new StreamRead(new StreamQuery([$branch])),
             $mixed,
         );
-        $pages = $store->loadMany($reads);
+        $pages = $store->loadMany($reads)->await();
         static::assertEquals([$events[1]], $pages[0]->events);
         static::assertEquals([$events[0]], $pages[1]->events);
     }
@@ -253,8 +276,8 @@ final class EventSelectionTest extends StorageTestCase
         }
 
         $trace->clear();
-        static::assertSame([1], $store->load(new StreamQuery(array_slice($branches, 0, 2)))->sequences);
-        static::assertSame([1, 3], $store->load(new StreamQuery($branches))->sequences);
+        static::assertSame([1], $store->load(new StreamQuery(array_slice($branches, 0, 2)))->await()->sequences);
+        static::assertSame([1, 3], $store->load(new StreamQuery($branches))->await()->sequences);
         [$small, $large] = $trace->entries();
         static::assertCount(count($small->parameters), $large->parameters);
     }

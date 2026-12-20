@@ -30,7 +30,7 @@ $writer = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
 $rows->withKey(1)->insert()->setColumn('title', 'Workshop');
 $database->transactional($writer->flush(...));
 
-if ($rows->hasPendingChanges() || ['title' => 'Workshop'] !== $rows->withKey(1)->get(['title'])) {
+if ($rows->hasPendingChanges() || ['title' => 'Workshop'] !== $rows->withKey(1)->get(['title'])->await()) {
     throw new LogicException('Expected the compiled schema table to persist the document.');
 }
 

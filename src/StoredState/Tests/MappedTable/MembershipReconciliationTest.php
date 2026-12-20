@@ -25,8 +25,11 @@ final class MembershipReconciliationTest extends RowSetTestCase
         $rows->withKey('kept')->incrementColumn('units', 3)->incrementColumn('event_count', 2);
         $rows->withKey('removed')->incrementColumn('units', 50);
         $rows->reconcileRows([new MappedRow(['id' => 'kept'], ['units' => 4])]);
-        static::assertSame(['units' => 4, 'event_count' => 3], $rows->withKey('kept')->get(['units', 'event_count']));
-        static::assertNull($rows->withKey('removed')->get(['units']));
+        static::assertSame(
+            ['units' => 4, 'event_count' => 3],
+            $rows->withKey('kept')->get(['units', 'event_count'])->await(),
+        );
+        static::assertNull($rows->withKey('removed')->get(['units'])->await());
 
         $fixture->flush();
 
@@ -54,27 +57,27 @@ final class MembershipReconciliationTest extends RowSetTestCase
         $fixture->seed($late->values);
         static::assertSame(
             ['status' => 'updated', 'note' => 'preserved'],
-            $rows->withKey($keep)->get(['status', 'note']),
+            $rows->withKey($keep)->get(['status', 'note'])->await(),
         );
-        static::assertNull($rows->withKey($removed)->get());
-        static::assertNull($rows->withKey($late)->get());
+        static::assertNull($rows->withKey($removed)->get()->await());
+        static::assertNull($rows->withKey($late)->get()->await());
         static::assertSame(
             ['added', 'keep'],
-            array_map(static fn(MappedRow $row) => $row->key->value('id'), $rows->rowsForOwner($owner)),
+            array_map(static fn(MappedRow $row) => $row->key->value('id'), $rows->rowsForOwner($owner)->await()),
         );
         static::assertSame(['status' => 'old'], $fixture->stored($keep, ['status']));
         $fixture->flush($rows);
-        static::assertCount(2, $rows->rowsForOwner($owner));
+        static::assertCount(2, $rows->rowsForOwner($owner)->await());
         static::assertSame(
             ['status' => 'updated', 'note' => 'preserved'],
-            $rows->withKey($keep)->get(['status', 'note']),
+            $rows->withKey($keep)->get(['status', 'note'])->await(),
         );
-        static::assertSame(['status' => 'new'], $rows->withKey($added)->get(['status']));
+        static::assertSame(['status' => 'new'], $rows->withKey($added)->get(['status'])->await());
         static::assertSame(['status' => 'outside'], $fixture->stored($outside, ['status']));
 
         $rows->reconcileForOwner($owner, []);
         $fixture->flush($rows);
-        static::assertSame([], $rows->rowsForOwner($owner));
+        static::assertSame([], $rows->rowsForOwner($owner)->await());
         static::assertNotFalse($fixture->stored($outside));
     }
 
@@ -89,10 +92,10 @@ final class MembershipReconciliationTest extends RowSetTestCase
             new MappedRow(new MappedKey(['id' => 'existing']), ['status' => 'first', 'note' => 'preserved']),
             new MappedRow(new MappedKey(['id' => 'existing']), ['status' => 'last']),
         ]);
-        static::assertNull($rows->withKey('discarded')->get());
+        static::assertNull($rows->withKey('discarded')->get()->await());
         static::assertSame(
             ['status' => 'last', 'note' => 'preserved'],
-            $rows->withKey('existing')->get(['status', 'note']),
+            $rows->withKey('existing')->get(['status', 'note'])->await(),
         );
         $fixture->flush();
         $rows->clear();
@@ -134,9 +137,9 @@ final class MembershipReconciliationTest extends RowSetTestCase
         $rows->expectSameRowKeys(['removed']);
         $fixture->flush();
         $rows->clear();
-        static::assertSame(['status' => 'restored'], $rows->withKey('removed')->get(['status']));
-        static::assertNull($rows->withKey('added')->get());
-        static::assertNull($rows->withKey('unseen')->get());
+        static::assertSame(['status' => 'restored'], $rows->withKey('removed')->get(['status'])->await());
+        static::assertNull($rows->withKey('added')->get()->await());
+        static::assertNull($rows->withKey('unseen')->get()->await());
     }
 
     public function test_explicit_deletions_remove_keys_from_saved_membership(): void
@@ -150,8 +153,8 @@ final class MembershipReconciliationTest extends RowSetTestCase
         $rows->expectSameRowKeys(['added']);
         $fixture->flush();
         $rows->clear();
-        static::assertNull($rows->withKey('removed')->get());
-        static::assertSame(['status' => 'new'], $rows->withKey('added')->get(['status']));
+        static::assertNull($rows->withKey('removed')->get()->await());
+        static::assertSame(['status' => 'new'], $rows->withKey('added')->get(['status'])->await());
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -243,9 +246,9 @@ final class MembershipReconciliationTest extends RowSetTestCase
         static::assertSame([], $plan->memberships[0]->retainedRowKeys);
         static::assertSame([$twoLine], $plan->memberships[1]->retainedRowKeys);
         static::assertNull($plan->memberships[0]->expectedRowKeys);
-        static::assertSame([], $rows->rowsForOwner($one));
+        static::assertSame([], $rows->rowsForOwner($one)->await());
         $fixture->flush($rows);
-        static::assertSame([], $rows->rowsForOwner($one));
+        static::assertSame([], $rows->rowsForOwner($one)->await());
         static::assertFalse($fixture->stored($twoRemoved));
         static::assertSame(['status' => 'later', 'note' => 'kept'], $fixture->stored($twoLine, ['status', 'note']));
         static::assertSame(['status' => 'outside'], $fixture->stored($outside, ['status']));
@@ -265,8 +268,8 @@ final class MembershipReconciliationTest extends RowSetTestCase
             ]);
             static::fail('A collection only accepts rows of its owner.');
         } catch (\InvalidArgumentException) {
-            static::assertSame(['status' => 'original'], $rows->withKey($line)->get(['status']));
-            static::assertCount(1, $rows->rowsForOwner($owner));
+            static::assertSame(['status' => 'original'], $rows->withKey($line)->get(['status'])->await());
+            static::assertCount(1, $rows->rowsForOwner($owner)->await());
         }
     }
 
@@ -288,7 +291,7 @@ final class MembershipReconciliationTest extends RowSetTestCase
 
         static::assertSame(
             [$kept->values],
-            array_map(static fn(MappedRow $row): array => $row->key->values, $rows->rowsForOwner($owner)),
+            array_map(static fn(MappedRow $row): array => $row->key->values, $rows->rowsForOwner($owner)->await()),
         );
         $fixture->flush($rows);
         static::assertSame(['status' => 'old'], $fixture->stored($kept, ['status']));

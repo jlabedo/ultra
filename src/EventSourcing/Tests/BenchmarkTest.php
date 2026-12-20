@@ -22,14 +22,14 @@ final class BenchmarkTest extends PostgresStorageTestCase
         $scenarios = CourseDataset::seed($store, 20_000, 100);
         static::assertSame([1245, 170, 8, 1, 28], array_column($scenarios, 'expectedEvents'));
         static::assertCount(20_000, PostgresEventStoreBench::replay($store, StreamQuery::all(), 1000)->events);
-        $page = $store->load($scenarios['hot']['query']);
+        $page = $store->load($scenarios['hot']['query'])->await();
         static::assertCount(1000, $page->events);
         static::assertTrue($page->hasMore);
         $replay = PostgresEventStoreBench::replay($store, $scenarios['hot']['query'], 1000);
         static::assertCount(1245, $replay->events);
         static::assertFalse($replay->hasMore);
         static::assertSame($page->events, array_slice($replay->events, 0, 1000));
-        static::assertSame([], $store->load($scenarios['hot']['query'], from: $replay->checkpoint)->events);
+        static::assertSame([], $store->load($scenarios['hot']['query'], from: $replay->checkpoint)->await()->events);
     }
 
     #[DataProvider('postgresVariants')]

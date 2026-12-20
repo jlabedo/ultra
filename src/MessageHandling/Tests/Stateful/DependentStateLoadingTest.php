@@ -111,17 +111,19 @@ final class DependentStateLoadingTest extends DecisionTestCase
         );
         static::assertCount(
             3,
-            $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-                'course',
-                'course',
-            )))->events,
+            $container
+                ->get(InMemoryEventStore::class)
+                ->load(StreamQuery::forStream(new DomainIdentifier('course', 'course')))
+                ->await()
+                ->events,
         );
         static::assertCount(
             2,
-            $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-                'student',
-                'ada',
-            )))->events,
+            $container
+                ->get(InMemoryEventStore::class)
+                ->load(StreamQuery::forStream(new DomainIdentifier('student', 'ada')))
+                ->await()
+                ->events,
         );
         static::assertEquals($effects, $mediator->send($subscribe));
     }
@@ -139,10 +141,11 @@ final class DependentStateLoadingTest extends DecisionTestCase
         static::assertEquals(new DependentSeatTaken('acme@2026-09', 'ada'), $mediator->send($command));
         static::assertCount(
             1,
-            $container->get(InMemoryEventStore::class)->load(StreamQuery::forStream(new DomainIdentifier(
-                'companyMonth',
-                'acme@2026-09',
-            )))->events,
+            $container
+                ->get(InMemoryEventStore::class)
+                ->load(StreamQuery::forStream(new DomainIdentifier('companyMonth', 'acme@2026-09')))
+                ->await()
+                ->events,
         );
         if (TakeDependentSeatForCompany::class !== $commandClass) {
             $this->expectException(InvariantViolation::class);
@@ -201,7 +204,9 @@ final class DependentStateLoadingTest extends DecisionTestCase
             static::assertSame($codes, array_map(static fn(Violation $v): string => $v->code, $exception->violations));
         }
         static::assertNull($mediator->send(new GetDependentUsage($memberId, '2026-09')));
-        static::assertNull($container->get('test.state_store')->load(DependentUsageRow::class, 'unknown@2026-09'));
+        static::assertNull(
+            $container->get('test.state_store')->load(DependentUsageRow::class, 'unknown@2026-09')->await(),
+        );
     }
 
     public static function missingSources(): iterable

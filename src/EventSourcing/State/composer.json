@@ -12,6 +12,7 @@
     "require": {
         "php": ">=8.5",
         "ultra/container": "*",
+        "ultra/postgres": "self.version",
         "ultra/event-store": "*",
         "ultra/events": "*",
         "ultra/mapper": "*"

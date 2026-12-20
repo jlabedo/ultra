@@ -153,13 +153,13 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
                 self::fail('Expected the projection flush to fail.');
             } catch (PostgresException $failure) {
                 static::assertSame('23514', $failure->sqlState);
-                static::assertCount(4, $fixture->store->load(StreamQuery::all())->events);
+                static::assertCount(4, $fixture->store->load(StreamQuery::all())->await()->events);
             }
         } else {
             $directStore->append([$retry]);
             static::assertTrue($worker->processOne());
             static::assertSame(1, (int) $connection->fetchOne('SELECT failures FROM cache_refresh_request'));
-            static::assertCount(5, $fixture->store->load(StreamQuery::all())->events);
+            static::assertCount(5, $fixture->store->load(StreamQuery::all())->await()->events);
         }
         static::assertFalse($applicationRows->hasPendingChanges());
         static::assertSame(['app'], $connection->fetchFirstColumn('SELECT id FROM mapped_projection_application'));

@@ -35,7 +35,7 @@ $rows->withKey(1)->insert()->setColumn('title', 'Workshop');
 $connection->transactions()->transactional($writer->flush(...));
 $rows->withKey(1)->expectColumnValue('title', 'Workshop')->setColumn('title', 'Published');
 $connection->transactions()->transactional($writer->flush(...));
-if (['title' => 'Published'] !== $rows->withKey(1)->get(['title'])) {
+if (['title' => 'Published'] !== $rows->withKey(1)->get(['title'])->await()) {
     throw new LogicException('The native session did not persist the conditional update.');
 }
 

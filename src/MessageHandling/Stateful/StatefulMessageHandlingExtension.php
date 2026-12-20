@@ -18,6 +18,7 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContextPropagatorInterface;
 use Ultra\MessageHandling\TagNames as MessageHandlingTagNames;
 use Ultra\PersonalData\PersonalData;
+use Ultra\Postgres\Session;
 use Ultra\StateStore\StateDeclarations;
 use Ultra\StateStore\StateMetadataRegistry;
 use Ultra\StateStore\StateStore;
@@ -31,6 +32,15 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
         $container->addCompilerPass(new class implements CompilerPassInterface {
             public function process(ContainerBuilder $container): void
             {
+                if ($container->has(Session::class)) {
+                    $container->setDefinition(
+                        SynchronizeSession::class,
+                        new Definition(SynchronizeSession::class, [
+                            new Reference(Session::class),
+                        ])->addTag(MessageHandlingTagNames::ASPECT),
+                    );
+                }
+
                 $eventSourced = null;
                 if ($container->has(EventSourcedStateStore::class)) {
                     $eventSourced = new Definition(EventSourcedDecisionStates::class, [

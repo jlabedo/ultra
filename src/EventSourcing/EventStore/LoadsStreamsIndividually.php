@@ -4,26 +4,32 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore;
 
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
+
 /** Default implementation for stores without a native multi-stream query. */
 trait LoadsStreamsIndividually
 {
+    /** @return Future<LoadResult> */
     abstract public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult;
+    ): Future;
 
-    /** @param array<array-key, StreamRead> $reads
-     * @return array<array-key, LoadResult>
+    /**
+     * @template K of array-key
+     * @param array<K, StreamRead> $reads
+     * @return Future<array<K, LoadResult>>
      */
-    public function loadMany(array $reads, ?int $batchSize = null): array
+    public function loadMany(array $reads, ?int $batchSize = null): Future
     {
         $limit = StreamRead::pageSize(count($reads), $batchSize);
-        return array_map(fn(StreamRead $read): LoadResult => $this->load(
+        return Futures::all(array_map(fn(StreamRead $read): Future => $this->load(
             $read->query,
             $read->from,
             batchSize: $limit,
-        ), $reads);
+        ), $reads));
     }
 }

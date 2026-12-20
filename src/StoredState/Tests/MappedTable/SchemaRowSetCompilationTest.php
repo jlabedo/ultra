@@ -37,8 +37,8 @@ final class SchemaRowSetCompilationTest extends TestCase
 
         $first = $factory()->withKey(7);
         $first->insert()->setColumn('entry_name', 'Workshop');
-        self::assertSame(['entry_name' => 'Workshop'], $first->get(['entry_name']));
-        self::assertNull($factory()->withKey(7)->get());
+        self::assertSame(['entry_name' => 'Workshop'], $first->get(['entry_name'])->await());
+        self::assertNull($factory()->withKey(7)->get()->await());
     }
 
     public function test_dumped_container_uses_physical_names_the_inferred_key_and_all_declared_columns(): void
@@ -68,10 +68,10 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertSame('hstore', $rows->mappingForCoordination()->columns['internal']->sqlType);
         $entry = $rows->withKey(['entry_id' => 7]);
         $entry->insert()->setColumns(['entry_name' => 'Workshop', 'entry_note' => '2026-05-25', 'internal' => 'raw']);
-        self::assertSame(['entry_id' => 7], $entry->get([]));
+        self::assertSame(['entry_id' => 7], $entry->get([])->await());
         self::assertSame(
             ['entry_id' => 7, 'entry_name' => 'Workshop', 'entry_note' => '2026-05-25', 'internal' => 'raw'],
-            $entry->observe(),
+            $entry->observe()->await(),
         );
     }
 
@@ -81,7 +81,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $definition = MappedRowSetsSchema::entries()->table('test.entries');
         $row = $adapter->compileRowSet($definition)()->withKey(7)->insert();
         $row->setColumn('internal', 'raw value');
-        self::assertSame(['internal' => 'raw value'], $row->get(['internal']));
+        self::assertSame(['internal' => 'raw value'], $row->get(['internal'])->await());
     }
 
     public function test_a_timestamp_column_cannot_be_a_mapped_key(): void
@@ -158,9 +158,9 @@ final class SchemaRowSetCompilationTest extends TestCase
         $roots->withKey(1)->insert();
         $database->transactional($unit->flush(...));
 
-        self::assertSame(1, $roots->withKey(1)->get()['id']);
-        self::assertSame(1, $parents->rowsForOwner(['root' => 1])[0]->key->value('root'));
-        self::assertSame(3, $children->rowsForOwner(['root' => 1, 'parent' => 2])[0]->key->value('id'));
+        self::assertSame(1, $roots->withKey(1)->get()->await()['id']);
+        self::assertSame(1, $parents->rowsForOwner(['root' => 1])->await()[0]->key->value('root'));
+        self::assertSame(3, $children->rowsForOwner(['root' => 1, 'parent' => 2])->await()[0]->key->value('id'));
         self::assertFalse($container->has('test.entries'));
     }
 

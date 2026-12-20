@@ -7,6 +7,8 @@ namespace Ultra\StateStore;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 
 final readonly class StateStore
 {
@@ -26,9 +28,9 @@ final readonly class StateStore
      * @param class-string<T> $stateClass
      * @param array<string, mixed> $scope
      *
-     * @return T|null
+     * @return Future<T|null>
      */
-    public function load(string $stateClass, int|string|object $id, array $scope = []): ?object
+    public function load(string $stateClass, int|string|object $id, array $scope = []): Future
     {
         return $this->read($stateClass, $id, $scope, observe: false);
     }
@@ -40,23 +42,45 @@ final readonly class StateStore
      * @template T of object
      * @param class-string<T> $stateClass
      * @param array<string, mixed> $scope
-     * @return T|null
+     * @return Future<T|null>
      */
-    public function observe(string $stateClass, int|string|object $id, array $scope = []): ?object
+    public function observe(string $stateClass, int|string|object $id, array $scope = []): Future
     {
         return $this->read($stateClass, $id, $scope, observe: true);
     }
 
     /**
-     * Observe the requested roots together and return states in the order of the supplied identifiers.
-     *
      * @template T of object
      * @param class-string<T> $stateClass
      * @param array<string, mixed> $scope
      * @param iterable<int|string|object> $ids
-     * @return list<T|null>
+     * @return Future<list<T|null>>
      */
-    public function observeMany(string $stateClass, iterable $ids, array $scope = []): array
+    public function loadMany(string $stateClass, iterable $ids, array $scope = []): Future
+    {
+        return $this->readMany($stateClass, $ids, $scope, observe: false);
+    }
+
+    /**
+     * @template T of object
+     * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
+     * @param iterable<int|string|object> $ids
+     * @return Future<list<T|null>>
+     */
+    public function observeMany(string $stateClass, iterable $ids, array $scope = []): Future
+    {
+        return $this->readMany($stateClass, $ids, $scope, observe: true);
+    }
+
+    /**
+     * @template T of object
+     * @param class-string<T> $stateClass
+     * @param array<string, mixed> $scope
+     * @param iterable<int|string|object> $ids
+     * @return Future<list<T|null>>
+     */
+    private function readMany(string $stateClass, iterable $ids, array $scope, bool $observe): Future
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $normalizedIds = [];
@@ -68,44 +92,80 @@ final readonly class StateStore
             $keys[] = $metadata->keyFromNormalizedId($normalized);
         }
         if ([] === $keys) {
-            return [];
+            return Futures::value([]);
         }
 
-        $rows = $this->rowSets->tableFor($metadata)->observeManyProjectedColumns(
+        $table = $this->rowSets->tableFor($metadata);
+        $read = $table->readMany(
             $keys,
             $metadata->selectedColumns(),
+            $observe,
             $metadata->optimisticColumnSet,
             $this->scopeColumns($metadata, $scope),
         );
-        $states = [];
-        foreach ($rows as $index => $row) {
-            $states[] = null === $row
-                ? null
-                : $this->hydrate($stateClass, $metadata, $normalizedIds[$index], $row, observe: true);
-        }
-
-        return $states;
+        $hydrate = /** @param list<array<string,mixed>|null> $rows */ function (array $rows) use (
+            $metadata,
+            $normalizedIds,
+            $observe,
+            $stateClass,
+        ): array {
+            $payloads = [];
+            foreach ($rows as $index => $row) {
+                if (null === $row) {
+                    continue;
+                }
+                $payloads[$index] = $metadata->payloadFromRow($normalizedIds[$index], $row);
+            }
+            $collections = [];
+            foreach ($metadata->collections as $collection) {
+                $owners = [];
+                foreach ($payloads as $index => $payload) {
+                    $owners[$index] = $collection->ownerKey(
+                        $normalizedIds[$index],
+                        $metadata->scopeFromNormalized($payload),
+                    );
+                }
+                $collections[] = [$collection, $this->rowSets->rowsForCollections($collection, $owners, $observe)];
+            }
+            foreach ($collections as [$collection, $itemsByOwner]) {
+                foreach ($itemsByOwner->await() as $index => $items) {
+                    $payloads[$index][$collection->property] = array_map($collection->payloadFromRow(...), $items);
+                }
+            }
+            $states = [];
+            foreach ($normalizedIds as $index => $_) {
+                $states[] = isset($payloads[$index])
+                    ? $this->normalizer->fromScalar($payloads[$index], $stateClass)
+                    : null;
+            }
+            return $states;
+        };
+        return [] === $metadata->collections ? $read->then($hydrate) : $table->track(Futures::after($read, $hydrate));
     }
 
     /**
      * @template T of object
      * @param class-string<T> $stateClass
      * @param array<string, mixed> $scope
-     * @return T|null
+     * @return Future<T|null>
      */
-    private function read(string $stateClass, int|string|object $id, array $scope, bool $observe): ?object
+    private function read(string $stateClass, int|string|object $id, array $scope, bool $observe): Future
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
         $key = $metadata->keyFromNormalizedId($normalizedId);
-        $handle = $this->rowSets->tableFor($metadata)->withKey($key, $this->scopeColumns($metadata, $scope));
+        $table = $this->rowSets->tableFor($metadata);
+        $handle = $table->withKey($key, $this->scopeColumns($metadata, $scope));
         $columns = $metadata->selectedColumns();
         $row = $observe
             ? $handle->observeProjectedColumns($columns, $metadata->optimisticColumnSet)
             : $handle->get($columns);
 
-        return null === $row ? null : $this->hydrate($stateClass, $metadata, $normalizedId, $row, $observe);
+        $hydrate = /** @param array<string,mixed>|null $values */ fn(?array $values): ?object => null === $values
+            ? null
+            : $this->hydrate($stateClass, $metadata, $normalizedId, $values, $observe);
+        return [] === $metadata->collections ? $row->then($hydrate) : $table->track(Futures::after($row, $hydrate));
     }
 
     /**
@@ -122,10 +182,13 @@ final readonly class StateStore
         bool $observe,
     ): object {
         $payload = $metadata->payloadFromRow($normalizedId, $row);
+        $collections = [];
         foreach ($metadata->collections as $collection) {
             $owner = $collection->ownerKey($normalizedId, $metadata->scopeFromNormalized($payload));
-            $rows = $this->rowSets->rowsForCollection($collection, $owner, $observe);
-            $payload[$collection->property] = array_map($collection->payloadFromRow(...), $rows);
+            $collections[] = [$collection, $this->rowSets->rowsForCollection($collection, $owner, $observe)];
+        }
+        foreach ($collections as [$collection, $rows]) {
+            $payload[$collection->property] = array_map($collection->payloadFromRow(...), $rows->await());
         }
 
         return $this->normalizer->fromScalar($payload, $stateClass);
@@ -137,18 +200,20 @@ final readonly class StateStore
      *
      * @param class-string $stateClass
      * @param array<string, mixed> $scope
+     * @return Future<bool>
      */
-    public function exists(string $stateClass, int|string|object $id, array $scope = []): bool
+    public function exists(string $stateClass, int|string|object $id, array $scope = []): Future
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
         $key = $metadata->keyFromNormalizedId($normalizedId);
 
-        return null !== $this->rowSets
+        return $this->rowSets
             ->tableFor($metadata)
             ->withKey($key, $this->scopeColumns($metadata, $scope))
-            ->get([]);
+            ->get([])
+            ->then(static fn(?array $row): bool => null !== $row);
     }
 
     /**
@@ -158,18 +223,20 @@ final readonly class StateStore
      *
      * @param class-string $stateClass
      * @param array<string, mixed> $scope
+     * @return Future<bool>
      */
-    public function observeExists(string $stateClass, int|string|object $id, array $scope = []): bool
+    public function observeExists(string $stateClass, int|string|object $id, array $scope = []): Future
     {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
         $key = $metadata->keyFromNormalizedId($normalizedId);
 
-        return null !== $this->rowSets
+        return $this->rowSets
             ->tableFor($metadata)
             ->withKey($key, $this->scopeColumns($metadata, $scope))
-            ->observe([]);
+            ->observe([])
+            ->then(static fn(?array $row): bool => null !== $row);
     }
 
     public function save(object $state): void
@@ -301,6 +368,21 @@ final readonly class StateStore
             ->tableFor($metadata)
             ->withKey($metadata->keyFromNormalizedId($normalizedId), $this->scopeColumns($metadata, $scope))
             ->expectAbsent();
+    }
+
+    /**
+     * @internal Group decision reads by their mapped scope.
+     * @param class-string $stateClass
+     * @param array<string,mixed> $scope
+     */
+    public function scopeFingerprint(string $stateClass, array $scope): string
+    {
+        $metadata = $this->metadataRegistry->metadataFor($stateClass);
+        return $this->rowSets
+            ->tableFor($metadata)
+            ->mappingForCoordination()
+            ->scope($this->scopeColumns($metadata, $scope))
+            ->fingerprint();
     }
 
     /**

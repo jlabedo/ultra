@@ -45,7 +45,7 @@ $container->compile();
 $db = DriverManager::getConnection(['driver' => 'pdo_pgsql']);
 $container->set(Connection::class, $db);
 $events = $container->get(EventStore::class);
-if (!$events instanceof EventStore || [] !== $events->load(StreamQuery::none())->events) {
+if (!$events instanceof EventStore || [] !== $events->load(StreamQuery::none())->await()->events) {
     throw new LogicException('The compiled PostgreSQL Event Store must support an empty query.');
 }
 $container->get(RefreshWorker::class);

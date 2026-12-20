@@ -102,7 +102,7 @@ final class QueryGuardTest extends RowSetTestCase
         ]);
         $fixture->seed(['id' => 'item', 'units' => 10, 'status' => 'open']);
         $row = $rows->withKey('item')->incrementColumn('units', -3, when: $condition);
-        static::assertSame(['units' => 7], $row->observe(['units']));
+        static::assertSame(['units' => 7], $row->observe(['units'])->await());
 
         try {
             $unit->queryGuard('by_units')->observe(7, static fn(): never => static::fail('Query must not run.'));

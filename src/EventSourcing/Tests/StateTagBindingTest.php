@@ -56,7 +56,7 @@ final class StateTagBindingTest extends EventSourcedStateFunctionalTestCase
             ->withClass($state)
             ->boot();
         $this->expectException($exception);
-        $container->eventSourcedStateStore()->load($state, ...$identifiers);
+        $container->eventSourcedStateStore()->load($state, ...$identifiers)->await();
     }
 
     /** @return iterable<string, array{class-string, list<DomainIdentifier>, class-string<\Throwable>}> */

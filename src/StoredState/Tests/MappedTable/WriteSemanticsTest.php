@@ -40,7 +40,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             $expected[$id] = [
                 'payload' => ['keep' => [1, 2], 'nested' => new \stdClass(), 'reason' => null, $key => 4 + $delta],
             ];
-            static::assertEquals($expected[$id], $row->get(['payload']));
+            static::assertEquals($expected[$id], $row->get(['payload'])->await());
         }
         $empty->late = true;
         $fixture->flush();
@@ -78,7 +78,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         $row = $fixture->rows->withKey('doc')->updateIfPresent()->incrementJsonKey('payload', 'n', $delta);
 
         try {
-            $row->get(['payload']);
+            $row->get(['payload'])->await();
             static::fail('A buffered read must reject the invalid document.');
         } catch (\InvalidArgumentException|\OverflowException $exception) {
             $this->expectException('postgres' === $backend ? PostgresException::class : $exception::class);
@@ -96,7 +96,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             ->updateIfPresent()
             ->mergeJsonObject('payload', ['n' => PHP_INT_MAX])
             ->incrementJsonKey('payload', 'n', 1);
-        static::assertNull($missing->get(['payload']));
+        static::assertNull($missing->get(['payload'])->await());
         $fixture->flush();
         static::assertFalse($fixture->stored('doc'));
 
@@ -148,7 +148,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             'absent' => ['payload' => ['attempts' => 0]],
         ];
         foreach ($expected as $id => $document) {
-            static::assertEquals($document, $rows->withKey($id)->get(['payload']));
+            static::assertEquals($document, $rows->withKey($id)->get(['payload'])->await());
             static::assertFalse($fixture->stored($id, ['payload']));
         }
         $fixture->flush();
@@ -168,7 +168,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             $new->incrementJsonKey('payload', 'attempts', 1);
             static::fail('A new document needs an initial counter.');
         } catch (\InvalidArgumentException) {
-            static::assertSame([], $new->get(['payload']));
+            static::assertSame([], $new->get(['payload'])->await());
         }
         $new->mergeJsonObject('payload', ['attempts' => 0])->incrementJsonKey('payload', 'attempts', 1);
         $fixture->flush();
@@ -210,7 +210,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             ->incrementColumn('units', 1, when: RowCondition::equals('status', 'draft'))
             ->setColumn('active', true, when: RowCondition::atLeast('units', 3));
 
-        static::assertSame(['active' => true], $changed->get(['active']));
+        static::assertSame(['active' => true], $changed->get(['active'])->await());
         static::assertSame(['active' => null], $fixture->stored('changed', ['active']));
         $fixture->flush();
 
@@ -234,7 +234,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             ->withKey('row')
             ->incrementColumn('units', 1, when: RowCondition::equals('status', 'draft'))
             ->incrementColumn('units', 2);
-        static::assertSame(['units' => 4], $row->get(['units']));
+        static::assertSame(['units' => 4], $row->get(['units'])->await());
 
         $fixture->seed(['id' => 'row', 'status' => 'draft', 'units' => 10, 'event_count' => 0]);
         $fixture->flush();
@@ -370,7 +370,7 @@ final class WriteSemanticsTest extends RowSetTestCase
                 $row->incrementColumn('event_count', $limit <=> 0);
                 static::fail('The accumulated delta must stay within the integer range.');
             } catch (\OverflowException) {
-                static::assertSame(['event_count' => $limit], $row->get(['event_count']));
+                static::assertSame(['event_count' => $limit], $row->get(['event_count'])->await());
             }
         }
     }
@@ -530,7 +530,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         $rows = $fixture->rows;
         $rows->withKey('row')->expectColumnValue('status', 'old')->delete();
         $rows->withKey('row')->{$operation}()->setColumn('status', 'new');
-        static::assertSame(['status' => 'new'], $rows->withKey('row')->get(['status', 'note']));
+        static::assertSame(['status' => 'new'], $rows->withKey('row')->get(['status', 'note'])->await());
         $fixture->flush();
         static::assertSame(['status' => 'new', 'note' => null], $fixture->stored('row', ['status', 'note']));
         $rows->clear();
@@ -617,7 +617,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertFalse($fixture->stored('cancelled'));
         static::assertFalse($fixture->stored('removed'));
         static::assertSame(['status' => 'replacement'], $fixture->stored('existing', ['status']));
-        static::assertNull($rows->withKey('existing')->get(['note'])['note'] ?? null);
+        static::assertNull($rows->withKey('existing')->get(['note'])->await()['note'] ?? null);
         static::assertSame(['status' => 'replacement'], $fixture->stored('missing', ['status']));
     }
 

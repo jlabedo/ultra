@@ -89,10 +89,16 @@ final class ContainerAssemblyTest extends DecisionTestCase
             $container->get('test.mediator')->send($command),
         );
         if ('stored' !== $family) {
-            static::assertCount(1, $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->events);
+            static::assertCount(
+                1,
+                $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events,
+            );
         }
         if ('events' !== $family) {
-            static::assertEquals($state, $container->get('test.state_store')->load(DecisionOrderState::class, 'order'));
+            static::assertEquals(
+                $state,
+                $container->get('test.state_store')->load(DecisionOrderState::class, 'order')->await(),
+            );
         }
         if ('mixed' === $family) {
             $foreignState = new DecisionOrderState('foreign', 'ignored');
@@ -100,17 +106,20 @@ final class ContainerAssemblyTest extends DecisionTestCase
                 $foreignState,
                 $container->get('test.mediator')->send(new InspectDecisionCourse('course', $foreignState)),
             );
-            static::assertEquals($foreignState, $container->get('test.state_store')->load(
-                DecisionOrderState::class,
-                'foreign',
-            ));
+            static::assertEquals(
+                $foreignState,
+                $container->get('test.state_store')->load(DecisionOrderState::class, 'foreign')->await(),
+            );
             $foreignEvent = new CourseCreated('foreign', 'Published', 1);
             static::assertSame(
                 $foreignEvent,
                 $container->get('test.mediator')->send(new InspectDecisionOrder('order', $foreignEvent)),
             );
             static::assertSame([$event, $foreignEvent], $bus->events);
-            static::assertCount(2, $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->events);
+            static::assertCount(
+                2,
+                $container->get(InMemoryEventStore::class)->load(StreamQuery::all())->await()->events,
+            );
         }
     }
 

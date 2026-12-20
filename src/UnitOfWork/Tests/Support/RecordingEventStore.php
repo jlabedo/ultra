@@ -10,6 +10,8 @@ use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 
 final class RecordingEventStore implements EventStore
 {
@@ -18,13 +20,14 @@ final class RecordingEventStore implements EventStore
     /** @var list<list<Event>> */
     public array $appendCalls = [];
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
-        return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query);
+    ): Future {
+        return Futures::value(new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query));
     }
 
     public function append(array $events, AppendCondition ...$appendConditions): void

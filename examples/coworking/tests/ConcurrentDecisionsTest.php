@@ -195,7 +195,7 @@ final class ConcurrentDecisionsTest extends CoworkingKernelTestCase
             fn() => $second->registerMember('m2', 'acme', 'ada@example.test'),
         );
 
-        $events = self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events;
+        $events = self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->await()->events;
         self::assertCount(2, $events);
         self::assertSame('m2', $events[1]->domainIds['member']);
         self::assertStringNotContainsString('@', serialize($events));

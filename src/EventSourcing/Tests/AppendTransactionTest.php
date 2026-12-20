@@ -21,12 +21,12 @@ final class AppendTransactionTest extends StorageTestCase
         $fixture = $this->fixture($backend);
         $store = $fixture->store;
         $query = StreamQuery::forStream(new DomainIdentifier('course', 'c1'));
-        $stale = $store->load($query)->appendCondition();
+        $stale = $store->load($query)->await()->appendCondition();
         $connection = $fixture->connection;
         $connection->beginTransaction();
         try {
             $store->append([self::event('created', ['course' => 'c1'])], $stale);
-            $fresh = $store->load($query)->appendCondition();
+            $fresh = $store->load($query)->await()->appendCondition();
             $conditions = array_fill(0, 256, $fresh);
             $conditions[] = $stale;
             try {
@@ -37,13 +37,13 @@ final class AppendTransactionTest extends StorageTestCase
             }
 
             $store->append([self::event('renamed', ['course' => 'c1'])], $fresh);
-            $result = $store->load($query);
+            $result = $store->load($query)->await();
             static::assertSame([1, 2], $result->sequences);
             static::assertSame(['created', 'renamed'], array_column($result->events, 'eventType'));
         } finally {
             $connection->rollBack();
         }
-        static::assertSame([], $store->load($query)->events);
+        static::assertSame([], $store->load($query)->await()->events);
     }
 
     #[DataProvider('postgresBackends')]
@@ -58,16 +58,16 @@ final class AppendTransactionTest extends StorageTestCase
             self::event('renamed', ['course' => 'c1']),
         ]);
         static::assertTrue($connection->isTransactionActive());
-        $own = $fixture->store->load($query, batchSize: 1);
+        $own = $fixture->store->load($query, batchSize: 1)->await();
         static::assertSame([1], $own->sequences);
-        static::assertSame([1], $fixture->store->load($query, to: $own->checkpoint)->sequences);
-        static::assertSame([2], $fixture->store->load($query, from: $own->checkpoint)->sequences);
-        static::assertCount(2, $fixture->store->load($query)->events);
+        static::assertSame([1], $fixture->store->load($query, to: $own->checkpoint)->await()->sequences);
+        static::assertSame([2], $fixture->store->load($query, from: $own->checkpoint)->await()->sequences);
+        static::assertCount(2, $fixture->store->load($query)->await()->events);
         $connection->rollBack();
-        static::assertSame([], $fixture->store->load($query)->events);
+        static::assertSame([], $fixture->store->load($query)->await()->events);
         $fixture->store->append([self::event('created', ['course' => 'c1'])]);
         static::assertFalse($connection->isTransactionActive());
-        static::assertCount(1, $fixture->store->load($query)->events);
+        static::assertCount(1, $fixture->store->load($query)->await()->events);
         try {
             $fixture->store->append([
                 self::event('renamed', ['course' => 'c1']),
@@ -77,6 +77,6 @@ final class AppendTransactionTest extends StorageTestCase
         } catch (\JsonException) {
         }
         static::assertFalse($connection->isTransactionActive());
-        static::assertCount(1, $fixture->store->load($query)->events);
+        static::assertCount(1, $fixture->store->load($query)->await()->events);
     }
 }

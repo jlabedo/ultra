@@ -134,7 +134,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
             self::assertSame('Failed flush.', $failure->getMessage());
         }
 
-        self::assertCount(1, $fixture->store->load(StreamQuery::all())->events);
+        self::assertCount(1, $fixture->store->load(StreamQuery::all())->await()->events);
         self::assertSame([], $model->rows());
         self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(*) FROM cache_refresh_tag_cursor'));
         self::assertSame(0, (int) $fixture->connection->fetchOne('SELECT count(tag) FROM cache_refresh_request'));
@@ -166,7 +166,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
 
         $source = $container->get('test.late');
         $source->write = static function () use ($fixture, $model): void {
-            self::assertCount(2, $fixture->store->load(StreamQuery::all())->events);
+            self::assertCount(2, $fixture->store->load(StreamQuery::all())->await()->events);
             self::assertSame([], self::applied($model));
         };
         $fixture->transactions->transactional(function () use ($runner, $container, $model, $fixture): void {

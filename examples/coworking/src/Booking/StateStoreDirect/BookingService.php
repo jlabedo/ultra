@@ -33,7 +33,7 @@ final readonly class BookingService
     {
         $this->unitOfWork->run(function () use ($companyId, $name, $monthlyMinutes): void {
             Violations::throwIfAny([
-                null !== $this->states->observe(Company::class, $companyId)
+                null !== $this->states->observe(Company::class, $companyId)->await()
                     ? new Violation('company.already_registered', 'Company already exists.')
                     : null,
             ]);
@@ -54,7 +54,7 @@ final readonly class BookingService
         $email = BookingPolicy::normalizeEmail($email);
         $this->unitOfWork->run(function () use ($memberId, $companyId, $email): void {
             Violations::throwIfAny([
-                null !== $this->states->observe(Member::class, $memberId)
+                null !== $this->states->observe(Member::class, $memberId)->await()
                     ? new Violation('member.already_registered', 'Member already exists.')
                     : null,
                 $this->states->observeQuery(fn(): bool => $this->bookings->emailTaken($email), 'member email ' . $email)
@@ -71,7 +71,7 @@ final readonly class BookingService
     {
         $this->unitOfWork->run(function () use ($roomId, $name): void {
             Violations::throwIfAny([
-                null !== $this->states->observe(Room::class, $roomId)
+                null !== $this->states->observe(Room::class, $roomId)->await()
                     ? new Violation('room.already_opened', 'Room already exists.')
                     : null,
             ]);
@@ -123,7 +123,7 @@ final readonly class BookingService
             $now = $this->clock->instant();
             $booking = $this->booking($bookingId);
             $company = $this->company($booking->companyId);
-            $room = $this->states->observe(Room::class, $roomId);
+            $room = $this->states->observe(Room::class, $roomId)->await();
             Violations::throwIfAny([
                 null === $room ? new Violation('room.not_found', 'Room does not exist.') : null,
             ]);
@@ -157,7 +157,7 @@ final readonly class BookingService
     public function closeRoomForDay(string $roomId, PlainDate $day): void
     {
         $this->unitOfWork->run(function () use ($roomId, $day): void {
-            $room = $this->states->observe(Room::class, $roomId);
+            $room = $this->states->observe(Room::class, $roomId)->await();
             if (null === $room) {
                 return;
             }
@@ -175,16 +175,16 @@ final readonly class BookingService
         }
         foreach ($occurrences as ['id' => $bookingId]) {
             Violations::throwIfAny([
-                null !== $this->states->observe(Booking::class, $bookingId)
+                null !== $this->states->observe(Booking::class, $bookingId)->await()
                     ? new Violation('booking.already_exists', 'Booking already exists.')
                     : null,
             ]);
         }
-        $member = $this->states->observe(Member::class, $memberId);
+        $member = $this->states->observe(Member::class, $memberId)->await();
         Violations::throwIfAny([
             null === $member ? new Violation('member.not_found', 'Member does not exist.') : null,
         ]);
-        $room = $this->states->observe(Room::class, $roomId);
+        $room = $this->states->observe(Room::class, $roomId)->await();
         Violations::throwIfAny([
             null === $room ? new Violation('room.not_found', 'Room does not exist.') : null,
         ]);
@@ -216,7 +216,7 @@ final readonly class BookingService
 
     private function company(string $companyId): Company
     {
-        $company = $this->states->observe(Company::class, $companyId);
+        $company = $this->states->observe(Company::class, $companyId)->await();
         Violations::throwIfAny([
             null === $company ? new Violation('company.not_found', 'Company does not exist.') : null,
         ]);
@@ -226,7 +226,7 @@ final readonly class BookingService
 
     private function booking(string $bookingId): Booking
     {
-        $booking = $this->states->observe(Booking::class, $bookingId);
+        $booking = $this->states->observe(Booking::class, $bookingId)->await();
         Violations::throwIfAny([
             null === $booking ? new Violation('booking.not_found', 'Booking does not exist.') : null,
         ]);

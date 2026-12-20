@@ -8,6 +8,7 @@ use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Rows;
 use Ultra\Postgres\Session;
 
 /** @internal Checks append conditions after the lock strategy has acquired its locks. */
@@ -72,12 +73,13 @@ final readonly class AppendConditionCheck
         }
 
         // CASE evaluates conditions in order and returns the first stale query's position.
-        $conflict = (int) $connection
+        $connection
             ->query('SELECT CASE ' . implode(' ', $checks) . ' ELSE 0 END', $params)
-            ->await()
-            ->fetchOne();
-        if (0 !== $conflict) {
-            throw new ConcurrencyException($queries[$conflict - 1]->describe());
-        }
+            ->then(static function (Rows $result) use ($queries, $connection): void {
+                $conflict = (int) $result->fetchOne();
+                if (0 !== $conflict) {
+                    throw new ConcurrencyException($queries[$conflict - 1]->describe(), $connection->pipelineError);
+                }
+            });
     }
 }

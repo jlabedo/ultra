@@ -217,12 +217,12 @@ final class QueryReadOrderingTest extends StateStoreTestCase
         $scope = 'one';
         $reads = [];
         $guard->observe($scope, static function () use ($fixture, &$reads): int {
-            $count = count($fixture->store->load(OrderWithLinesState::class, 'one')->lines);
+            $count = count($fixture->store->load(OrderWithLinesState::class, 'one')->await()->lines);
             $reads[] = $count;
 
             return $count;
         });
-        $store->observe(OrderWithLinesState::class, 'one');
+        $store->observe(OrderWithLinesState::class, 'one')->await();
         $store->delete(OrderWithLinesState::class, 'one');
         try {
             $guard->observe(
@@ -237,7 +237,7 @@ final class QueryReadOrderingTest extends StateStoreTestCase
         $fixture->flush($registry);
         static::assertSame([1, 1], $reads);
         $registry->clear();
-        static::assertNull($store->load(OrderWithLinesState::class, 'one'));
+        static::assertNull($store->load(OrderWithLinesState::class, 'one')->await());
     }
 }
 

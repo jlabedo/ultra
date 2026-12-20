@@ -52,7 +52,7 @@ try {
     $app->get(UnitOfWork::class)->run(static fn() => $app->get('test.event_store')->append([
         new Event('consumer.created', ['name' => 'sample'], ['consumer' => 'sample']),
     ]));
-    $events = $boot($bundle)->get('test.event_store')->load(StreamQuery::all())->events;
+    $events = $boot($bundle)->get('test.event_store')->load(StreamQuery::all())->await()->events;
     if (1 !== count($events) || ['name' => 'sample'] !== $events[0]->payload) {
         throw new LogicException('Expected the compiled container to reuse the in-memory event store.');
     }

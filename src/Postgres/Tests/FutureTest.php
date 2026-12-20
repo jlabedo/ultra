@@ -10,11 +10,42 @@ use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
 use Ultra\Postgres\Connection;
 use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 use Ultra\Postgres\PostgresException;
 use Ultra\Postgres\Result;
 
 final class FutureTest extends PostgresTestCase
 {
+    public function test_dependent_queries_run_after_driver_validation_and_retain_their_outcome(): void
+    {
+        $db = new Connection($this->dsn);
+        $calls = 0;
+        $reads = Futures::all([
+            'first' => $db->query('SELECT 1')->then(static fn(Result $row): int => $row->fetchOne()),
+            'second' => Futures::value(2),
+        ]);
+        $sum = Futures::after($reads, static function (array $values) use ($db, &$calls): int {
+            ++$calls;
+            return $db->query('SELECT ?::int + ?::int', [$values['first'], $values['second']])->await()->fetchOne();
+        });
+        self::assertSame(0, $calls);
+        self::assertSame(6, $sum->then(static fn(int $value): int => 2 * $value)->await());
+        self::assertSame(3, $sum->await());
+        self::assertSame(1, $calls);
+
+        $failed = Futures::after($reads, static fn() => throw new RuntimeException('invalid read'));
+        $failure = null;
+        for ($i = 0; $i < 2; ++$i) {
+            try {
+                $failed->await();
+                self::fail('The failed continuation must throw on every await.');
+            } catch (RuntimeException $error) {
+                $failure ??= $error;
+                self::assertSame($failure, $error);
+            }
+        }
+    }
+
     public function test_native_operations_finish_pending_work_and_keep_the_same_session(): void
     {
         $db = new Connection($this->dsn);

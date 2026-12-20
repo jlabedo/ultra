@@ -66,7 +66,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     $connection->rollBack();
                     $writer->append([$event]);
                     // PostgreSQL would leave a hole if the failed insert had called nextval().
-                    self::assertSame([1], $store->load($query)->sequences);
+                    self::assertSame([1], $store->load($query)->await()->sequences);
                 } finally {
                     $other->close();
                 }
@@ -99,7 +99,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                 );
                 $query = StreamQuery::forStream(new DomainIdentifier('courseId', 'course-123'))->ofTypes('subscribed');
                 $append = static function (EventStore $target, string $mode, string $actor) use ($query): void {
-                    $conditions = 'write' === $mode ? [] : [$target->load($query)->appendCondition()];
+                    $conditions = 'write' === $mode ? [] : [$target->load($query)->await()->appendCondition()];
                     $event = 'read' === $mode
                         ? new Event('decided', [], ['decisionId' => $actor])
                         : new Event('subscribed', [], ['courseId' => 'course-123']);
@@ -131,7 +131,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
 
                     $connection->rollBack();
                     $append($otherStore, $requestedMode, 'competitor');
-                    self::assertCount(1, $store->load(StreamQuery::all())->events);
+                    self::assertCount(1, $store->load(StreamQuery::all())->await()->events);
                 } finally {
                     PostgresConnectionSupport::resetSharedConnection($other);
                     $other->close();
@@ -223,7 +223,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
 
                 self::assertSame('ok', $wAOutcome->value(), $wA->stderr());
                 self::assertSame('concurrency_exception', $wBOutcome->value(), $wB->stderr());
-                self::assertCount(2, $store->load($query)->events);
+                self::assertCount(2, $store->load($query)->await()->events);
             },
             $implementation,
             $lockStrategy,
@@ -310,8 +310,8 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     self::assertSame('ok', $wBOutcome->value(), $wB->stderr());
                 }
 
-                self::assertCount(2, $store->load($studentOneQuery)->events);
-                self::assertCount(1, $store->load($studentTwoQuery)->events);
+                self::assertCount(2, $store->load($studentOneQuery)->await()->events);
+                self::assertCount(1, $store->load($studentTwoQuery)->await()->events);
             },
             $implementation,
             $lockStrategy,
@@ -388,7 +388,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                 self::assertSame('ok', $wBOutcome->value(), $wB->stderr());
 
                 // Load the combined query now: A's event is invisible (uncommitted), so we see only B's.
-                $staleResult = $store->load($combinedQuery);
+                $staleResult = $store->load($combinedQuery)->await();
                 self::assertCount(1, $staleResult->events);
 
                 // Release A — its event commits with a lower sequence number than B's.
@@ -403,7 +403,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                 } catch (ConcurrencyException) {
                 }
 
-                self::assertCount(2, $store->load($combinedQuery)->events);
+                self::assertCount(2, $store->load($combinedQuery)->await()->events);
             },
             $implementation,
             $lockStrategy,
@@ -448,7 +448,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                         $implementation,
                         lockStrategy: $lockStrategy,
                     );
-                    $condition = $workerStore->load($query)->appendCondition();
+                    $condition = $workerStore->load($query)->await()->appendCondition();
                     checkpoint('loaded');
                     try {
                         $workerStore->append([$event], $condition);
@@ -488,7 +488,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     ),
                     $diagnostic,
                 );
-                self::assertCount(2, $store->load($query)->events);
+                self::assertCount(2, $store->load($query)->await()->events);
             },
             $implementation,
             $lockStrategy,
@@ -539,7 +539,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
 
             $appendConditions = [];
             if (null !== $appendQuery) {
-                $appendConditions = [$store->load($appendQuery)->appendCondition()];
+                $appendConditions = [$store->load($appendQuery)->await()->appendCondition()];
             }
 
             $connection->beginTransaction();
@@ -592,7 +592,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
 
             $appendConditions = [];
             if (null !== $appendQuery) {
-                $appendConditions = [$store->load($appendQuery)->appendCondition()];
+                $appendConditions = [$store->load($appendQuery)->await()->appendCondition()];
             }
 
             checkpoint('attempting'); // brief pause — master releases this immediately

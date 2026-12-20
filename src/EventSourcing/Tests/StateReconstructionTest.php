@@ -69,11 +69,13 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
             ]);
 
         $stateStore = $container->eventSourcedStateStore();
-        $state = $stateStore->load(
-            CourseStudentActivityState::class,
-            new StreamIdentifier('course', 'course-1'),
-            new StreamIdentifier('student', 'student-1'),
-        );
+        $state = $stateStore
+            ->load(
+                CourseStudentActivityState::class,
+                new StreamIdentifier('course', 'course-1'),
+                new StreamIdentifier('student', 'student-1'),
+            )
+            ->await();
 
         static::assertInstanceOf(CourseStudentActivityState::class, $state);
         static::assertSame(25, $state->maxCapacity);
@@ -111,11 +113,13 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
             ]);
 
         $stateStore = $container->eventSourcedStateStore();
-        $state = $stateStore->load(
-            SubscriptionPairStatusState::class,
-            new StreamIdentifier('course', 'course-1'),
-            new StreamIdentifier('student', 'student-1'),
-        );
+        $state = $stateStore
+            ->load(
+                SubscriptionPairStatusState::class,
+                new StreamIdentifier('course', 'course-1'),
+                new StreamIdentifier('student', 'student-1'),
+            )
+            ->await();
 
         static::assertSame(['matched'], $state->statuses);
     }
@@ -157,11 +161,13 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
                 ->loader(SubscriptionPairStatusState::class),
         ], $loadingStore);
 
-        $state = $stateStore->load(
-            SubscriptionPairStatusState::class,
-            new StreamIdentifier('course', 'course-1'),
-            new StreamIdentifier('student', 'student-1'),
-        );
+        $state = $stateStore
+            ->load(
+                SubscriptionPairStatusState::class,
+                new StreamIdentifier('course', 'course-1'),
+                new StreamIdentifier('student', 'student-1'),
+            )
+            ->await();
 
         static::assertSame($statuses, $state->statuses);
         // The loader's foreach may still reference the last event when it asks the generator for the next page.
@@ -217,11 +223,15 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
 
         static::assertSame(
             [],
-            $stateStore->load(CourseRosterState::class, new StreamIdentifier('course', 'course-1'))->studentIds,
+            $stateStore
+                ->load(CourseRosterState::class, new StreamIdentifier('course', 'course-1'))
+                ->await()->studentIds,
         );
         static::assertSame(
             ['grace', 'ada'],
-            $stateStore->load(CourseRosterState::class, new StreamIdentifier('course', 'course-2'))->studentIds,
+            $stateStore
+                ->load(CourseRosterState::class, new StreamIdentifier('course', 'course-2'))
+                ->await()->studentIds,
         );
     }
 
@@ -237,6 +247,8 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
             {
                 return new \stdClass();
             }
+
+            public function apply(object $state, iterable $events, StreamQuery $query): void {}
         };
 
         $stateStore = new EventSourcedStateStore([
@@ -250,11 +262,13 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
             . ' because no event store was configured.',
         );
 
-        $stateStore->load(
-            CourseStudentActivityState::class,
-            new StreamIdentifier('course', 'course-1'),
-            new StreamIdentifier('student', 'student-1'),
-        );
+        $stateStore
+            ->load(
+                CourseStudentActivityState::class,
+                new StreamIdentifier('course', 'course-1'),
+                new StreamIdentifier('student', 'student-1'),
+            )
+            ->await();
     }
 
     public function test_it_throws_for_unknown_event_sourced_entities(): void
@@ -266,7 +280,7 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
 
         $this->expectException(UnknownEventSourcedEntityException::class);
 
-        $stateStore->load($unknownStateClass::class);
+        $stateStore->load($unknownStateClass::class)->await();
     }
 
     /** @return UltraLight<EventSourcedStateTestContainer> */

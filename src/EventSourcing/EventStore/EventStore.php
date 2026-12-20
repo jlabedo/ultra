@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\EventStore;
 
 use Ultra\EventStore\Exception\ConcurrencyException;
+use Ultra\Postgres\Future;
 
 /**
  * Stores events and exposes checkpointed reads plus optimistic concurrency over stream queries.
@@ -16,22 +17,23 @@ interface EventStore
      *
      * batchSize bounds persisted events; a unit of work can add pending events to the final page.
      * Use LoadResult::hasMore to decide whether to continue from the returned checkpoint.
+     * @return Future<LoadResult>
      */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult;
+    ): Future;
 
     /**
      * Load one catch-up page per input, preserving keys. An explicit batch size applies per read.
      * By default the 1,000-event budget is divided between reads, with at least one event each.
      * @template K of array-key
      * @param array<K, StreamRead> $reads
-     * @return array<K, LoadResult>
+     * @return Future<array<K, LoadResult>>
      */
-    public function loadMany(array $reads, ?int $batchSize = null): array;
+    public function loadMany(array $reads, ?int $batchSize = null): Future;
 
     /**
      * Append events to the store. An empty batch still checks any supplied conditions.

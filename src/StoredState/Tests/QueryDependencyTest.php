@@ -96,7 +96,7 @@ final class QueryDependencyTest extends TestCase
     {
         [$database, $store, $registry, $guard, $trace, $roles, $permissions] = $this->fixture();
         $id = new GuardRoleId('acme', 'editor');
-        $store->observe(GuardRole::class, $id);
+        $store->observe(GuardRole::class, $id)->await();
         $items = match ($mutation) {
             'add' => [new GuardPermission('read'), new GuardPermission('write')],
             'update' => [new GuardPermission('read', 'updated')],
@@ -131,10 +131,10 @@ final class QueryDependencyTest extends TestCase
         $registry->clear();
         static::assertFalse($registry->hasPendingChanges());
         if ('delete' === $mutation) {
-            static::assertNull($store->load(GuardRole::class, $id));
-            static::assertSame([], $permissions->rowsForOwner($owner));
+            static::assertNull($store->load(GuardRole::class, $id)->await());
+            static::assertSame([], $permissions->rowsForOwner($owner)->await());
         } else {
-            static::assertCount(count($items), $store->load(GuardRole::class, $id)->permissions);
+            static::assertCount(count($items), $store->load(GuardRole::class, $id)->await()->permissions);
         }
     }
 
@@ -142,7 +142,7 @@ final class QueryDependencyTest extends TestCase
     {
         [$database, $store, $registry, $guard, $trace, $roles] = $this->fixture();
         $id = new GuardRoleId('acme', 'editor');
-        $store->observe(GuardRole::class, $id);
+        $store->observe(GuardRole::class, $id)->await();
         // Only a root property changes. Do not enqueue collection reconciliation.
         $roles->withKey(new \Ultra\MappedTable\MappedKey(['tenant_id' => 'acme', 'role_id' => 'editor']))->setColumn(
             'note',
@@ -170,7 +170,7 @@ final class QueryDependencyTest extends TestCase
         $guard->observe('acme', static function () use (&$result): bool {
             return $result;
         });
-        $store->observe(GuardRole::class, $id);
+        $store->observe(GuardRole::class, $id)->await();
         if ($delete) {
             $store->delete(GuardRole::class, $id);
         } else {
@@ -187,7 +187,7 @@ final class QueryDependencyTest extends TestCase
             $database->rollBack();
         }
         $registry->clear();
-        $role = $store->load(GuardRole::class, $id);
+        $role = $store->load(GuardRole::class, $id)->await();
         static::assertTrue($role->active);
         static::assertCount(1, $role->permissions);
     }

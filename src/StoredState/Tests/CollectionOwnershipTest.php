@@ -12,35 +12,82 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class CollectionOwnershipTest extends StateStoreTestCase
 {
     #[DataProvider('backends')]
+    public function test_grouped_reads_keep_composite_owners_distinct_and_protect_empty_membership(string $backend): void
+    {
+        $fixture = $this->stateFixture($backend, [CompositeOrderState::class]);
+        $store = $fixture->store;
+        $first = new CompositeOrderState(new CompositeOrderId('a', '1'), [
+            new CompositeLineState(new CompositeLineId('s', 'blue'), 3),
+        ]);
+        $second = new CompositeOrderState(new CompositeOrderId('b', '1'), []);
+        $other = new CompositeOrderState(new CompositeOrderId('a', '2'), [
+            new CompositeLineState(new CompositeLineId('s', 'blue'), 5),
+        ]);
+        foreach ([$first, $second, $other] as $order) {
+            $store->save($order);
+        }
+        static::assertEquals(
+            [$other, $second, $first],
+            $store
+                ->loadMany(CompositeOrderState::class, [
+                    $other->orderId,
+                    $second->orderId,
+                    $first->orderId,
+                ])
+                ->await(),
+        );
+        $fixture->flush();
+        $missing = new CompositeOrderId('b', '2');
+        $ids = [$second->orderId, $missing, $first->orderId, $second->orderId];
+        static::assertEquals(
+            [$second, null, $first, $second],
+            $store->loadMany(CompositeOrderState::class, $ids)->await(),
+        );
+        static::assertFalse($fixture->unitOfWork->hasPendingChanges());
+
+        $observed = $store->observeMany(CompositeOrderState::class, [$second->orderId, $first->orderId]);
+        $read = $store->load(CompositeOrderState::class, $other->orderId);
+        static::assertEquals($other, $read->await());
+        static::assertEquals([$second, $first], $observed->await());
+        static::assertTrue($fixture->unitOfWork->hasPendingChanges());
+
+        [$competitor, $unit] = $fixture->newStore([CompositeOrderState::class]);
+        $competitor->save(new CompositeOrderState($second->orderId, $first->lines));
+        $fixture->flush($unit);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
     public function test_successful_flush_consumes_owned_changes_and_allows_a_new_decision(string $backend): void
     {
         $fixture = $this->stateFixture($backend, [OrderWithLinesState::class]);
         $store = $fixture->store;
         $registry = $fixture->unitOfWork;
         $initial = new OrderWithLinesState('one', 'pending', [new OrderLineState('first', 'SKU', 1)]);
-        $store->observe(OrderWithLinesState::class, 'one');
+        $store->observe(OrderWithLinesState::class, 'one')->await();
         $store->save($initial);
         $fixture->flush();
         static::assertFalse($registry->hasPendingChanges());
-        static::assertEquals($initial, $store->observe(OrderWithLinesState::class, 'one'));
+        static::assertEquals($initial, $store->observe(OrderWithLinesState::class, 'one')->await());
 
         $changed = new OrderWithLinesState('one', 'paid', [new OrderLineState('second', 'NEW', 2)]);
         $store->save($changed);
         $fixture->flush();
         $fixture->flush();
         static::assertFalse($registry->hasPendingChanges());
-        static::assertEquals($changed, $store->load(OrderWithLinesState::class, 'one'));
+        static::assertEquals($changed, $store->load(OrderWithLinesState::class, 'one')->await());
 
         $store->delete(OrderWithLinesState::class, 'one');
         $fixture->flush();
         $fixture->flush();
         static::assertFalse($registry->hasPendingChanges());
-        static::assertNull($store->observe(OrderWithLinesState::class, 'one'));
+        static::assertNull($store->observe(OrderWithLinesState::class, 'one')->await());
         // A completed deletion must not reject a new save or retain collection deletion ordering.
         $store->save($initial);
         $fixture->flush();
         static::assertFalse($registry->hasPendingChanges());
-        static::assertEquals($initial, $store->load(OrderWithLinesState::class, 'one'));
+        static::assertEquals($initial, $store->load(OrderWithLinesState::class, 'one')->await());
     }
 
     public function test_collection_combines_composite_owner_and_item_keys(): void
@@ -61,7 +108,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         ]);
         static::assertSame(['quantity' => 2], $database->rowByKey('composite_order_lines', $lineKey, ['quantity']));
 
-        $loaded = $store->load(CompositeOrderState::class, new CompositeOrderId('tenant-1', 'order-42'));
+        $loaded = $store->load(CompositeOrderState::class, new CompositeOrderId('tenant-1', 'order-42'))->await();
         static::assertInstanceOf(CompositeOrderState::class, $loaded);
         static::assertCount(1, $loaded->lines);
         static::assertSame('blue', $loaded->lines[0]->lineId->variant);
@@ -93,7 +140,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             'quantity' => 9,
         ]);
 
-        $state = $store->load(OrderWithLinesState::class, 'order-123');
+        $state = $store->load(OrderWithLinesState::class, 'order-123')->await();
 
         static::assertInstanceOf(OrderWithLinesState::class, $state);
         static::assertSame('pending', $state->status);
@@ -189,8 +236,8 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             ]);
         }
         $state = 'observe' === $read
-            ? $store->observe(OrderWithLinesState::class, 'order-123')
-            : $store->load(OrderWithLinesState::class, 'order-123');
+            ? $store->observe(OrderWithLinesState::class, 'order-123')->await()
+            : $store->load(OrderWithLinesState::class, 'order-123')->await();
         static::assertInstanceOf(OrderWithLinesState::class, $state);
         if ('expect' === $read) {
             $store->expect($state);
@@ -216,7 +263,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         }
         $this->flush($database, $registry);
         $registry->clear();
-        static::assertSame([], $store->load(OrderWithLinesState::class, 'order-123')->lines);
+        static::assertSame([], $store->load(OrderWithLinesState::class, 'order-123')->await()->lines);
     }
 
     public static function itemValueDecisions(): iterable
@@ -244,9 +291,9 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         $fixture->flush();
 
         $order = match ($read) {
-            'observe' => $store->observe(OrderWithLinesState::class, 'one'),
-            'observeMany' => $store->observeMany(OrderWithLinesState::class, ['one'])[0],
-            'expect' => $store->load(OrderWithLinesState::class, 'one'),
+            'observe' => $store->observe(OrderWithLinesState::class, 'one')->await(),
+            'observeMany' => $store->observeMany(OrderWithLinesState::class, ['one'])->await()[0],
+            'expect' => $store->load(OrderWithLinesState::class, 'one')->await(),
         };
         static::assertEquals($initial, $order);
         if ('expect' === $read) {
@@ -271,7 +318,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             $fixture->flush();
         } finally {
             $fixture->unitOfWork->clear();
-            static::assertEquals($changed, $store->load(OrderWithLinesState::class, 'one'));
+            static::assertEquals($changed, $store->load(OrderWithLinesState::class, 'one')->await());
         }
     }
 
@@ -330,16 +377,16 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             $store->delete($state::class, $id);
             $store->delete($state::class, $id);
         }
-        static::assertNull($store->load($state::class, $id));
-        static::assertNull($store->observe($state::class, $id));
-        static::assertFalse($store->observeExists($state::class, $id));
+        static::assertNull($store->load($state::class, $id)->await());
+        static::assertNull($store->observe($state::class, $id)->await());
+        static::assertFalse($store->observeExists($state::class, $id)->await());
         static::assertTrue($fixture->unitOfWork->hasPendingChanges());
-        static::assertEquals($state, $committed->load($state::class, $id));
+        static::assertEquals($state, $committed->load($state::class, $id)->await());
 
         $fixture->flush();
         $fixture->unitOfWork->clear();
-        static::assertNull($store->load($state::class, $id));
-        static::assertEquals($other, $store->load($state::class, $otherId));
+        static::assertNull($store->load($state::class, $id)->await());
+        static::assertEquals($other, $store->load($state::class, $otherId)->await());
         $normalizedId = is_object($id) ? ['tenantId' => $id->tenantId, 'orderNumber' => $id->orderNumber] : $id;
         foreach ($fixture->metadata->metadataFor($state::class)->collections as $collection) {
             static::assertSame([], $fixture->collectionRows($collection, $normalizedId));
@@ -400,7 +447,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         }
         $fixture->store->delete(OrderWithLinesState::class, 'one');
         [$competitor, $registry] = $fixture->newStore([OrderWithLinesState::class]);
-        $competitor->observe(OrderWithLinesState::class, 'one');
+        $competitor->observe(OrderWithLinesState::class, 'one')->await();
         match ($change) {
             'root value', 'root value after buffered save' => $competitor->save(
                 new OrderWithLinesState('one', 'paid', $initial->lines),
@@ -431,7 +478,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         };
         $fixture->flush($registry);
         $registry->clear();
-        $expected = $competitor->load(OrderWithLinesState::class, 'one');
+        $expected = $competitor->load(OrderWithLinesState::class, 'one')->await();
         if ($conflict) {
             $this->expectException(ConcurrencyException::class);
         }
@@ -441,7 +488,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             $fixture->unitOfWork->clear();
             static::assertEquals(
                 $conflict ? $expected : null,
-                $fixture->store->load(OrderWithLinesState::class, 'one'),
+                $fixture->store->load(OrderWithLinesState::class, 'one')->await(),
             );
             if (!$conflict) {
                 static::assertSame(

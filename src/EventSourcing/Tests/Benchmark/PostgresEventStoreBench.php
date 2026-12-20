@@ -52,7 +52,7 @@ final class PostgresEventStoreBench
     #[Bench\Warmup(2)]
     public function benchReadPage(array $params): LoadResult
     {
-        return $this->lastRead = $this->store->load($this->query, batchSize: $params['pageSize']);
+        return $this->lastRead = $this->store->load($this->query, batchSize: $params['pageSize'])->await();
     }
 
     /** @param Parameters $params */
@@ -132,7 +132,7 @@ final class PostgresEventStoreBench
             $this->query = $scenarios[$params['scenario']]['query'];
             $expected = 'replay' === $params['readMode']
                 ? self::replay($oracle, $this->query, $params['pageSize'])
-                : $oracle->load($this->query, batchSize: $params['pageSize']);
+                : $oracle->load($this->query, batchSize: $params['pageSize'])->await();
             $this->expectedDigest = self::digest($expected->events);
             $this->expectedHasMore = $expected->hasMore;
             $this->prepareIndexes($params['indexState']);
@@ -215,7 +215,7 @@ final class PostgresEventStoreBench
         $events = [];
         $from = null;
         do {
-            $page = $store->load($query, from: $from, batchSize: $pageSize);
+            $page = $store->load($query, from: $from, batchSize: $pageSize)->await();
             array_push($events, ...$page->events);
             $from = $page->checkpoint;
         } while ($page->hasMore);

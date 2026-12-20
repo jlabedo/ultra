@@ -12,6 +12,8 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Storage\RowSetStorage;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -32,24 +34,24 @@ final class RecordingRowSetStorage implements RowSetStorage
         return ['id'];
     }
 
-    public function row(MappedKey $key, array $columns = []): array|false
+    public function row(MappedKey $key, array $columns = []): Future
     {
         ++$this->reads;
         $this->rowProjections[] = $columns;
-        return false;
+        return Futures::value(false);
     }
 
-    public function rows(array $columns = [], ?MappedKey $owner = null): array
+    public function rows(array $columns = [], ?MappedKey $owner = null): Future
     {
         ++$this->reads;
-        return [];
+        return Futures::value([]);
     }
 
-    public function rowsByKeys(array $keys, array $columns): array
+    public function rowsByKeys(array $keys, array $columns): Future
     {
         ++$this->reads;
 
-        return [];
+        return Futures::value([]);
     }
 
     /** @return array{MappedRowSet, MappedTableUnitOfWork} */

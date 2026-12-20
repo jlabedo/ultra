@@ -23,15 +23,16 @@ final readonly class GetTermsOfUseAcceptanceStatus
     #[Handles]
     public function handle(EventSourcedStateStore $stateStore): TermsOfUseAcceptanceStatus
     {
-        /** @var CurrentTermsOfUseState $terms */
         $terms = $stateStore->load(
             CurrentTermsOfUseState::class,
             new DomainIdentifier('terms', TermsOfUseIds::CURRENT),
         );
-
-        /** @var UserTermsOfUseAcceptanceState $user */
         $user = $stateStore->load(UserTermsOfUseAcceptanceState::class, new DomainIdentifier('user', $this->userId));
 
-        return new TermsOfUseAcceptanceStatus($this->userId, $terms->currentTermsOfUse(), $user->acceptedTermsOfUse());
+        return new TermsOfUseAcceptanceStatus(
+            $this->userId,
+            $terms->await()->currentTermsOfUse(),
+            $user->await()->acceptedTermsOfUse(),
+        );
     }
 }

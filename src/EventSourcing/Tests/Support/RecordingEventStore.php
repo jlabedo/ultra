@@ -10,6 +10,7 @@ use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Future;
 
 final class RecordingEventStore implements EventStore
 {
@@ -22,12 +23,13 @@ final class RecordingEventStore implements EventStore
         private readonly EventStore $inner,
     ) {}
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         return $this->inner->load($query, $from, $to, $batchSize);
     }
 

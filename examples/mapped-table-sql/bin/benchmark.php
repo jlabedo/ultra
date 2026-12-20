@@ -70,7 +70,7 @@ function execute_workload(
             case 'unchanged-250':
                 for ($id = 1; $id <= 250; ++$id) {
                     $row = $rows->withKey(['owner' => 'a', 'id' => $id]);
-                    if (['status' => 'draft'] !== $row->observe(['status'])) {
+                    if (['status' => 'draft'] !== $row->observe(['status'])->await()) {
                         throw new RuntimeException('Expected a draft item.');
                     }
                     $row->setColumn('status', 'draft');
@@ -78,7 +78,7 @@ function execute_workload(
                 break;
             case 'unchanged-batch-250':
                 $keys = array_map(static fn(int $id): array => ['owner' => 'a', 'id' => $id], range(1, 250));
-                foreach ($rows->observeMany($keys, ['status']) as $index => $row) {
+                foreach ($rows->observeMany($keys, ['status'])->await() as $index => $row) {
                     if (['status' => 'draft'] !== $row) {
                         throw new RuntimeException('Expected a draft item.');
                     }
@@ -86,7 +86,7 @@ function execute_workload(
                 }
                 break;
             case 'reconcile-200':
-                $keys = $rows->observeKeysForOwner(['owner' => 'a']);
+                $keys = $rows->observeKeysForOwner(['owner' => 'a'])->await();
                 if (100 !== count($keys)) {
                     throw new RuntimeException('Expected 100 observed keys.');
                 }

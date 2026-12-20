@@ -40,17 +40,20 @@ final class EventValuePersistenceTest extends StorageTestCase
         $store->append([
             new Event('unregistered.created', $payload, $domainIds, occurredAt: $occurredAt, metadata: $metadata),
             $updated,
-        ], $store->load($query)->appendCondition());
+        ], $store->load($query)->await()->appendCondition());
 
-        $page = $store->load($query);
+        $page = $store->load($query)->await();
         $events = $page->events;
-        static::assertSame($events[0]->metadata, $store->load($query, to: $page->checkpoint)->events[0]->metadata);
+        static::assertSame(
+            $events[0]->metadata,
+            $store->load($query, to: $page->checkpoint)->await()->events[0]->metadata,
+        );
         static::assertSame(['unregistered.created', 'unregistered.updated'], array_column($events, 'eventType'));
         static::assertSame(self::sortAssociativeKeys($domainIds), self::sortAssociativeKeys($events[0]->domainIds));
         static::assertSame(self::sortAssociativeKeys($payload), self::sortAssociativeKeys($events[0]->payload));
         static::assertSame(self::sortAssociativeKeys($metadata), self::sortAssociativeKeys($events[0]->metadata));
         static::assertSame([], $events[1]->metadata);
-        foreach ([$events, $store->load($query, to: $page->checkpoint)->events] as $replay) {
+        foreach ([$events, $store->load($query, to: $page->checkpoint)->await()->events] as $replay) {
             static::assertEquals($occurredAt, $replay[0]->occurredAt);
             static::assertEquals($updated->occurredAt, $replay[1]->occurredAt);
         }
@@ -58,10 +61,12 @@ final class EventValuePersistenceTest extends StorageTestCase
             [2],
             array_column(
                 array_column(
-                    $store->load(StreamQuery::forStream(
-                        new DomainIdentifier('course', $domainIds['course']),
-                        new DomainIdentifier('student', 's2'),
-                    ))->events,
+                    $store
+                        ->load(StreamQuery::forStream(
+                            new DomainIdentifier('course', $domainIds['course']),
+                            new DomainIdentifier('student', 's2'),
+                        ))
+                        ->await()->events,
                     'payload',
                 ),
                 'slot',
@@ -83,7 +88,7 @@ final class EventValuePersistenceTest extends StorageTestCase
             static::assertSame('22P02', $error->sqlState);
         }
 
-        static::assertSame([], $store->load(StreamQuery::all())->events);
+        static::assertSame([], $store->load(StreamQuery::all())->await()->events);
     }
 
     /**

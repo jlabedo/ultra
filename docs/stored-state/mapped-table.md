@@ -3,6 +3,12 @@
 `MappedRowSet` buffers row changes and optimistic expectations. `MappedTableUnitOfWork`
 orders and flushes its row sets through one adapter on one storage resource.
 
+`get()`, `observe()`, `getMany()`, `observeMany()`, `rowsForOwner()` and
+`observeKeysForOwner()` return [futures](../postgres/session.md#batching-store-reads).
+Submit independent reads before awaiting their values. A buffered mutation finishes
+pending reads of that row set first. Finish reads before clearing the buffer.
+Row mutations, reconciliation and explicit expectations remain synchronous.
+
 | Task | Start with | Check before flush |
 | --- | --- | --- |
 | Map a table | [Schema compilation](#compile-row-sets-from-schema) or [manual assembly](#manual-assembly-and-whole-table-membership) | Declare the full immutable key and [column codecs](#column-codecs). |
@@ -26,7 +32,7 @@ complete row key use the same buffer.
 
 ```php
 $owner = ['order_id' => 'o-42'];
-$keys = $lines->observeKeysForOwner($owner);
+$keys = $lines->observeKeysForOwner($owner)->await();
 $lines->reconcileForOwner($owner, []);
 ```
 
@@ -163,11 +169,11 @@ same codecs as keys. No additional unique index is required.
 ```php
 $scope = ['organization_id' => $organizationId];
 $product = $products->withKey($productId, scope: $scope);
-$row = $product->observe(['name']);
+$row = $product->observe(['name'])->await();
 if (null !== $row) {
     $product->setColumn('name', $newName);
 }
-$names = $products->getMany($ids, ['name'], scope: $scope);
+$names = $products->getMany($ids, ['name'], scope: $scope)->await();
 ```
 
 The complete mapped key contains the primary key and scope. You can also supply both
@@ -255,11 +261,11 @@ to owners and to expectations on a key column.
 
 ```php
 $line = $lines->withKey(['order_id' => 'o-42', 'line_id' => 'l-7']);
-$sku = $line->get(['sku']);
-$observed = $line->observe(['sku']);
+$sku = $line->get(['sku'])->await();
+$observed = $line->observe(['sku'])->await();
 ```
 
-Both methods return `null` when the row is absent. An omitted projection selects all columns, and an
+Both futures resolve to `null` when the row is absent. An omitted projection selects all columns, and an
 empty list selects only the complete key. A non-empty list selects the named columns. Both methods
 see buffered writes and deletions. They omit values that are unknown in this view, such as an unset
 column of a pending insert. A known `null` is returned as a column value. A present row with no known
@@ -292,7 +298,7 @@ Use a fresh handle after the buffer is flushed or cleared.
 
 ### Read an owner collection
 
-`rowsForOwner($owner, $columns)` returns the owner's rows as `MappedRow` objects with a separate complete key.
+`rowsForOwner($owner, $columns)` resolves to the owner's rows as `MappedRow` objects with a separate complete key.
 Omit `$columns` or pass `null` to return all mapped non-key columns. Pass `[]` for the complete keys alone
 with empty `columns` maps. A non-empty projection can explicitly include key columns. The rows reflect
 buffered changes, omit unknown values, and preserve known nulls.
@@ -623,7 +629,9 @@ Pipelining preserves [SQL batching](#statement-batching), predicates and command
 the adapter sends up to 64 SQL commands per group, targeting 1 MiB of SQL and parameter data.
 An oversized command travels alone. Each command may itself affect multiple rows.
 A lock and its dependent read can travel together. Reads whose results determine subsequent work
-end their group. Check-only expectations complete before writes. Query guard acquisition and replay
+end their group. Check-only presence, absence and membership validations can share a
+group across tables. Later checks can acquire locks before a conflict is reported.
+All checks complete before any delete or write. Query guard acquisition and replay
 stay synchronous.
 
 The flush shares the connection’s [implicit pipeline](../postgres/session.md#execution) and

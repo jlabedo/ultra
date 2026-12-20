@@ -7,7 +7,10 @@ namespace Ultra\MappedTable;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
+use Ultra\MappedTable\Storage\PostgresRowSetStorage;
 use Ultra\MappedTable\Storage\RowSetStorage;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 
@@ -63,9 +66,9 @@ abstract class MappedTableAdapter
     /**
      * @internal
      * @param list<string> $columns
-     * @return array<string, mixed>|false
+     * @return Future<array<string, mixed>|false>
      */
-    final public function row(string $table, MappedKey $key, array $columns): array|false
+    final public function row(string $table, MappedKey $key, array $columns): Future
     {
         return $this->tables[$table]->row($key, $columns);
     }
@@ -74,21 +77,33 @@ abstract class MappedTableAdapter
      * @internal
      * @param non-empty-array<string, MappedKey> $keys
      * @param list<string> $columns
-     * @return array<string, array<string, mixed>>
+     * @return Future<array<string, array<string, mixed>>>
      */
-    final public function rowsByKeys(string $table, array $keys, array $columns): array
+    final public function rowsByKeys(string $table, array $keys, array $columns): Future
     {
         return $this->tables[$table]->rowsByKeys($keys, $columns);
     }
 
     /**
      * @internal
+     * @param non-empty-array<string,MappedKey> $owners
      * @param list<string> $columns
-     * @return list<MappedRow>
+     * @return Future<array<string,list<MappedRow>>>
      */
-    final public function rows(string $table, array $columns, ?MappedKey $owner): array
+    final public function rowsForOwners(string $table, array $owners, array $columns): Future
     {
-        return $this->tables[$table]->rows($columns, $owner);
+        $storage = $this->tables[$table];
+        if ($storage instanceof PostgresRowSetStorage && count($owners) > 1) {
+            return $storage->rowsForOwners($owners, $columns);
+        }
+        if (1 === count($owners)) {
+            $id = array_key_first($owners);
+            return $storage->rows($columns, $owners[$id])->then(static fn(array $rows): array => [$id => $rows]);
+        }
+        return Futures::all(array_map(static fn(MappedKey $owner): Future => $storage->rows(
+            $columns,
+            $owner,
+        ), $owners));
     }
 
     /**

@@ -15,7 +15,7 @@ conteneur Symfony compilé. Il adresse les clés composites avec des tableaux as
   le schéma utilisé pour générer le DDL PostgreSQL.
 - La publication crée l’atelier et ses réservations initiales dans le même flush. La déclaration
   du propriétaire permet à MappedTable d’insérer l’atelier avant les réservations qui le référencent.
-- Pour une nouvelle réservation, le service lit et observe la capacité avec `withKey()->observe(['capacity'])`, puis observe
+- Pour une nouvelle réservation, le service lit et observe la capacité avec `withKey()->observe(['capacity'])->await()`, puis observe
   la somme des places déjà réservées avec un query guard dont la valeur est l’identifiant de l’atelier.
   Les écritures de sièges sur le row set participent au guard. Deux participants qui ont lu le même
   total peuvent donc préparer des réservations distinctes. Le premier flush les confirme et le rejeu

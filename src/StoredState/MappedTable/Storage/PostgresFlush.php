@@ -6,6 +6,7 @@ namespace Ultra\MappedTable\Storage;
 
 use Closure;
 use LogicException;
+use Ultra\Postgres\Future;
 use Ultra\Postgres\Rows;
 use Ultra\Postgres\Session;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
@@ -14,6 +15,7 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class PostgresFlush
 {
     private bool $active = false;
+    private bool $pendingChecks = false;
 
     public function __construct(
         private readonly Session $connection,
@@ -35,6 +37,7 @@ final class PostgresFlush
             throw $failure;
         } finally {
             $this->active = false;
+            $this->pendingChecks = false;
         }
         $this->connection->synchronize();
     }
@@ -55,6 +58,11 @@ final class PostgresFlush
             throw new LogicException('A checked statement requires a conflict message.');
         }
         $connection = $this->writer();
+        // Validation must finish before any write, even one whose effects cannot roll back.
+        if ($this->pendingChecks) {
+            $connection->synchronize();
+            $this->pendingChecks = false;
+        }
         $affected = $connection->execute($sql, $params);
         if (null !== $expected) {
             $affected->then(static function (int $count) use ($expected, $conflict, $connection): void {
@@ -73,9 +81,20 @@ final class PostgresFlush
         return $this->connection;
     }
 
-    /** @param list<mixed> $params */
-    public function query(string $sql, array $params): Rows
+    /**
+     * @param list<mixed> $params
+     * @return Future<Rows>
+     */
+    public function query(string $sql, array $params): Future
     {
-        return $this->connection->query($sql, $params)->await();
+        if ($this->active) {
+            $this->pendingChecks = true;
+        }
+        return $this->connection->query($sql, $params);
+    }
+
+    public function conflict(string $message): never
+    {
+        throw new ConcurrencyException($message, previous: $this->connection->pipelineError);
     }
 }

@@ -13,6 +13,7 @@ use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageContext;
+use Ultra\Postgres\Future;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;
@@ -179,12 +180,13 @@ final class CallbackEventStore implements EventStore
         private ?\Closure $beforeLoad = null,
     ) {}
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         if (null !== $this->beforeLoad) {
             ($this->beforeLoad)();
             $this->beforeLoad = null;

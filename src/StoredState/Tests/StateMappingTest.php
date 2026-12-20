@@ -60,7 +60,7 @@ final class StateMappingTest extends StateStoreTestCase
             'shipping_zip' => '75001',
         ]);
 
-        $loaded = $store->load(OrderWithShippingAddressState::class, 'order-123');
+        $loaded = $store->load(OrderWithShippingAddressState::class, 'order-123')->await();
         static::assertInstanceOf(OrderWithShippingAddressState::class, $loaded);
 
         $store->expect($loaded);
@@ -71,7 +71,7 @@ final class StateMappingTest extends StateStoreTestCase
                 'shipping_street' => '2 Main Street',
                 'shipping_zip' => '75001',
             ],
-            $table->withKey('order-123')->get(['shipping_street', 'shipping_zip']),
+            $table->withKey('order-123')->get(['shipping_street', 'shipping_zip'])->await(),
         );
 
         $database->writeRow('orders', 'order_id', [
@@ -142,27 +142,29 @@ final class StateMappingTest extends StateStoreTestCase
         array $columns,
     ): void {
         [$database, , $store, $registry] = $this->newStore([$state::class]);
-        static::assertNull($store->load($state::class, $id));
-        static::assertFalse($store->exists($state::class, $id));
+        static::assertNull($store->load($state::class, $id)->await());
+        static::assertFalse($store->exists($state::class, $id)->await());
         static::assertFalse($registry->hasPendingChanges());
-        static::assertFalse($store->observeExists($state::class, $id));
-        static::assertNull($store->observe($state::class, $id));
+        static::assertFalse($store->observeExists($state::class, $id)->await());
+        static::assertNull($store->observe($state::class, $id)->await());
         $store->save($state);
-        static::assertTrue($store->exists($state::class, $id));
-        static::assertEquals($state, $store->load($state::class, $id));
+        static::assertTrue($store->exists($state::class, $id)->await());
+        static::assertEquals($state, $store->load($state::class, $id)->await());
         $mappedKey = new \Ultra\MappedTable\MappedKey($key);
         static::assertFalse($database->rowByKey($table, $mappedKey));
         $this->flush($database, $registry);
         $registry->clear();
         static::assertSame($columns, $database->rowByKey($table, $mappedKey, array_keys($columns)));
-        static::assertEquals($state, $store->load($state::class, $id));
-        static::assertTrue($store->exists($state::class, $id));
+        static::assertEquals($state, $store->load($state::class, $id)->await());
+        static::assertTrue($store->exists($state::class, $id)->await());
         static::assertFalse($registry->hasPendingChanges());
-        static::assertTrue($store->observeExists($state::class, $id));
-        static::assertEquals($state, $store->observe($state::class, $id));
+        static::assertTrue($store->observeExists($state::class, $id)->await());
+        static::assertEquals($state, $store->observe($state::class, $id)->await());
         if ($id instanceof AcceptanceId) {
-            static::assertFalse($store->exists($state::class, new AcceptanceId('identity-2', $id->termsId)));
-            static::assertFalse($store->observeExists($state::class, new AcceptanceId('identity-2', $id->termsId)));
+            static::assertFalse($store->exists($state::class, new AcceptanceId('identity-2', $id->termsId))->await());
+            static::assertFalse(
+                $store->observeExists($state::class, new AcceptanceId('identity-2', $id->termsId))->await(),
+            );
         }
     }
 
@@ -175,8 +177,8 @@ final class StateMappingTest extends StateStoreTestCase
         $store->save($archived);
         $this->flush($database, $unitOfWork);
 
-        static::assertEquals($counter, $store->load(CounterState::class, 42));
-        static::assertEquals($archived, $store->load(ArchivedCounterState::class, 42));
+        static::assertEquals($counter, $store->load(CounterState::class, 42)->await());
+        static::assertEquals($archived, $store->load(ArchivedCounterState::class, 42)->await());
         static::assertSame(['count' => 7], $database->row('counters', 'id', 42, ['count']));
         static::assertSame(['count' => 11], $database->row('archived_counters', 'id', 42, ['count']));
     }
@@ -211,6 +213,6 @@ final class StateMappingTest extends StateStoreTestCase
         $fixture->store->delete(OrderWithLinesState::class, 'one');
         $fixture->flush();
         $fixture->unitOfWork->clear();
-        static::assertFalse($fixture->store->observeExists(OrderIdentityState::class, 'one'));
+        static::assertFalse($fixture->store->observeExists(OrderIdentityState::class, 'one')->await());
     }
 }

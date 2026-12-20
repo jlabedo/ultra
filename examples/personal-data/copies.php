@@ -165,7 +165,7 @@ try {
         $projection = new ProjectionRuntime(new ParcelDirectory($db, $data), $mapper);
         $from = null;
         do {
-            $page = $store->load(StreamQuery::all(), $from, batchSize: 500);
+            $page = $store->load(StreamQuery::all(), $from, batchSize: 500)->await();
             $db->transactional(fn() => $projection->applyBatch($page->events));
             $from = $page->checkpoint;
         } while ($page->hasMore);

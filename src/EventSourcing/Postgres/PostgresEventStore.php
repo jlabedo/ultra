@@ -15,6 +15,9 @@ use Ultra\EventStore\TransactionSnapshot;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
+use Ultra\Postgres\Rows;
 use Ultra\Postgres\Session;
 use Ultra\Time\Instant;
 
@@ -57,56 +60,68 @@ abstract class PostgresEventStore implements EventStore
         private readonly LockStrategy $lockStrategy = new BucketLockStrategy(),
     ) {}
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
         }
 
         if ($query->isEmpty()) {
-            return new LoadResult(
-                [],
-                $to ?? $from ?? Checkpoint::beginning(),
-                $query,
-                sequences: [],
-                transactionIds: [],
+            return Futures::value(
+                new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query, sequences: [], transactionIds: []),
             );
         }
 
-        return null === $to
-            ? $this->fetchCapturedEvents($query, $from, $batchSize)
-            : $this->fetchBoundedEvents($query, $from, $to, $batchSize);
+        if (null !== $to) {
+            return $this->fetchBoundedEvents($query, $from, $to, $batchSize);
+        }
+        [$sql, $params] = $this->captureQuery($query, $from, $batchSize);
+        return $this->connection
+            ->query($this->withSnapshot($sql, false), $params)
+            ->then(fn(Rows $result): LoadResult => $this->capturedPage(
+                $result->fetchAllAssociative(),
+                $query,
+                $from,
+                $batchSize,
+            ));
     }
 
-    public function loadMany(array $reads, ?int $batchSize = null): array
+    public function loadMany(array $reads, ?int $batchSize = null): Future
     {
         $limit = StreamRead::pageSize(count($reads), $batchSize);
         if (1 === count($reads)) {
             $key = array_key_first($reads);
-            return [$key => $this->load($reads[$key]->query, $reads[$key]->from, batchSize: $limit)];
+            return $this->load(
+                $reads[$key]->query,
+                $reads[$key]->from,
+                batchSize: $limit,
+            )->then(static fn(LoadResult $page): array => [$key => $page]);
         }
         if ([] === $reads) {
-            return [];
+            return Futures::value([]);
         }
         $ordered = array_values($reads);
-        $rows = $this->identifierPages($ordered, $limit) ?? $this->mixedPages($ordered, $limit);
-        $pages = [];
-        $slot = 0;
-        foreach ($reads as $key => $read) {
-            $pages[$key] = $this->capturedPage($rows[$slot++] ?? [], $read->query, $read->from, $limit);
-        }
-        return $pages;
+        $results = $this->identifierPages($ordered, $limit) ?? $this->mixedPages($ordered, $limit);
+        return $results->then(function (array $rows) use ($reads, $limit): array {
+            $pages = [];
+            $slot = 0;
+            foreach ($reads as $key => $read) {
+                $pages[$key] = $this->capturedPage($rows[$slot++] ?? [], $read->query, $read->from, $limit);
+            }
+            return $pages;
+        });
     }
 
     /**
      * @param non-empty-list<StreamRead> $reads
-     * @return array<int, list<array<string, mixed>>>|null
+     * @return Future<array<int, list<array<string, mixed>>>>|null
      */
-    private function identifierPages(array $reads, int $limit): ?array
+    private function identifierPages(array $reads, int $limit): ?Future
     {
         $branches = [];
         $positions = [];
@@ -134,7 +149,6 @@ abstract class PostgresEventStore implements EventStore
         $name = $partition->name;
         $queries = [];
         $params = [];
-        $rows = [];
         foreach ($this->identifierGroups($positions) as $slots) {
             if (1 === count($slots)) {
                 $slot = $slots[0];
@@ -155,8 +169,7 @@ abstract class PostgresEventStore implements EventStore
             $queries[] = '(' . $sql . ')';
             array_push($params, ...$values);
         }
-        $this->readPages($queries, $params, $rows);
-        return $rows;
+        return $this->readPages($queries, $params);
     }
 
     /** @return array{string, string, list<string>}|null */
@@ -311,20 +324,20 @@ abstract class PostgresEventStore implements EventStore
     }
 
     /** @param list<StreamRead> $reads
-     * @return array<int, list<array<string, mixed>>>
+     * @return Future<array<int, list<array<string, mixed>>>>
      */
-    private function mixedPages(array $reads, int $limit): array
+    private function mixedPages(array $reads, int $limit): Future
     {
         $queries = [];
         $params = [];
-        $rows = [];
+        $groups = [];
         foreach ($reads as $slot => $read) {
             if ($read->query->isEmpty()) {
                 continue;
             }
             [$sql, $values] = $this->captureQuery($read->query, $read->from, $limit, $slot);
             if ([] !== $queries && (count($queries) >= 256 || (count($params) + count($values)) > 65_535)) {
-                $this->readPages($queries, $params, $rows);
+                $groups[] = $this->readPages($queries, $params);
                 $queries = [];
                 $params = [];
             }
@@ -332,23 +345,31 @@ abstract class PostgresEventStore implements EventStore
             array_push($params, ...$values);
         }
         if ([] !== $queries) {
-            $this->readPages($queries, $params, $rows);
+            $groups[] = $this->readPages($queries, $params);
         }
-        return $rows;
+        if (1 === count($groups)) {
+            return $groups[0];
+        }
+        return Futures::all($groups)->then(static fn(array $pages): array => array_replace([], ...$pages));
     }
 
     /**
      * @param list<string> $queries
      * @param list<int|string> $params
-     * @param array<int, list<array<string, mixed>>> $rows
+     * @return Future<array<int, list<array<string, mixed>>>>
      */
-    private function readPages(array $queries, array $params, array &$rows): void
+    private function readPages(array $queries, array $params): Future
     {
         $sql = $this->withSnapshot(implode(' UNION ALL ', $queries), true);
-        $result = $this->connection->query($sql, $params)->await();
-        while (false !== ($row = $result->fetchAssociative())) {
-            $rows[(int) $row['slot']][] = $row;
-        }
+        return $this->connection
+            ->query($sql, $params)
+            ->then(static function (Rows $result): array {
+                $rows = [];
+                while (false !== ($row = $result->fetchAssociative())) {
+                    $rows[(int) $row['slot']][] = $row;
+                }
+                return $rows;
+            });
     }
 
     /** Send the active transaction list once per page, even under high write concurrency. */
@@ -361,13 +382,6 @@ abstract class PostgresEventStore implements EventStore
                    THEN pg_current_snapshot() END AS snapshot, pg_current_xact_id_if_assigned() AS own
             FROM ({$sql}) page ORDER BY {$order}
             SQL;
-    }
-
-    private function fetchCapturedEvents(StreamQuery $query, ?Checkpoint $from, int $batchSize): LoadResult
-    {
-        [$sql, $params] = $this->captureQuery($query, $from, $batchSize);
-        $rows = $this->connection->query($this->withSnapshot($sql, false), $params)->await()->fetchAllAssociative();
-        return $this->capturedPage($rows, $query, $from, $batchSize);
     }
 
     /** @return array{string, list<int|string>} */
@@ -452,6 +466,7 @@ abstract class PostgresEventStore implements EventStore
         );
 
         // Never assign a sequence until every condition has passed.
+        $this->connection->synchronize();
         if ([] !== $events) {
             $this->insertEvents($events);
         }
@@ -525,12 +540,9 @@ abstract class PostgresEventStore implements EventStore
         return $events;
     }
 
-    private function fetchBoundedEvents(
-        StreamQuery $query,
-        ?Checkpoint $from,
-        Checkpoint $to,
-        int $batchSize,
-    ): LoadResult {
+    /** @return Future<LoadResult> */
+    private function fetchBoundedEvents(StreamQuery $query, ?Checkpoint $from, Checkpoint $to, int $batchSize): Future
+    {
         [$domainPredicate, $domainParams] = $this->queryPredicate($query);
         [$fromPredicate, $fromParams] = $this->fromPredicate($from);
         [$toPredicate, $toParams] = $this->toPredicate($to);
@@ -539,7 +551,7 @@ abstract class PostgresEventStore implements EventStore
         $whereClause = $this->andPredicates($fromPredicate, $toPredicate, $domainPredicate);
         $params[] = $batchSize + 1;
 
-        $rows = $this->connection
+        return $this->connection
             ->query(
                 sprintf('SELECT e.sequence, e.xid, e.event_type, e.payload, e.metadata, e.message_id, e.correlation_id, e.causation_id, %s, e.occurred_at
                  FROM %s e
@@ -548,21 +560,21 @@ abstract class PostgresEventStore implements EventStore
                  LIMIT ?', static::DOMAIN_COLUMNS, $this->eventsTable(), $whereClause),
                 $params,
             )
-            ->await()
-            ->fetchAllAssociative();
+            ->then(function (Rows $result) use ($to, $query, $from, $batchSize): LoadResult {
+                $rows = $result->fetchAllAssociative();
+                if (count($rows) <= $batchSize) {
+                    return $this->loadResult($rows, $to, $query);
+                }
 
-        if (count($rows) <= $batchSize) {
-            return $this->loadResult($rows, $to, $query);
-        }
+                $rows = array_slice($rows, 0, $batchSize);
 
-        $rows = array_slice($rows, 0, $batchSize);
-
-        return $this->loadResult(
-            $rows,
-            ($from ?? Checkpoint::beginning())->merge($to->through((int) $rows[$batchSize - 1]['sequence'])),
-            $query,
-            hasMore: true,
-        );
+                return $this->loadResult(
+                    $rows,
+                    ($from ?? Checkpoint::beginning())->merge($to->through((int) $rows[$batchSize - 1]['sequence'])),
+                    $query,
+                    hasMore: true,
+                );
+            });
     }
 
     /** @param list<array<string, mixed>> $rows */

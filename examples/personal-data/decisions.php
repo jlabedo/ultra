@@ -195,10 +195,12 @@ $journal = $app->get(EventStore::class);
 $address = new Address('New Street');
 [, $delivery, $changed] = $mediator->send(new ChangeDestination('c1', $address));
 $mediator->send(new SetDoorCode('c1', '01234'));
-$first = $states->load(DeliveryState::class, 'c1')->access ?? throw new \RuntimeException('Missing door code.');
+$first = $states->load(DeliveryState::class, 'c1')->await()->access ?? throw new \RuntimeException(
+    'Missing door code.',
+);
 $mediator->send(new SetDoorCode('c1', '45678'));
-$current = $states->load(DeliveryState::class, 'c1');
-$events = $journal->load(StreamQuery::all())->events;
+$current = $states->load(DeliveryState::class, 'c1')->await();
+$events = $journal->load(StreamQuery::all())->await()->events;
 if (
     null === $current->access
     || $delivery->address !== $changed->address
@@ -219,7 +221,7 @@ try {
     $mediator->send(new SetDoorCode('c1', '00000'));
     throw new \RuntimeException('The closed category accepted another write.');
 } catch (SubjectErased) {
-    if ($current != $states->load(DeliveryState::class, 'c1')) {
+    if ($current != $states->load(DeliveryState::class, 'c1')->await()) {
         throw new \RuntimeException('The failed write changed the delivery.');
     }
 }

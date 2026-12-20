@@ -37,7 +37,7 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $refresh->activate($runtime->projectionId());
         $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
         static::assertGreaterThan(0, $worker->drain());
-        $sequences = $eventStore->load(StreamQuery::all())->sequences;
+        $sequences = $eventStore->load(StreamQuery::all())->await()->sequences;
         static::assertSame([$sequences[0], $sequences[2]], array_column($projection->records, 'sequence'));
         static::assertSame(['sequence' => 999], $projection->records[1]->envelope->metadata);
         static::assertSame(

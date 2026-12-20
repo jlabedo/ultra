@@ -6,11 +6,40 @@ namespace Ultra\StateStore\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\StateStore\Tests\Support\StateStoreTestCase;
+use Ultra\Testing\PostgresTestSupport;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
 final class StateObservationTest extends StateStoreTestCase
 {
+    public function test_a_pipeline_preserves_read_order_and_finishes_discarded_collection_observations(): void
+    {
+        $class = OrderWithLinesState::class;
+        $fixture = $this->stateFixture('postgres', [$class]);
+        static::assertInstanceOf(\Doctrine\DBAL\Connection::class, $fixture->storage);
+        $db = PostgresTestSupport::sql($fixture->storage);
+        [$store, $unit, $sets] = $fixture->newStore([$class], sql: $db);
+        $order = new OrderWithLinesState('one', 'draft', [new OrderLineState('line', 'abc', 1)]);
+        $store->save($order);
+        $fixture->flush($unit);
+        $table = $sets->tableFor($fixture->metadata->metadataFor($class));
+
+        $handle = $table->withKey('one');
+        $before = $handle->get(['status']);
+        $loaded = $store->loadMany($class, ['one', 'missing']);
+        $handle->setColumn('status', 'sent');
+        static::assertSame(['status' => 'draft'], $before->await());
+        static::assertEquals([$order, null], $loaded->await());
+        static::assertSame(['status' => 'sent'], $handle->get(['status'])->await());
+        $unit->clear();
+
+        $store->observe($class, 'one');
+        static::assertTrue($unit->hasPendingChanges());
+        $fixture->storage->executeStatement('UPDATE order_lines SET quantity = 2');
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush($unit);
+    }
+
     #[DataProvider('backends')]
     public function test_exists_reads_only_presence_without_hydration_or_expectations(string $backend): void
     {
@@ -20,15 +49,15 @@ final class StateObservationTest extends StateStoreTestCase
         $fixture->unitOfWork->clear();
 
         // The root is present, but its missing status prevents state hydration.
-        static::assertTrue($fixture->store->exists(OrderWithLinesState::class, 'one'));
-        static::assertFalse($fixture->store->exists(OrderWithLinesState::class, 'missing'));
+        static::assertTrue($fixture->store->exists(OrderWithLinesState::class, 'one')->await());
+        static::assertFalse($fixture->store->exists(OrderWithLinesState::class, 'missing')->await());
         static::assertFalse($fixture->unitOfWork->hasPendingChanges());
 
         [$competitor, $registry] = $fixture->newStore([OrderIdentityState::class]);
         $competitor->delete(OrderIdentityState::class, 'one');
         $fixture->flush($registry);
         $fixture->flush();
-        static::assertFalse($fixture->store->exists(OrderWithLinesState::class, 'one'));
+        static::assertFalse($fixture->store->exists(OrderWithLinesState::class, 'one')->await());
     }
 
     #[DataProvider('backends')]
@@ -41,25 +70,29 @@ final class StateObservationTest extends StateStoreTestCase
         $project = new ProjectState('p', 'a', 'title', [new TaskState('t', 'first')]);
         $store->expectMissing(ProjectState::class, 'p', $a);
         $store->save($project);
-        static::assertTrue($store->exists(ProjectState::class, 'p', $a));
-        static::assertFalse($store->observeExists(ProjectState::class, 'p', $b));
+        static::assertTrue($store->exists(ProjectState::class, 'p', $a)->await());
+        static::assertFalse($store->observeExists(ProjectState::class, 'p', $b)->await());
         $fixture->flush();
-        static::assertEquals([$project, $project], $store->observeMany(ProjectState::class, ['p', 'p'], $a));
-        static::assertSame([null], $store->observeMany(ProjectState::class, ['p'], $b));
+        static::assertEquals([$project, $project], $store->observeMany(ProjectState::class, ['p', 'p'], $a)->await());
+        static::assertSame([null], $store->observeMany(ProjectState::class, ['p'], $b)->await());
+        $visible = $store->observe(ProjectState::class, 'p', $a);
+        $hidden = $store->load(ProjectState::class, 'p', $b);
+        static::assertNull($hidden->await());
+        static::assertEquals($project, $visible->await());
         $store->expect($project);
         $fixture->flush();
         $store->delete(ProjectState::class, 'p', $b);
-        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a));
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a)->await());
         try {
             $fixture->flush();
             static::fail('A different scope cannot delete the project.');
         } catch (ConcurrencyException) {
             $fixture->unitOfWork->clear();
         }
-        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a));
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a)->await());
         $store->deleteState($project);
         $fixture->flush();
-        static::assertFalse($store->exists(ProjectState::class, 'p', $a));
+        static::assertFalse($store->exists(ProjectState::class, 'p', $a)->await());
     }
 
     public function test_collection_reconciliation_rejects_competing_scopes_for_the_same_item(): void
@@ -84,7 +117,7 @@ final class StateObservationTest extends StateStoreTestCase
         $first = new ProjectState('p', 'a', 'original', [new TaskState('task', 'first')]);
         $store->save($first);
         $fixture->flush();
-        static::assertNull($store->observe(ProjectState::class, 'p', scope: ['organizationId' => 'b']));
+        static::assertNull($store->observe(ProjectState::class, 'p', scope: ['organizationId' => 'b'])->await());
         $store->save(new ProjectState('p', 'b', 'other', []));
         try {
             $fixture->flush();
@@ -92,8 +125,8 @@ final class StateObservationTest extends StateStoreTestCase
         } catch (ConcurrencyException) {
             $fixture->unitOfWork->clear();
         }
-        static::assertEquals($first, $store->load(ProjectState::class, 'p', scope: ['organizationId' => 'a']));
-        static::assertNull($store->load(ProjectState::class, 'p', scope: ['organizationId' => 'b']));
+        static::assertEquals($first, $store->load(ProjectState::class, 'p', scope: ['organizationId' => 'a'])->await());
+        static::assertNull($store->load(ProjectState::class, 'p', scope: ['organizationId' => 'b'])->await());
     }
 
     public function test_expectation_from_one_state_class_can_guard_save_of_another_on_same_row(): void
@@ -105,7 +138,7 @@ final class StateObservationTest extends StateStoreTestCase
             'note' => 'draft',
         ]);
 
-        $view = $store->load(OrderStatusView::class, 'order-123');
+        $view = $store->load(OrderStatusView::class, 'order-123')->await();
         static::assertInstanceOf(OrderStatusView::class, $view);
 
         $store->expect($view);
@@ -134,8 +167,8 @@ final class StateObservationTest extends StateStoreTestCase
         [$database, , $store, $registry] = $this->newStore([OrderState::class]);
         $database->seedRow('orders', 'order_id', ['order_id' => 'order-123', 'status' => 'pending', 'note' => null]);
         $state = 'observe' === $read
-            ? $store->observe(OrderState::class, 'order-123')
-            : $store->load(OrderState::class, 'order-123');
+            ? $store->observe(OrderState::class, 'order-123')->await()
+            : $store->load(OrderState::class, 'order-123')->await();
         static::assertEquals(new OrderState('order-123', 'pending', null), $state);
         if ('expect' === $read) {
             $store->expect($state);
@@ -168,16 +201,16 @@ final class StateObservationTest extends StateStoreTestCase
         bool $save,
     ): void {
         [$database, , $store, $registry] = $this->newStore([OrderState::class]);
-        $result = $store->$read(OrderState::class, 'order-123');
+        $result = $store->$read(OrderState::class, 'order-123')?->await();
         static::assertSame('observeExists' === $read ? false : null, $result);
         static::assertTrue($registry->hasPendingChanges());
         $this->flush($database, $registry);
-        static::assertNull($store->load(OrderState::class, 'order-123'));
+        static::assertNull($store->load(OrderState::class, 'order-123')->await());
         static::assertFalse($registry->hasPendingChanges());
-        $store->$read(OrderState::class, 'order-123');
+        $store->$read(OrderState::class, 'order-123')?->await();
         if ($save) {
             $store->save(new OrderState('order-123', 'pending', null));
-            static::assertTrue($store->observeExists(OrderState::class, 'order-123'));
+            static::assertTrue($store->observeExists(OrderState::class, 'order-123')->await());
         }
         $database->seedRow('orders', 'order_id', ['order_id' => 'order-123', 'status' => 'competing', 'note' => null]);
         $this->expectException(ConcurrencyException::class);
@@ -207,8 +240,8 @@ final class StateObservationTest extends StateStoreTestCase
             ...('observeExists' === $read ? [] : ['status' => 'pending']),
         ]);
         $readState = static fn() => 'observeMany' === $read
-            ? $store->observeMany($class, ['order-123'])[0]
-            : $store->$read($class, 'order-123');
+            ? $store->observeMany($class, ['order-123'])->await()[0]
+            : $store->$read($class, 'order-123')->await();
         $result = $readState();
         static::assertSame(
             'observeExists' === $read ? true : 'order-123',
@@ -242,17 +275,17 @@ final class StateObservationTest extends StateStoreTestCase
     public function test_clear_discards_observations_after_own_creation(string $read): void
     {
         [$database, , $store, $registry] = $this->newStore([OrderIdentityState::class]);
-        $store->$read(OrderIdentityState::class, 'order-123');
+        $store->$read(OrderIdentityState::class, 'order-123')->await();
         $store->save(new OrderIdentityState('order-123'));
-        static::assertTrue($store->observeExists(OrderIdentityState::class, 'order-123'));
+        static::assertTrue($store->observeExists(OrderIdentityState::class, 'order-123')->await());
         $this->flush($database, $registry);
         $registry->clear();
-        $store->$read(OrderIdentityState::class, 'order-123');
+        $store->$read(OrderIdentityState::class, 'order-123')->await();
         $registry->clear();
         $database->deleteRowByKey('orders', new \Ultra\MappedTable\MappedKey(['order_id' => 'order-123']));
         static::assertFalse($registry->hasPendingChanges());
         $this->flush($database, $registry);
-        static::assertNull($store->load(OrderIdentityState::class, 'order-123'));
+        static::assertNull($store->load(OrderIdentityState::class, 'order-123')->await());
     }
 
     public static function absenceDecisions(): iterable
@@ -270,12 +303,12 @@ final class StateObservationTest extends StateStoreTestCase
         bool $insert,
     ): void {
         $fixture = $this->stateFixture($backend, [OrderWithLinesState::class]);
-        static::assertNull($fixture->store->observe(OrderWithLinesState::class, 'one'));
+        static::assertNull($fixture->store->observe(OrderWithLinesState::class, 'one')->await());
         if ($insert) {
             $fixture->store->save(new OrderWithLinesState('one', 'pending', [new OrderLineState('line', 'SKU', 1)]));
         }
         $fixture->store->delete(OrderWithLinesState::class, 'one');
-        static::assertNull($fixture->store->load(OrderWithLinesState::class, 'one'));
+        static::assertNull($fixture->store->load(OrderWithLinesState::class, 'one')->await());
         $fixture->flush();
         static::assertSame(
             [],
@@ -286,7 +319,7 @@ final class StateObservationTest extends StateStoreTestCase
         );
 
         static::assertFalse($fixture->unitOfWork->hasPendingChanges());
-        $fixture->store->observe(OrderWithLinesState::class, 'one');
+        $fixture->store->observe(OrderWithLinesState::class, 'one')->await();
         $fixture->store->delete(OrderWithLinesState::class, 'one');
         [$competitor, $registry] = $fixture->newStore([OrderWithLinesState::class]);
         $competitor->save(new OrderWithLinesState('one', 'competing', []));
@@ -295,7 +328,7 @@ final class StateObservationTest extends StateStoreTestCase
         try {
             $fixture->flush();
         } finally {
-            static::assertSame('competing', $competitor->load(OrderWithLinesState::class, 'one')->status);
+            static::assertSame('competing', $competitor->load(OrderWithLinesState::class, 'one')->await()->status);
         }
     }
 
@@ -306,7 +339,7 @@ final class StateObservationTest extends StateStoreTestCase
         $fixture->store->save(new OrderState('one', 'pending', 'draft'));
         $fixture->flush();
         $fixture->unitOfWork->clear();
-        $fixture->store->observe(OrderState::class, 'one');
+        $fixture->store->observe(OrderState::class, 'one')->await();
         $fixture->store->delete(OrderStatusView::class, 'one');
         [$competitor, $registry] = $fixture->newStore([OrderState::class]);
         $competitor->save(new OrderState('one', 'pending', 'changed'));

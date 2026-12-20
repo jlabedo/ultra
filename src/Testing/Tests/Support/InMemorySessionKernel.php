@@ -29,6 +29,7 @@ use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\TagNames;
 use Ultra\Messages\Attribute\Command;
+use Ultra\Postgres\Future;
 use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
@@ -258,12 +259,13 @@ final class SessionRecordingEventStore implements EventStore
         $this->storage = new InMemoryEventStore($storage, name: self::class);
     }
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         return $this->storage->load($query, $from, $to, $batchSize);
     }
 

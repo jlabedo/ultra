@@ -35,23 +35,23 @@ final class EventSourcedBookingTest extends BookingScenarioTestCase
         $email = 'ada@example.test';
         $states = self::getContainer()->get(StateStore::class);
         $events = self::getContainer()->get(EventStore::class);
-        $before = $events->load(StreamQuery::all());
+        $before = $events->load(StreamQuery::all())->await();
 
         self::getContainer()
             ->get(UnitOfWork::class)
             ->run(static function () use ($states, $email): void {
-                self::assertSame('m1', $states->observe(EmailRegistrationState::class, $email)->memberId);
+                self::assertSame('m1', $states->observe(EmailRegistrationState::class, $email)->await()->memberId);
                 $states->delete(EmailRegistrationState::class, $email);
             });
-        self::assertNull($states->load(EmailRegistrationState::class, $email));
+        self::assertNull($states->load(EmailRegistrationState::class, $email)->await());
         // Deleting the claim advances the PostgreSQL snapshot even when the journal is unchanged.
-        $after = $events->load(StreamQuery::all());
+        $after = $events->load(StreamQuery::all())->await();
         self::assertEquals($before->events, $after->events);
         self::assertSame($before->sequences, $after->sequences);
         self::assertSame($before->transactionIds, $after->transactionIds);
         self::assertFalse($after->hasMore);
 
         $driver->registerMember('m2', 'acme', $email);
-        self::assertSame('m2', $states->load(EmailRegistrationState::class, $email)->memberId);
+        self::assertSame('m2', $states->load(EmailRegistrationState::class, $email)->await()->memberId);
     }
 }

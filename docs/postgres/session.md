@@ -211,6 +211,38 @@ $db->transactions()->transactional(static function () use ($db, $changes): void 
 });
 ```
 
+## Batching store reads
+
+Store reads return `Future` values. Submit independent reads before awaiting their
+results. Give the adapters the same `Ultra\Postgres\Session` instance so their
+queries share the [implicit pipeline](#execution).
+
+```php
+$orders = $states->observeMany(OrderState::class, $orderIds);
+$history = $events->load($query);
+
+$statesById = $orders->await();
+$page = $history->await();
+```
+
+[Message handling](../message-handling/README.md#database-pipelines) can synchronize
+the shared session after a handler finishes. Independent sessions have separate
+queues. Pipelining alone provides neither a transaction nor a common snapshot.
+
+- `then()` maps a result synchronously. A driver may invoke it while processing
+  replies and reject new SQL from that callback.
+- [Futures](../../src/Postgres/Runtime/Futures.php) supplies `value($value)` for
+  immediate results and `all($reads)` for keyed groups. `after($read, $work)`
+  first awaits its input outside driver validation. Its callback may issue
+  dependent SQL, for example to hydrate [collections](../stored-state/README.md#reads-and-observations)
+  or continue [replay](../event-sourcing/states.md#replay-across-pages).
+- `Futures::finally($read, $release)` runs cleanup when the returned future is
+  awaited, including on failure. For an immediate value it runs at once.
+- Await the final future inside the intended unit of work. A continuation can
+  run immediately on a completed value or wait for its own `await()`. Synchronizing
+  the connection alone only finishes submitted SQL and its driver callbacks.
+  Repeated awaits reuse the result or rethrow the failure.
+
 ## Execution
 
 Every connection has an implicit pipeline. Submit independent commands first, then read

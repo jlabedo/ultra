@@ -11,7 +11,7 @@ For uncommitted changes, check the [buffered view](#eventstoreunitofwork).
 - **StreamQuery** – Immutable branch list for stream queries. Each branch matches domain identifiers with AND semantics and event types with OR semantics. An empty event type list means all event types. Use `all()` for unfiltered reads, `forStream(...)->ofTypes(...)` for one branch, and `anyOf(...)` for OR-composition. `none()` has no branches and matches no events.
 - **Sequence** – Persistence ordering value. Sequence `0` is the beginning position; persisted events use positive sequence numbers.
 - **Checkpoint** – The set of persisted events already observed for a query, including transaction visibility for PostgreSQL.
-- **LoadResult** – Result of `load()`: visible `Event` objects, the base `StreamQuery`, the next `Checkpoint`, `hasMore` for pagination, and `appendCondition()` for optimistic writes.
+- **LoadResult** – Value obtained by awaiting `load()`, containing visible `Event` objects, the base `StreamQuery`, the next `Checkpoint`, `hasMore` for pagination, and `appendCondition()` for optimistic writes.
 - **AppendCondition** – Optimistic-concurrency expectation tied to one exact `StreamQuery` and the checkpoint that was loaded for it.
 
 `occurredAt` is the [`Instant`](../time/README.md) when the event occurred.
@@ -72,6 +72,14 @@ The checkpoint returned by `load()` is the next cursor for catch-up and paginate
 Stores inspect one extra event to determine this flag; that event is excluded from the returned list and checkpoint.
 Use `hasMore` to continue pagination, including when the last page is exactly full.
 
+`load()` returns `Future<LoadResult>`. `loadMany()` returns one future for the
+keyed array of results. Await the page before requesting its continuation.
+Submit independent reads together in a [pipeline](../postgres/session.md#batching-store-reads).
+For each request, the unit of work captures its pending events at submission.
+Bounded replay excludes pending events. Custom stores return futures even for
+immediate results, using `Ultra\Postgres\Futures::value($page)`. Decorators forward
+the future or transform its value with `then()`.
+
 Ultra's stores expose `LoadResult::$sequences` alongside events in replay order.
 The buffered store reports null for pending events that have yet to receive a sequence.
 An adapter that does not report sequences leaves the entire property null.
@@ -92,7 +100,7 @@ Use `Ultra\EventStore\StreamRead` for each independent catch-up read.
 $pages = $events->loadMany([
     'a' => new StreamRead($queryA, $cursorA),
     'b' => new StreamRead($queryB, $cursorB),
-]);
+])->await();
 ```
 
 Each key receives its own `LoadResult`, including for empty streams. Queries can
@@ -116,7 +124,7 @@ Callers cannot assume a shared snapshot across reads.
 - `Checkpoint::at($sequence)` includes all transactions through that sequence. For example, `{"snapshots":[{"through":7}]}` covers sequences 1 to 7. The in-memory store uses this form.
 - Catch-up reads use `from` to skip everything already seen.
 - Replay reads use `to` to reproduce the visible set captured by a previous checkpoint.
-- Optimistic writes pass `load()->appendCondition()` to `append()`.
+- Optimistic writes pass `load()->await()->appendCondition()` to `append()`.
 - It should not be patched to account for in-process pending writes.
 
 Persist the complete `serialize()` result and restore it with `Checkpoint::deserialize()`.
@@ -141,7 +149,7 @@ It gives read-your-own-writes semantics while still keeping optimistic concurren
   even when the visible event count then exceeds `batchSize`. This also applies when the persisted stream is empty.
 - Pending events have null entries in `sequences` and, on PostgreSQL, `transactionIds`.
 - Bounded replay (`to`) excludes pending events on every page.
-- `load()->checkpoint` stays the checkpoint from the wrapped store.
+- `load()->await()->checkpoint` stays the checkpoint from the wrapped store.
 - `flush()` forwards all buffered events in a single inner `append(...)` call.
 - Buffered conditions count as pending changes even on their own. Flush forwards them unchanged.
 - After a successful flush, events and append conditions leave the pending overlay. Reads then obtain those
@@ -171,8 +179,8 @@ $pairQuery = StreamQuery::forStream(
 $courseResult = $store->load($courseQuery);
 $pairResult = $store->load($pairQuery);
 
-$courseAppendCondition = $courseResult->appendCondition();
-$pairAppendCondition = $pairResult->appendCondition();
+$courseAppendCondition = $courseResult->await()->appendCondition();
+$pairAppendCondition = $pairResult->await()->appendCondition();
 
 $store->append([
     new Event(

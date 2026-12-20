@@ -173,7 +173,7 @@ function replay(
     $pages = 0;
     do {
         $trace->clear();
-        $page = $store->load(StreamQuery::all(), $from, batchSize: $size);
+        $page = $store->load(StreamQuery::all(), $from, batchSize: $size)->await();
         $from = $page->checkpoint;
         ++$pages;
         $trace->clear();

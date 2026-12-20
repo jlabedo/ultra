@@ -8,6 +8,7 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\Postgres\Future;
 
 /**
  * Table-specific storage operations used by the common adapter.
@@ -23,23 +24,23 @@ interface RowSetStorage
     /**
      * @param list<string> $columns Columns selected from the mapping.
      *
-     * @return array<string, mixed>|false
+     * @return Future<array<string, mixed>|false>
      */
-    public function row(MappedKey $key, array $columns): array|false;
+    public function row(MappedKey $key, array $columns): Future;
 
     /**
      * @param non-empty-array<string, MappedKey> $keys Indexed by key fingerprint.
      * @param list<string> $columns Columns selected from the mapping.
-     * @return array<string, array<string, mixed>> Existing rows indexed by key fingerprint.
+     * @return Future<array<string, array<string, mixed>>> Existing rows indexed by key fingerprint.
      */
-    public function rowsByKeys(array $keys, array $columns): array;
+    public function rowsByKeys(array $keys, array $columns): Future;
 
     /**
      * @param list<string> $columns Columns selected from the mapping.
      *
-     * @return list<MappedRow>
+     * @return Future<list<MappedRow>>
      */
-    public function rows(array $columns, ?MappedKey $owner): array;
+    public function rows(array $columns, ?MappedKey $owner): Future;
 
     /** Verify check-only rows and memberships, and take any intrinsic locks needed for this plan. */
     public function check(RowSetUpdatePlan $plan): void;

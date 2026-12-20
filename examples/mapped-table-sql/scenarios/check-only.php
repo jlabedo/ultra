@@ -9,7 +9,7 @@ use Ultra\MappedTable\RowMapping;
 return new Scenario(
     static function (MappedRowSet $rows): void {
         $pending = $rows->withKey('a');
-        $row = $pending->observe(['status']);
+        $row = $pending->observe(['status'])->await();
         if (null === $row) {
             throw new RuntimeException('The prepared row is missing.');
         }

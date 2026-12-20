@@ -74,15 +74,21 @@ final readonly class EventSourcedDriver implements BookingDriver
                 CompanyMonthUsageState::class,
                 new DomainIdentifier('companyMonth', BookingIds::companyMonth($companyId, $month)),
             )
+            ->await()
             ->usedMinutes();
     }
 
     public function bookingsOnDay(string $roomId, string $day): array
     {
-        $bookingIds = array_keys($this->states->load(
-            RoomDayScheduleState::class,
-            new DomainIdentifier('roomDay', BookingIds::roomDay($roomId, PlainDate::parse($day))),
-        )->bookings);
+        $bookingIds = array_keys(
+            $this->states
+                ->load(
+                    RoomDayScheduleState::class,
+                    new DomainIdentifier('roomDay', BookingIds::roomDay($roomId, PlainDate::parse($day))),
+                )
+                ->await()
+                ->bookings,
+        );
         sort($bookingIds);
 
         return $bookingIds;
@@ -90,6 +96,6 @@ final readonly class EventSourcedDriver implements BookingDriver
 
     public function bookingStatus(string $bookingId): ?string
     {
-        return $this->states->load(BookingState::class, new DomainIdentifier('booking', $bookingId))->status;
+        return $this->states->load(BookingState::class, new DomainIdentifier('booking', $bookingId))->await()->status;
     }
 }

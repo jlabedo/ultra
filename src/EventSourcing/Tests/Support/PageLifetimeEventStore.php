@@ -10,6 +10,8 @@ use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 
 final class PageLifetimeEventStore implements EventStore
 {
@@ -24,12 +26,13 @@ final class PageLifetimeEventStore implements EventStore
         private readonly EventStore $inner,
     ) {}
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         $retainedEvents = 0;
         foreach ($this->previousPage as $reference) {
             if (null === $reference->get()) {
@@ -40,12 +43,12 @@ final class PageLifetimeEventStore implements EventStore
         }
         $this->maxRetainedEvents = max($this->maxRetainedEvents, $retainedEvents);
 
-        $result = $this->inner->load($query, $from, $to, $batchSize);
+        $result = $this->inner->load($query, $from, $to, $batchSize)->await();
         // Memory storage owns its event objects; clones let us observe the reader's page lifetime independently.
         $events = array_map(static fn(Event $event): Event => clone $event, $result->events);
         $this->previousPage = array_map(\WeakReference::create(...), $events);
 
-        return new LoadResult($events, $result->checkpoint, $query, $result->hasMore);
+        return Futures::value(new LoadResult($events, $result->checkpoint, $query, $result->hasMore));
     }
 
     public function append(array $events, AppendCondition ...$appendConditions): void

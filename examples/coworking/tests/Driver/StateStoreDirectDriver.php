@@ -68,20 +68,20 @@ final readonly class StateStoreDirectDriver implements BookingDriver
 
     public function usedMinutes(string $companyId, string $month): int
     {
-        $company = $this->stateStore->load(Company::class, $companyId);
+        $company = $this->stateStore->load(Company::class, $companyId)->await();
 
         return null === $company ? 0 : $this->bookings->usedMinutes($company, $month);
     }
 
     public function bookingsOnDay(string $roomId, string $day): array
     {
-        $room = $this->stateStore->load(Room::class, $roomId);
+        $room = $this->stateStore->load(Room::class, $roomId)->await();
 
         return null === $room ? [] : $this->bookings->bookingIdsOnDay($room, PlainDate::parse($day));
     }
 
     public function bookingStatus(string $bookingId): ?string
     {
-        return $this->stateStore->load(Booking::class, $bookingId)?->status;
+        return $this->stateStore->load(Booking::class, $bookingId)->await()?->status;
     }
 }

@@ -54,6 +54,13 @@ final class EventSourcedEntityLoaderGenerator
                     \$query = \$this->query(...\$identifiers);
                     \$state = new \\{$definition->entityClass}();
 
+                    \$this->apply(\$state, \$events, \$query);
+
+                    return \$state;
+                }
+
+                public function apply(object \$state, iterable \$events, \\Ultra\\EventStore\\StreamQuery \$query): void
+                {
                     foreach (\$events as \$event) {
                         if (! \$query->matches(\$event)) {
                             continue;
@@ -61,8 +68,6 @@ final class EventSourcedEntityLoaderGenerator
 
             {$dispatchCode}
                     }
-
-                    return \$state;
                 }
             }
             PHP;

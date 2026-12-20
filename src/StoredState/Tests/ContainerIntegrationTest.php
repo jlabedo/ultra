@@ -127,7 +127,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $store = $container->get('test.state_store');
         $unitOfWork = $container->get(UnitOfWork::class);
         $repository = $container->get(BundleGuardedRepository::class);
-        $store->observe(BundleOrderState::class, 'one');
+        $store->observe(BundleOrderState::class, 'one')->await();
         $store->save(new BundleOrderState('one', 'pending', 'draft'));
         $database->beginTransaction();
         $unitOfWork->flush();
@@ -216,7 +216,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         static::assertInstanceOf(MappedRowSet::class, $lines);
 
         $store->save(new BundleOrderState('order-123', 'pending', 'draft'));
-        static::assertSame(['status' => 'pending'], $orders->withKey('order-123')->get(['status']));
+        static::assertSame(['status' => 'pending'], $orders->withKey('order-123')->get(['status'])->await());
         $this->flush($database, $unitOfWork);
 
         static::assertSame(
@@ -227,13 +227,13 @@ final class ContainerIntegrationTest extends StateStoreTestCase
             $database->row('orders', 'order_id', 'order-123', ['status', 'note']),
         );
 
-        $view = $store->observe(BundleOrderStatusView::class, 'order-123');
+        $view = $store->observe(BundleOrderStatusView::class, 'order-123')->await();
         static::assertInstanceOf(BundleOrderStatusView::class, $view);
 
         $orders->withKey('order-123')->setColumn('status', 'shipped');
         static::assertEquals(
             new BundleOrderStatusView('order-123', 'shipped'),
-            $store->load(BundleOrderStatusView::class, 'order-123'),
+            $store->load(BundleOrderStatusView::class, 'order-123')->await(),
         );
         $this->flush($database, $unitOfWork);
 
@@ -248,19 +248,19 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $state = new OrderWithLinesState('order-123', 'paid', [new OrderLineState('one', 'SKU', 2)]);
         $store->save($state);
         $key = ['order_id' => 'order-123', 'line_id' => 'one'];
-        static::assertSame(['quantity' => 2], $lines->withKey($key)->get(['quantity']));
+        static::assertSame(['quantity' => 2], $lines->withKey($key)->get(['quantity'])->await());
         $lines->withKey($key)->setColumn('quantity', 3);
         $state = new OrderWithLinesState('order-123', 'paid', [new OrderLineState('one', 'SKU', 3)]);
-        static::assertEquals($state, $store->load(OrderWithLinesState::class, 'order-123'));
+        static::assertEquals($state, $store->load(OrderWithLinesState::class, 'order-123')->await());
         $this->flush($database, $unitOfWork);
         $unitOfWork->clear();
-        static::assertEquals($state, $store->load(OrderWithLinesState::class, 'order-123'));
+        static::assertEquals($state, $store->load(OrderWithLinesState::class, 'order-123')->await());
         static::assertSame(
             ['quantity' => 3],
             $database->row('order_lines', 'line_id', 'one', ['quantity'], ['order_id' => 'order-123']),
         );
         $this->expectException(\Ultra\StateStore\Exception\UnknownStateException::class);
-        $store->load(OrderLineState::class, 'one');
+        $store->load(OrderLineState::class, 'one')->await();
     }
 
     public function test_collection_observation_accepts_a_quantity_initialized_by_a_buffered_upsert(): void
@@ -276,10 +276,10 @@ final class ContainerIntegrationTest extends StateStoreTestCase
             ->setColumn('sku', 'SKU')
             ->incrementColumn('quantity', 2);
 
-        $order = $store->observe(OrderWithLinesState::class, 'order');
+        $order = $store->observe(OrderWithLinesState::class, 'order')->await();
         static::assertSame(2, $order->lines[0]->quantity);
         $this->flush($database, $container->get(UnitOfWork::class));
-        static::assertEquals($order, $store->load(OrderWithLinesState::class, 'order'));
+        static::assertEquals($order, $store->load(OrderWithLinesState::class, 'order')->await());
     }
 
     public function test_mapper_value_tag_drives_both_identifier_and_column_representation(): void
@@ -309,13 +309,15 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $store = $container->get('test.state_store');
         $view = new BundleScopedView('p', $id, 'title');
         $store->save($view);
-        static::assertEquals($view, $store->observe(BundleScopedView::class, 'p', scope: ['organizationId' => $id]));
+        static::assertEquals($view, $store->observe(BundleScopedView::class, 'p', scope: [
+            'organizationId' => $id,
+        ])->await());
         static::assertNull($store->load(BundleScopedView::class, 'p', scope: [
             'organizationId' => new BundleOrderValue('two'),
-        ]));
+        ])->await());
         self::assertEquals(
             new BundleValueOrderState($id, new BundleOrderValue('pending')),
-            $container->get('test.state_store')->load(BundleValueOrderState::class, $id),
+            $container->get('test.state_store')->load(BundleValueOrderState::class, $id)->await(),
         );
     }
 
@@ -340,13 +342,13 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
         $store->save(new BundleOrderState('one', 'pending', 'draft'));
         $row = $orders->withKey('one');
-        static::assertSame(['status' => 'pending'], $row->get(['status']));
+        static::assertSame(['status' => 'pending'], $row->get(['status'])->await());
         static::assertFalse($database->row('sales_orders', 'order_id', 'one', ['status']));
 
         $row->setColumn('status', 'shipped');
         static::assertEquals(
             new BundleOrderState('one', 'shipped', 'draft'),
-            $store->load(BundleOrderState::class, 'one'),
+            $store->load(BundleOrderState::class, 'one')->await(),
         );
         $this->flush($database, $unitOfWork);
         $unitOfWork->clear();
@@ -433,7 +435,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $orders->withKey('order')->setColumn('status', 'shipped');
         static::assertEquals(
             new BundleOrderEnumView('order', BundleStatus::Shipped, 'original'),
-            $store->observe(BundleOrderEnumView::class, 'order'),
+            $store->observe(BundleOrderEnumView::class, 'order')->await(),
         );
         static::assertSame([], $orders->updatePlan()->rowUpdates[0]->expectedColumns);
         $database->seedRow('orders', 'order_id', ['order_id' => 'order', 'status' => 'pending', 'note' => 'different']);
@@ -441,7 +443,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
         static::assertEquals(
             new BundleOrderEnumView('order', BundleStatus::Shipped, 'different'),
-            $store->load(BundleOrderEnumView::class, 'order'),
+            $store->load(BundleOrderEnumView::class, 'order')->await(),
         );
     }
 
@@ -455,8 +457,10 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $project = new ProjectState('p', 'one', 'title', [new TaskState('task', 'first')]);
         $store->save($project);
         $database->transactional($container->get(UnitOfWork::class)->flush(...));
-        static::assertEquals($project, $store->load(ProjectState::class, 'p', scope: ['organizationId' => 'one']));
-        static::assertNull($store->load(ProjectState::class, 'p', scope: ['organizationId' => 'two']));
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', scope: [
+            'organizationId' => 'one',
+        ])->await());
+        static::assertNull($store->load(ProjectState::class, 'p', scope: ['organizationId' => 'two'])->await());
     }
 
     public function test_postgres_orders_owner_writes_and_shares_collection_expectations(): void
@@ -473,15 +477,15 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $store->save($state);
         static::assertSame(
             ['quantity' => 1],
-            $lines->withKey(['order_id' => 'order', 'line_id' => 'line'])->get(['quantity']),
+            $lines->withKey(['order_id' => 'order', 'line_id' => 'line'])->get(['quantity'])->await(),
         );
         $database->transactional(static fn() => $unitOfWork->flush());
         static::assertFalse($unitOfWork->hasPendingChanges());
-        static::assertEquals($state, $store->observe(OrderWithLinesState::class, 'order'));
+        static::assertEquals($state, $store->observe(OrderWithLinesState::class, 'order')->await());
 
         $database->executeStatement("UPDATE order_lines SET sku = 'NEW' WHERE line_id = 'line'");
         $database->transactional(static fn() => $unitOfWork->flush());
-        $store->observe(OrderWithLinesState::class, 'order');
+        $store->observe(OrderWithLinesState::class, 'order')->await();
         $database->executeStatement("UPDATE order_lines SET quantity = 2 WHERE line_id = 'line'");
         try {
             $database->transactional(static fn() => $unitOfWork->flush());
@@ -490,7 +494,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
             $unitOfWork->clear();
         }
 
-        $store->observe(OrderWithLinesState::class, 'order');
+        $store->observe(OrderWithLinesState::class, 'order')->await();
         $database->executeStatement("INSERT INTO order_lines VALUES ('order', 'other', 'SKU', 3)");
         $store->delete(OrderWithLinesState::class, 'order');
 
@@ -503,7 +507,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
         static::assertSame(2, (int) $database->fetchOne('SELECT COUNT(*) FROM order_lines'));
         $store->delete(OrderWithLinesState::class, 'order');
-        static::assertSame([], $lines->rowsForOwner(['order_id' => 'order']));
+        static::assertSame([], $lines->rowsForOwner(['order_id' => 'order'])->await());
         $database->transactional(static fn() => $unitOfWork->flush());
         static::assertSame(0, (int) $database->fetchOne('SELECT COUNT(*) FROM orders'));
         static::assertSame(0, (int) $database->fetchOne('SELECT COUNT(*) FROM order_lines'));

@@ -61,7 +61,7 @@ final readonly class DecisionHistory
         $query = StreamQuery::all();
         $from = null;
         do {
-            $page = $this->store->load($query, from: $from);
+            $page = $this->store->load($query, from: $from)->await();
             $from = $page->checkpoint;
         } while ($page->hasMore);
 
@@ -74,7 +74,7 @@ final readonly class DecisionHistory
         $query = StreamQuery::all();
         $events = [];
         do {
-            $page = $this->store->load($query, from: $from);
+            $page = $this->store->load($query, from: $from)->await();
             foreach ($page->events as $event) {
                 $class = $this->registry->getClass($event->eventType);
                 if (null === $class || !class_exists($class)) {

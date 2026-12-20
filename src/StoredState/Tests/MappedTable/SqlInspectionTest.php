@@ -91,8 +91,11 @@ final class SqlInspectionTest extends TestCase
             $rows->withKey($id, $scope)->upsert()->setColumn('name', $id);
         }
         $this->connection->transactional($unit->flush(...));
-        static::assertSame([['name' => 'x'], ['name' => 'y'], null], $rows->getMany(['x', 'y', 'z'], ['name'], $scope));
-        static::assertNull($rows->withKey('x', ['tenant' => 'a', 'region' => 2])->get());
+        static::assertSame(
+            [['name' => 'x'], ['name' => 'y'], null],
+            $rows->getMany(['x', 'y', 'z'], ['name'], $scope)->await(),
+        );
+        static::assertNull($rows->withKey('x', ['tenant' => 'a', 'region' => 2])->get()->await());
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
         static::assertCount(3, $sql);
         static::assertStringContainsString('ON CONFLICT ("id") DO UPDATE', $sql[0]);
@@ -102,7 +105,10 @@ final class SqlInspectionTest extends TestCase
         static::assertStringContainsString('WHERE "id" = ? AND "region" = ? AND "tenant" = ?', $sql[2]);
 
         $this->trace->clear();
-        static::assertSame([['name' => 'y'], null, ['name' => 'y']], $rows->getMany(['y', 'z', 'y'], ['name'], $scope));
+        static::assertSame(
+            [['name' => 'y'], null, ['name' => 'y']],
+            $rows->getMany(['y', 'z', 'y'], ['name'], $scope)->await(),
+        );
         static::assertCount(1, $this->trace->entries());
         static::assertStringContainsString('"id" = ANY(?::text[])', $this->trace->entries()[0]->sql);
         static::assertSame([1, 'a', '{"y","z"}'], array_values($this->trace->entries()[0]->parameters));
@@ -115,7 +121,7 @@ final class SqlInspectionTest extends TestCase
                 ['id' => 'y'] + $scope,
                 ['id' => 'x', 'region' => 2, 'tenant' => 'a'],
                 ['id' => 'y', 'region' => 1, 'tenant' => 'b'],
-            ], ['name']),
+            ], ['name'])->await(),
         );
         static::assertCount(1, $this->trace->entries());
         static::assertStringContainsString('JOIN (VALUES', $this->trace->entries()[0]->sql);
@@ -805,7 +811,7 @@ final class SqlInspectionTest extends TestCase
     public function test_keys_only_owner_reads_select_only_key_columns(): void
     {
         $rows = $this->ownerReadRows();
-        $rows->rowsForOwner(['owner_id' => 'order'], []);
+        $rows->rowsForOwner(['owner_id' => 'order'], [])->await();
 
         $entries = $this->trace->entries();
         static::assertCount(1, $entries);
@@ -821,21 +827,21 @@ final class SqlInspectionTest extends TestCase
         $rows->withKey(['owner_id' => 'other', 'id' => 'line'])->updateIfPresent()->setColumn('status', 'other');
 
         $rows->withKey([...$owner, 'id' => 'missing'])->updateIfPresent()->setColumn('status', 'ignored');
-        static::assertEquals([$line], $rows->rowsForOwner($owner, []));
-        static::assertEquals([$line->key], $rows->observeKeysForOwner($owner));
+        static::assertEquals([$line], $rows->rowsForOwner($owner, [])->await());
+        static::assertEquals([$line->key], $rows->observeKeysForOwner($owner)->await());
         $rows->withKey($line->key)->setColumn('status', null);
         static::assertSame(
             ['id' => 'line', 'status' => null],
-            $rows->rowsForOwner($owner, ['id', 'status'])[0]->columns,
+            $rows->rowsForOwner($owner, ['id', 'status'])->await()[0]->columns,
         );
-        static::assertSame(['status' => null], $rows->rowsForOwner($owner)[0]->columns);
+        static::assertSame(['status' => null], $rows->rowsForOwner($owner)->await()[0]->columns);
 
         $rows->withKey($line->key)->delete();
         $added = new MappedRow([...$owner, 'id' => 'added'], ['status' => 'new']);
         $rows->withKey($added->key)->insert()->setColumns($added->columns);
-        static::assertEquals([$added], $rows->rowsForOwner($owner));
+        static::assertEquals([$added], $rows->rowsForOwner($owner)->await());
         $rows->reconcileForOwner($owner, []);
-        static::assertSame([], $rows->rowsForOwner($owner));
+        static::assertSame([], $rows->rowsForOwner($owner)->await());
         static::assertSame([], $this->trace->entries());
     }
 
@@ -848,10 +854,10 @@ final class SqlInspectionTest extends TestCase
         $this->trace->clear();
 
         $rows->reconcileForOwner($owner, [new MappedRow($line->key, [])]);
-        static::assertEquals([$line], $rows->rowsForOwner($owner));
+        static::assertEquals([$line], $rows->rowsForOwner($owner)->await());
         static::assertCount(1, $this->trace->entries());
         $rows->withKey($line->key)->setColumn('status', 'changed');
-        static::assertSame(['status' => 'changed'], $rows->rowsForOwner($owner)[0]->columns);
+        static::assertSame(['status' => 'changed'], $rows->rowsForOwner($owner)->await()[0]->columns);
         static::assertCount(1, $this->trace->entries());
     }
 
@@ -956,17 +962,17 @@ final class SqlInspectionTest extends TestCase
 
         static::assertSame(
             [['status' => 'first'], ['status' => 'first']],
-            $rows->getMany([$first, strtolower($first)], ['status']),
+            $rows->getMany([$first, strtolower($first)], ['status'])->await(),
         );
         static::assertCount(1, $this->trace->entries());
         static::assertStringContainsString('WHERE "id" = ?', $this->trace->entries()[0]->sql);
         $this->trace->clear();
 
-        static::assertSame([], $rows->getMany([]));
+        static::assertSame([], $rows->getMany([])->await());
         static::assertSame([], $this->trace->entries());
         static::assertSame(
             [['status' => 'second'], ['status' => 'first'], ['status' => 'second']],
-            $rows->getMany([$second, $first, strtolower($second)], ['status']),
+            $rows->getMany([$second, $first, strtolower($second)], ['status'])->await(),
         );
         $entries = $this->trace->entries();
         static::assertCount(1, $entries);
@@ -977,7 +983,7 @@ final class SqlInspectionTest extends TestCase
         $missing = 'cccc0000-0000-0000-0000-000000000003';
         static::assertSame(
             [['status' => 'second'], null, ['status' => 'first']],
-            $rows->getMany([$second, $missing, $first], ['status']),
+            $rows->getMany([$second, $missing, $first], ['status'])->await(),
         );
         static::assertCount(1, $this->trace->entries());
         static::assertSame($entries[0]->sql, $this->trace->entries()[0]->sql);
@@ -985,7 +991,7 @@ final class SqlInspectionTest extends TestCase
 
         static::assertSame(
             [['status' => 'second'], ['status' => 'first']],
-            $rows->observeMany([$second, $first], ['status']),
+            $rows->observeMany([$second, $first], ['status'])->await(),
         );
         $rows->withKey($first)->setColumn('status', 'first');
         $rows->withKey($second)->setColumn('status', 'second');
@@ -1087,7 +1093,7 @@ final class SqlInspectionTest extends TestCase
         $inspection = new Inspector($this->connection, $this->trace)->run(new Scenario(
             static function (MappedRowSet $rows): void {
                 $row = $rows->withKey('a');
-                static::assertSame(['attempts' => 0], $row->observe(['attempts']));
+                static::assertSame(['attempts' => 0], $row->observe(['attempts'])->await());
                 $row->setColumn('attempts', 1);
             },
             initialRows: [['id' => 'a']],

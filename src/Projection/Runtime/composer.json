@@ -14,6 +14,7 @@
         "psr/clock": "^1.0",
         "symfony/dependency-injection": "7.*|8.*",
         "ultra/cache-refresh": "self.version",
+        "ultra/postgres": "self.version",
         "ultra/container": "*",
         "ultra/event-store": "self.version",
         "ultra/mapper": "self.version",

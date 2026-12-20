@@ -111,10 +111,11 @@ final class StateStoreFixture
         array $stateClasses,
         array $guards = [],
         Connection|InMemoryRowDatabase|null $storage = null,
+        ?\Ultra\Postgres\Session $sql = null,
     ): array {
         $storage ??= $this->storage;
         $factory = $storage instanceof Connection
-            ? new PostgresMappedTableAdapter(new DoctrineConnection($storage))
+            ? new PostgresMappedTableAdapter($sql ?? new DoctrineConnection($storage))
             : new InMemoryMappedTableAdapter($storage);
 
         $required = $this->requiredTables($stateClasses);
@@ -164,7 +165,7 @@ final class StateStoreFixture
         $schema = StateStoreSchema::definition();
         $rows = $factory->compileRowSet($schema->table($collection->tableId), schema: $schema)();
 
-        return $rows->rowsForOwner($collection->ownerKey($normalizedId));
+        return $rows->rowsForOwner($collection->ownerKey($normalizedId))->await();
     }
 
     public function close(): void

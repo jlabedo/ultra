@@ -112,7 +112,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         $store->append([self::courseCreatedEvent('c', 'recorded')]);
 
         static::assertSame([false, false, true], $transactions);
-        static::assertCount(3, $fixture->store->load(StreamQuery::all())->events);
+        static::assertCount(3, $fixture->store->load(StreamQuery::all())->await()->events);
         static::assertSame(1, (int) $fixture->connection->fetchOne('SELECT count(tag) FROM cache_refresh_request'));
     }
 
@@ -125,7 +125,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             ? self::courseCreatedEvent('c', 'conflicting')
             : new Event('unrelated', [], ['courseId' => 'c']);
         $query = StreamQuery::forStream(new DomainIdentifier('courseId', 'c'));
-        $condition = $f->store->load($query)->appendCondition();
+        $condition = $f->store->load($query)->await()->appendCondition();
         $f->fixture->store->append([$event]);
         $connection = $f->fixture->connection;
         $connection->beginTransaction();
@@ -137,7 +137,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         } finally {
             $connection->rollBack();
         }
-        self::assertCount(1, $f->store->load($query)->events);
+        self::assertCount(1, $f->store->load($query)->await()->events);
         self::assertFalse($f->worker()->processOne());
     }
 
@@ -162,7 +162,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             self::assertSame('23514', $failure->sqlState);
         }
 
-        self::assertSame([], $f->store->load(StreamQuery::all())->events);
+        self::assertSame([], $f->store->load(StreamQuery::all())->await()->events);
         self::assertSame(0, (int) $f->connection->fetchOne('SELECT count(*) FROM cache_refresh_request'));
     }
 
@@ -190,7 +190,10 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         self::assertTrue($refresh->worker()->processOne());
         self::assertSame(['apply', 'flush'], array_column($model->rows(), 'action'));
         $cursor = $db->fetchOne("SELECT convert_from(cursor,'UTF8') FROM cache_refresh_work");
-        $remaining = $f->store->load($catalog->definition($id)->streamQuery(), Checkpoint::deserialize($cursor));
+        $remaining = $f
+            ->store
+            ->load($catalog->definition($id)->streamQuery(), Checkpoint::deserialize($cursor))
+            ->await();
         self::assertSame(['Second'], array_column(array_column($remaining->events, 'payload'), 'name'));
         $container->eventStore()->append([self::courseCreatedEvent('C', 'Third')]);
         $db->beginTransaction();

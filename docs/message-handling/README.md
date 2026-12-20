@@ -9,6 +9,19 @@ For deferred handlers, check [delivery and retries](async.md). For nested sends,
 
 For event-driven decisions, see [sagas](sagas.md). To verify the compiled flow, use [decision scenarios](decision-scenarios.md).
 
+## Database pipelines
+
+The stores share an [implicit pipeline](../postgres/session.md#batching-store-reads)
+when they use the same PostgreSQL session. Submit independent reads before awaiting
+them. Finish dependent reads inside the handler, before the unit of work flushes.
+
+When `StatefulMessageHandlingExtension` finds a service registered as
+`Ultra\Postgres\Session`, `SynchronizeSession` runs at priority `-900` inside
+`UnitOfWork`. It synchronizes the session when the outermost handler returns, so
+pending SQL errors can prevent a flush. If handling fails, it drains the session
+and preserves the original failure. Nested handlers share this boundary. Applications
+with a named session can alias it to `Ultra\Postgres\Session`.
+
 ## Declaring handlers
 
 Mark the message class with `#[Command]` or `#[Query]` from `Ultra\Messages\Attribute`.

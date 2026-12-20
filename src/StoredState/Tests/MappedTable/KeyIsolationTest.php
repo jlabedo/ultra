@@ -45,12 +45,12 @@ final class KeyIsolationTest extends RowSetTestCase
         };
         $rows->withKey($key)->insert()->setColumn('status', 'pending');
         $rows->withKey('row')->setColumn('status', 'saved');
-        static::assertSame(['status' => 'saved'], $rows->withKey($key)->get(['status']));
+        static::assertSame(['status' => 'saved'], $rows->withKey($key)->get(['status'])->await());
         $rows->expectSameRowKeys([$key]);
         $fixture->flush($rows);
         $rows->clear();
-        static::assertSame(['status' => 'saved'], $rows->withKey($key)->get(['status']));
-        static::assertSame(['id' => 'row'], $rows->withKey($key)->get([]));
+        static::assertSame(['status' => 'saved'], $rows->withKey($key)->get(['status'])->await());
+        static::assertSame(['id' => 'row'], $rows->withKey($key)->get([])->await());
         $rows->expectSameRowKeys([$key]);
         $fixture->flush($rows);
     }
@@ -70,11 +70,11 @@ final class KeyIsolationTest extends RowSetTestCase
         $rows->withKey(1)->insert()->setColumn('status', 'integer');
         $rows->withKey('1')->insert()->setColumn('status', 'string');
 
-        static::assertSame(['status' => 'integer'], $rows->withKey(1)->get(['status']));
-        static::assertSame(['status' => 'string'], $rows->withKey('1')->get(['status']));
+        static::assertSame(['status' => 'integer'], $rows->withKey(1)->get(['status'])->await());
+        static::assertSame(['status' => 'string'], $rows->withKey('1')->get(['status'])->await());
         $fixture->flush($rows);
-        static::assertSame(['status' => 'integer'], $rows->withKey(1)->get(['status']));
-        static::assertSame(['status' => 'string'], $rows->withKey('1')->get(['status']));
+        static::assertSame(['status' => 'integer'], $rows->withKey(1)->get(['status'])->await());
+        static::assertSame(['status' => 'string'], $rows->withKey('1')->get(['status'])->await());
     }
 
     public function test_a_custom_codec_normalizes_a_domain_key_before_buffering(): void
@@ -112,7 +112,7 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertCount(1, $updates);
         static::assertSame(['id' => 'north'], $updates[0]->key->values);
         $fixture->flush($rows);
-        static::assertSame([['status' => 'saved']], $rows->getMany([WarehouseKey::North], ['status']));
+        static::assertSame([['status' => 'saved']], $rows->getMany([WarehouseKey::North], ['status'])->await());
     }
 
     #[TestWith(['text'])]
@@ -128,10 +128,13 @@ final class KeyIsolationTest extends RowSetTestCase
             $expected[] = $row;
         }
 
-        static::assertSame(array_reverse($expected), $fixture->rows->getMany(array_reverse($ids), ['status', 'id']));
+        static::assertSame(
+            array_reverse($expected),
+            $fixture->rows->getMany(array_reverse($ids), ['status', 'id'])->await(),
+        );
         static::assertSame(
             [['status' => '5'], null, ['status' => '1'], ['status' => '5']],
-            $fixture->rows->getMany(['a,b', 'missing', 'NULL', 'a,b'], ['status']),
+            $fixture->rows->getMany(['a,b', 'missing', 'NULL', 'a,b'], ['status'])->await(),
         );
     }
 
@@ -147,7 +150,7 @@ final class KeyIsolationTest extends RowSetTestCase
 
         static::assertSame(
             [['id' => -1], null, ['id' => $max], ['id' => -1]],
-            $fixture->rows->getMany(['-01', 0, (string) $max, -1], []),
+            $fixture->rows->getMany(['-01', 0, (string) $max, -1], [])->await(),
         );
     }
 
@@ -157,7 +160,7 @@ final class KeyIsolationTest extends RowSetTestCase
         $fixture->seed(['id' => 1, 'status' => 'draft']);
         $rows = $fixture->rows;
         $rows->withKey('01')->expectColumnValue('status', 'draft')->setColumn('status', 'ready');
-        static::assertSame(['status' => 'ready'], $rows->withKey(1)->get(['status']));
+        static::assertSame(['status' => 'ready'], $rows->withKey(1)->get(['status'])->await());
 
         $rows
             ->withKey(new MappedKey(['id' => '+0001']))
@@ -172,7 +175,7 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertSame(['status' => 'saved'], $updates[0]->setColumns);
         $fixture->flush($rows);
         static::assertSame(['status' => 'saved'], $fixture->stored(1, ['status']));
-        static::assertSame(['id' => 1], $rows->withKey('1')->get([]));
+        static::assertSame(['id' => 1], $rows->withKey('1')->get([])->await());
     }
 
     #[DataProvider('backends')]
@@ -183,7 +186,7 @@ final class KeyIsolationTest extends RowSetTestCase
         $rows = $fixture->rows;
         $date = new \DateTimeImmutable('2026-03-07T00:15:00+02:00');
         $rows->withKey($date)->setColumn('status', 'ready');
-        static::assertSame(['status' => 'ready'], $rows->withKey('2026-3-7')->get(['status']));
+        static::assertSame(['status' => 'ready'], $rows->withKey('2026-3-7')->get(['status'])->await());
         $rows->withKey(['id' => $date])->expectColumnValue('id', '2026-3-07')->setColumn('status', 'saved');
 
         $updates = $rows->updatePlan()->rowUpdates;
@@ -193,7 +196,7 @@ final class KeyIsolationTest extends RowSetTestCase
         $rows->clear();
         static::assertSame(
             [['id' => '2026-03-07', 'status' => 'saved'], null],
-            $rows->getMany([$date, '2026-3-8'], ['id', 'status']),
+            $rows->getMany([$date, '2026-3-8'], ['id', 'status'])->await(),
         );
     }
 
@@ -233,11 +236,11 @@ final class KeyIsolationTest extends RowSetTestCase
         $rows->withKey(['owner' => '01', 'id' => '02'])->insert();
 
         $key = new MappedKey(['owner' => 1, 'id' => 2]);
-        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => 1]));
-        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => '+001']));
+        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => 1])->await());
+        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => '+001'])->await());
         static::assertCount(1, $rows->updatePlan()->memberships);
         $fixture->flush($rows);
-        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => '01']));
+        static::assertEquals([$key], $rows->observeKeysForOwner(['owner' => '01'])->await());
     }
 
     public function test_an_out_of_range_integer_is_rejected_before_it_enters_the_postgres_buffer(): void
@@ -265,7 +268,7 @@ final class KeyIsolationTest extends RowSetTestCase
         $fixture->flush($rows);
         static::assertSame(
             [['status' => 'composed'], ['status' => 'decomposed']],
-            $rows->getMany([$composed, $decomposed], ['status']),
+            $rows->getMany([$composed, $decomposed], ['status'])->await(),
         );
     }
 
@@ -289,21 +292,27 @@ final class KeyIsolationTest extends RowSetTestCase
         static::assertSame(['id' => 'same', 'owner' => 'one', 'tenant' => 'prod'], $key->values);
         static::assertTrue($key->matches($one));
         static::assertEquals($key, new MappedKey($one)->mergedWith(['id' => 'same']));
-        static::assertSame($key->values, $rows->withKey($key->values)->get([]));
-        static::assertEquals([$key], $rows->observeKeysForOwner($one));
+        static::assertSame($key->values, $rows->withKey($key->values)->get([])->await());
+        static::assertEquals([$key], $rows->observeKeysForOwner($one)->await());
         $other = [...$two, 'id' => 'other'];
         $fixture->seed([...$other, 'status' => 'draft']);
         $rows->withKey($other)->setColumn('status', 'published');
         $rows->withKey($key)->setColumn('status', 'updated');
         $fixture->flush($rows);
 
-        static::assertSame(['status' => 'published'], $rows->withKey($other)->get(['status']));
-        static::assertSame(['status' => 'updated'], $rows->withKey($key)->get(['status']));
+        static::assertSame(['status' => 'published'], $rows->withKey($other)->get(['status'])->await());
+        static::assertSame(['status' => 'updated'], $rows->withKey($key)->get(['status'])->await());
         $rows->withKey($key)->delete();
         $fixture->flush($rows);
-        static::assertNull($rows->withKey($key)->get());
-        static::assertSame(['status' => 'value-1'], $rows->withKey([...$two, 'id' => 'same'])->get(['status']));
-        static::assertSame(['status' => 'value-2'], $rows->withKey([...$dev, 'id' => 'same'])->get(['status']));
+        static::assertNull($rows->withKey($key)->get()->await());
+        static::assertSame(
+            ['status' => 'value-1'],
+            $rows->withKey([...$two, 'id' => 'same'])->get(['status'])->await(),
+        );
+        static::assertSame(
+            ['status' => 'value-2'],
+            $rows->withKey([...$dev, 'id' => 'same'])->get(['status'])->await(),
+        );
     }
 
     /** @return iterable<string, array{string}> */

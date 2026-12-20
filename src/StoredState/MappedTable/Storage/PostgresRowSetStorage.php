@@ -11,10 +11,12 @@ use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
+use Ultra\Postgres\Rows;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\TextCodec;
-use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
 final readonly class PostgresRowSetStorage implements RowSetStorage
@@ -39,7 +41,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         return $this->keyColumns;
     }
 
-    public function row(MappedKey $key, array $columns): array|false
+    public function row(MappedKey $key, array $columns): Future
     {
         $this->assertKey($key);
         $projection = match (true) {
@@ -47,17 +49,18 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             default => implode(', ', array_map($this->quoteColumn(...), array_values(array_unique($columns)))),
         };
 
-        $row = $this->execution
+        return $this->execution
             ->query(
                 sprintf('SELECT %s FROM %s WHERE %s', $projection, $this->sql->table, $this->sql->keyPredicate),
                 $this->encodedKeyValues($key),
             )
-            ->fetchAssociative();
-
-        return false === $row ? false : $this->decodeRow($row);
+            ->then(function (Rows $result): array|false {
+                $row = $result->fetchAssociative();
+                return false === $row ? false : $this->decodeRow($row);
+            });
     }
 
-    public function rows(array $columns, ?MappedKey $owner): array
+    public function rows(array $columns, ?MappedKey $owner): Future
     {
         $projection = match (true) {
             $columns === $this->keyColumns => $this->sql->keyList,
@@ -68,7 +71,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             )),
         };
 
-        $rows = $this->execution
+        return $this->execution
             ->query(
                 sprintf(
                     'SELECT %s FROM %s%s%s',
@@ -79,24 +82,64 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 ),
                 $this->ownerParams($owner),
             )
-            ->fetchAllAssociative();
+            ->then(function (Rows $result): array {
+                $rows = $result->fetchAllAssociative();
+                $mapped = [];
+                foreach ($rows as $row) {
+                    $key = $this->keyFromRow($row);
+                    $mapped[] = new MappedRow($key, $this->decodeRow(array_diff_key($row, $key->values)));
+                }
 
-        $mapped = [];
-        foreach ($rows as $row) {
-            $key = $this->keyFromRow($row);
-            $mapped[] = new MappedRow($key, $this->decodeRow(array_diff_key($row, $key->values)));
-        }
-
-        return $mapped;
+                return $mapped;
+            });
     }
 
-    public function rowsByKeys(array $keys, array $columns): array
+    /**
+     * @param non-empty-array<string,MappedKey> $owners
+     * @param list<string> $columns
+     * @return Future<array<string,list<MappedRow>>>
+     */
+    public function rowsForOwners(array $owners, array $columns): Future
+    {
+        $columns = array_values(array_unique([...$this->keyColumns, ...$columns]));
+        $size = max(1, min(self::MAX_MEMBERSHIP_OWNERS, intdiv(self::MAX_PARAMETERS, count($this->sql->ownerColumns))));
+        $reads = [];
+        foreach (array_chunk($owners, $size, preserve_keys: true) as $group) {
+            $params = [];
+            foreach ($group as $owner) {
+                array_push($params, ...$this->ownerParams($owner));
+            }
+            $sql = $this->selectTuples(count($group), $columns, $this->sql->ownerColumns, []);
+            $ids = array_keys($group);
+            $reads[] = $this->execution
+                ->query($sql, $params)
+                ->then(function (Rows $result) use ($columns, $ids): array {
+                    $mapped = [];
+                    foreach ($result->fetchAllNumeric() as $values) {
+                        $position = (int) array_shift($values);
+                        $row = array_combine($columns, $values);
+                        $key = $this->keyFromRow($row);
+                        $mapped[$ids[$position]][] = new MappedRow(
+                            $key,
+                            $this->decodeRow(array_diff_key($row, $key->values)),
+                        );
+                    }
+                    return $mapped;
+                });
+        }
+        return 1 === count($reads)
+            ? $reads[0]
+            : Futures::all($reads)->then(static fn(array $groups): array => array_replace([], ...$groups));
+    }
+
+    public function rowsByKeys(array $keys, array $columns): Future
     {
         if (1 === count($keys)) {
             $fingerprint = array_key_first($keys);
-            $row = $this->row($keys[$fingerprint], $columns);
-
-            return false === $row ? [] : [$fingerprint => $row];
+            return $this->row($keys[$fingerprint], $columns)->then(
+                /** @param array<string,mixed>|false $row */
+                static fn(array|false $row): array => false === $row ? [] : [$fingerprint => $row],
+            );
         }
 
         $columns = array_values(array_unique($columns));
@@ -124,13 +167,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $sql = $this->selectTuples(count($keys), $columns, $keyColumns, $filters);
         $fingerprints = array_keys($keys);
-        $mapped = [];
-        foreach ($this->execution->query($sql, $params)->fetchAllNumeric() as $row) {
-            $index = (int) array_shift($row);
-            $mapped[$fingerprints[$index]] = $this->decodeRow(array_combine($columns, $row));
-        }
+        return $this->execution
+            ->query($sql, $params)
+            ->then(function (Rows $result) use ($fingerprints, $columns): array {
+                $mapped = [];
+                foreach ($result->fetchAllNumeric() as $row) {
+                    $index = (int) array_shift($row);
+                    $mapped[$fingerprints[$index]] = $this->decodeRow(array_combine($columns, $row));
+                }
 
-        return $mapped;
+                return $mapped;
+            });
     }
 
     /**
@@ -138,9 +185,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      * @param list<string> $columns
      * @param list<string> $filters
      * @param list<mixed> $scopeParams
-     * @return array<string, array<string, mixed>>
+     * @return Future<array<string, array<string, mixed>>>
      */
-    private function rowsByIds(array $keys, array $columns, string $id, array $filters, array $scopeParams): array
+    private function rowsByIds(array $keys, array $columns, string $id, array $filters, array $scopeParams): Future
     {
         $ids = [];
         $fingerprints = [];
@@ -168,13 +215,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             $this->sql->table,
             implode(' AND ', $filters),
         );
-        $mapped = [];
-        foreach ($this->execution->query($sql, [...$scopeParams, $array->encode($ids)])->fetchAllNumeric() as $row) {
-            $value = false === $position ? array_pop($row) : $row[$position];
-            $mapped[$fingerprints[$value]] = $this->decodeRow(array_combine($columns, $row));
-        }
+        return $this->execution
+            ->query($sql, [...$scopeParams, $array->encode($ids)])
+            ->then(function (Rows $result) use ($fingerprints, $columns, $position): array {
+                $mapped = [];
+                foreach ($result->fetchAllNumeric() as $row) {
+                    $value = false === $position ? array_pop($row) : $row[$position];
+                    $mapped[$fingerprints[$value]] = $this->decodeRow(array_combine($columns, $row));
+                }
 
-        return $mapped;
+                return $mapped;
+            });
     }
 
     /**
@@ -842,7 +893,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $branches[] = '(' . implode(' AND ', $where) . ')';
                 array_push($params, ...$whereParams);
             }
-            $matched = $this->execution
+            $expected = count($present);
+            $this->execution
                 ->query(
                     sprintf(
                         'SELECT 1 FROM %s WHERE %s%s',
@@ -852,15 +904,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     ),
                     $params,
                 )
-                ->fetchAllAssociative();
-            if (count($matched) !== count($present)) {
-                throw new ConcurrencyException(sprintf(
-                    'Row expectation failed for table "%s": %d of %d expected rows changed.',
-                    $this->tableName,
-                    count($present) - count($matched),
-                    count($present),
-                ));
-            }
+                ->then(function (Rows $result) use ($expected): void {
+                    $matched = count($result->fetchAllNumeric());
+                    if ($matched !== $expected) {
+                        $this->execution->conflict(sprintf(
+                            'Row expectation failed for table "%s": %d of %d expected rows changed.',
+                            $this->tableName,
+                            $expected - $matched,
+                            $expected,
+                        ));
+                    }
+                });
         }
 
         $absent = array_values(array_filter(
@@ -872,7 +926,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             foreach ($absent as $check) {
                 array_push($params, ...$this->encodedKeyValues($check->key));
             }
-            $existing = (int) $this->execution
+            $this->execution
                 ->query(
                     sprintf(
                         'SELECT count(*) FROM %s WHERE %s',
@@ -881,14 +935,16 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     ),
                     $params,
                 )
-                ->fetchOne();
-            if (0 !== $existing) {
-                throw new ConcurrencyException(sprintf(
-                    'Row expectation failed for table "%s": %d expected absent rows exist.',
-                    $this->tableName,
-                    $existing,
-                ));
-            }
+                ->then(function (Rows $result): void {
+                    $existing = (int) $result->fetchOne();
+                    if (0 !== $existing) {
+                        $this->execution->conflict(sprintf(
+                            'Row expectation failed for table "%s": %d expected absent rows exist.',
+                            $this->tableName,
+                            $existing,
+                        ));
+                    }
+                });
         }
     }
 
@@ -930,7 +986,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             ]);
         }
 
-        $this->assertMatchingMembership($membership, $this->rows($this->keyColumns(), $membership->owner));
+        $this->rows($this->keyColumns(), $membership->owner)->then(function (array $rows) use ($membership): void {
+            $this->assertMatchingMembership($membership, $rows);
+        });
     }
 
     /** @param list<RowMembershipPlan> $batch */
@@ -963,7 +1021,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column),
             $this->keyColumns,
         ));
-        $stored = $this->execution
+        $this->execution
             ->query(
                 sprintf(
                     'SELECT requested.position, %s FROM (VALUES %s) AS requested (%s) JOIN %s AS mapped_target ON %s',
@@ -975,17 +1033,19 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 ),
                 $params,
             )
-            ->fetchAllNumeric();
+            ->then(function (Rows $result) use ($batch): void {
+                $stored = $result->fetchAllNumeric();
 
-        $rowsByPosition = [];
-        foreach ($stored as $row) {
-            $position = (int) array_shift($row);
-            $key = $this->mapping->key(array_combine($this->keyColumns, $row));
-            $rowsByPosition[$position][] = new MappedRow($key, []);
-        }
-        foreach ($batch as $position => $membership) {
-            $this->assertMatchingMembership($membership, $rowsByPosition[$position] ?? []);
-        }
+                $rowsByPosition = [];
+                foreach ($stored as $row) {
+                    $position = (int) array_shift($row);
+                    $key = $this->mapping->key(array_combine($this->keyColumns, $row));
+                    $rowsByPosition[$position][] = new MappedRow($key, []);
+                }
+                foreach ($batch as $position => $membership) {
+                    $this->assertMatchingMembership($membership, $rowsByPosition[$position] ?? []);
+                }
+            });
     }
 
     /** @param list<RowMembershipPlan> $batch */
@@ -1014,7 +1074,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function assertMatchingMembership(RowMembershipPlan $membership, array $rows): void
     {
         if (!$membership->matchesExpectedRows($rows)) {
-            throw new ConcurrencyException(sprintf(
+            $this->execution->conflict(sprintf(
                 'Row-set expectation failed for table "%s": row keys changed.',
                 $this->tableName,
             ));

@@ -9,6 +9,7 @@ use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowHandle;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\Postgres\Future;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal The coordinated row sets used by StateStore views. */
@@ -32,13 +33,26 @@ final readonly class StateRowSets
         return $this->tables[$metadata->tableId];
     }
 
-    /** @return list<MappedRow> */
-    public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): array
+    /** @return Future<list<MappedRow>> */
+    public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): Future
     {
         $table = $this->tables[$collection->tableId];
         return $observe
             ? $table->observeProjectedRowsForOwner($owner, $collection->readColumns, $collection->optimisticColumnSet)
             : $table->rowsForOwner($owner, $collection->readColumns);
+    }
+
+    /**
+     * @param array<int,MappedKey> $owners
+     * @return Future<array<int,list<MappedRow>>>
+     */
+    public function rowsForCollections(StateCollectionMetadata $collection, array $owners, bool $observe): Future
+    {
+        return $this->tables[$collection->tableId]->rowsForOwners(
+            $owners,
+            $collection->readColumns,
+            $observe ? $collection->optimisticColumnSet : null,
+        );
     }
 
     /** @param iterable<MappedRow> $rows */

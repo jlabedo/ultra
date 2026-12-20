@@ -298,7 +298,7 @@ final class FlushLifecycleTest extends RowSetTestCase
         static::assertSame(0, $adapter->reads);
         static::assertFalse($rows->hasPendingChanges());
 
-        static::assertNull($row->observe([]));
+        static::assertNull($row->observe([])->await());
         static::assertSame([['id']], $adapter->rowProjections);
         static::assertTrue($rows->hasPendingChanges());
         $unit->flush();
@@ -327,12 +327,12 @@ final class FlushLifecycleTest extends RowSetTestCase
         $fixture->seed(['id' => 'row', 'status' => 'stored']);
         $row = $fixture->rows->withKey('row');
         $row->insert()->setColumn('status', 'local')->delete()->delete();
-        static::assertNull($row->get(['status']));
+        static::assertNull($row->get(['status'])->await());
         static::assertFalse($fixture->unit()->hasPendingChanges());
 
         $fixture->unit()->flush();
 
-        static::assertSame(['status' => 'stored'], $fixture->rows->withKey('row')->get(['status']));
+        static::assertSame(['status' => 'stored'], $fixture->rows->withKey('row')->get(['status'])->await());
     }
 
     #[DataProvider('flushBackends')]
@@ -349,7 +349,7 @@ final class FlushLifecycleTest extends RowSetTestCase
         $unit->flush();
         static::assertTrue($fixture->storage->isTransactionActive());
         static::assertFalse($rows->hasPendingChanges());
-        static::assertSame(['status' => 'new'], $rows->withKey('first')->get(['status']));
+        static::assertSame(['status' => 'new'], $rows->withKey('first')->get(['status'])->await());
         // A second flush must neither replay the insert nor reconcile away a later row.
         $fixture->seed(['id' => 'later', 'status' => 'untouched']);
         $unit->flush();
@@ -359,7 +359,7 @@ final class FlushLifecycleTest extends RowSetTestCase
         $unit->flush();
         $unit->flush();
         static::assertFalse($rows->hasPendingChanges());
-        static::assertSame(['status' => 'changed'], $rows->withKey('first')->get(['status']));
+        static::assertSame(['status' => 'changed'], $rows->withKey('first')->get(['status'])->await());
         $fixture->storage->rollBack();
         static::assertFalse($fixture->stored('first'));
         static::assertFalse($fixture->stored('later'));
@@ -405,11 +405,11 @@ final class FlushLifecycleTest extends RowSetTestCase
         $rows->expectSameRowKeys(['existing', 'added']);
         $rows->reconcileRows([]);
         static::assertTrue($rows->hasPendingChanges());
-        static::assertNull($rows->withKey('existing')->get([]));
-        static::assertNull($rows->withKey('added')->get([]));
+        static::assertNull($rows->withKey('existing')->get([])->await());
+        static::assertNull($rows->withKey('added')->get([])->await());
         $rows->clear();
         static::assertFalse($rows->hasPendingChanges());
-        static::assertSame(['status' => 'pending'], $rows->withKey('existing')->get(['status']));
+        static::assertSame(['status' => 'pending'], $rows->withKey('existing')->get(['status'])->await());
         $fixture->seed(['id' => 'existing', 'status' => 'concurrent']);
         $fixture->seed(['id' => 'added', 'status' => 'other']);
         $fixture->flush();

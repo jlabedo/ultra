@@ -144,8 +144,12 @@ final readonly class BookRoom
   events still gives the initial state. Properties and parameterless methods must always supply a valid ID.
 - Any state depending on a nullable state must itself be nullable. When the source is `null`, Ultra skips the
   dependent ID method and passes `null` for that state too.
-- Event-sourced states: each nonempty decision round is one `load()`, and every round’s append condition guards the final append, so
-  a concurrent change to a source stream (the member moved company) makes the append fail.
+- Each nonempty event-sourced round uses one combined query and [replays all pages](../event-sourcing/states.md#replay-across-pages).
+  The final checkpoint of **each** round guards a decision's append, so a concurrent change
+  to a source stream (the member moved company) makes the append fail.
+- Independent stored roots in a round share a read by state class and scope. On a shared
+  PostgreSQL session these groups and the first event page can use one [pipeline](../postgres/session.md#batching-store-reads).
+  The handler receives hydrated arguments in signature order after all rounds finish.
 - State-store states: when a source state is missing (`null`), the dependent state is `null` too, without being
   loaded or expected. Every loaded state is
   expected, and the expectation is checked at flush even if the state is not saved, so a concurrent change to a
@@ -154,7 +158,7 @@ final readonly class BookRoom
 - A method bound by convention adds a loading round without any attribute on the parameter: read the message's id
   methods to see a handler's dependencies.
 - Limitation: a method can only depend on states of the same flavor. An event-sourced state cannot feed a state-store
-  id, or the reverse, because each aspect loads its own states independently.
+  id, or the reverse, because the compiler resolves identifiers separately for each kind of state.
 
 ### Stream Existence
 

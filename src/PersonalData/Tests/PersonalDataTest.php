@@ -209,7 +209,7 @@ final class PersonalDataTest extends TestCase
         $student = new Subject('student', '1');
         $tutor = new Subject('tutor', '1');
         $query = StreamQuery::forStream(new DomainIdentifier('student', '1'));
-        $stale = $events->load($query)->appendCondition();
+        $stale = $events->load($query)->await()->appendCondition();
         $ids = ['student' => '1', 'tutor' => '1'];
         $name = $data->record($student, 'identity', ['name' => 'Ada']);
         $mentor = $data->record($tutor, 'identity', ['name' => 'Grace']);
@@ -217,13 +217,13 @@ final class PersonalDataTest extends TestCase
         self::assertNotSame($name->id, $mentor->id);
         $events->append([new Event('assigned', ['name' => $name->id, 'mentor' => $mentor->id], $ids)], $stale);
         $work->flush();
-        $before = $events->load($query);
+        $before = $events->load($query)->await();
         $data->erase($student);
         $work->flush();
-        $after = $events->load($query, to: $before->checkpoint);
+        $after = $events->load($query, to: $before->checkpoint)->await();
         self::assertEquals($before->events, $after->events);
         self::assertSame($before->sequences, $after->sequences);
-        $pages = $events->loadMany([new StreamRead($query), new StreamRead(StreamQuery::all())]);
+        $pages = $events->loadMany([new StreamRead($query), new StreamRead(StreamQuery::all())])->await();
         foreach ($pages as $page) {
             self::assertTrue($page->checkpoint->covers($before->checkpoint));
             self::assertSame($before->sequences, $page->sequences);
@@ -239,8 +239,8 @@ final class PersonalDataTest extends TestCase
             });
             self::fail('An erased subject must reject future writes.');
         } catch (SubjectErased) {
-            self::assertEquals($before, $events->load($query, to: $before->checkpoint));
-            self::assertSame([], $events->load($query, from: $before->checkpoint)->events);
+            self::assertEquals($before, $events->load($query, to: $before->checkpoint)->await());
+            self::assertSame([], $events->load($query, from: $before->checkpoint)->await()->events);
         }
 
         try {

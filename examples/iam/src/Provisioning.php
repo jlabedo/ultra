@@ -34,7 +34,7 @@ final readonly class Provisioning
         }
         $this->unitOfWork->run(function () use ($initialAdministrator): void {
             $tenantId = $initialAdministrator->tenantId;
-            if (null !== $this->states->observe(TenantState::class, $tenantId)) {
+            if (null !== $this->states->observe(TenantState::class, $tenantId)->await()) {
                 throw new \DomainException('The tenant already exists.');
             }
             $tenant = new TenantState($tenantId);

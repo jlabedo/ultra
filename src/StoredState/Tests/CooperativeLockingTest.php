@@ -117,7 +117,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                     new StateRowSets([$tableName => $table], $registry),
                     new UltraNormalizer(),
                 );
-                $store->observe(ManualQueryState::class, 'one');
+                $store->observe(ManualQueryState::class, 'one')->await();
                 $store->delete(ManualQueryState::class, 'one');
             }
             $other = PostgresConnectionSupport::sharedConnection(
@@ -489,7 +489,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                     $other->executeStatement("SET LOCAL lock_timeout = '10ms'");
                     $otherRegistry->flush();
                 });
-                self::assertNull($table->withKey('anchor')->get());
+                self::assertNull($table->withKey('anchor')->get()->await());
             } finally {
                 PostgresConnectionSupport::resetSharedConnection($other);
                 $connection->rollBack();
@@ -580,7 +580,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             try {
                 $connection->transactional($registry->flush(...));
                 self::assertSame([false, true], $observedTransactions);
-                self::assertSame('confirmed', $store->load(ManualQueryState::class, 'row-1')->status);
+                self::assertSame('confirmed', $store->load(ManualQueryState::class, 'row-1')->await()->status);
                 // Commit releases both guards. A fresh flush on the other connection can acquire them.
                 $otherRegistry->lockRow($tableName, new MappedKey(['id' => 'a']));
                 $otherRegistry->lockRow($tableName, new MappedKey(['id' => 'z']));
@@ -618,7 +618,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                     guards: $definitions,
                     storage: $other,
                 );
-                $store->observe(OrderWithLinesState::class, 'one');
+                $store->observe(OrderWithLinesState::class, 'one')->await();
                 $store->delete(OrderWithLinesState::class, 'one');
                 $fixture->storage->beginTransaction();
                 $reader->flush();
@@ -631,10 +631,10 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 } catch (PostgresException $exception) {
                     static::assertSame('55P03', $exception->sqlState);
                 }
-                static::assertNotNull($fixture->store->load(OrderWithLinesState::class, 'one'));
+                static::assertNotNull($fixture->store->load(OrderWithLinesState::class, 'one')->await());
                 $fixture->storage->commit();
                 $other->transactional($writer->flush(...));
-                static::assertNull($fixture->store->load(OrderWithLinesState::class, 'one'));
+                static::assertNull($fixture->store->load(OrderWithLinesState::class, 'one')->await());
                 static::assertSame(
                     [],
                     $fixture->collectionRows(

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StatefulMessageHandling;
 
+use Ultra\EventStore\AppendCondition;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 use Ultra\MessageHandling\Attribute\MatchResult;
 use Ultra\StatefulMessageHandling\Attribute\BindTo;
@@ -181,53 +182,90 @@ final class StateBindings
     }
 
     /**
-     * Runtime: resolves ids round by round and loads the states.
-     *
-     * `$loadRound` receives each state's identity map for one round, keyed by binding position in `$plan['bindings']`, and returns the
-     * loaded states under the same keys. A state whose source state is null is not requested and is null itself.
-     *
-     * @param Plan                                               $plan
-     * @param callable(array<int, array<array-key, mixed>>): array<int, ?object> $loadRound
-     *
-     * @return list<?object> states in binding order, ready for `$proceed(provided: ...)`
+     * Submit both kinds of state before awaiting the round. Dependent identifiers only
+     * become available after replay and hydration of the preceding round have finished.
+     * @param array{eventSourced: ?Plan, stored: ?Plan} $config
+     * @return array{list<?object>, list<AppendCondition>}
      */
-    public static function load(array $plan, object $message, callable $loadRound): array
-    {
-        /** @var array<string, ?object> $loaded */
+    public static function load(
+        array $config,
+        object $message,
+        ?EventSourcedDecisionStates $events,
+        ?StoredStates $stored,
+        bool $observe,
+    ): array {
+        $eventPlan = $config['eventSourced'];
+        $storedPlan = $config['stored'];
         $loaded = [];
-        foreach ($plan['rounds'] as $round) {
-            $ids = [];
-            foreach ($round as $position) {
-                $binding = $plan['bindings'][$position];
-                if (self::hasMissingSource($binding, $loaded)) {
-                    $loaded[$binding['parameterName']] = null;
-
-                    continue;
+        $conditions = [];
+        $rounds = max(count($eventPlan['rounds'] ?? []), count($storedPlan['rounds'] ?? []));
+        for ($round = 0; $round < $rounds; ++$round) {
+            $history = null;
+            if (null !== $eventPlan) {
+                $ids = self::roundIds($eventPlan, $round, $message, $loaded);
+                if ([] !== $ids) {
+                    $source = $events ?? throw new \LogicException('Event-sourced states require an event store.');
+                    $history = $source->loadRound($eventPlan, $ids, $observe);
                 }
-
-                $values = [];
-                foreach ($binding['ids'] as $tag => $id) {
-                    $value = self::id($message, $id, $loaded);
-                    if (null === $value && $id['optional']) {
-                        $loaded[$binding['parameterName']] = null;
-
-                        continue 2;
+            }
+            if (null !== $storedPlan) {
+                $ids = self::roundIds($storedPlan, $round, $message, $loaded);
+                if ([] !== $ids) {
+                    $source = $stored ?? throw new \LogicException('Stored states require a state store.');
+                    foreach ($source->loadRound($storedPlan, $ids, $observe) as $position => $state) {
+                        $loaded[$storedPlan['bindings'][$position]['parameterName']] = $state;
                     }
-                    $values[$tag] = $value;
                 }
-                $ids[$position] = $values;
             }
-
-            if ([] === $ids) {
-                continue;
-            }
-
-            foreach ($loadRound($ids) as $position => $state) {
-                $loaded[$plan['bindings'][$position]['parameterName']] = $state;
+            if (null !== $history && null !== $eventPlan) {
+                [$states, $condition] = $history->await();
+                foreach ($states as $position => $state) {
+                    $loaded[$eventPlan['bindings'][$position]['parameterName']] = $state;
+                }
+                if (null !== $condition) {
+                    $conditions[] = $condition;
+                }
             }
         }
 
-        return array_map(static fn(array $binding): ?object => $loaded[$binding['parameterName']], $plan['bindings']);
+        $bindings = [...($eventPlan['bindings'] ?? []), ...($storedPlan['bindings'] ?? [])];
+        return [
+            array_map(static fn(array $binding): ?object => $loaded[$binding['parameterName']], $bindings),
+            $conditions,
+        ];
+    }
+
+    /**
+     * @param Plan $plan
+     * @param array<string, ?object> $loaded
+     * @return array<int, array<array-key,mixed>>
+     */
+    private static function roundIds(array $plan, int $number, object $message, array &$loaded): array
+    {
+        $round = $plan['rounds'][$number] ?? [];
+        $ids = [];
+        foreach ($round as $position) {
+            $binding = $plan['bindings'][$position];
+            if (self::hasMissingSource($binding, $loaded)) {
+                $loaded[$binding['parameterName']] = null;
+
+                continue;
+            }
+
+            $values = [];
+            foreach ($binding['ids'] as $tag => $id) {
+                $value = self::id($message, $id, $loaded);
+                if (null === $value && $id['optional']) {
+                    $loaded[$binding['parameterName']] = null;
+
+                    continue 2;
+                }
+                $values[$tag] = $value;
+            }
+            $ids[$position] = $values;
+        }
+
+        return $ids;
     }
 
     /**

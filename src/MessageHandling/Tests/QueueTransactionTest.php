@@ -24,6 +24,8 @@ use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\Messages\Attribute\Command;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 use Ultra\Postgres\PostgresException;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
@@ -55,13 +57,14 @@ final class NoopEventStore implements EventStore
 {
     use \Ultra\EventStore\LoadsStreamsIndividually;
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
-        return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query);
+    ): Future {
+        return Futures::value(new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query));
     }
 
     public function append(array $events, AppendCondition ...$appendConditions): void {}

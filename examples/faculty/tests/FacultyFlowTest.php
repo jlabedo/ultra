@@ -257,7 +257,7 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         self::assertEquals(new StudentIdentity('Ada', 'Lovelace'), $data->resolve($enrolled->identity));
         $mediator->send(new SubscribeStudentToCourseCommand('course', 's1'));
         $this->drainWorkers();
-        $before = $events->load(StreamQuery::all());
+        $before = $events->load(StreamQuery::all())->await();
         self::assertStringNotContainsString('Lovelace', serialize([$before->events, $record, $enrolled]));
         self::assertSame('Ada', $mediator->send(new GetStudentProfileByIdQuery('s1'))->firstName);
 
@@ -267,8 +267,8 @@ final class FacultyFlowTest extends FacultyKernelTestCase
         self::assertNull($profile->firstName);
         self::assertNull($profile->lastName);
         self::assertSame(['course'], $profile->subscribedCourseIds);
-        self::assertEquals($before, $events->load(StreamQuery::all(), to: $before->checkpoint));
-        self::assertSame([], $events->load(StreamQuery::all(), from: $before->checkpoint)->events);
+        self::assertEquals($before, $events->load(StreamQuery::all(), to: $before->checkpoint)->await());
+        self::assertSame([], $events->load(StreamQuery::all(), from: $before->checkpoint)->await()->events);
 
         // The decision still folds the original enrollment and subscription.
         $mediator->send(new UnsubscribeStudentFromCourseCommand('course', 's1'));

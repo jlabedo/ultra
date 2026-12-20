@@ -506,7 +506,7 @@ final class IamFlowTest extends TestCase
     {
         $this->readerBinding();
         $id = new LocalId('acme', 'reader');
-        $original = $this->runtime->states->observe(RoleState::class, $id);
+        $original = $this->runtime->states->observe(RoleState::class, $id)->await();
         $this->runtime->states->save(new RoleState($id, 'Stale', $original->permissions));
         new Runtime($this->competitor, $this->clock)->administration->defineRole(
             $this->admin,
@@ -570,7 +570,7 @@ final class IamFlowTest extends TestCase
                         BindingId::forPrincipal($this->admin, 'subject', 'administrator', Scope::tenant()),
                     ],
                 };
-                $original = $writer->states->observe($class, $id);
+                $original = $writer->states->observe($class, $id)->await();
                 $next = match ($mutation) {
                     'subject' => new SubjectState($id, false),
                     'group' => new GroupState($id, false),
@@ -622,7 +622,7 @@ final class IamFlowTest extends TestCase
     public function test_guarded_authorization_rejects_a_pending_permission_revocation_before_reading_sql(): void
     {
         $id = new LocalId('acme', 'administrator');
-        $role = $this->runtime->states->observe(RoleState::class, $id);
+        $role = $this->runtime->states->observe(RoleState::class, $id)->await();
         $this->runtime->states->save(new RoleState($id, $role->name, []));
         try {
             $this->runtime->authorizationGuard->observe(

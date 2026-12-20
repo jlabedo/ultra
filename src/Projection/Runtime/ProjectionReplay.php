@@ -29,11 +29,13 @@ final readonly class ProjectionReplay implements RefreshWork
     public function traverse(TraversalContext $pass): TraversalResult
     {
         $covered = [];
-        $page = $this->events->load(
-            $this->definition->streamQuery(),
-            null === $pass->cursor ? Checkpoint::beginning() : Checkpoint::deserialize($pass->cursor),
-            batchSize: $this->batchSize,
-        );
+        $page = $this->events
+            ->load(
+                $this->definition->streamQuery(),
+                null === $pass->cursor ? Checkpoint::beginning() : Checkpoint::deserialize($pass->cursor),
+                batchSize: $this->batchSize,
+            )
+            ->await();
         if ([] !== $page->events) {
             $tags = array_values(array_unique(array_map(
                 fn(Event $event): string => $event->domainIds[$this->definition->partitionDimension],
@@ -91,7 +93,7 @@ final readonly class ProjectionReplay implements RefreshWork
         $cursors = [];
         while ([] !== $reads) {
             $events = [];
-            $pages = $this->events->loadMany($reads);
+            $pages = $this->events->loadMany($reads)->await();
             $reads = [];
             foreach ($pages as $id => $page) {
                 foreach ($page->events as $index => $event) {

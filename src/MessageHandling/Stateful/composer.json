@@ -11,6 +11,7 @@
     ],
     "require": {
         "php": ">=8.5",
+        "ultra/postgres": "self.version",
         "psr/container": "^2.0",
         "ultra/container": "*",
         "ultra/mapper": "*",

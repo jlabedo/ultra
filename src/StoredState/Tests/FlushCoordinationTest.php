@@ -20,7 +20,7 @@ final class FlushCoordinationTest extends StateStoreTestCase
         $store->lock(new OrderStatusView('order-1', 'pending'));
         static::assertTrue($registry->hasPendingChanges());
         $this->flush($database, $registry);
-        static::assertNull($store->load(OrderState::class, 'order-1'));
+        static::assertNull($store->load(OrderState::class, 'order-1')->await());
         $registry->clear();
         static::assertFalse($registry->hasPendingChanges());
     }
@@ -44,7 +44,7 @@ final class FlushCoordinationTest extends StateStoreTestCase
         try {
             $fixture->flush($registry);
         } finally {
-            static::assertEquals($initial, $fixture->store->load(OrderWithLinesState::class, 'one'));
+            static::assertEquals($initial, $fixture->store->load(OrderWithLinesState::class, 'one')->await());
         }
     }
 }

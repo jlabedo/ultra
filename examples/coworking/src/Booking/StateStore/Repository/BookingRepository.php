@@ -88,7 +88,7 @@ final readonly class BookingRepository
             static fn(?BookingState $booking): BookingState => $booking ?? throw new ConcurrencyException(
                 'A confirmed booking disappeared while preparing room closure.',
             ),
-            $this->states->observeMany(BookingState::class, $ids),
+            $this->states->observeMany(BookingState::class, $ids)->await(),
         );
     }
 }

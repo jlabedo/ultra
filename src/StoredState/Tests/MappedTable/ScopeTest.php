@@ -30,17 +30,17 @@ final class ScopeTest extends RowSetTestCase
         foreach (['x', 'y'] as $id) {
             $rows->withKey($id, self::A)->upsert()->setColumn('status', 'open');
         }
-        static::assertNull($rows->withKey('x', self::B)->observe());
-        static::assertSame(['status' => 'open'], $rows->withKey('x', self::A)->get(['status']));
+        static::assertNull($rows->withKey('x', self::B)->observe()->await());
+        static::assertSame(['status' => 'open'], $rows->withKey('x', self::A)->get(['status'])->await());
         $fixture->flush($rows);
 
-        static::assertSame([null, null], $rows->observeMany(['x', 'y'], ['status'], self::B));
+        static::assertSame([null, null], $rows->observeMany(['x', 'y'], ['status'], self::B)->await());
         static::assertSame(
             [['status' => 'open'], ['status' => 'open']],
-            $rows->getMany(['x', 'y'], ['status'], self::A),
+            $rows->getMany(['x', 'y'], ['status'], self::A)->await(),
         );
         $fixture->flush($rows);
-        $rows->withKey('x', self::A)->observe(['status']);
+        $rows->withKey('x', self::A)->observe(['status'])->await();
         $fixture->seed(['id' => 'x', 'tenant' => 'b', 'status' => 'open']);
         $this->expectException(ConcurrencyException::class);
         $fixture->flush($rows);
@@ -73,7 +73,7 @@ final class ScopeTest extends RowSetTestCase
 
         static::assertSame(
             [['status' => 'open'], null, ['status' => 'open']],
-            $rows->getMany([$north, $south, $north], ['status'], ['tenant' => $tenant]),
+            $rows->getMany([$north, $south, $north], ['status'], ['tenant' => $tenant])->await(),
         );
         static::assertSame(1, $tenant->calls);
     }
@@ -121,17 +121,17 @@ final class ScopeTest extends RowSetTestCase
         $a = $rows->withKey('x', self::A);
         $b = $rows->withKey('x', self::B);
         $a->insert()->setColumn('status', 'first');
-        static::assertNull($b->observe());
+        static::assertNull($b->observe()->await());
         try {
             $b->upsert()->setColumn('status', 'second');
             static::fail('The second write must fail before flush.');
         } catch (ConcurrencyException) {
-            static::assertSame(['status' => 'first'], $a->get(['status']));
-            static::assertNull($b->get());
+            static::assertSame(['status' => 'first'], $a->get(['status'])->await());
+            static::assertNull($b->get()->await());
         }
         $a->delete();
         $b->insert()->setColumn('status', 'second');
-        static::assertSame(['status' => 'second'], $b->get(['status']));
+        static::assertSame(['status' => 'second'], $b->get(['status'])->await());
         $fixture->flush($rows);
         static::assertSame(['tenant' => 'b', 'status' => 'second'], $fixture->stored('x', ['tenant', 'status']));
 
@@ -153,7 +153,7 @@ final class ScopeTest extends RowSetTestCase
         $fixture->flush($rows);
         static::assertSame(
             [['status' => 'original'], ['status' => 'original']],
-            $rows->getMany(['x', 'y'], ['status'], self::A),
+            $rows->getMany(['x', 'y'], ['status'], self::A)->await(),
         );
     }
 

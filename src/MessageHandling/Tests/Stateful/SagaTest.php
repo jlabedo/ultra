@@ -94,16 +94,28 @@ final class SagaTest extends DecisionTestCase
         $bus->publish(new PaymentReceived('a'));
         $bus->publish(new StockReserved('b'));
         $bus->publish(new PaymentReceived('a'));
-        static::assertEquals(new ShipmentProgress('a', true, false), $states->load(ShipmentProgress::class, 'a'));
-        static::assertEquals(new ShipmentProgress('b', false, true), $states->load(ShipmentProgress::class, 'b'));
+        static::assertEquals(
+            new ShipmentProgress('a', true, false),
+            $states->load(ShipmentProgress::class, 'a')->await(),
+        );
+        static::assertEquals(
+            new ShipmentProgress('b', false, true),
+            $states->load(ShipmentProgress::class, 'b')->await(),
+        );
         static::assertSame(0, $worker->drain());
 
         $bus->publish(new StockReserved('a'));
         $bus->publish(new PaymentReceived('b'));
         $bus->publish(new StockReserved('a'));
         $bus->publish(new PaymentReceived('b'));
-        static::assertEquals(new ShipmentProgress('a', true, true), $states->load(ShipmentProgress::class, 'a'));
-        static::assertEquals(new ShipmentProgress('b', true, true), $states->load(ShipmentProgress::class, 'b'));
+        static::assertEquals(
+            new ShipmentProgress('a', true, true),
+            $states->load(ShipmentProgress::class, 'a')->await(),
+        );
+        static::assertEquals(
+            new ShipmentProgress('b', true, true),
+            $states->load(ShipmentProgress::class, 'b')->await(),
+        );
         static::assertSame([], $shipments->orderIds);
         static::assertSame(2, $worker->drain());
         static::assertSame(['a', 'b'], $shipments->orderIds);
@@ -111,7 +123,10 @@ final class SagaTest extends DecisionTestCase
         // Only B needed a deadline. Its payment has made that delivery obsolete.
         $container->get(ClockInterface::class)->sleep(Duration::minutes(30));
         static::assertSame(1, $worker->drain());
-        static::assertEquals(new ShipmentProgress('b', true, true), $states->load(ShipmentProgress::class, 'b'));
+        static::assertEquals(
+            new ShipmentProgress('b', true, true),
+            $states->load(ShipmentProgress::class, 'b')->await(),
+        );
         static::assertSame(['a', 'b'], $shipments->orderIds);
     }
 
@@ -147,7 +162,7 @@ final class SagaTest extends DecisionTestCase
         });
 
         $container->get(ClockInterface::class)->sleep(Duration::minutes(30));
-        static::assertNull($container->get('test.state_store')->load(ShipmentProgress::class, 'a'));
+        static::assertNull($container->get('test.state_store')->load(ShipmentProgress::class, 'a')->await());
         static::assertSame(0, $container->get(QueueWorker::class)->drain());
     }
 
@@ -167,7 +182,10 @@ final class SagaTest extends DecisionTestCase
             static::fail('The stale payment decision must not overwrite the reservation.');
         } catch (ConcurrencyException) {
             $states = $payments->get('test.state_store');
-            static::assertEquals(new ShipmentProgress('a', false, true), $states->load(ShipmentProgress::class, 'a'));
+            static::assertEquals(
+                new ShipmentProgress('a', false, true),
+                $states->load(ShipmentProgress::class, 'a')->await(),
+            );
         }
 
         $bus->publish(new PaymentReceived('a'));
@@ -190,7 +208,10 @@ final class SagaTest extends DecisionTestCase
         });
 
         $states = $container->get('test.state_store');
-        static::assertEquals(new ShipmentProgress('a', false, true), $states->load(ShipmentProgress::class, 'a'));
+        static::assertEquals(
+            new ShipmentProgress('a', false, true),
+            $states->load(ShipmentProgress::class, 'a')->await(),
+        );
         static::assertSame(0, $worker->drain());
 
         $bus->publish(new PaymentReceived('a'));

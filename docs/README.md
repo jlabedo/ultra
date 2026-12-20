@@ -65,6 +65,7 @@ Use these records to reproduce experiments or evaluate alternatives. Current gua
 | --- | --- | --- |
 | Comparing Ultra’s event store with Marten or exploring related features | [Marten comparison](research/marten-ultra-event-store.md) | [EventSourcing](../src/EventSourcing), [Projection](../src/Projection) |
 | Preparing a MappedTable rewrite or reproducing its performance reference | [Rewrite preparation](research/mapped-table-rewrite-reference.md) | [StoredState](../src/StoredState) |
+| Choosing between grouped SQL and PostgreSQL pipelines for decisions and flushes | [Store reads and validation](research/postgres-store-pipelines.md) | [StoredState](../src/StoredState), [EventSourcing](../src/EventSourcing), [MessageHandling](../src/MessageHandling) |
 | Designing cache families and projection refresh | [Architecture](adr/0006-cache-families.md), then [execution diagrams and examples](research/cache-refresh-projections.md) | [Projection](../src/Projection), [CacheRefresh](../src/CacheRefresh) |
 
 ## Source layout

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore;
 
+use Ultra\Postgres\Future;
 use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
 /**
@@ -24,29 +25,42 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWorkParticipant
         private readonly EventStore $inner,
     ) {}
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
-        $baseResult = $this->inner->load($query, $from, $to, $batchSize);
-        return null === $to ? $this->withPending($baseResult) : $baseResult;
+    ): Future {
+        $page = $this->inner->load($query, $from, $to, $batchSize);
+        if (null !== $to || [] === $this->bufferedEvents) {
+            return $page;
+        }
+        $pending = $this->bufferedEvents;
+        return $page->then(static fn(LoadResult $result): LoadResult => self::withPending($result, $pending));
     }
 
-    public function loadMany(array $reads, ?int $batchSize = null): array
+    public function loadMany(array $reads, ?int $batchSize = null): Future
     {
-        return array_map($this->withPending(...), $this->inner->loadMany($reads, $batchSize));
+        $pages = $this->inner->loadMany($reads, $batchSize);
+        $pending = $this->bufferedEvents;
+        return [] === $pending
+            ? $pages
+            : $pages->then(static fn(array $results): array => array_map(
+                static fn(LoadResult $result): LoadResult => self::withPending($result, $pending),
+                $results,
+            ));
     }
 
-    private function withPending(LoadResult $baseResult): LoadResult
+    /** @param list<Event> $events */
+    private static function withPending(LoadResult $baseResult, array $events): LoadResult
     {
         if ($baseResult->hasMore) {
             return $baseResult;
         }
 
         $query = $baseResult->baseQuery;
-        $pending = $this->pendingEventsMatching($query);
+        $pending = array_values(array_filter($events, $query->matches(...)));
         if ([] === $pending) {
             return $baseResult;
         }
@@ -87,23 +101,5 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWorkParticipant
     {
         $this->bufferedEvents = [];
         $this->appendConditions = [];
-    }
-
-    /**
-     * @return list<Event>
-     */
-    private function pendingEventsMatching(StreamQuery $query): array
-    {
-        $pendingEvents = [];
-
-        foreach ($this->bufferedEvents as $event) {
-            if (!$query->matches($event)) {
-                continue;
-            }
-
-            $pendingEvents[] = $event;
-        }
-
-        return $pendingEvents;
     }
 }

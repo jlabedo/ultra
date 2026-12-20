@@ -105,16 +105,16 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $rows->withKey('first')->insert()->setColumn($column, $input);
         $fixture->flush();
         $rows->clear();
-        static::assertSame([$column => $expected], $rows->withKey('first')->get([$column]));
+        static::assertSame([$column => $expected], $rows->withKey('first')->get([$column])->await());
         $replacement = str_ends_with($type, '[]') ? [] : null;
         $rows->withKey('first')->expectColumnValue($column, $expected)->setColumn($column, $replacement);
         $rows->withKey('second')->insert()->setColumn($column, $input);
         $rows->withKey('third')->insert()->setColumn($column, null);
         $fixture->flush();
         $rows->clear();
-        static::assertSame([$column => $replacement], $rows->withKey('first')->get([$column]));
-        static::assertSame([$column => $expected], $rows->withKey('second')->get([$column]));
-        static::assertSame([$column => null], $rows->withKey('third')->get([$column]));
+        static::assertSame([$column => $replacement], $rows->withKey('first')->get([$column])->await());
+        static::assertSame([$column => $expected], $rows->withKey('second')->get([$column])->await());
+        static::assertSame([$column => null], $rows->withKey('third')->get([$column])->await());
         static::assertSame([$column => $expected], $fixture->stored('second', [$column]));
         $rows->withKey('second')->expectColumnValue($column, $expected)->setColumn($column, $replacement);
         $rows->withKey('third')->expectColumnValue($column, null)->setColumn($column, $input);
@@ -150,11 +150,14 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $fixture->flush();
         $rows->clear();
 
-        static::assertSame([['id' => $canonical], ['id' => $canonical]], $rows->observeMany([$alias, $canonical], []));
+        static::assertSame(
+            [['id' => $canonical], ['id' => $canonical]],
+            $rows->observeMany([$alias, $canonical], [])->await(),
+        );
         $rows->expectSameRowKeys([$alias]);
         $rows->withKey($alias)->setColumn('note', 'changed');
         $fixture->flush();
-        static::assertSame(['note' => 'changed'], $fixture->newRows()->withKey($canonical)->get(['note']));
+        static::assertSame(['note' => 'changed'], $fixture->newRows()->withKey($canonical)->get(['note'])->await());
     }
 
     #[DataProvider('backends')]
@@ -173,11 +176,11 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
             'micros' => '2026-05-25T10:34:56.987654Z',
         ];
         $row = $fixture->rows->withKey('entry')->insert()->setColumns($values);
-        static::assertSame($expected, $row->get(array_keys($values)));
+        static::assertSame($expected, $row->get(array_keys($values))->await());
         $fixture->flush();
 
         $row = $fixture->newRows()->withKey('entry');
-        $stored = $row->get(array_keys($values));
+        $stored = $row->get(array_keys($values))->await();
         foreach ($expected as $column => $timestamp) {
             static::assertTrue(Instant::parse($timestamp)->equals(Instant::parse($stored[$column])));
         }
@@ -215,11 +218,11 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
             'local_micros' => '2026-03-29 02:59:59.987654',
         ];
         $row = $fixture->rows->withKey('entry')->insert()->setColumns($values);
-        static::assertSame($expected, $row->get(array_keys($values)));
+        static::assertSame($expected, $row->get(array_keys($values))->await());
         $fixture->flush();
 
         $row = $fixture->newRows()->withKey('entry');
-        static::assertSame($expected, $row->get(array_keys($values)));
+        static::assertSame($expected, $row->get(array_keys($values))->await());
         $row->expectColumnValues($values);
         $fixture->flush();
     }
@@ -257,7 +260,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
                 'wall_clock' => '2026-05-25 12:34:56.123500',
                 'expires_on' => '2026-05-25',
             ],
-            $row->get(['alias', 'accepted_at', 'wall_clock', 'expires_on']),
+            $row->get(['alias', 'accepted_at', 'wall_clock', 'expires_on'])->await(),
         );
         $row->expectColumnValues([
             'id' => $id,
@@ -269,7 +272,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $fixture->flush();
         $rows->clear();
         $row = $rows->withKey($id);
-        $stored = $row->observe(['alias', 'accepted_at', 'wall_clock', 'expires_on']);
+        $stored = $row->observe(['alias', 'accepted_at', 'wall_clock', 'expires_on'])->await();
         $row->expectColumnValues($stored);
         $fixture->flush();
     }
@@ -278,7 +281,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
     {
         $rows = $this->fixture('memory', columnTypes: ['label' => 'character varying(2)'])->rows;
         $row = $rows->withKey('entry')->insert()->setColumn('label', 'éà');
-        static::assertSame(['label' => 'éà'], $row->get(['label']));
+        static::assertSame(['label' => 'éà'], $row->get(['label'])->await());
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Expected at most 2 characters.');
@@ -302,7 +305,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $rows = $this->fixture('memory', columnTypes: ['value' => $type])->rows;
         $row = $rows->withKey('entry')->insert()->setColumn('value', $value);
         $row->expectColumnValue('value', $alias);
-        static::assertSame(['value' => $value], $row->get(['value']));
+        static::assertSame(['value' => $value], $row->get(['value'])->await());
 
         $this->expectException(ConcurrencyException::class);
         $row->expectColumnValue('value', 'invalid');
@@ -341,7 +344,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $input['values'][0] = clone $input['values'][0];
         $doc = $rows->withKey('doc')->insert()->setColumn('payload', $input);
         $input['values'][0]->changed = true;
-        $buffered = $doc->get(['payload'])['payload'];
+        $buffered = $doc->get(['payload'])->await()['payload'];
         static::assertEquals($document, $buffered);
         $buffered['values'][0]->changed = true;
 
@@ -351,7 +354,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $fixture->flush();
         $rows->clear();
 
-        $received = $rows->withKey('doc')->observe(['payload'])['payload'];
+        $received = $rows->withKey('doc')->observe(['payload'])->await()['payload'];
         static::assertEquals($document, $received);
         static::assertInstanceOf(\stdClass::class, $received['values'][0]);
         static::assertSame([], $received['values'][1]);
@@ -363,9 +366,9 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         static::assertInstanceOf(\stdClass::class, $received['values'][8]);
         static::assertSame(1234567.12345678, $received['values'][9]);
         static::assertSame('900719925474099.3e+500', $received['values'][10]);
-        static::assertSame(['payload' => 'a string'], $rows->withKey('scalar')->get(['payload']));
-        static::assertSame(['payload' => JsonNull::Value], $rows->withKey('json')->get(['payload']));
-        static::assertSame(['payload' => null], $rows->withKey('sql')->get(['payload']));
+        static::assertSame(['payload' => 'a string'], $rows->withKey('scalar')->get(['payload'])->await());
+        static::assertSame(['payload' => JsonNull::Value], $rows->withKey('json')->get(['payload'])->await());
+        static::assertSame(['payload' => null], $rows->withKey('sql')->get(['payload'])->await());
 
         // Mutating a returned object cannot change independently recorded expectations.
         $received['values'][0]->changed = true;
@@ -410,7 +413,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
 
         static::assertSame(
             ['payload' => [42, 0.125, 0.1, (float) PHP_INT_MAX]],
-            $fixture->rows->withKey('doc')->get(['payload']),
+            $fixture->rows->withKey('doc')->get(['payload'])->await(),
         );
     }
 
@@ -424,7 +427,7 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
             $fixture->seed(['id' => 'doc', 'expires_on' => '2026-05-25T10:34:56.1235Z']);
             static::assertSame(
                 ['expires_on' => '2026-05-25 12:34:56.124+02'],
-                $fixture->rows->withKey('doc')->observe(['expires_on']),
+                $fixture->rows->withKey('doc')->observe(['expires_on'])->await(),
             );
             $fixture->rows->withKey('doc')->expectColumnValue('expires_on', '2026-05-25T10:34:56.124Z');
             $fixture->flush();
@@ -441,8 +444,8 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $rows->withKey('second')->upsert()->setColumn('tags', ['beta', 'gamma']);
         $fixture->flush();
         $rows->clear();
-        static::assertSame(['tags' => ['alpha']], $rows->withKey('first')->get(['tags']));
-        static::assertSame(['tags' => ['beta', 'gamma']], $rows->withKey('second')->get(['tags']));
+        static::assertSame(['tags' => ['alpha']], $rows->withKey('first')->get(['tags'])->await());
+        static::assertSame(['tags' => ['beta', 'gamma']], $rows->withKey('second')->get(['tags'])->await());
         $rows->withKey('first')->expectColumnValue('tags', ['stale'])->setColumn('tags', []);
         $this->expectException(ConcurrencyException::class);
         try {
@@ -464,9 +467,9 @@ final class ColumnValueRoundTripTest extends RowSetTestCase
         $rows->withKey('third')->insert()->setColumn('active', false);
         $fixture->flush();
         $rows->clear();
-        static::assertSame(['active' => true], $rows->withKey('first')->get(['active']));
-        static::assertSame(['active' => false], $rows->withKey('second')->get(['active']));
-        static::assertSame(['active' => false], $rows->withKey('third')->get(['active']));
+        static::assertSame(['active' => true], $rows->withKey('first')->get(['active'])->await());
+        static::assertSame(['active' => false], $rows->withKey('second')->get(['active'])->await());
+        static::assertSame(['active' => false], $rows->withKey('third')->get(['active'])->await());
         $rows->withKey('first')->expectColumnValue('active', true)->setColumn('active', false);
         $rows->withKey('second')->expectColumnValue('active', false)->setColumn('active', true);
         $fixture->flush();

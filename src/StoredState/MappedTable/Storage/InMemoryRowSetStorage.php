@@ -12,6 +12,8 @@ use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Futures;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -27,30 +29,30 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
         return $this->mapping->keyColumns;
     }
 
-    public function row(MappedKey $key, array $columns): array|false
+    public function row(MappedKey $key, array $columns): Future
     {
         $this->assertKey($key);
 
         $row = $this->database->rowByKey($this->mapping->table, $key, $columns);
 
-        return false === $row ? false : $this->mapping->copyValues($row);
+        return Futures::value(false === $row ? false : $this->mapping->copyValues($row));
     }
 
-    public function rows(array $columns, ?MappedKey $owner): array
+    public function rows(array $columns, ?MappedKey $owner): Future
     {
         $rows = $this->database->rowsByKey($this->mapping->table, $this->keyColumns(), $columns, $owner);
 
-        return array_map(
+        return Futures::value(array_map(
             fn(MappedRow $row): MappedRow => new MappedRow($row->key, $this->mapping->copyValues($row->columns)),
             $rows,
-        );
+        ));
     }
 
-    public function rowsByKeys(array $keys, array $columns): array
+    public function rowsByKeys(array $keys, array $columns): Future
     {
         $rows = $this->database->rowsForKeys($this->mapping->table, $keys, $columns);
 
-        return array_map($this->mapping->copyValues(...), $rows);
+        return Futures::value(array_map($this->mapping->copyValues(...), $rows));
     }
 
     public function check(RowSetUpdatePlan $plan): void
@@ -107,7 +109,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             $this->assertKey($key);
             $retained[$key->fingerprint()] = true;
         }
-        $rows = $this->rows($this->keyColumns(), $owner);
+        $rows = $this->rows($this->keyColumns(), $owner)->await();
         foreach ($rows as $row) {
             if (isset($retained[$row->key->fingerprint()])) {
                 continue;
@@ -123,7 +125,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             return;
         }
 
-        $rows = $this->rows($this->keyColumns(), $membership->owner);
+        $rows = $this->rows($this->keyColumns(), $membership->owner)->await();
         if (!$membership->matchesExpectedRows($rows)) {
             throw new ConcurrencyException(sprintf(
                 'Row-set expectation failed for table "%s": row keys changed.',

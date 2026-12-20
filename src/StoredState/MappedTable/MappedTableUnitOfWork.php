@@ -85,6 +85,10 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
 
     public function flush(): void
     {
+        // Resolving a root observation can register checks on another table.
+        foreach ($this->rowSets as $rowSet) {
+            $rowSet->finishReads();
+        }
         $plans = [];
         $buffered = [];
         foreach ($this->rowSets as $definition => $rowSet) {

@@ -57,7 +57,7 @@ final readonly class Administration
         }
         ksort($values);
         $this->write($actor, 'role.defined', $id, function () use ($id, $name, $values, $active): RoleState {
-            $this->states->observe(RoleState::class, $id);
+            $this->states->observe(RoleState::class, $id)->await();
             return new RoleState($id, $name, array_values($values), $active);
         });
     }
@@ -66,7 +66,7 @@ final readonly class Administration
     {
         $id = new LocalId($actor->tenantId, $subjectId);
         $this->write($actor, 'subject.updated', $id, function () use ($id, $active): SubjectState {
-            $this->states->observe(SubjectState::class, $id);
+            $this->states->observe(SubjectState::class, $id)->await();
             return new SubjectState($id, $active);
         });
     }
@@ -75,7 +75,7 @@ final readonly class Administration
     {
         $id = new LocalId($actor->tenantId, $groupId);
         $this->write($actor, 'group.updated', $id, function () use ($id, $active): GroupState {
-            $this->states->observe(GroupState::class, $id);
+            $this->states->observe(GroupState::class, $id)->await();
             return new GroupState($id, $active);
         });
     }
@@ -86,7 +86,7 @@ final readonly class Administration
         $this->write($actor, 'membership.updated', $id, function () use ($id, $active): MembershipState {
             $this->requireExisting(GroupState::class, new LocalId($id->tenantId, $id->groupId));
             $this->requireExisting(SubjectState::class, new LocalId($id->tenantId, $id->subjectId));
-            $this->states->observe(MembershipState::class, $id);
+            $this->states->observe(MembershipState::class, $id)->await();
             return new MembershipState($id, $active);
         });
     }
@@ -103,7 +103,7 @@ final readonly class Administration
                 'subject' === $id->principalType ? SubjectState::class : GroupState::class,
                 new LocalId($id->tenantId, $id->principalId),
             );
-            $this->states->observe(BindingState::class, $id);
+            $this->states->observe(BindingState::class, $id)->await();
             return new BindingState($id, true, $expiresAt);
         });
     }
@@ -153,7 +153,7 @@ final readonly class Administration
     /** @param class-string $class */
     private function requireExisting(string $class, int|string|object $id): void
     {
-        if (!$this->states->observeExists($class, $id)) {
+        if (!$this->states->observeExists($class, $id)->await()) {
             throw new \DomainException('The referenced IAM state does not exist.');
         }
     }
@@ -162,7 +162,7 @@ final readonly class Administration
     private function existing(string $class, mixed $id): object
     {
         return (
-            $this->states->observe($class, $id) ?? throw new \DomainException(
+            $this->states->observe($class, $id)->await() ?? throw new \DomainException(
                 'The referenced IAM state does not exist.',
             )
         );

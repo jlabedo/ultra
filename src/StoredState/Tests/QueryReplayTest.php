@@ -26,7 +26,7 @@ final class QueryReplayTest extends StateStoreTestCase
         $this->flush($database, $registry);
 
         static::assertSame([false, true], $transactions);
-        static::assertSame('confirmed', $store->load(OrderState::class, 'order-1')->orderStatus);
+        static::assertSame('confirmed', $store->load(OrderState::class, 'order-1')->await()->orderStatus);
         static::assertFalse($registry->hasPendingChanges());
         $this->flush($database, $registry);
         static::assertSame([false, true], $transactions);
@@ -35,7 +35,7 @@ final class QueryReplayTest extends StateStoreTestCase
         $store->save(new OrderState('order-1', 'shipped', null));
         $this->flush($database, $registry);
         static::assertSame([false, true, false, true], $transactions);
-        static::assertSame('shipped', $store->load(OrderState::class, 'order-1')->orderStatus);
+        static::assertSame('shipped', $store->load(OrderState::class, 'order-1')->await()->orderStatus);
         static::assertFalse($registry->hasPendingChanges());
     }
 
@@ -55,7 +55,7 @@ final class QueryReplayTest extends StateStoreTestCase
             static::assertStringContainsString('manual order check', $exception->getMessage());
         }
         $registry->clear();
-        static::assertNull($store->load(OrderState::class, 'order-2'));
+        static::assertNull($store->load(OrderState::class, 'order-2')->await());
         static::assertFalse($registry->hasPendingChanges());
         $this->flush($database, $registry);
     }

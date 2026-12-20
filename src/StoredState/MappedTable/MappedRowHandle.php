@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Buffer\BufferedRowUpdate;
+use Ultra\Postgres\Future;
 
 /**
  * Fluent handle for reading, observing and buffering changes to one mapped row.
@@ -27,9 +28,9 @@ final readonly class MappedRowHandle
      * Unknown values are omitted from the result.
      *
      * @param list<string>|null $columns
-     * @return array<string, mixed>|null
+     * @return Future<array<string, mixed>|null>
      */
-    public function get(?array $columns = null): ?array
+    public function get(?array $columns = null): Future
     {
         return $this->rowSet->readForHandle($this->key, $this->generation, $columns);
     }
@@ -38,9 +39,9 @@ final readonly class MappedRowHandle
      * Reads the same projection as get(). Observes presence or absence and the returned non-key values from storage.
      *
      * @param list<string>|null $columns
-     * @return array<string, mixed>|null
+     * @return Future<array<string, mixed>|null>
      */
-    public function observe(?array $columns = null): ?array
+    public function observe(?array $columns = null): Future
     {
         return $this->observeProjectedColumns($columns, null);
     }
@@ -49,9 +50,9 @@ final readonly class MappedRowHandle
      * @internal Allows object views to hydrate additional columns outside their optimistic mapping.
      * @param list<string>|null $columns
      * @param array<string, true>|null $observedColumns
-     * @return array<string, mixed>|null
+     * @return Future<array<string, mixed>|null>
      */
-    public function observeProjectedColumns(?array $columns, ?array $observedColumns): ?array
+    public function observeProjectedColumns(?array $columns, ?array $observedColumns): Future
     {
         return $this->rowSet->readForHandle(
             $this->key,
@@ -163,9 +164,6 @@ final readonly class MappedRowHandle
     {
         $update = $this->update();
         $update->setColumn($column, $value, allowMissing: $this->allowMissingOnUpdate, when: $when);
-        if (null !== $when) {
-            $this->rowSet->trackConditionalUpdate($update);
-        }
 
         return $this;
     }
@@ -175,9 +173,6 @@ final readonly class MappedRowHandle
     {
         $update = $this->update();
         $update->incrementColumn($column, $delta, allowMissing: $this->allowMissingOnUpdate, when: $when);
-        if (null !== $when) {
-            $this->rowSet->trackConditionalUpdate($update);
-        }
 
         return $this;
     }

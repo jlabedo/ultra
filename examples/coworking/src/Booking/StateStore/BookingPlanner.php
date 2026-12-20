@@ -36,7 +36,7 @@ final readonly class BookingPlanner
         }
         foreach ($occurrences as ['id' => $id]) {
             Violations::throwIfAny([
-                null !== $this->states->observe(BookingState::class, $id)
+                null !== $this->states->observe(BookingState::class, $id)->await()
                     ? new Violation('booking.already_exists', 'Booking already exists.')
                     : null,
             ]);

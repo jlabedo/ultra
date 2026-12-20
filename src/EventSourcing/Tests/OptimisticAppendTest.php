@@ -14,6 +14,7 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
 
@@ -31,9 +32,9 @@ final class OptimisticAppendTest extends StorageTestCase
             new DomainIdentifier('student', 's1'),
         )->ofTypes('subscribed');
         $course = StreamQuery::forStream(new DomainIdentifier('course', 'c1'))->ofTypes('subscribed');
-        $loadedPair = $store->load($pair);
+        $loadedPair = $store->load($pair)->await();
         $pairCondition = $loadedPair->appendCondition();
-        $courseCondition = $store->load($course)->appendCondition();
+        $courseCondition = $store->load($course)->await()->appendCondition();
         static::assertSame($pair, $pairCondition->query);
         static::assertSame($loadedPair->checkpoint, $pairCondition->checkpoint);
 
@@ -46,12 +47,12 @@ final class OptimisticAppendTest extends StorageTestCase
             $courseCondition,
             $pairCondition,
         );
-        $currentPair = $store->load($pair)->appendCondition();
+        $currentPair = $store->load($pair)->await()->appendCondition();
         $store->append([self::event('subscribed', ['course' => 'c1', 'student' => 's2'])]);
         $store->append([self::event('subscribed', ['course' => 'c1', 'student' => 's1'])], $currentPair);
 
-        static::assertCount(2, $store->load($pair)->events);
-        static::assertCount(3, $store->load($course)->events);
+        static::assertCount(2, $store->load($pair)->await()->events);
+        static::assertCount(3, $store->load($course)->await()->events);
     }
 
     #[DataProvider('backends')]
@@ -63,7 +64,7 @@ final class OptimisticAppendTest extends StorageTestCase
             StreamQuery::forStream($org, new DomainIdentifier('product', 'a')),
             StreamQuery::forStream($org, new DomainIdentifier('product', 'b')),
         )->ofTypes('sold');
-        $condition = $store->load($query)->appendCondition();
+        $condition = $store->load($query)->await()->appendCondition();
         $store->append([
             self::event('sold', ['org' => 'two', 'product' => 'b']),
             self::event('sold', ['org' => 'one', 'product' => 'c']),
@@ -82,17 +83,17 @@ final class OptimisticAppendTest extends StorageTestCase
         $course = StreamQuery::forStream(new DomainIdentifier('course', 'c1'))->ofTypes('subscribed');
         $other = StreamQuery::forStream(new DomainIdentifier('course', 'c2'))->ofTypes('subscribed');
         $query = StreamQuery::anyOf($course, $other);
-        $old = $store->load($query)->appendCondition();
+        $old = $store->load($query)->await()->appendCondition();
         $store->append([self::event('subscribed', ['course' => 'c2'])]);
-        $fresh = $store->load($course)->appendCondition();
+        $fresh = $store->load($course)->await()->appendCondition();
 
         try {
             $store->append([self::event('subscribed', ['course' => 'c1'])], $fresh, $old);
             static::fail('The stale second condition must reject the complete append.');
         } catch (ConcurrencyException) {
         }
-        static::assertSame([], $store->load($course)->events);
-        static::assertCount(1, $store->load($query)->events);
+        static::assertSame([], $store->load($course)->await()->events);
+        static::assertCount(1, $store->load($query)->await()->events);
     }
 
     #[DataProvider('backends')]
@@ -104,7 +105,7 @@ final class OptimisticAppendTest extends StorageTestCase
             new DomainIdentifier('course', 'c1'),
             new DomainIdentifier('student', 's1'),
         );
-        $stale = $store->load($query)->appendCondition();
+        $stale = $store->load($query)->await()->appendCondition();
         $store->append([self::event('new.type', ['faculty' => 'f1', 'course' => 'c1', 'student' => 's1'])]);
 
         $this->expectException(ConcurrencyException::class);
@@ -139,7 +140,7 @@ final class OptimisticAppendTest extends StorageTestCase
         static::assertStringContainsString('INSERT INTO', $statements[0]);
         static::assertSame(
             ['created', 'renamed', 'closed'],
-            array_column($store->load(StreamQuery::all())->events, 'eventType'),
+            array_column($store->load(StreamQuery::all())->await()->events, 'eventType'),
         );
     }
 
@@ -159,7 +160,7 @@ final class OptimisticAppendTest extends StorageTestCase
         $target = StreamQuery::forStream(new DomainIdentifier('course', 'target'))->ofTypes('subscribed');
         $conditions = [new AppendCondition(Checkpoint::beginning(), StreamQuery::none())];
         if ($conditionCount > 0) {
-            $conditions[] = $store->load($target)->appendCondition();
+            $conditions[] = $store->load($target)->await()->appendCondition();
         }
         for ($index = 1; $index < $conditionCount; ++$index) {
             $query = StreamQuery::forStream(new DomainIdentifier('course', 'other-' . $index));
@@ -178,8 +179,31 @@ final class OptimisticAppendTest extends StorageTestCase
         static::assertStringContainsString('INSERT INTO', $statements[$batches + 1]);
         static::assertSame(
             ['first', 'second', 'appended'],
-            array_column(array_column($store->load($target)->events, 'payload'), 'name'),
+            array_column(array_column($store->load($target)->await()->events, 'payload'), 'name'),
         );
+    }
+
+    #[DataProvider('postgresBackends')]
+    public function test_a_stale_append_in_an_outer_transaction_never_consumes_a_sequence(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        static::assertNotNull($fixture->connection);
+        $db = PostgresTestSupport::sql($fixture->connection);
+        $store = PostgresTestSupport::storeForImplementation($db, $fixture->prefix, $backend);
+        $query = StreamQuery::forStream(new DomainIdentifier('course', 'one'));
+        $stale = $store->load($query)->await()->appendCondition();
+        $store->append([self::event('created', ['course' => 'one'])]);
+
+        try {
+            $db->atomic(static fn() => $store->append([self::event('rejected', [
+                'course' => 'one',
+            ])], $stale));
+            static::fail('The session must check the condition before inserting.');
+        } catch (ConcurrencyException) {
+        }
+
+        $store->append([self::event('updated', ['course' => 'one'])]);
+        static::assertSame([1, 2], $store->load($query)->await()->sequences);
     }
 
     #[DataProvider('postgresBackends')]
@@ -217,7 +241,7 @@ final class OptimisticAppendTest extends StorageTestCase
         static::assertStringContainsString('acquire_multi_xact(', $statements[0]);
         static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statements[1]);
         static::assertStringStartsWith('SELECT CASE WHEN EXISTS', $statements[2]);
-        static::assertSame([], $store->load($fresh)->events);
+        static::assertSame([], $store->load($fresh)->await()->events);
     }
 
     #[DataProvider('globalQueries')]
@@ -226,7 +250,7 @@ final class OptimisticAppendTest extends StorageTestCase
         $store = $this->store();
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Append conditions cannot use global stream queries.');
-        $store->load($query)->appendCondition();
+        $store->load($query)->await()->appendCondition();
     }
 
     /** @return iterable<string, array{StreamQuery}> */

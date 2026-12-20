@@ -120,7 +120,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
             self::assertInstanceOf(EventStore::class, $store);
 
             $query = StreamQuery::forStream(new DomainIdentifier('order', '42'))->ofTypes('Placed');
-            $condition = $store->load($query)->appendCondition();
+            $condition = $store->load($query)->await()->appendCondition();
             $metadata = [
                 'message_id' => 'e460e346-5ab0-4bdb-b7a4-e73062ec7e65',
                 'correlation_id' => '41e1bddf-60b1-42b3-99fb-f82bc84d222c',
@@ -135,7 +135,7 @@ final class PostgresEventStoreSchemaTest extends TestCase
             foreach (array_keys($metadata) as $column) {
                 self::assertStringContainsString(sprintf('"%s" uuid', $column), strtolower($sql));
             }
-            self::assertSame(['total' => 17], $store->load($query)->events[0]->payload);
+            self::assertSame(['total' => 17], $store->load($query)->await()->events[0]->payload);
         } finally {
             if ($connection->isTransactionActive()) {
                 $connection->rollBack();

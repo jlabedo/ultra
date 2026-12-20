@@ -10,6 +10,7 @@ use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Future;
 
 /** The single projection integration point for direct and unit-of-work appends. */
 final readonly class ProjectingEventStore implements EventStore
@@ -26,16 +27,17 @@ final readonly class ProjectingEventStore implements EventStore
         return new self($this->inner, $this->refresh, true);
     }
 
+    /** @return Future<LoadResult> */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
         int $batchSize = 1000,
-    ): LoadResult {
+    ): Future {
         return $this->inner->load($query, $from, $to, $batchSize);
     }
 
-    public function loadMany(array $reads, ?int $batchSize = null): array
+    public function loadMany(array $reads, ?int $batchSize = null): Future
     {
         return $this->inner->loadMany($reads, $batchSize);
     }

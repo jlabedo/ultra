@@ -28,7 +28,7 @@ final class BufferedViewTest extends RowSetTestCase
             ->incrementJsonKey('payload', '0', 2)
             ->incrementJsonKey('payload', '0', -1);
         $expected = (object) ['0' => 4];
-        static::assertEquals(['payload' => $expected], $row->get(['payload']));
+        static::assertEquals(['payload' => $expected], $row->get(['payload'])->await());
         $fixture->flush();
         static::assertEquals(['payload' => $expected], $fixture->stored('doc', ['payload']));
 
@@ -53,12 +53,12 @@ final class BufferedViewTest extends RowSetTestCase
         $condition = RowCondition::equals('status', null);
         $row->setColumn('note', 'new', when: $condition);
 
-        static::assertSame([['note' => 'new']], $rows->getMany([$key], ['note']));
-        static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        static::assertSame([['note' => 'new']], $rows->getMany([$key], ['note'])->await());
+        static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])->await()[0]->columns);
         $row->setColumn('note', 'intermediate');
-        static::assertSame(['note' => 'intermediate'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        static::assertSame(['note' => 'intermediate'], $rows->rowsForOwner($owner, ['note'])->await()[0]->columns);
         $row->setColumn('note', 'new', when: $condition);
-        static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
+        static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])->await()[0]->columns);
         $fixture->flush($rows);
 
         static::assertSame(['note' => 'new'], $fixture->stored($key, ['note']));
@@ -70,17 +70,17 @@ final class BufferedViewTest extends RowSetTestCase
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'row', 'units' => 20, 'event_count' => 8]);
         $row = $fixture->rows->withKey('row')->incrementColumn('units', -4)->incrementColumn('event_count', 1);
-        static::assertSame(['units' => 16, 'event_count' => 9], $row->get(['units', 'event_count']));
+        static::assertSame(['units' => 16, 'event_count' => 9], $row->get(['units', 'event_count'])->await());
 
         $row->setColumns(['units' => 10, 'event_count' => 2])->incrementColumn('event_count', -1);
-        static::assertSame(['units' => 10, 'event_count' => 1], $row->observe(['units', 'event_count']));
+        static::assertSame(['units' => 10, 'event_count' => 1], $row->observe(['units', 'event_count'])->await());
         $new = $fixture
             ->rows
             ->withKey('new')
             ->upsert()
             ->incrementColumn('units', -1)
             ->incrementColumn('event_count', 1);
-        static::assertSame(['units' => -1, 'event_count' => 1], $new->get(['units', 'event_count']));
+        static::assertSame(['units' => -1, 'event_count' => 1], $new->get(['units', 'event_count'])->await());
         static::assertFalse($fixture->stored('new', ['units']));
         $fixture->seed(['id' => 'row', 'units' => 25, 'event_count' => 9]);
         $fixture->seed(['id' => 'new', 'units' => 7, 'event_count' => 4]);
@@ -101,25 +101,25 @@ final class BufferedViewTest extends RowSetTestCase
         $fixture->seed([...$firstKey->values, 'status' => 'pending', 'note' => 'draft']);
 
         $first = $rows->withKey($firstKey);
-        static::assertSame(['status' => 'pending'], $first->get(['status']));
-        static::assertSame($firstKey->values, $first->get([]));
-        static::assertSame('first', $first->get()['id']);
-        static::assertSame('draft', $first->get()['note']);
+        static::assertSame(['status' => 'pending'], $first->get(['status'])->await());
+        static::assertSame($firstKey->values, $first->get([])->await());
+        static::assertSame('first', $first->get()->await()['id']);
+        static::assertSame('draft', $first->get()->await()['note']);
         $missing = [...$owner, 'id' => 'missing'];
-        static::assertNull($rows->withKey($missing)->get([]));
-        static::assertSame([$first->get(), null], $rows->getMany([$firstKey, $missing]));
-        static::assertSame([$firstKey->values, null], $rows->getMany([$firstKey, $missing], []));
-        $all = $rows->rowsForOwner($owner, ['status', 'note']);
+        static::assertNull($rows->withKey($missing)->get([])->await());
+        static::assertSame([$first->get()->await(), null], $rows->getMany([$firstKey, $missing])->await());
+        static::assertSame([$firstKey->values, null], $rows->getMany([$firstKey, $missing], [])->await());
+        $all = $rows->rowsForOwner($owner, ['status', 'note'])->await();
         static::assertSame(['first', 'second'], array_map(static fn($row) => $row->key->value('id'), $all));
         static::assertSame(
             [['status' => 'pending', 'note' => 'draft'], ['status' => 'active', 'note' => 'published']],
             array_column($all, 'columns'),
         );
-        static::assertEquals($all, $rows->rowsForOwner($owner));
-        static::assertEquals($all, $rows->rowsForOwner($owner, null));
+        static::assertEquals($all, $rows->rowsForOwner($owner)->await());
+        static::assertEquals($all, $rows->rowsForOwner($owner, null)->await());
         static::assertEquals(
             [new MappedRow($firstKey, []), new MappedRow([...$owner, 'id' => 'second'], [])],
-            $rows->rowsForOwner($owner, []),
+            $rows->rowsForOwner($owner, [])->await(),
         );
         static::assertFalse($rows->hasPendingChanges());
     }
@@ -135,12 +135,18 @@ final class BufferedViewTest extends RowSetTestCase
         $rows->withKey('remove')->delete();
         $rows->withKey('added')->insert()->setColumns(['status' => 'new', 'note' => 'fresh']);
 
-        static::assertSame(['status' => 'active', 'note' => 'draft'], $rows->withKey('keep')->get(['status', 'note']));
-        static::assertSame(['status' => 'new'], $rows->withKey('added')->get(['status', 'version_a']));
-        static::assertNull($rows->withKey('remove')->get([]));
-        static::assertSame(['id' => 'added'], $rows->withKey('added')->get([]));
-        static::assertSame('added', $rows->withKey('added')->get()['id']);
-        static::assertSame(['status' => 'new', 'note' => 'fresh'], $rows->withKey('added')->get(['status', 'note']));
+        static::assertSame(
+            ['status' => 'active', 'note' => 'draft'],
+            $rows->withKey('keep')->get(['status', 'note'])->await(),
+        );
+        static::assertSame(['status' => 'new'], $rows->withKey('added')->get(['status', 'version_a'])->await());
+        static::assertNull($rows->withKey('remove')->get([])->await());
+        static::assertSame(['id' => 'added'], $rows->withKey('added')->get([])->await());
+        static::assertSame('added', $rows->withKey('added')->get()->await()['id']);
+        static::assertSame(
+            ['status' => 'new', 'note' => 'fresh'],
+            $rows->withKey('added')->get(['status', 'note'])->await(),
+        );
         $keys = new \ArrayIterator(['remove', 'keep', 'added', 'missing', new MappedKey(['id' => 'keep'])]);
         static::assertSame(
             [
@@ -150,7 +156,7 @@ final class BufferedViewTest extends RowSetTestCase
                 null,
                 ['status' => 'active', 'version_a' => null],
             ],
-            $rows->getMany($keys, ['status', 'version_a']),
+            $rows->getMany($keys, ['status', 'version_a'])->await(),
         );
         static::assertSame(['status' => 'pending'], $fixture->stored('keep', ['status']));
         static::assertNotFalse($fixture->stored('remove'));
@@ -165,9 +171,9 @@ final class BufferedViewTest extends RowSetTestCase
         $rows->withKey('present')->expectColumnValue('status', 'pending');
         $rows->withKey('missing')->expectAbsent();
 
-        static::assertSame(['status' => 'pending'], $rows->withKey('present')->get(['status']));
-        static::assertNull($rows->withKey('missing')->get());
-        static::assertSame(['id' => 'present'], $rows->withKey('present')->get([]));
+        static::assertSame(['status' => 'pending'], $rows->withKey('present')->get(['status'])->await());
+        static::assertNull($rows->withKey('missing')->get()->await());
+        static::assertSame(['id' => 'present'], $rows->withKey('present')->get([])->await());
         $rows->expectSameRowKeys(['present']);
     }
 
@@ -192,13 +198,13 @@ final class BufferedViewTest extends RowSetTestCase
         $rows->withKey($present)->updateIfPresent()->setColumn('status', 'updated');
         $rows->withKey($missing)->updateIfPresent()->setColumn('status', 'updated');
 
-        static::assertNull($rows->withKey($missing)->get());
-        static::assertSame([['status' => 'updated'], null], $rows->getMany([$present, $missing], ['status']));
+        static::assertNull($rows->withKey($missing)->get()->await());
+        static::assertSame([['status' => 'updated'], null], $rows->getMany([$present, $missing], ['status'])->await());
         static::assertEquals(
             [new MappedRow($present, ['status' => 'updated'])],
-            $rows->rowsForOwner($owner, ['status']),
+            $rows->rowsForOwner($owner, ['status'])->await(),
         );
-        static::assertEquals([$present], $rows->observeKeysForOwner($owner));
+        static::assertEquals([$present], $rows->observeKeysForOwner($owner)->await());
         $fixture->flush($rows);
         static::assertFalse($fixture->stored($missing));
     }
@@ -215,22 +221,22 @@ final class BufferedViewTest extends RowSetTestCase
         $fixture->seed([...$twoLine->values, 'status' => 'other']);
 
         $rows->withKey($oneLine)->setColumn('status', 'direct');
-        static::assertSame(['status' => 'direct'], $rows->rowsForOwner($one->values, ['status'])[0]->columns);
-        $all = $rows->rowsForOwner($one);
+        static::assertSame(['status' => 'direct'], $rows->rowsForOwner($one->values, ['status'])->await()[0]->columns);
+        $all = $rows->rowsForOwner($one)->await();
         static::assertSame(['status' => 'direct', 'note' => 'kept'], $all[0]->columns);
-        static::assertEquals($all, $rows->rowsForOwner($one, null));
-        static::assertEquals([new MappedRow($oneLine, [])], $rows->rowsForOwner($one, []));
+        static::assertEquals($all, $rows->rowsForOwner($one, null)->await());
+        static::assertEquals([new MappedRow($oneLine, [])], $rows->rowsForOwner($one, [])->await());
 
         $newLine = $one->mergedWith(new MappedKey(['id' => 'new']));
         $rows->reconcileForOwner($one->values, [new MappedRow($newLine->values, ['status' => 'from collection'])]);
         $rows->withKey($newLine)->setColumn('note', 'direct again');
-        static::assertNull($rows->withKey($oneLine)->get());
+        static::assertNull($rows->withKey($oneLine)->get()->await());
         static::assertSame(
             ['status' => 'from collection', 'note' => 'direct again'],
-            $rows->withKey($newLine)->get(['status', 'note']),
+            $rows->withKey($newLine)->get(['status', 'note'])->await(),
         );
-        static::assertEquals([new MappedRow($newLine, [])], $rows->rowsForOwner($one, []));
-        static::assertSame(['status' => 'other'], $rows->rowsForOwner($two, ['status'])[0]->columns);
+        static::assertEquals([new MappedRow($newLine, [])], $rows->rowsForOwner($one, [])->await());
+        static::assertSame(['status' => 'other'], $rows->rowsForOwner($two, ['status'])->await()[0]->columns);
         static::assertSame(['status' => 'old'], $fixture->stored($oneLine, ['status']));
         static::assertFalse($fixture->stored($newLine, ['status']));
 
