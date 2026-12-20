@@ -51,7 +51,7 @@ and set a pipeline size on the same service.
         class: Ultra\Postgres_Doctrine\Connection
         arguments:
             $connection: '@doctrine.dbal.default_connection'
-            $pipelineSize: 64
+            $pipelineSize: 32
 ```
 
 The transaction manager used by `UnitOfWork`, the shared mapped table adapter and query

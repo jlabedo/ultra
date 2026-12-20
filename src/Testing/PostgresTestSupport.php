@@ -27,7 +27,7 @@ final class PostgresTestSupport
             Driver::class === PostgresConnectionSupport::driverName($connection)
             && [] === $connection->getConfiguration()->getMiddlewares()
         ) {
-            return new DoctrineConnection($connection, pipelineSize: 64);
+            return new DoctrineConnection($connection, pipelineSize: \Ultra\Postgres\Connection::DEFAULT_PIPELINE_SIZE);
         }
 
         return new DoctrineConnection($connection);

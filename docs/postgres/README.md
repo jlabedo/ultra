@@ -97,7 +97,7 @@ In autocommit, the client sends a Sync per statement. Reading the first future c
 later replies pending. A failure still allows independent commands to commit. Use
 `$db->transactions()->transactional($work)` to commit a set of writes together. Within a
 transaction, one Sync settles a group of pending commands and runs their validations.
-The default group limit is 64 commands. Configure it with `new Connection($dsn, pipelineSize: 16)`.
+The default group limit is 32 commands. Configure it with `new Connection($dsn, pipelineSize: 16)`.
 
 See [execution and synchronization](session.md#execution) for group limits, callback order,
 unobserved failures and transaction boundaries. [PostgresException](session.md#sql-errors)
@@ -141,7 +141,7 @@ also wrap an existing PostgreSQL connection using Doctrine's PDO or ext-pgsql dr
 The Ultra driver shown above supports a second option for native pipelining.
 
 ```php
-$db = new Ultra\Postgres_Doctrine\Connection($dbal, pipelineSize: 64);
+$db = new Ultra\Postgres_Doctrine\Connection($dbal, pipelineSize: 32);
 ```
 
 The adapter resolves Doctrine's current client after a reconnect. Queries and writes bypass

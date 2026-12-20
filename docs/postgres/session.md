@@ -34,10 +34,12 @@ Choose the dependencies for your installation before configuring the connection.
 | Native pipeline on a Doctrine session | `doctrine/dbal:^4.0` | `ultra/postgres-doctrine` |
 
 The [native driver](README.md#pipeline) sends each command as it is submitted.
-By default it synchronizes before accepting a 65th outstanding command. Set `pipelineSize: 1`
+By default it synchronizes before accepting a 33rd outstanding command. Set `pipelineSize: 1`
 to validate before each subsequent command. It also synchronizes before a new command would
 take the current batch of encoded requests over 1 MiB. A larger command can run alone.
-Neither limit bounds result sizes.
+Neither limit bounds result sizes. The [pipeline measurements](../research/postgres-store-pipelines.md#choosing-a-native-pipeline-limit)
+compare the cost of successful batches and early conflicts. To retain the previous native
+limit, set `pipelineSize: 64` explicitly.
 
 The driver can read early replies to make room for more writes. Reading ahead does not
 resolve futures or invoke `then()` callbacks. A submission can wait for socket capacity
@@ -62,7 +64,7 @@ current session. Doctrine owns the transaction. The native driver bypasses Doctr
 and follows reconnections. Opening a second connection to the same DSN would split the transaction.
 
 ```php
-$db = new Ultra\Postgres_Doctrine\Connection($doctrine, pipelineSize: 64);
+$db = new Ultra\Postgres_Doctrine\Connection($doctrine, pipelineSize: 32);
 ```
 
 ## Migrating an application

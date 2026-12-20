@@ -217,6 +217,24 @@ final class FutureTest extends PostgresTestCase
         self::assertSame(6, $last->then(static fn(int $n): int => $n + 1)->await());
     }
 
+    public function test_default_pipeline_validates_32_commands_before_the_next_submission(): void
+    {
+        $db = new Connection($this->dsn);
+        $completed = 0;
+        for ($i = 0; $i < 32; ++$i) {
+            $db->query('SELECT 1')->then(static function () use (&$completed): void {
+                ++$completed;
+            });
+        }
+        try {
+            self::assertSame(0, $completed);
+            $db->query('SELECT 2');
+            self::assertSame(32, $completed);
+        } finally {
+            $db->synchronize();
+        }
+    }
+
     public function test_ignored_validations_at_the_group_limit_prevent_the_next_submission(): void
     {
         $db = new Connection($this->dsn, pipelineSize: 2);

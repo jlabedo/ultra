@@ -8,11 +8,11 @@ for replies. The pipeline can run in autocommit mode since `228ca798`.
 ## Decision and flush timings
 
 Both variants use the [implicit pipeline](../postgres/session.md#execution) from
-`main` at `82efcd41`. The working tree adds asynchronous store reads, grouped
+`main` at `82efcd41`. Revision `3cc6719e` adds asynchronous store reads, grouped
 lookups per decision round and deferred validation. Times are **microseconds
 per operation**. The SQL columns count submitted queries per operation.
 
-| Operation | Main (µs) | Working tree (µs) | Change | SQL on main | SQL on working tree |
+| Operation | Main (µs) | `3cc6719e` (µs) | Change | SQL on main | SQL on `3cc6719e` |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 1 stored root | 45.1 | 46.9 | +3.9% | 1 | 1 |
 | 2 stored roots | 90.6 | 56.8 | −37.3% | 2 | 1 |
@@ -31,9 +31,9 @@ The flush still sent eight queries. All eight were outstanding together.
 
 ### Effect of the pipeline size
 
-A separate comparison used the same working tree and SQL with two session
+A separate comparison used the same revision (`3cc6719e`) and SQL with two session
 settings. With `pipelineSize: 1` the driver validates each command before
-accepting the next one. With the default of 64, independent queries can overlap
+accepting the next one. With the previous default of 64, independent queries can overlap
 the wait for replies.
 
 | Operation | Size 1 (µs) | Size 64 (µs) | Change |
@@ -53,7 +53,7 @@ from the larger pipeline in all six pairs.
 ### Direct store reads
 
 These measurements bypass decisions. Each operation reads eight distinct keys or
-streams on the working tree. The first strategy awaits each read immediately.
+streams on `3cc6719e`. The first strategy awaits each read immediately.
 The second submits all eight before awaiting them in order. The third uses one
 `getMany()` or `loadMany()` query.
 
@@ -63,7 +63,7 @@ The second submits all eight before awaiting them in order. The third uses one
 | State Store | 335.0 | 188.2 | 67.0 |
 | Event Store | 1,415.2 | 1,207.6 | 516.1 |
 
-For a single direct read, main and the working tree measured 39.9 and 40.6 µs
+For a single direct read, `82efcd41` and `3cc6719e` measured 39.9 and 40.6 µs
 for Mapped Table, 41.2 and 42.4 µs for State Store, and 180.0 and 178.6 µs
 for Event Store. The ranges overlapped for all three. For eight reads, prefer
 the grouped API when the keys or stream requests are known together. Mapped
@@ -98,6 +98,32 @@ outstanding results outside timed runs.
 
 These timings cover warm reads and uncontended checks. They do not measure
 whole-message latency, long replays, contention or throughput under load.
+
+## Choosing a native pipeline limit
+
+The native session now defaults to 32. A separate sweep on `3cc6719e` varied the
+limit on the same Docker network. Each column shows microseconds per operation.
+
+| Operation | 1 | 4 | 8 | 16 | 32 | 64 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 root and 1 event stream | 239.0 | 205.4 | 200.6 | 201.7 | 202.1 | 202.6 |
+| 64 independent state reads | 2,014.9 | 1,170.0 | 1,008.5 | 1,022.9 | 1,115.3 | 1,262.7 |
+| 32 check-only tables | 1,388.5 | 904.6 | 805.3 | 720.5 | 679.8 | 680.6 |
+| 64 check-only tables | 2,787.1 | 1,842.2 | 1,648.4 | 1,436.4 | 1,358.5 | 1,290.3 |
+| First of 64 checks stale | 47.0 | 121.1 | 200.1 | 345.3 | 648.8 | 1,262.2 |
+
+At size 32 a conflict on the first row sent 32 checks and surfaced about twice
+as fast as at size 64. A successful flush of 64 checks cost about 5% more.
+Small rounds were similar once both statements fit. Measure larger limits for
+long, uncontended batches and smaller limits for frequent conflicts.
+
+Each limit ran six times in balanced order with five warmups and 11 timed
+samples per run. Each sample averaged 40 mixed rounds, eight flushes of 32
+checks, or four operations for the 64-command cases. Independent reads issued
+one `load()` per key before awaiting. Each validation checked a different
+1,024-row table in one transaction. Conflict timing stopped at the exception
+and excluded transaction control. A separate trace verified the number of
+submitted queries and the first conflicting key.
 
 ## Where to synchronize
 

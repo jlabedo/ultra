@@ -626,7 +626,7 @@ the Ultra PostgreSQL driver and leaves transaction control and nesting with Doct
 Neither mode requires a database function or schema change.
 
 Pipelining preserves [SQL batching](#statement-batching), predicates and command order. By default
-the adapter sends up to 64 SQL commands per group, targeting 1 MiB of SQL and parameter data.
+the adapter sends up to 32 SQL commands per group, targeting 1 MiB of SQL and parameter data.
 An oversized command travels alone. Each command may itself affect multiple rows.
 A lock and its dependent read can travel together. Reads whose results determine subsequent work
 end their group. Check-only presence, absence and membership validations can share a

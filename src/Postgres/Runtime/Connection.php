@@ -11,7 +11,7 @@ use Ultra\Postgres\Internal\NativePipeline;
 /** @extends AbstractSession<Result> */
 final class Connection extends AbstractSession
 {
-    public const int DEFAULT_PIPELINE_SIZE = 64;
+    public const int DEFAULT_PIPELINE_SIZE = 32;
     public const int ATTR_PERSISTENT = Client::ATTR_PERSISTENT;
     public const int ATTR_TIMEOUT = Client::ATTR_TIMEOUT;
 
