@@ -7,12 +7,15 @@ namespace Ultra\MappedTable\Plan;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\MappedRowSetOwner;
 
-/** @internal */
+/**
+ * @internal
+ * @phpstan-type Schedule array<string, array{id: string, position: int, referenced: bool}>
+ */
 final class RowSetDependencies
 {
     /**
      * @param array<string, MappedRowSetMetadata> $mappings
-     * @return array<string, bool> Parents before children, with a flag for each referenced row set.
+     * @return Schedule Registration and flush order by physical table name.
      */
     public static function compile(array $mappings): array
     {
@@ -42,11 +45,16 @@ final class RowSetDependencies
             self::visit($definition, $mappings, $visiting, $order);
         }
 
-        foreach (array_keys($order) as $definition) {
-            $order[$definition] = isset($referenced[$definition]);
+        $schedule = [];
+        foreach (array_keys($order) as $position => $definition) {
+            $schedule[$mappings[$definition]->table] = [
+                'id' => $definition,
+                'position' => $position,
+                'referenced' => isset($referenced[$definition]),
+            ];
         }
 
-        return $order;
+        return $schedule;
     }
 
     /**

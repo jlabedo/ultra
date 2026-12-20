@@ -78,6 +78,12 @@ Bind `MappedTableAdapter` to a shared service with a concrete class, including f
 synthetic services. UltraBundle registers `SchemaExtension` and `MappedTableExtension`
 when installed. Register both explicitly in a standalone Symfony container.
 
+Symfony creates each shared row set on first access. The adapter creates the buffer
+and Symfony registers it with the flush coordinator. Direct access, `StateStore` and query
+guards use the same buffer. Resolving the coordinator or `StateStore` alone creates no
+buffers. A guard resolves its dependencies when it needs their codecs. Configuration
+checks that require a codec service instance run when the row set is created.
+
 A second static schema fragment can opt an existing table into mapping by ID.
 For example, if another package declares the physical `invoices` table, return this fragment
 from a `#[DefineSchema]` method.
@@ -213,6 +219,11 @@ registered by `UnitOfWorkExtension`. That coordinator also flushes row sets used
 the row sets through one adapter and pass them with that adapter to `MappedTableUnitOfWork`. For declared
 dependencies and guards, key the map by row set ID. Each buffer belongs to one coordinator.
 Call the coordinator through the unit of work or explicitly inside a transaction active on the adapter's resource.
+
+The coordinator tracks initialized row sets for the lifetime of the Symfony container.
+Checking for changes, flushing and clearing leave unused services uninitialized.
+The compiled dependency order still applies when a child is requested before its parent.
+A referenced table remains protected from replacement even if no consumer requests its children.
 
 For each flush, the coordinator takes a snapshot of every pending plan, validates the combined plan and
 acquires the query guards before replaying observed queries. It calls its adapter with the complete ordered
@@ -798,6 +809,14 @@ UPDATE_MAPPED_TABLE_SQL_SNAPSHOTS=1 bin/phpunit src/StoredState/Tests/MappedTabl
 ```
 
 ## Test ownership and maintenance
+
+The [initialization benchmark](../../src/StoredState/Tests/MappedTable/Benchmark/initialization.php)
+measures a fresh compiled container, coordinator resolution, key handles, a pending-change
+check, an empty flush and a clear. It runs without opening a database connection. Run
+`php -d memory_limit=1G src/StoredState/Tests/MappedTable/Benchmark/initialization.php . 100`
+from the repository root. Replace `.` with another installed checkout to compare revisions.
+Choose 10, 100 or 1000 tables. Each run requests 0%, 1%, 5% and 100% of the tables,
+rounding up to whole tables, and reports the median time per cycle over nine batches.
 
 Each suite owns one guarantee and its cases. Tests are not grouped by implementation class or physical table.
 The shared fixture sets up storage, performs independent committed reads and cleans up transactions; it contains

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Guard;
 
+use Psr\Container\ContainerInterface;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\Exception\UnknownQueryGuardException;
 use Ultra\MappedTable\GuardLockMode;
@@ -28,11 +29,20 @@ final class QueryGuardWork
 
     private bool $replaying = false;
 
-    /** @param array<string, MappedRowSet> $rowSets */
     public function __construct(
         private readonly QueryGuardRules $rules,
-        private readonly array $rowSets,
+        private readonly ContainerInterface $rowSets,
     ) {}
+
+    private function rowSet(string $definition): MappedRowSet
+    {
+        $rows = $this->rowSets->get($definition);
+        if (!$rows instanceof MappedRowSet) {
+            throw new \LogicException(sprintf('Expected a mapped row set for "%s".', $definition));
+        }
+
+        return $rows;
+    }
 
     public function guard(string $name): QueryGuard
     {
@@ -53,7 +63,7 @@ final class QueryGuardWork
     {
         $fingerprint = null;
         foreach ($this->rules->byName[$name] as $definition => $indexes) {
-            $mapping = $this->rowSets[$definition]->mappingForCoordination();
+            $mapping = $this->rowSet($definition)->mappingForCoordination();
             foreach ($indexes as $index) {
                 $rule = $this->rules->rules[$index];
                 $key = $rule->lockValue($mapping, $value);
@@ -77,7 +87,7 @@ final class QueryGuardWork
         $this->assertCollecting();
         $fingerprint = $this->fingerprint($name, $value);
         foreach ($this->rules->byName[$name] as $definition => $indexes) {
-            $rowSet = $this->rowSets[$definition];
+            $rowSet = $this->rowSet($definition);
             if (!$rowSet->hasPendingChanges()) {
                 continue;
             }
@@ -125,7 +135,7 @@ final class QueryGuardWork
         foreach ($plans as $definition => $plan) {
             foreach ($this->rules->byRowSet[$definition] ?? [] as $index) {
                 $rule = $this->rules->rules[$index];
-                $mapping = $this->rowSets[$definition]->mappingForCoordination();
+                $mapping = $this->rowSet($definition)->mappingForCoordination();
                 foreach ($rule->affectedValues($plan, $mapping) as $request) {
                     $requests[$rule->name][$request['value']] = GuardLockMode::EXCLUSIVE;
                 }

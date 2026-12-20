@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Symfony;
 
+use Symfony\Component\DependencyInjection\Argument\ServiceLocatorArgument;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
@@ -95,6 +96,13 @@ final class MappedQueryGuardCompilerPass implements CompilerPassInterface
             $rules->byRowSet,
             $rules->namespaces,
         ]));
+        if ([] !== $rules->byRowSet) {
+            $dependencies = [];
+            foreach (array_keys($rules->byRowSet) as $id) {
+                $dependencies[$id] = new Reference($id);
+            }
+            $unitOfWork->addArgument(new ServiceLocatorArgument($dependencies));
+        }
         foreach (array_keys($rules->namespaces) as $name) {
             $container
                 ->register(QueryGuard::class . '.' . $name, QueryGuard::class)

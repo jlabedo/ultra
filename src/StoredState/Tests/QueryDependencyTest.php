@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
@@ -223,10 +224,10 @@ final class QueryDependencyTest extends TestCase
         );
         $store = new StateStore(
             $metadata,
-            new StateRowSets([
+            new StateRowSets(new InMemoryRowSetContainer([
                 $state->tableId => $roles,
                 $state->collections['permissions']->tableId => $permissions,
-            ], $registry),
+            ]), $registry),
             new UltraNormalizer(),
         );
         $database->seedRow('guard_roles', 'role_id', [

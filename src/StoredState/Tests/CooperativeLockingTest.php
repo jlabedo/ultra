@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -113,7 +114,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 );
                 $store = new StateStore(
                     new StateMetadataRegistry([ManualQueryState::class => $metadata]),
-                    new StateRowSets([$tableName => $table], $registry),
+                    new StateRowSets(new InMemoryRowSetContainer([$tableName => $table]), $registry),
                     new UltraNormalizer(),
                 );
                 $store->observe(ManualQueryState::class, 'one');
@@ -394,7 +395,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             );
             $store = new StateStore(
                 new StateMetadataRegistry([ManualQueryState::class => $metadata]),
-                new StateRowSets(['manual_state' => $rows], $registry),
+                new StateRowSets(new InMemoryRowSetContainer(['manual_state' => $rows]), $registry),
                 new UltraNormalizer(),
             );
             $id = 'aaaa0000-0000-0000-0000-000000000001';
@@ -523,7 +524,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
             ], $adapter);
             $store = new StateStore(
                 new StateMetadataRegistry([ManualQueryState::class => $metadata]),
-                new StateRowSets([$tableName => $table], $registry),
+                new StateRowSets(new InMemoryRowSetContainer([$tableName => $table]), $registry),
                 new UltraNormalizer(),
             );
             $this->insertRow($connection, $tableName, ['id' => 'row-1', 'status' => 'pending']);

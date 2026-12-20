@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
@@ -126,7 +127,7 @@ final class StateStoreFixture
             $rowSets[$table->id] = $factory->compileRowSet($table, schema: $schema)();
         }
         $unitOfWork = new MappedTableUnitOfWork($rowSets, $factory, queryGuards: $guards);
-        $bindings = new StateRowSets($rowSets, $unitOfWork);
+        $bindings = new StateRowSets(new InMemoryRowSetContainer($rowSets), $unitOfWork);
 
         return [new StateStore($this->metadata, $bindings, new UltraNormalizer()), $unitOfWork, $bindings];
     }

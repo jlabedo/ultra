@@ -15,8 +15,12 @@ declaration unchanged. Column mappings still refer to physical column names.
 When upgrading, rename the named argument `table:` to `tableId:` on `#[State]`.
 Positional calls such as `#[State('orders')]` keep the same syntax.
 Replace physical table names that differ from their IDs and rebuild the container.
-For manual assembly, key `StateRowSets` by table ID and regenerate serialized state and collection
-metadata, which now use `tableId` in place of `tableName`. See the [IAM assembly](../../examples/iam/src/Infrastructure/Runtime.php).
+Regenerate serialized state and collection metadata, which now use `tableId` in place of `tableName`.
+
+`StateRowSets` takes a PSR-11 container keyed by Schema table ID. Symfony supplies a service locator restricted to the mapped states and their collections.
+For manual assembly, pass the same row sets used by the coordinator through
+`new StateRowSets(new InMemoryRowSetContainer($rowSets), $unitOfWork)`.
+See the [IAM assembly](../../examples/iam/src/Infrastructure/Runtime.php).
 
 Column names default to snake_case: `acceptedAt` becomes `accepted_at`, and `HTTPStatus` becomes `http_status`.
 This applies to scalar identifiers, composite identifier components, ordinary properties and embedded fields,

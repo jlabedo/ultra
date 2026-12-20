@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore;
 
+use Psr\Container\ContainerInterface;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowHandle;
@@ -12,30 +13,49 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal The coordinated row sets used by StateStore views. */
-final readonly class StateRowSets
+final class StateRowSets
 {
-    /** @param array<string, MappedRowSet> $tables Row sets indexed by Schema table ID. */
+    /** @var array<string, MappedRowSet> */
+    private array $resolved = [];
+
     public function __construct(
-        private array $tables,
-        private ?MappedTableUnitOfWork $unitOfWork,
+        private readonly ContainerInterface $tables,
+        private readonly ?MappedTableUnitOfWork $unitOfWork,
     ) {}
+
+    private function resolve(string $id): MappedRowSet
+    {
+        if (isset($this->resolved[$id])) {
+            return $this->resolved[$id];
+        }
+
+        $rows = $this->tables->get($id);
+        if (!$rows instanceof MappedRowSet) {
+            throw new \LogicException(sprintf('Expected a mapped row set for "%s".', $id));
+        }
+
+        return $this->resolved[$id] = $rows;
+    }
 
     /** @return list<string> */
     public function scopeColumns(StateMetadata $metadata): array
     {
-        $table = $this->tables[$metadata->tableId] ?? null;
-        return $table?->mappingForCoordination()->scopeColumns ?? [];
+        return (
+            $this->tables->has($metadata->tableId)
+                ? $this->tableFor($metadata)->mappingForCoordination()->scopeColumns
+                : []
+        );
     }
 
     public function tableFor(StateMetadata $metadata): MappedRowSet
     {
-        return $this->tables[$metadata->tableId];
+        return $this->resolve($metadata->tableId);
     }
 
     /** @return list<MappedRow> */
     public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): array
     {
-        $table = $this->tables[$collection->tableId];
+        $table = $this->resolve($collection->tableId);
         return $observe
             ? $table->observeProjectedRowsForOwner($owner, $collection->readColumns, $collection->optimisticColumnSet)
             : $table->rowsForOwner($owner, $collection->readColumns);
@@ -44,7 +64,7 @@ final readonly class StateRowSets
     /** @param iterable<MappedRow> $rows */
     public function expectCollection(StateCollectionMetadata $collection, MappedKey $owner, iterable $rows): void
     {
-        $table = $this->tables[$collection->tableId];
+        $table = $this->resolve($collection->tableId);
         $keys = [];
         foreach ($rows as $row) {
             $keys[] = $row->key;
@@ -59,7 +79,7 @@ final readonly class StateRowSets
     /** @param iterable<MappedRow> $rows */
     public function reconcileCollection(StateCollectionMetadata $collection, MappedKey $owner, iterable $rows): void
     {
-        $this->tables[$collection->tableId]->reconcileForOwner($owner, $rows);
+        $this->resolve($collection->tableId)->reconcileForOwner($owner, $rows);
     }
 
     /** @param array<string, mixed> $scope */
@@ -87,7 +107,7 @@ final readonly class StateRowSets
 
     public function lock(string $tableId, MappedKey $key): void
     {
-        $mapping = $this->tables[$tableId]->mappingForCoordination();
+        $mapping = $this->resolve($tableId)->mappingForCoordination();
         $this->coordinator()->lockRow($mapping->table, $mapping->key($key));
     }
 

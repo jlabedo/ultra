@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore_Bundle\DependencyInjection\Compiler;
 
+use Symfony\Component\DependencyInjection\Argument\ServiceLocatorArgument;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
@@ -107,7 +108,7 @@ final class StateStoreCompilerPass implements CompilerPassInterface
         $container
             ->register(StateRowSets::class, StateRowSets::class)
             ->setArguments([
-                $bindings,
+                new ServiceLocatorArgument($bindings),
                 new Reference(MappedTableUnitOfWork::class, ContainerBuilder::NULL_ON_INVALID_REFERENCE),
             ]);
     }

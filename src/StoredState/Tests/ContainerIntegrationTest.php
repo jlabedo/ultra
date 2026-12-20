@@ -126,7 +126,10 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $store = $container->get('test.state_store');
         $unitOfWork = $container->get(UnitOfWork::class);
         $repository = $container->get(BundleGuardedRepository::class);
+        static::assertFalse($container->initialized('test.orders'));
+        static::assertFalse($container->initialized('test.lines'));
         $store->observe(BundleOrderState::class, 'one');
+        static::assertTrue($container->initialized('test.orders'));
         $store->save(new BundleOrderState('one', 'pending', 'draft'));
         $database->beginTransaction();
         $unitOfWork->flush();
@@ -134,6 +137,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $unitOfWork->clear();
 
         static::assertSame('pending', $repository->status('one'));
+        static::assertFalse($container->initialized('test.lines'));
         $database->seedRow('orders', 'order_id', ['order_id' => 'one', 'status' => 'shipped', 'note' => 'draft']);
         $database->beginTransaction();
         try {

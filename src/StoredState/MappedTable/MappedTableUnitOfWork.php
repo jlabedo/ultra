@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Psr\Container\ContainerInterface;
 use Ultra\MappedTable\Guard\QueryGuardRules;
 use Ultra\MappedTable\Guard\QueryGuardWork;
 use Ultra\MappedTable\Plan\RowSetDependencies;
@@ -11,30 +12,32 @@ use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\UnitOfWork\UnitOfWorkParticipant;
 
-/** Coordinates the defined row sets that persist in one transaction. */
-final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
+/**
+ * Coordinates the defined row sets that persist in one transaction.
+ *
+ * @phpstan-import-type Schedule from RowSetDependencies
+ */
+final class MappedTableUnitOfWork implements UnitOfWorkParticipant
 {
     /** @var array<string, MappedRowSet> */
-    private array $rowSets;
+    private array $rowSets = [];
 
-    /** @var array<string, MappedRowSetMetadata> */
-    private array $mappings;
+    /** @var Schedule */
+    private readonly array $schedule;
 
-    /** @var array<string, bool> */
-    private array $referenced;
-
-    private QueryGuardWork $guards;
+    private readonly QueryGuardWork $guards;
 
     /**
      * @param array<string, MappedRowSet> $rowSets Keyed by row set ID when used with declared dependencies or guards.
-     * @param array<string, bool>|null $compiledSchedule Supplied by the container compiler.
+     * @param Schedule|null $compiledSchedule Supplied by the container compiler.
      * @param list<QueryGuardDefinition>|QueryGuardRules $queryGuards
      */
     public function __construct(
         array $rowSets,
-        private MappedTableAdapter $adapter,
+        private readonly MappedTableAdapter $adapter,
         ?array $compiledSchedule = null,
         array|QueryGuardRules $queryGuards = [],
+        ?ContainerInterface $guardRows = null,
     ) {
         $mappings = [];
         foreach ($rowSets as $definition => $rowSet) {
@@ -42,21 +45,30 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
             $mappings[$definition] = $rowSet->mappingForCoordination();
         }
 
-        $schedule = $compiledSchedule ?? RowSetDependencies::compile($mappings);
+        $this->schedule = $compiledSchedule ?? RowSetDependencies::compile($mappings);
         $rules = $queryGuards instanceof QueryGuardRules
             ? $queryGuards
             : QueryGuardRules::compile($queryGuards, $mappings);
-        $orderedRowSets = [];
-        foreach (array_keys($schedule) as $definition) {
-            $rowSet = $rowSets[$definition];
-            $rowSet->enrollInCoordinator();
-            $orderedRowSets[$definition] = $rowSet;
+        foreach ($rowSets as $rows) {
+            $this->register($rows);
         }
 
-        $this->guards = new QueryGuardWork($rules, $orderedRowSets);
-        $this->rowSets = $orderedRowSets;
-        $this->mappings = $mappings;
-        $this->referenced = $schedule;
+        $this->guards = new QueryGuardWork($rules, $guardRows ?? new InMemoryRowSetContainer($rowSets));
+    }
+
+    /** @internal Symfony calls this configurator after the adapter creates a shared row set. */
+    public function register(MappedRowSet $rows): void
+    {
+        $rows->assertCanEnroll($this->adapter);
+        $table = $rows->mappingForCoordination()->table;
+        $entry = $this->schedule[$table] ?? throw new \LogicException(sprintf('Unknown mapped table "%s".', $table));
+        $id = $entry['id'];
+        if (isset($this->rowSets[$id])) {
+            throw new \LogicException(sprintf('Mapped row set "%s" is already registered.', $id));
+        }
+
+        $rows->enrollInCoordinator();
+        $this->rowSets[$id] = $rows;
     }
 
     public function queryGuard(string $name): QueryGuard
@@ -85,7 +97,7 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
 
     public function flush(): void
     {
-        $plans = [];
+        $pending = [];
         $buffered = [];
         foreach ($this->rowSets as $definition => $rowSet) {
             if (!$rowSet->hasBufferedState()) {
@@ -94,8 +106,17 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
 
             $buffered[] = $rowSet;
             if ($rowSet->hasPendingChanges()) {
-                $plans[$definition] = $rowSet->updatePlan();
+                $table = $rowSet->mappingForCoordination()->table;
+                $pending[$this->schedule[$table]['position']] = $definition;
             }
+        }
+
+        if (count($pending) > 1) {
+            ksort($pending, SORT_NUMERIC);
+        }
+        $plans = [];
+        foreach ($pending as $definition) {
+            $plans[$definition] = $this->rowSets[$definition]->updatePlan();
         }
 
         $this->assertSupported($plans);
@@ -108,7 +129,7 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
         if ([] !== $plans) {
             $tablePlans = [];
             foreach ($plans as $definition => $plan) {
-                $tablePlans[$this->mappings[$definition]->table] = $plan;
+                $tablePlans[$this->rowSets[$definition]->mappingForCoordination()->table] = $plan;
             }
             $this->adapter->flush($tablePlans);
         }
@@ -133,16 +154,14 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
         $absent = [];
         $retainedByMembership = [];
         foreach ($plans as $definition => $plan) {
-            if (!$this->referenced[$definition]) {
+            $table = $this->rowSets[$definition]->mappingForCoordination()->table;
+            if (!$this->schedule[$table]['referenced']) {
                 continue;
             }
 
             foreach ($plan->rowUpdates as $row) {
                 if (RowUpdatePlan::MODE_REPLACE === $row->mode) {
-                    throw new \LogicException(sprintf(
-                        'Cannot replace a row of referenced table "%s".',
-                        $this->mappings[$definition]->table,
-                    ));
+                    throw new \LogicException(sprintf('Cannot replace a row of referenced table "%s".', $table));
                 }
 
                 if (
@@ -170,17 +189,17 @@ final readonly class MappedTableUnitOfWork implements UnitOfWorkParticipant
         }
 
         foreach ($plans as $definition => $plan) {
-            $mapping = $this->mappings[$definition];
+            $mapping = $this->rowSets[$definition]->mappingForCoordination();
             $owner = $mapping->owner;
             if (null === $owner) {
                 continue;
             }
 
-            $parentRows = $this->rowSets[$owner->definition];
-            if (!$parentRows->hasBufferedState()) {
+            $parentRows = $this->rowSets[$owner->definition] ?? null;
+            if (!$parentRows?->hasBufferedState()) {
                 continue;
             }
-            $parent = $this->mappings[$owner->definition];
+            $parent = $parentRows->mappingForCoordination();
             $check = static function (MappedKey $childKey) use (
                 $owner,
                 $parent,

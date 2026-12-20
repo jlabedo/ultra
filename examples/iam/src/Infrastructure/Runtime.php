@@ -18,6 +18,7 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
+use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
@@ -95,7 +96,7 @@ final readonly class Runtime
         $normalizer = new UltraNormalizer(__DIR__ . '/../../var/normalizers');
         $this->states = new StateStore(
             new StateMetadataRegistry($metadata),
-            new StateRowSets($rowSets, $mappedTables),
+            new StateRowSets(new InMemoryRowSetContainer($rowSets), $mappedTables),
             $normalizer,
         );
         $this->authorizationGuard = $mappedTables->queryGuard('iam_authorization');

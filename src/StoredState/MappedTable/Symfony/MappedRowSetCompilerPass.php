@@ -87,7 +87,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         $postgres = is_a($adapterClass, PostgresMappedTableAdapter::class, true);
 
         $mappings = [];
-        $rowSets = [];
         foreach ($tables as $table) {
             $id = $table->id;
             if ('' === $id || is_numeric($id)) {
@@ -112,7 +111,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             }
             $mapping = MappedRowSetCompiler::compile($table, $schema, $services);
             $mappings[$id] = $mapping;
-            $rowSets[$id] = new Reference($id);
             $columns = [];
             $serviceKeys = [];
             foreach ($mapping->columns as $name => $column) {
@@ -147,6 +145,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                     new Reference(MappedTableAdapter::class),
                     'createDefined',
                 ])->setArguments([$metadata]);
+            $rowSet->setConfigurator([new Reference(MappedTableUnitOfWork::class), 'register']);
             $container->setDefinition($id, $rowSet);
         }
 
@@ -158,7 +157,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             ->register(MappedTableUnitOfWork::class, MappedTableUnitOfWork::class)
             ->addTag(TagNames::UNIT_OF_WORK, ['priority' => 0])
             ->setArguments([
-                $rowSets,
+                [],
                 new Reference(MappedTableAdapter::class),
                 RowSetDependencies::compile($mappings),
             ]);

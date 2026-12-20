@@ -110,7 +110,18 @@ final class DefinedRowSetsTest extends RowSetTestCase
             $coordination = $container->findDefinition('test.coordination');
             static::assertSame(MappedTableAdapter::class, (string) $coordination->getArgument(1));
             static::assertSame(
-                [CompileTimeRowsSchema::ORDERS => true, CompileTimeRowsSchema::LINES => false],
+                [
+                    'mapped_definition_orders' => [
+                        'id' => CompileTimeRowsSchema::ORDERS,
+                        'position' => 0,
+                        'referenced' => true,
+                    ],
+                    'mapped_definition_lines' => [
+                        'id' => CompileTimeRowsSchema::LINES,
+                        'position' => 1,
+                        'referenced' => false,
+                    ],
+                ],
                 $coordination->getArgument(2),
             );
             $guardRules = $coordination->getArgument(3);
@@ -140,6 +151,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
                 $compiled->set(Connection::class, $storage);
             }
             $lines = $compiled->get('test.lines');
+            static::assertFalse($compiled->initialized('test.orders'));
             $columns = $lines->mappingForCoordination()->columns;
             static::assertSame($columns['tags'], $columns['aliases']);
             static::assertSame(

@@ -8,10 +8,12 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Psr\Container\NotFoundExceptionInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
+use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
@@ -152,6 +154,17 @@ final class SchemaRowSetCompilationTest extends TestCase
         new MappedTableUnitOfWork(['records' => $rows], $adapter);
     }
 
+    public function test_registration_cannot_replace_an_existing_buffer(): void
+    {
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+        $factory = $adapter->compileRowSet(MappedRowSetsSchema::entries()->table('test.entries'));
+        $unit = new MappedTableUnitOfWork(['test.entries' => $factory()], $adapter);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Mapped row set "test.entries" is already registered.');
+        $unit->register($factory());
+    }
+
     public function test_manual_assembly_selects_mapped_tables_and_their_owners_only(): void
     {
         $schema = MappedCollectionsSchema::ownership();
@@ -163,6 +176,13 @@ final class SchemaRowSetCompilationTest extends TestCase
         new MappedTableUnitOfWork($rows, $adapter);
 
         self::assertEqualsCanonicalizing(['test.roots', 'test.parents', 'test.children'], array_keys($rows));
+
+        $container = new InMemoryRowSetContainer($rows);
+        self::assertTrue($container->has('test.children'));
+        self::assertSame($rows['test.children'], $container->get('test.children'));
+        self::assertFalse($container->has('test.entries'));
+        $this->expectException(NotFoundExceptionInterface::class);
+        $container->get('test.entries');
     }
 
     public function test_symfony_discovers_the_row_set_and_its_owners_in_the_same_coordinator(): void
@@ -183,14 +203,30 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertFalse($container->has('test.entries'));
     }
 
+    public function test_an_uninitialized_child_still_protects_its_parent_from_replacement(): void
+    {
+        [$container, $database] = self::compiledCollections();
+        $unit = $container->get('public.' . MappedTableUnitOfWork::class);
+        $container->get('public.test.roots')->withKey(1)->delete()->insert();
+        self::assertFalse($container->initialized('public.test.parents'));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Cannot replace a row of referenced table');
+        $database->transactional($unit->flush(...));
+    }
+
     public function test_symfony_enables_absence_checks_only_for_the_declared_table(): void
     {
         [$container, $database] = self::compiledCollections();
         $unit = $container->get('public.' . MappedTableUnitOfWork::class);
 
         $container->get('public.test.parents')->withKey(['root' => 1, 'id' => 2])->expectAbsent();
+        self::assertTrue($unit->hasPendingChanges());
         $database->transactional($unit->flush(...));
         self::assertFalse($unit->hasPendingChanges());
+        $unit->clear();
+        self::assertFalse($container->initialized('public.test.roots'));
+        self::assertFalse($container->initialized('public.test.children'));
 
         $container->get('public.test.roots')->withKey(1)->expectAbsent();
         $this->expectException(\LogicException::class);
@@ -254,7 +290,12 @@ final class SchemaRowSetCompilationTest extends TestCase
     private static function compiledCollections(): array
     {
         $container = self::container(MappedCollectionsSchema::class);
-        foreach (['test.children', 'test.parents', 'test.roots', MappedTableUnitOfWork::class] as $id) {
+        foreach ([
+            'test.children',
+            'test.parents',
+            'test.roots',
+            MappedTableUnitOfWork::class,
+        ] as $id) {
             $container->setAlias('public.' . $id, $id)->setPublic(true);
         }
         $container->compile();
