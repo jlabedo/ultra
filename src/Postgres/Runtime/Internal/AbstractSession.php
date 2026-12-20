@@ -50,7 +50,7 @@ abstract class AbstractSession implements Contract
         get => $this->pipeline->error;
     }
 
-    final public function synchronize(): void
+    public function synchronize(): void
     {
         $this->pipeline->synchronize();
     }

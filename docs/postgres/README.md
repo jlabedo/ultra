@@ -97,6 +97,8 @@ In autocommit, the client sends a Sync per statement. Reading the first future c
 later replies pending. A failure still allows independent commands to commit. Use
 `$db->transactions()->transactional($work)` to commit a set of writes together. Within a
 transaction, one Sync settles a group of pending commands and runs their validations.
+The standalone driver [sends `BEGIN` without waiting](session.md#explicit-transaction)
+and confirms it with the first group. `COMMIT` waits for all validations to succeed.
 The default group limit is 32 commands. Configure it with `new Connection($dsn, pipelineSize: 16)`.
 
 See [execution and synchronization](session.md#execution) for group limits, callback order,

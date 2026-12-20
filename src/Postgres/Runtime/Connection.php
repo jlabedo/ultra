@@ -36,6 +36,12 @@ final class Connection extends AbstractSession
 
     private function __clone() {}
 
+    public function synchronize(): void
+    {
+        parent::synchronize();
+        $this->client->confirmBegin();
+    }
+
     protected function createSavepoint(string $name): void
     {
         $this->client->exec("SAVEPOINT {$name}");

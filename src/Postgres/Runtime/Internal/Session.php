@@ -19,6 +19,8 @@ final class Session
     public const string SYNC = "S\0\0\0\x04";
     public const string EXECUTE = "E\0\0\0\x09\0\0\0\0\0";
     public const string DESCRIBE = "D\0\0\0\x06P\0";
+    /** Local state until the first ReadyForQuery reports the server's transaction status. */
+    private const string BEGIN_SENT = 'B';
 
     public private(set) int $pid = 0;
     public private(set) string $transaction = 'I';
@@ -89,7 +91,7 @@ final class Session
         $this->notifications = [];
         $this->closing = '';
         $pool = $this->pool;
-        if (null !== $this->busy || null === $pool || !$pool->available()) {
+        if (null !== $this->busy || self::BEGIN_SENT === $this->transaction || null === $pool || !$pool->available()) {
             $this->disconnect();
 
             return;
@@ -129,6 +131,29 @@ final class Session
     public function release(string $name): void
     {
         $this->closing .= Wire::frame('C', "S{$name}\0");
+    }
+
+    /** Start an extended exchange without a Sync, leaving the first group open. */
+    public function begin(string $request): void
+    {
+        if (null !== $this->busy) {
+            throw new LogicException('Connection is busy.');
+        }
+        try {
+            $this->transport()->write($this->closing . $request);
+            $this->closing = '';
+            $this->transaction = self::BEGIN_SENT;
+        } catch (Throwable $failure) {
+            $this->disconnect();
+            throw $failure;
+        }
+    }
+
+    public function confirmBegin(): void
+    {
+        if (self::BEGIN_SENT === $this->transaction) {
+            $this->run(self::SYNC, pipeline: []);
+        }
     }
 
     private function event(string $type, string $body): void
@@ -172,6 +197,7 @@ final class Session
             throw new LogicException('Connection is busy.');
         }
 
+        $this->confirmBegin();
         $wire = $this->transport();
         $deadline = hrtime(true) + ($timeout * 1_000_000);
         while ([] === $this->notifications) {
@@ -274,11 +300,16 @@ final class Session
             throw new LogicException('Connection is busy.');
         }
 
+        // A synchronous operation (including a previously prepared statement) owns its own cycle.
+        if (null === $pipeline) {
+            $this->confirmBegin();
+        }
+        $starting = self::BEGIN_SENT === $this->transaction;
         $wire = $this->transport();
         $this->busy = true;
         $this->error = null;
         $results = [];
-        $preparation ??= $pipeline[0] ?? null;
+        $preparation ??= $starting ? null : $pipeline[0] ?? null;
         $current = $preparation?->rowSet();
         $failure = null;
         try {
@@ -302,9 +333,14 @@ final class Session
                         break 2;
                     case 'C':
                     case 'I':
-                        $current ??= new RowSet($preparation->columns ?? new Columns());
-                        $current->command = rtrim($body, "\0");
-                        $results[] = $current;
+                        if ($starting) {
+                            // BEGIN is outside the user command list and its diagnostic indexes.
+                            $starting = false;
+                        } else {
+                            $current ??= new RowSet($preparation->columns ?? new Columns());
+                            $current->command = rtrim($body, "\0");
+                            $results[] = $current;
+                        }
                         $preparation = $pipeline[count($results)] ?? null;
                         $current = $preparation?->rowSet();
 
@@ -333,7 +369,10 @@ final class Session
 
                         break;
                     case 'E':
-                        $index = null !== $pipeline && count($results) < count($pipeline) ? count($results) : null;
+                        $index =
+                            !$starting && null !== $pipeline && count($results) < count($pipeline)
+                                ? count($results)
+                                : null;
                         $this->error ??= PostgresException::server(
                             $body,
                             $index,
@@ -341,6 +380,9 @@ final class Session
                                 ? []
                                 : array_map(static fn(RowSet $set): int => $set->rowCount(), $results),
                         );
+                        if ($starting) {
+                            $this->error->withQuery('BEGIN', []);
+                        }
                         if (in_array($this->error->fields['V'] ?? '', ['FATAL', 'PANIC'], true)) {
                             throw $this->error;
                         }

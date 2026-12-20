@@ -828,7 +828,7 @@ final class SessionTest extends TestCase
     {
         $db = $this->connection($adapter);
         try {
-            $db->query('SELECT 1 / 0')->await();
+            $db->query('SELECT 1 / 0');
             $db->transactions()->transactional(static fn() => self::fail('The transaction must not start.'));
             self::fail('The pending error must escape.');
         } catch (PostgresException $failure) {

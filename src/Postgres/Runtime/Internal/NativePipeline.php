@@ -100,6 +100,10 @@ final class NativePipeline extends Pipeline
         try {
             $rows = $this->group->receive();
         } catch (PostgresException $failure) {
+            // A rejected BEGIN leaves no transaction for the owner to roll back.
+            if ($this->client instanceof Client && !$this->client->isTransactionActive()) {
+                $this->managed = false;
+            }
             [$sql, $params] = $this->commands[$failure->pipelineIndex ?? -1][0] ?? [null, []];
             $this->error = $failure->withQuery($sql, $params);
             $rows = $this->group->completed;

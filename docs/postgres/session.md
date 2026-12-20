@@ -318,6 +318,18 @@ the same futures. It synchronizes before accepting a 65th outstanding autocommit
 
 ### Explicit transaction
 
+On a standalone native connection, `beginTransaction()` sends `BEGIN` immediately and
+returns before PostgreSQL confirms it. `isTransactionActive()` is already true locally.
+The first group of queries and writes shares one Sync with `BEGIN`. The control command
+does not consume a slot in the group or change command indexes.
+
+The transaction callback can therefore start before the server accepts `BEGIN`.
+If PostgreSQL rejects it, the server skips the group and its futures report the opening
+error. Call `$db->synchronize()` after opening if the application needs confirmation
+before proceeding. An empty transaction, a savepoint or a synchronous operation also
+confirms a pending `BEGIN` before proceeding. Doctrine retains its own transaction
+boundaries even when the adapter borrows the native driver for queries and writes.
+
 The native driver uses one Sync per group. Awaiting any pending future synchronizes its
 whole group. A failure affects every future in that group. Earlier successful groups keep
 their results. The first failing validation takes precedence over a later server error in

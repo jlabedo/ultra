@@ -105,6 +105,29 @@ final class FutureTest extends PostgresTestCase
         self::assertSame(5, $last->await());
     }
 
+    public function test_begin_can_be_confirmed_without_a_first_group_and_before_synchronous_work(): void
+    {
+        $db = new Connection($this->dsn);
+        $tx = $db->transactions();
+        $db->execute('CREATE TEMP TABLE pending (id int)')->await();
+        $insert = $db->prepare('INSERT INTO pending VALUES (?)');
+
+        $tx->beginTransaction();
+        $tx->commit();
+        self::assertFalse($tx->isTransactionActive());
+
+        $tx->beginTransaction();
+        $insert->execute([1]);
+        $tx->rollBack();
+
+        $tx->beginTransaction();
+        $db->synchronize();
+        self::assertTrue($tx->isTransactionActive());
+        $db->atomic(static fn() => $db->execute('INSERT INTO pending VALUES (2)'));
+        $tx->commit();
+        self::assertSame([[2]], $db->query('TABLE pending')->await()->fetchAllNumeric());
+    }
+
     public function test_transaction_boundaries_switch_resolution_modes_without_closing_the_pipeline(): void
     {
         $db = new Connection($this->dsn);

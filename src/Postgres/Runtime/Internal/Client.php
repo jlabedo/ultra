@@ -289,8 +289,13 @@ final class Client implements TransactionManager
         if ($this->isTransactionActive()) {
             throw new LogicException('A transaction is already active.');
         }
-        $this->exec('BEGIN');
+        $this->session->begin($this->extended('BEGIN', []));
         $this->rollbackOnly = false;
+    }
+
+    public function confirmBegin(): void
+    {
+        $this->session->confirmBegin();
     }
 
     public function commit(): void

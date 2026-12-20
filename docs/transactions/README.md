@@ -132,7 +132,10 @@ remaining database work before reporting success.
 
 Call `ensureTransaction()` inside `run()` before taking locks or making immediate writes.
 Use the same connection for every database participant. `isActive()` reports a work scope, which
-may still be transaction-free. Use `isTransactionActive()` to check the transaction itself. An intermediate `flush()` keeps the transaction open.
+may still be transaction-free. Use `isTransactionActive()` to check the transaction itself.
+With the [standalone PostgreSQL driver](../postgres/session.md#explicit-transaction), this
+includes the interval between sending `BEGIN` and receiving its confirmation.
+An intermediate `flush()` keeps the transaction open.
 
 The unit commits only a transaction it started. If the application already has a transaction,
 it retains ownership. A failed run marks that transaction rollback-only. For one commit
