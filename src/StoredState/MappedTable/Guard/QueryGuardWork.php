@@ -27,6 +27,9 @@ final class QueryGuardWork
     /** @var list<array{name: ?string, query: \Closure(): mixed, expected: mixed}> */
     private array $observations = [];
 
+    /** @var array<string, MappedRowSet> */
+    private array $resolved = [];
+
     private bool $replaying = false;
 
     public function __construct(
@@ -36,12 +39,16 @@ final class QueryGuardWork
 
     private function rowSet(string $definition): MappedRowSet
     {
+        if (isset($this->resolved[$definition])) {
+            return $this->resolved[$definition];
+        }
+
         $rows = $this->rowSets->get($definition);
         if (!$rows instanceof MappedRowSet) {
             throw new \LogicException(sprintf('Expected a mapped row set for "%s".', $definition));
         }
 
-        return $rows;
+        return $this->resolved[$definition] = $rows;
     }
 
     public function guard(string $name): QueryGuard

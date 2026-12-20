@@ -7,28 +7,18 @@ namespace Ultra\StateStore;
 use Ultra\StateStore\Exception\UnknownStateException;
 
 /** @phpstan-import-type StateMetadataDefinition from StateMetadata */
-final readonly class StateMetadataRegistry
+final class StateMetadataRegistry
 {
     /** @var array<class-string, StateMetadata> */
-    private array $metadata;
+    private array $resolved = [];
 
     /**
      * @param array<class-string, StateMetadataDefinition|StateMetadata> $metadata
      */
     public function __construct(
-        array $metadata,
-        private bool $scopesCompiled = false,
-    ) {
-        $resolved = [];
-
-        foreach ($metadata as $stateClass => $definition) {
-            $resolved[$stateClass] = $definition instanceof StateMetadata
-                ? $definition
-                : StateMetadata::fromArray($definition);
-        }
-
-        $this->metadata = $resolved;
-    }
+        private readonly array $metadata,
+        private readonly bool $scopesCompiled = false,
+    ) {}
 
     /** @internal Bind object views to their physical tables once, including for manual assembly. */
     public function forRowSets(StateRowSets $rows): self
@@ -37,15 +27,16 @@ final readonly class StateMetadataRegistry
             return $this;
         }
 
-        $metadata = $this->metadata;
-        foreach ($metadata as $class => $state) {
+        $scoped = [];
+        foreach ($this->metadata as $class => $_) {
+            $state = $this->metadataFor($class);
             $columns = $rows->scopeColumns($state);
             if ([] !== $columns && [] === $state->scopePropertyColumns) {
-                $metadata[$class] = $state->withScope($columns);
+                $scoped[$class] = $state->withScope($columns);
             }
         }
 
-        return $metadata === $this->metadata ? $this : clone($this, ['metadata' => $metadata]);
+        return [] === $scoped ? $this : clone($this, ['resolved' => $scoped + $this->resolved]);
     }
 
     /**
@@ -55,12 +46,15 @@ final readonly class StateMetadataRegistry
      */
     public function metadataFor(string $stateClass): StateMetadata
     {
-        $metadata = $this->metadata[$stateClass] ?? null;
-        if (!$metadata instanceof StateMetadata) {
-            throw new UnknownStateException($stateClass);
+        if (isset($this->resolved[$stateClass])) {
+            return $this->resolved[$stateClass];
         }
 
-        return $metadata;
+        $definition = $this->metadata[$stateClass] ?? throw new UnknownStateException($stateClass);
+
+        return $this->resolved[$stateClass] = $definition instanceof StateMetadata
+            ? $definition
+            : StateMetadata::fromArray($definition);
     }
 
     /**
