@@ -472,8 +472,7 @@ final class BufferedRowUpdate
         bool $allowMissing = false,
         ?RowCondition $when = null,
     ): void {
-        $type = $this->mapping->incrementableColumns[$column] ?? null;
-        if (null === $type) {
+        if (!isset($this->mapping->incrementableColumnSet[$column])) {
             $this->mapping->column($column);
             throw new \InvalidArgumentException(sprintf(
                 'Increment requires a non-null mapped integer column outside the key, got "%s.%s".',
@@ -488,7 +487,11 @@ final class BufferedRowUpdate
         }
 
         if (isset($this->setColumns[$column])) {
-            $this->setColumn($column, $type->increment($this->setColumns[$column], $delta), $allowMissing);
+            $this->setColumn(
+                $column,
+                $this->mapping->columns[$column]->increment($this->setColumns[$column], $delta),
+                $allowMissing,
+            );
 
             return;
         }

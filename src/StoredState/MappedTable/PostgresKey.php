@@ -14,9 +14,10 @@ use Ultra\Schema\SqlType;
 /** @internal Validates that PostgreSQL uses the same primary-key identity as the buffer. */
 final class PostgresKey
 {
-    public static function assertSupported(MappedRowSetMetadata $mapping): void
+    /** @param list<string> $keyColumns */
+    public static function assertSupported(MappedRowSetMetadata $mapping, array $keyColumns): void
     {
-        foreach ($mapping->keyColumns as $name) {
+        foreach ($keyColumns as $name) {
             $column = $mapping->column($name);
             $type = SqlType::fromSql($column->sqlType);
             $address = $mapping->table . '.' . $name;

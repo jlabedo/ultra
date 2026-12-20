@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\Schema\Codec\IntegerCodec;
+
 /** @internal Validated row-set definition with bound column codecs. */
 final readonly class MappedRowSetMapping extends MappedRowSetMetadata
 {
@@ -87,6 +89,15 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         sort($keyColumns, SORT_STRING);
         sort($ownerColumns, SORT_STRING);
         $columnNames = array_keys($columns);
+        $nonKeyColumns = array_values(array_diff($columnNames, $keyColumns));
+        $incrementable = [];
+        foreach ($nonKeyColumns as $name) {
+            $column = $columns[$name];
+            if (!$column->nullable && is_a($column->codec, IntegerCodec::class, true)) {
+                $incrementable[$name] = true;
+            }
+        }
+
         parent::__construct(
             $table,
             $columns,
@@ -94,13 +105,16 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             $ownerColumns,
             $owner,
             $columnNames,
-            array_values(array_diff($columnNames, $keyColumns)),
+            $nonKeyColumns,
             array_fill_keys($keyColumns, true),
             array_fill_keys($ownerColumns, true),
             $singleWriter,
             $scope,
             $foreignKeyTargets,
             $protectAbsentKeys,
+            array_fill_keys($scope, true),
+            [] === $scope ? $keyColumns : array_values(array_diff($keyColumns, $scope)),
+            $incrementable,
         );
     }
 }

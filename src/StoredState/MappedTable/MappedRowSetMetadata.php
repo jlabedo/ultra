@@ -6,22 +6,15 @@ namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
-use Ultra\Schema\Codec\IntegerCodec;
 
 /** @internal Immutable metadata validated by the row set definition. */
 readonly class MappedRowSetMetadata
 {
-    /** @var array<string, true> */
-    public array $scopeColumnSet;
-
-    /** @var list<string> Physical uniqueness, independent of the scope used to address a row. */
-    public array $primaryKey;
-
-    /** @var array<string, MappedColumn> */
-    public array $incrementableColumns;
-
     /**
      * @param array<string, MappedColumn> $columns
+     * @param array<string, true> $scopeColumnSet
+     * @param list<string> $primaryKey Physical uniqueness, independent of the scope used to address a row.
+     * @param array<string, true> $incrementableColumnSet
      * @param list<string> $scopeColumns
      * @param list<string> $foreignKeyTargets Other tables referenced by immediate foreign keys.
      * @param list<string> $keyColumns Primary key and immutable scope columns in canonical order.
@@ -42,21 +35,13 @@ readonly class MappedRowSetMetadata
         public array $keyColumnSet,
         public array $ownerColumnSet,
         public bool $singleWriter,
-        public array $scopeColumns = [],
-        public array $foreignKeyTargets = [],
-        public bool $protectAbsentKeys = false,
-    ) {
-        $this->scopeColumnSet = array_fill_keys($scopeColumns, true);
-        $this->primaryKey = [] === $scopeColumns ? $keyColumns : array_values(array_diff($keyColumns, $scopeColumns));
-        $incrementable = [];
-        foreach ($nonKeyColumns as $name) {
-            $column = $columns[$name];
-            if (false === $column->nullable && $column->codec instanceof IntegerCodec) {
-                $incrementable[$name] = $column;
-            }
-        }
-        $this->incrementableColumns = $incrementable;
-    }
+        public array $scopeColumns,
+        public array $foreignKeyTargets,
+        public bool $protectAbsentKeys,
+        public array $scopeColumnSet,
+        public array $primaryKey,
+        public array $incrementableColumnSet,
+    ) {}
 
     /** Validate the final plan before the adapter checks storage or applies writes. */
     public function assertAbsenceChecksSupported(RowSetUpdatePlan $plan): void

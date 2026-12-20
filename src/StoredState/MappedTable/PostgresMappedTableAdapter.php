@@ -72,10 +72,18 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
         return $this->createCompiled($mapping, PostgresRowSetSql::compile($mapping));
     }
 
-    /** @internal */
-    public function createCompiled(MappedRowSetMetadata $mapping, PostgresRowSetSql $sql): MappedRowSet
-    {
-        PostgresKey::assertSupported($mapping);
+    /**
+     * @internal
+     * @param list<string> $serviceKeys Only service codecs lack an instance during SQL compilation.
+     */
+    public function createCompiled(
+        MappedRowSetMetadata $mapping,
+        PostgresRowSetSql $sql,
+        array $serviceKeys = [],
+    ): MappedRowSet {
+        if ([] !== $serviceKeys) {
+            PostgresKey::assertSupported($mapping, $serviceKeys);
+        }
 
         return $this->bind(
             $mapping,

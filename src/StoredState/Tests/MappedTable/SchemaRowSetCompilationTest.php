@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
+use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -17,6 +18,7 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\ScalarCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -118,6 +120,23 @@ final class SchemaRowSetCompilationTest extends TestCase
         $this->expectExceptionMessage(sprintf('Cannot guarantee PostgreSQL key identity for "%s.id"', $table));
         $this->expectExceptionMessageMatches('/' . preg_quote($correction, '/') . '/');
         $container->compile();
+    }
+
+    public function test_postgres_checks_the_range_of_a_key_codec_when_its_service_is_bound(): void
+    {
+        $container = self::container(ServiceKeySchema::class);
+        $container->register(MappedTableAdapter::class, PostgresMappedTableAdapter::class)->setSynthetic(true);
+        $container->register('test.integer', IntegerCodec::class);
+        $container->setAlias('public.records', 'test.records')->setPublic(true);
+        $container->compile();
+        $container->set(
+            MappedTableAdapter::class,
+            new PostgresMappedTableAdapter(DriverManager::getConnection(['driver' => 'pdo_pgsql'])),
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('requires the integer range');
+        $container->get('public.records');
     }
 
     public function test_one_buffer_cannot_be_enrolled_in_two_coordinators(): void
@@ -322,6 +341,20 @@ final class MappedCollectionsSchema
                 attributes: [new RowMapping(owner: 'parent_reference')],
             ),
         ]);
+    }
+}
+
+final class ServiceKeySchema
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        return new SchemaDefinition([new TableDefinition(
+            'test.records',
+            columns: [new ColumnDefinition('id', type: 'integer', codec: 'test.integer')],
+            primaryKey: ['id'],
+            attributes: [new RowMapping()],
+        )]);
     }
 }
 

@@ -16,6 +16,7 @@ use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Attribute\DefineSchema;
+use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\SchemaDefinition;
@@ -102,6 +103,7 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         new MappedTableExtension()->build($builder);
         $builder->register(MappedTableAdapter::class, InMemoryMappedTableAdapter::class)->setSynthetic(true);
         $builder->setAlias('public.levels', 'levels')->setPublic(true);
+        $builder->register('test.counter', IntegerCodec::class);
         $builder->register('test.level_prefix', LevelPrefix::class)->setArguments(['rank:']);
         $builder->register('test.level_codec', LevelCodec::class)->setArguments([new Reference('test.level_prefix')]);
         $builder->compile();
@@ -119,6 +121,8 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
         $compiled = new $class();
         $compiled->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter(new InMemoryRowDatabase()));
         $entry = $compiled->get('public.levels')->withKey('entry')->insert()->setColumn('level', 12);
+        $entry->setColumn('counter', 2)->incrementColumn('counter', 3);
+        self::assertSame(['counter' => 5], $entry->get(['counter']));
         $entry->setColumn('created_at', Instant::fromEpochMicroseconds(999999));
         self::assertSame(['created_at' => '1970-01-01 00:00:00'], $entry->get(['created_at']));
         self::assertSame(['level' => 'rank:12'], $entry->get(['level']));
@@ -144,6 +148,7 @@ final class LevelsSchema
                 new ColumnDefinition('id', type: 'text'),
                 new ColumnDefinition('created_at', type: 'timestamp(0)'),
                 new ColumnDefinition('level', type: 'smallint', codec: 'test.level_codec'),
+                new ColumnDefinition('counter', type: 'bigint', codec: 'test.counter'),
             ],
             primaryKey: ['id'],
             attributes: [new RowMapping()],

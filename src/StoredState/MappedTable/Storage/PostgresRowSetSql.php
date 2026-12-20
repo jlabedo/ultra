@@ -40,7 +40,7 @@ final readonly class PostgresRowSetSql
 
     public static function compile(MappedRowSetMetadata $mapping): self
     {
-        PostgresKey::assertSupported($mapping);
+        PostgresKey::assertSupported($mapping, $mapping->keyColumns);
         $quote = new PostgreSQLPlatform()->quoteSingleIdentifier(...);
         $table = $quote($mapping->table);
         $columns = [];

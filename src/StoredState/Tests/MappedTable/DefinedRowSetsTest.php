@@ -140,6 +140,12 @@ final class DefinedRowSetsTest extends RowSetTestCase
                 $compiled->set(Connection::class, $storage);
             }
             $lines = $compiled->get('test.lines');
+            $columns = $lines->mappingForCoordination()->columns;
+            static::assertSame($columns['tags'], $columns['aliases']);
+            static::assertSame(
+                $columns['owner'],
+                $compiled->get('test.orders')->mappingForCoordination()->column('id'),
+            );
             $writer = $compiled->get(DirectLineWriter::class);
             static::assertSame($lines, $writer->lines);
             $queries = 0;

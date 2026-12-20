@@ -21,9 +21,14 @@ use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\Schema\Codec\ArrayCodec;
+use Ultra\Schema\Codec\BooleanCodec;
+use Ultra\Schema\Codec\DateCodec;
 use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\JsonbCodec;
+use Ultra\Schema\Codec\ScalarCodec;
 use Ultra\Schema\Codec\TemporalCodec;
 use Ultra\Schema\Codec\TextCodec;
+use Ultra\Schema\Codec\UuidCodec;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\Symfony\SchemaExtension;
@@ -109,16 +114,12 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             $mappings[$id] = $mapping;
             $rowSets[$id] = new Reference($id);
             $columns = [];
+            $serviceKeys = [];
             foreach ($mapping->columns as $name => $column) {
-                $codec = $column->codec instanceof ColumnCodec
-                    ? $this->inlineCodec($column->codec)
-                    : $references[$name];
-                $columns[$name] = new Definition(MappedColumn::class, [
-                    $column->nullable,
-                    $codec,
-                    $container->getParameterBag()->escapeValue($column->sqlType),
-                    $column->hasExplicitCollation,
-                ]);
+                if (isset($references[$name], $mapping->keyColumnSet[$name])) {
+                    $serviceKeys[] = $name;
+                }
+                $columns[$name] = $this->column($container, $column, $references[$name] ?? null);
             }
             $metadata = new Definition(MappedRowSetMetadata::class, [
                 $mapping->table,
@@ -136,9 +137,12 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->scopeColumns,
                 $mapping->foreignKeyTargets,
                 $mapping->protectAbsentKeys,
+                $mapping->scopeColumnSet,
+                $mapping->primaryKey,
+                $mapping->incrementableColumnSet,
             ]);
             $rowSet = $postgres
-                ? $this->postgresRowSet($container, $mapping, $metadata)
+                ? $this->postgresRowSet($container, $mapping, $metadata, $serviceKeys)
                 : new Definition(MappedRowSet::class)->setFactory([
                     new Reference(MappedTableAdapter::class),
                     'createDefined',
@@ -163,6 +167,45 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         }
     }
 
+    private function column(
+        ContainerBuilder $container,
+        MappedColumn $column,
+        ?Reference $service,
+    ): Definition|Reference {
+        $codec = $column->codec;
+        $id = null;
+        // Only built-in codecs have immutable configuration and no application lifecycle.
+        if (
+            $codec instanceof ArrayCodec
+            || $codec instanceof BooleanCodec
+            || $codec instanceof DateCodec
+            || $codec instanceof IntegerCodec
+            || $codec instanceof JsonbCodec
+            || $codec instanceof ScalarCodec
+            || $codec instanceof TemporalCodec
+            || $codec instanceof TextCodec
+            || $codec instanceof UuidCodec
+        ) {
+            $id = '.ultra.mapped_table.column.' . hash('xxh128', serialize($column));
+            if ($container->has($id)) {
+                return new Reference($id);
+            }
+        }
+
+        $definition = new Definition(MappedColumn::class, [
+            $column->nullable,
+            $codec instanceof ColumnCodec ? $this->inlineCodec($codec) : $service,
+            $container->getParameterBag()->escapeValue($column->sqlType),
+            $column->hasExplicitCollation,
+        ]);
+        if (null === $id) {
+            return $definition;
+        }
+        $container->setDefinition($id, $definition);
+
+        return new Reference($id);
+    }
+
     private function inlineCodec(ColumnCodec $codec): Definition
     {
         $arguments = match (true) {
@@ -182,10 +225,12 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         return new Definition($codec::class, $arguments);
     }
 
+    /** @param list<string> $serviceKeys */
     private function postgresRowSet(
         ContainerBuilder $container,
         MappedRowSetMapping $mapping,
         Definition $metadata,
+        array $serviceKeys,
     ): Definition {
         $sql = PostgresRowSetSql::compile($mapping);
         $compiledSql = new Definition(PostgresRowSetSql::class, array_map(
@@ -212,6 +257,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
         return new Definition(MappedRowSet::class)->setFactory([
             new Reference(MappedTableAdapter::class),
             'createCompiled',
-        ])->setArguments([$metadata, $compiledSql]);
+        ])->setArguments([] === $serviceKeys ? [$metadata, $compiledSql] : [$metadata, $compiledSql, $serviceKeys]);
     }
 }
