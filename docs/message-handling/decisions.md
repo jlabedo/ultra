@@ -64,6 +64,13 @@ A row belonging to a different organization produces `null` for a nullable param
 and `StateNotFoundException` for a required one. A failed required lookup leaves
 no absence expectation for that row.
 
+For a decision, the State Store prepares optimistic checks from the values read
+from storage and the membership of each collection. It registers the checks in
+parameter order as each stored argument passes validation. A nullable miss protects
+absence. A required miss leaves earlier checks in place and skips later arguments
+in that round, even when their rows arrived in the same SQL result. A buffered
+increment protects the original stored value. A `#[StateReader]` registers no checks.
+
 An unqualified `#[BindTo]` still targets the stored ID. Use the scope property
 name in `tag` to override a scope binding, for example
 `#[BindTo('actor.organizationId', tag: 'organizationId')]`.

@@ -12,6 +12,58 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 /** @internal */
 final class StateObservationTest extends StateStoreTestCase
 {
+    #[DataProvider('backends')]
+    public function test_accepting_a_prepared_state_protects_only_its_own_collection(string $backend): void
+    {
+        $class = OrderWithLinesState::class;
+        $fixture = $this->stateFixture($backend, [$class]);
+        $first = new OrderWithLinesState('one', 'draft', [new OrderLineState('line', 'abc', 1)]);
+        $second = new OrderWithLinesState('two', 'draft', []);
+        $fixture->store->save($first);
+        $fixture->store->save($second);
+        $fixture->flush();
+        $fixture->unitOfWork->clear();
+
+        [$read, $checks] = $fixture->store->prepareObservations($class, ['one', 'missing', 'two']);
+        static::assertEquals([$first, null, $second], $read->await());
+        static::assertFalse($fixture->unitOfWork->hasPendingChanges());
+        $checks->accept(0);
+        [$other, $unit] = $fixture->newStore([$class]);
+        $other->save(new OrderWithLinesState('two', 'sent', [new OrderLineState('added', 'abc', 2)]));
+        $fixture->flush($unit);
+        $fixture->flush();
+        $fixture->unitOfWork->clear();
+
+        [$read, $checks] = $fixture->store->prepareObservations($class, ['missing', 'one']);
+        static::assertEquals([null, $first], $read->await());
+        $checks->accept(1);
+        $other->save(new OrderWithLinesState('one', 'draft', [new OrderLineState('line', 'abc', 2)]));
+        $fixture->flush($unit);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_prepared_observations_protect_the_stored_input_of_a_buffered_increment(string $backend): void
+    {
+        $class = CounterState::class;
+        $fixture = $this->stateFixture($backend, [$class]);
+        $fixture->store->save(new CounterState(1, 3));
+        $fixture->flush();
+        $fixture->unitOfWork->clear();
+
+        $rows = $fixture->rowSets->tableFor($fixture->metadata->metadataFor($class));
+        $rows->withKey(1)->incrementColumn('count', 2);
+        [$read, $checks] = $fixture->store->prepareObservations($class, [1]);
+        static::assertEquals([new CounterState(1, 5)], $read->await());
+        $checks->accept(0);
+        [$other, $unit] = $fixture->newStore([$class]);
+        $other->save(new CounterState(1, 7));
+        $fixture->flush($unit);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
     public function test_a_pipeline_preserves_read_order_and_finishes_discarded_collection_observations(): void
     {
         $class = OrderWithLinesState::class;

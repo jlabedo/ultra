@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore;
 
+use Ultra\MappedTable\Buffer\DeferredObservations;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\Mapper\UltraNormalizer;
@@ -74,14 +75,39 @@ final readonly class StateStore
     }
 
     /**
+     * @internal Await the group, then accept validated inputs in order before returning to the handler.
+     * @template T of object
+     * @param class-string<T> $stateClass
+     * @param list<int|string|object> $ids
+     * @param array<string, mixed> $scope
+     * @return array{Future<list<T|null>>, DeferredObservations}
+     */
+    public function prepareObservations(string $stateClass, array $ids, array $scope = []): array
+    {
+        $observations = new DeferredObservations();
+        $read = 1 === count($ids)
+            ? $this->read($stateClass, $ids[0], $scope, $observations)->then(
+                /** @param T|null $state */
+                static fn(?object $state): array => [$state],
+            )
+            : $this->readMany($stateClass, $ids, $scope, $observations);
+
+        return [$read, $observations];
+    }
+
+    /**
      * @template T of object
      * @param class-string<T> $stateClass
      * @param array<string, mixed> $scope
      * @param iterable<int|string|object> $ids
      * @return Future<list<T|null>>
      */
-    private function readMany(string $stateClass, iterable $ids, array $scope, bool $observe): Future
-    {
+    private function readMany(
+        string $stateClass,
+        iterable $ids,
+        array $scope,
+        bool|DeferredObservations $observe,
+    ): Future {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $normalizedIds = [];
         $keys = [];
@@ -149,8 +175,12 @@ final readonly class StateStore
      * @param array<string, mixed> $scope
      * @return Future<T|null>
      */
-    private function read(string $stateClass, int|string|object $id, array $scope, bool $observe): Future
-    {
+    private function read(
+        string $stateClass,
+        int|string|object $id,
+        array $scope,
+        bool|DeferredObservations $observe,
+    ): Future {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
@@ -159,7 +189,11 @@ final readonly class StateStore
         $handle = $table->withKey($key, $this->scopeColumns($metadata, $scope));
         $columns = $metadata->selectedColumns();
         $row = $observe
-            ? $handle->observeProjectedColumns($columns, $metadata->optimisticColumnSet)
+            ? $handle->observeProjectedColumns(
+                $columns,
+                $metadata->optimisticColumnSet,
+                $observe instanceof DeferredObservations ? $observe : null,
+            )
             : $handle->get($columns);
 
         $hydrate = /** @param array<string,mixed>|null $values */ fn(?array $values): ?object => null === $values
@@ -179,7 +213,7 @@ final readonly class StateStore
         StateMetadata $metadata,
         mixed $normalizedId,
         array $row,
-        bool $observe,
+        bool|DeferredObservations $observe,
     ): object {
         $payload = $metadata->payloadFromRow($normalizedId, $row);
         $collections = [];

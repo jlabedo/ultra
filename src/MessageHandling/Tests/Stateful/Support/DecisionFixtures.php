@@ -1006,6 +1006,28 @@ final readonly class IsCourseFull
 }
 
 #[Command]
+final readonly class CompareStoredOrders
+{
+    public function __construct(
+        public string $firstId,
+        public string $requiredId,
+        public string $lastId,
+    ) {}
+
+    #[Decision]
+    public function decide(
+        #[BindTo('firstId')]
+        DecisionOrderState $first,
+        #[BindTo('requiredId')]
+        DecisionOrderState $required,
+        #[BindTo('lastId')]
+        ?DecisionOrderState $last,
+    ): array {
+        return [$first->status, $required->status, $last?->status];
+    }
+}
+
+#[Command]
 final readonly class CompareCourseOrders
 {
     public function __construct(

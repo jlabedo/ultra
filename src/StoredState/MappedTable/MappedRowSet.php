@@ -6,6 +6,7 @@ namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Buffer\BufferedMembership;
 use Ultra\MappedTable\Buffer\BufferedRowUpdate;
+use Ultra\MappedTable\Buffer\DeferredObservations;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -183,18 +184,22 @@ final class MappedRowSet
     public function readMany(
         iterable $keys,
         ?array $columns,
-        bool $observe,
+        bool|DeferredObservations $observe,
         ?array $observedColumns = null,
         array $scope = [],
     ): Future {
         $order = [];
         $requested = [];
+        $positions = [];
         $normalizedScope = null;
         foreach ($keys as $key) {
             $key = [] === $scope
                 ? $this->normalizeKey($key)
                 : $this->scopedKey($key, $normalizedScope ??= $this->mapping->scope($scope));
             $fingerprint = $key->fingerprint();
+            if ($observe instanceof DeferredObservations) {
+                $positions[$fingerprint] ??= count($order);
+            }
             $order[] = $fingerprint;
             $requested[$fingerprint] ??= $key;
         }
@@ -227,6 +232,7 @@ final class MappedRowSet
         return $this->track($read->then(function (array $stored) use (
             $generation,
             $requested,
+            $positions,
             $visible,
             $projection,
             $observe,
@@ -244,12 +250,14 @@ final class MappedRowSet
                         $stored[$fingerprint] ?? false,
                         $pending,
                         $projection,
-                        trackStorage: $observe,
+                        trackStorage: false !== $observe,
                         observedColumns: $observedColumns,
                     )
                     : null;
                 $results[$fingerprint] = $row['values'] ?? null;
-                if ($observe) {
+                if ($observe instanceof DeferredObservations) {
+                    $this->deferRow($observe, $positions[$fingerprint], $key, $fingerprint, $row);
+                } elseif ($observe) {
                     $updates[$fingerprint] = $this->observedUpdate($key, $pending, $row);
                 }
             }
@@ -259,6 +267,22 @@ final class MappedRowSet
 
             return array_map(static fn(string $fingerprint): ?array => $results[$fingerprint], $order);
         }));
+    }
+
+    /** @param RowView|null $view */
+    private function deferRow(
+        DeferredObservations $observations,
+        int $position,
+        MappedKey $key,
+        string $fingerprint,
+        ?array $view,
+    ): void {
+        $generation = $this->generation;
+        $observations->add($position, function () use ($generation, $key, $fingerprint, $view): void {
+            $this->assertHandleGeneration($generation);
+            // Other projections of this row can have been accepted since the read.
+            $this->updates[$fingerprint] = $this->observedUpdate($key, $this->updates[$fingerprint] ?? null, $view);
+        });
     }
 
     /** @param RowView|null $view */
@@ -369,7 +393,7 @@ final class MappedRowSet
         MappedKey $key,
         int $generation,
         ?array $columns,
-        bool $observe = false,
+        bool|DeferredObservations $observe = false,
         ?array $observedColumns = null,
     ): Future {
         $this->assertHandleGeneration($generation);
@@ -405,11 +429,13 @@ final class MappedRowSet
                         $stored,
                         $update,
                         $projection,
-                        trackStorage: $observe,
+                        trackStorage: false !== $observe,
                         observedColumns: $observedColumns,
                     )
                     : null;
-                if ($observe) {
+                if ($observe instanceof DeferredObservations) {
+                    $this->deferRow($observe, 0, $key, $fingerprint, $row);
+                } elseif ($observe) {
                     $this->updates[$fingerprint] = $this->observedUpdate($key, $update, $row);
                 }
                 return $row['values'] ?? null;
@@ -428,19 +454,6 @@ final class MappedRowSet
     public function rowsForOwner(MappedKey|array $owner, ?array $columns = null): Future
     {
         return $this->rowsForOwners([$owner], $columns, null)->then(static fn(array $groups): array => $groups[0]);
-    }
-
-    /**
-     * @internal Observe membership and the storage inputs of the selected optimistic columns in one read.
-     * @param list<string> $columns
-     * @param array<string, true> $observedColumns
-     * @return Future<list<MappedRow>>
-     */
-    public function observeProjectedRowsForOwner(MappedKey $owner, array $columns, array $observedColumns): Future
-    {
-        return $this->rowsForOwners([$owner], $columns, $observedColumns)->then(
-            static fn(array $groups): array => $groups[0],
-        );
     }
 
     /**
@@ -464,14 +477,20 @@ final class MappedRowSet
      * @param array<string,true>|null $observedColumns Null reads without expectations, an empty set observes keys only.
      * @return Future<array<int,list<MappedRow>>>
      */
-    public function rowsForOwners(array $owners, ?array $columns, ?array $observedColumns): Future
-    {
+    public function rowsForOwners(
+        array $owners,
+        ?array $columns,
+        ?array $observedColumns,
+        ?DeferredObservations $deferred = null,
+    ): Future {
         $projection = $this->selectedColumns($columns);
         $order = [];
         $unique = [];
+        $positions = [];
         foreach ($owners as $index => $key) {
             $owner = $this->normalizeOwner($key);
             $id = $owner->fingerprint();
+            $positions[$id] ??= $index;
             $order[$index] = $id;
             $unique[$id] = $owner;
         }
@@ -510,6 +529,8 @@ final class MappedRowSet
         return $this->track($read->then(function (array $stored) use (
             $generation,
             $unique,
+            $positions,
+            $deferred,
             $projection,
             $observedColumns,
             $pending,
@@ -524,6 +545,8 @@ final class MappedRowSet
                     $observedColumns,
                     $stored[$id] ?? [],
                     $pending[$id] ?? [],
+                    $deferred,
+                    $positions[$id],
                 );
             }
             return array_map(static fn(string $id): array => $views[$id], $order);
@@ -543,6 +566,8 @@ final class MappedRowSet
         ?array $observedColumns,
         array $stored,
         array $pending,
+        ?DeferredObservations $deferred,
+        int $position,
     ): array {
         $observeValues = null !== $observedColumns && [] !== $observedColumns;
         $updates = [];
@@ -561,7 +586,7 @@ final class MappedRowSet
             assert(null !== $view, 'A visible stored row remains present.');
             $rows[$fingerprint] = new MappedRow($key, $view['values']);
             if ($observeValues) {
-                $updates[$fingerprint] = $this->observedUpdate($key, $update, $view);
+                $updates[$fingerprint] = [$key, $view];
             }
         }
 
@@ -575,19 +600,42 @@ final class MappedRowSet
             if (null !== $view) {
                 $rows[$fingerprint] = new MappedRow($update->key, $view['values']);
                 if ($observeValues) {
-                    $updates[$fingerprint] = $this->observedUpdate($update->key, $update, $view);
+                    $updates[$fingerprint] = [$update->key, $view];
                 }
             }
         }
         ksort($rows, SORT_STRING);
         if (null !== $observedColumns) {
-            $this->expectKeys($owner, array_column($rows, 'key'), array_values($pending));
-            foreach ($updates as $fingerprint => $update) {
-                $this->updates[$fingerprint] = $update;
+            $keys = array_column($rows, 'key');
+            if (null === $deferred) {
+                $this->observeOwner($owner, $keys, $pending, $updates);
+            } else {
+                $generation = $this->generation;
+                $deferred->add($position, function () use ($generation, $owner, $keys, $pending, $updates): void {
+                    $this->assertHandleGeneration($generation);
+                    $this->observeOwner($owner, $keys, $pending, $updates);
+                });
             }
         }
 
         return array_values($rows);
+    }
+
+    /**
+     * @param list<MappedKey> $keys
+     * @param array<string,BufferedRowUpdate> $pending
+     * @param array<string,array{MappedKey,RowView}> $views
+     */
+    private function observeOwner(MappedKey $owner, array $keys, array $pending, array $views): void
+    {
+        $updates = [];
+        foreach ($views as $fingerprint => [$key, $view]) {
+            $updates[$fingerprint] = $this->observedUpdate($key, $this->updates[$fingerprint] ?? null, $view);
+        }
+        $this->expectKeys($owner, $keys, array_values($pending));
+        foreach ($updates as $fingerprint => $update) {
+            $this->updates[$fingerprint] = $update;
+        }
     }
 
     /**

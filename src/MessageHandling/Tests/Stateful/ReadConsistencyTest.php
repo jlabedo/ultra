@@ -267,6 +267,39 @@ final class ReadConsistencyTest extends DecisionTestCase
         }
     }
 
+    public function test_a_required_miss_leaves_only_earlier_parameters_observed(): void
+    {
+        $container = $this->storedApplication(CompareStoredOrders::class)->boot();
+        $database = $container->get(InMemoryRowDatabase::class);
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'first', 'status' => 'paid']);
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'last', 'status' => 'open']);
+        try {
+            $container->get('test.mediator')->send(new CompareStoredOrders('first', 'missing', 'last'));
+            static::fail('A required state must exist.');
+        } catch (\Ultra\StateStore\Exception\StateNotFoundException $error) {
+            static::assertStringContainsString('missing', $error->getMessage());
+        }
+
+        static::assertTrue($container->get('test.state_tables')->hasPendingChanges());
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'missing', 'status' => 'new']);
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'last', 'status' => 'changed']);
+        $this->flush($container);
+    }
+
+    public function test_repeated_ids_preserve_the_position_of_a_nullable_missing_parameter(): void
+    {
+        $container = $this->storedApplication(CompareStoredOrders::class)->boot();
+        $database = $container->get(InMemoryRowDatabase::class);
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'one', 'status' => 'paid']);
+        static::assertSame(
+            ['paid', 'paid', null],
+            $container->get('test.mediator')->send(new CompareStoredOrders('one', 'one', 'other')),
+        );
+        $database->seedRow('decision_orders', 'order_id', ['order_id' => 'other', 'status' => 'new']);
+        $this->expectException(ConcurrencyException::class);
+        $this->flush($container);
+    }
+
     #[DataProvider('readObservations')]
     public function test_stored_reads_are_expected_through_flush(bool $exists, ?Delete $effect = null): void
     {

@@ -99,6 +99,34 @@ outstanding results outside timed runs.
 These timings cover warm reads and uncontended checks. They do not measure
 whole-message latency, long replays, contention or throughput under load.
 
+## Deferred decision observations
+
+On `3cc6719e`, decisions load each group and normalize each hydrated state again
+to register optimistic expectations. The revised path captures the storage values
+and membership during the read. It registers them as each handler argument passes
+validation, in parameter order. A required miss leaves the missing row and later
+arguments unobserved. The probe checked the returned values, expected columns,
+row presence and absence of writes. A separate required miss left no pending work.
+
+| Decision round | `3cc6719e` (µs) | Deferred (µs) | Change |
+| --- | ---: | ---: | ---: |
+| 1 stored root | 46.1 | 44.7 | −3.0% |
+| 2 stored roots | 56.8 | 52.8 | −7.1% |
+| 4 stored roots | 72.1 | 63.5 | −11.9% |
+| 8 stored roots | 117.9 | 83.1 | −29.5% |
+| 32 stored roots | 251.6 | 211.1 | −16.1% |
+| 1 root and 1 event stream | 199.4 | 197.0 | −1.2% |
+| 2 roots and 1 event stream | 208.0 | 201.1 | −3.3% |
+| 4 roots and 1 event stream | 220.9 | 207.1 | −6.2% |
+| 8 roots and 1 event stream | 262.3 | 223.0 | −15.0% |
+| 32 roots and 1 event stream | 368.6 | 322.6 | −12.5% |
+
+This comparison used the [same setup](#measurement-setup) with consecutive IDs
+starting at 1. Both versions submitted one root query and, for mixed rounds,
+one journal query. Neither reached the session limit of 64 or 32. The eight-root
+round improved in all six pairs, with and without the journal. For one root the
+ranges overlapped.
+
 ## Choosing a native pipeline limit
 
 The native session now defaults to 32. A separate sweep on `3cc6719e` varied the

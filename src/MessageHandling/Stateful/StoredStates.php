@@ -58,8 +58,17 @@ final readonly class StoredStates
             /** @var array<string, mixed> $scope */
             $scope = 1 === count($values) ? [] : array_diff_key($values, ['' => true]);
             if (1 === count($ids)) {
-                $state = $this->stateStore->load($class, $id, $scope)->await();
-                $this->check($state, $class, $id, $scope, $binding['allowsNull'], $observe);
+                $checks = null;
+                if ($observe) {
+                    [$read, $checks] = $this->stateStore->prepareObservations($class, [$id], $scope);
+                    $state = $read->await()[0];
+                } else {
+                    $state = $this->stateStore->load($class, $id, $scope)->await();
+                }
+                if (null === $state && !$binding['allowsNull']) {
+                    throw new StateNotFoundException($class, $id);
+                }
+                $checks?->accept(0);
                 return [$position => $state];
             }
             $key = [] === $scope ? $class : $class . ':' . $this->stateStore->scopeFingerprint($class, $scope);
@@ -69,44 +78,33 @@ final readonly class StoredStates
         }
 
         $reads = [];
+        $checks = [];
         foreach ($groups as $key => $group) {
-            $reads[$key] = $this->stateStore->loadMany($group['class'], $group['ids'], $group['scope']);
+            if ($observe) {
+                [$reads[$key], $checks[$key]] = $this->stateStore->prepareObservations(
+                    $group['class'],
+                    $group['ids'],
+                    $group['scope'],
+                );
+            } else {
+                $reads[$key] = $this->stateStore->loadMany($group['class'], $group['ids'], $group['scope']);
+            }
         }
 
-        // Register expectations in parameter order, only after ruling out a required miss.
+        // Only accept the validated prefix, even if a later group resolved first.
         $states = [];
         foreach ($requests as $position => [$key, $offset, $id]) {
             $state = $reads[$key]->await()[$offset];
             $binding = $config['bindings'][$position];
-            $this->check($state, $binding['stateClass'], $id, $groups[$key]['scope'], $binding['allowsNull'], $observe);
+            if (null === $state && !$binding['allowsNull']) {
+                throw new StateNotFoundException($binding['stateClass'], $id);
+            }
+            if ($observe) {
+                $checks[$key]->accept($offset);
+            }
             $states[$position] = $state;
         }
         return $states;
-    }
-
-    /**
-     * @param class-string $class
-     * @param array<string,mixed> $scope
-     */
-    private function check(
-        ?object $state,
-        string $class,
-        int|string|object $id,
-        array $scope,
-        bool $allowsNull,
-        bool $observe,
-    ): void {
-        if (null === $state && !$allowsNull) {
-            throw new StateNotFoundException($class, $id);
-        }
-        if (!$observe) {
-            return;
-        }
-        if (null === $state) {
-            $this->stateStore->expectMissing($class, $id, $scope);
-        } else {
-            $this->stateStore->expect($state);
-        }
     }
 
     public function apply(object $effect): void

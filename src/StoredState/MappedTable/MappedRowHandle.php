@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Buffer\BufferedRowUpdate;
+use Ultra\MappedTable\Buffer\DeferredObservations;
 use Ultra\Postgres\Future;
 
 /**
@@ -52,13 +53,16 @@ final readonly class MappedRowHandle
      * @param array<string, true>|null $observedColumns
      * @return Future<array<string, mixed>|null>
      */
-    public function observeProjectedColumns(?array $columns, ?array $observedColumns): Future
-    {
+    public function observeProjectedColumns(
+        ?array $columns,
+        ?array $observedColumns,
+        ?DeferredObservations $deferred = null,
+    ): Future {
         return $this->rowSet->readForHandle(
             $this->key,
             $this->generation,
             $columns,
-            observe: true,
+            observe: $deferred ?? true,
             observedColumns: $observedColumns,
         );
     }

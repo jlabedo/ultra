@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore;
 
+use Ultra\MappedTable\Buffer\DeferredObservations;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowHandle;
@@ -34,24 +35,30 @@ final readonly class StateRowSets
     }
 
     /** @return Future<list<MappedRow>> */
-    public function rowsForCollection(StateCollectionMetadata $collection, MappedKey $owner, bool $observe): Future
-    {
-        $table = $this->tables[$collection->tableId];
-        return $observe
-            ? $table->observeProjectedRowsForOwner($owner, $collection->readColumns, $collection->optimisticColumnSet)
-            : $table->rowsForOwner($owner, $collection->readColumns);
+    public function rowsForCollection(
+        StateCollectionMetadata $collection,
+        MappedKey $owner,
+        bool|DeferredObservations $observe,
+    ): Future {
+        return $this->rowsForCollections($collection, [$owner], $observe)->then(
+            static fn(array $groups): array => $groups[0],
+        );
     }
 
     /**
      * @param array<int,MappedKey> $owners
      * @return Future<array<int,list<MappedRow>>>
      */
-    public function rowsForCollections(StateCollectionMetadata $collection, array $owners, bool $observe): Future
-    {
+    public function rowsForCollections(
+        StateCollectionMetadata $collection,
+        array $owners,
+        bool|DeferredObservations $observe,
+    ): Future {
         return $this->tables[$collection->tableId]->rowsForOwners(
             $owners,
             $collection->readColumns,
             $observe ? $collection->optimisticColumnSet : null,
+            $observe instanceof DeferredObservations ? $observe : null,
         );
     }
 
