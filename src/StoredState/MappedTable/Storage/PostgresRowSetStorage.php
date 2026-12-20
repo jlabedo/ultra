@@ -244,6 +244,16 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     public function writeRows(array $writes): void
     {
+        if ([] === $writes) {
+            return;
+        }
+
+        if (1 === count($writes)) {
+            $this->flushOne($writes[0]);
+
+            return;
+        }
+
         foreach ($this->writeBatches($writes) as [$batch, $expressions]) {
             if (1 === count($batch)) {
                 $this->flushOne($batch[0]);
