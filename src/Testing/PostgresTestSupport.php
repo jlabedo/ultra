@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Ultra\Testing;
 
 use Doctrine\DBAL\Connection;
-use Ultra\Dbal\Connection as SqlConnection;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
@@ -16,8 +14,9 @@ use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreSchemaDefinition;
-use Ultra\Postgres_DBAL\Driver;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres\Session as SqlConnection;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
+use Ultra\Postgres_Doctrine\Driver;
 
 final class PostgresTestSupport
 {
@@ -28,7 +27,7 @@ final class PostgresTestSupport
             Driver::class === PostgresConnectionSupport::driverName($connection)
             && [] === $connection->getConfiguration()->getMiddlewares()
         ) {
-            return new Pipeline($connection)->connection();
+            return new DoctrineConnection($connection, pipelineSize: 64);
         }
 
         return new DoctrineConnection($connection);

@@ -6,8 +6,6 @@ namespace Ultra\StateStore\Tests;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
@@ -17,6 +15,8 @@ use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\RowMapping;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -313,7 +313,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
     {
         try {
             $this->flushWithTimeout($connection, $registry);
-        } catch (DatabaseException $exception) {
+        } catch (PostgresException $exception) {
             self::assertSame('55P03', $exception->sqlState);
 
             return;
@@ -448,7 +448,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 try {
                     $otherRegistry->flush();
                     self::fail('The second flush must wait for the first transaction.');
-                } catch (DatabaseException $exception) {
+                } catch (PostgresException $exception) {
                     self::assertSame('55P03', $exception->sqlState);
                 } finally {
                     $other->rollBack();
@@ -562,7 +562,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                         try {
                             $otherRegistry->flush();
                             self::fail('All manual guards must already be held at validation time.');
-                        } catch (DatabaseException $exception) {
+                        } catch (PostgresException $exception) {
                             self::assertSame('55P03', $exception->sqlState);
                         } finally {
                             $other->rollBack();
@@ -628,7 +628,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                         $writer->flush();
                     });
                     static::fail('The deletion must be excluded while the reader holds the shared guard.');
-                } catch (DatabaseException $exception) {
+                } catch (PostgresException $exception) {
                     static::assertSame('55P03', $exception->sqlState);
                 }
                 static::assertNotNull($fixture->store->load(OrderWithLinesState::class, 'one'));

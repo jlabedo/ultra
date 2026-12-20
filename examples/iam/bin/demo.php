@@ -9,14 +9,13 @@ use IamExample\Domain\Permission;
 use IamExample\Domain\Scope;
 use IamExample\Infrastructure\Runtime;
 use IamExample\Infrastructure\Schema;
-use Ultra\Dbal_Postgres\Connection;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection;
 use Ultra\Time\SystemClock;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
 $dsn = getenv('IAM_DATABASE_DSN') ?: throw new RuntimeException('Set IAM_DATABASE_DSN to a Postgres connection URL.');
-$connection = new Connection(new Client($dsn));
+$connection = new Connection($dsn);
 $connection->execute('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED')->await();
 Schema::install($connection);
 $runtime = new Runtime($connection, new SystemClock());

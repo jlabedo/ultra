@@ -13,12 +13,12 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Ultra\Container\ContainerExtension;
-use Ultra\Dbal\Connection;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Mapper_Bundle\MapperValueResolverPass;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
+use Ultra\Postgres\Session;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Schema\Migration\RunMigrationCommand;
@@ -48,7 +48,7 @@ final class UltraBundle extends AbstractBundle
     {
         $schema = $definition->rootNode()->children()->arrayNode('schema')->addDefaultsIfNotSet()->children();
         $schema->scalarNode('migrations_directory')->defaultValue('migrations/schema')->cannotBeEmpty();
-        $schema->scalarNode('connection')->defaultValue(Connection::class)->cannotBeEmpty();
+        $schema->scalarNode('connection')->defaultValue(Session::class)->cannotBeEmpty();
         $schema->scalarNode('metadata_table')->defaultValue('public.ultra_schema_migrations')->cannotBeEmpty();
 
         if (class_exists(MapperExtension::class)) {
@@ -65,7 +65,7 @@ final class UltraBundle extends AbstractBundle
             $projection->enumNode('default_mode')->values(['asynchronous', 'synchronous']);
             if (class_exists(PostgresProjectionImplementation::class)) {
                 $postgres = $projection->arrayNode('postgres')->children();
-                $postgres->scalarNode('connection')->defaultValue(Connection::class)->cannotBeEmpty();
+                $postgres->scalarNode('connection')->defaultValue(Session::class)->cannotBeEmpty();
             }
         }
         if (class_exists(PostgresAsyncQueueSchema::class)) {

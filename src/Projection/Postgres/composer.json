@@ -13,7 +13,7 @@
         "php": ">=8.5",
         "ultra/cache-refresh": "self.version",
         "ultra/cache-refresh-postgres": "self.version",
-        "ultra/dbal": "self.version",
+        "ultra/postgres": "self.version",
         "ultra/projection": "self.version",
         "ultra/schema": "self.version"
     },

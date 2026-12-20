@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\Postgres\Internal;
 
 use Closure;
-use Ultra\Postgres\Connection;
 use Ultra\Postgres\Statement;
 
 /** @internal Progressive Bind/Execute frames on a reserved session, bounded by encoded size. */
@@ -25,7 +24,7 @@ final class PipelineGroup
     }
 
     public function __construct(
-        private readonly Connection $client,
+        private readonly Client $client,
         private readonly Session $session,
     ) {}
 

@@ -2,92 +2,95 @@
 
 declare(strict_types=1);
 
-namespace Ultra\Postgres_DBAL;
+namespace Ultra\Postgres_Doctrine;
 
-use Doctrine\DBAL\Driver\Connection as DriverConnection;
-use Doctrine\DBAL\Driver\Exception\NoIdentityValue;
-use Ultra\Postgres\Connection as Client;
+use Closure;
+use Doctrine\DBAL\Connection as Doctrine;
+use Doctrine\DBAL\Exception\CommitFailedRollbackOnly;
+use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\Exception\NoActiveTransaction;
+use Doctrine\DBAL\TransactionIsolationLevel;
+use Ultra\Postgres\Internal\AbstractSession;
+use Ultra\Postgres\Internal\Client;
+use Ultra\Postgres\Internal\NativePipeline;
 use Ultra\Postgres\PostgresException;
 
-/** @internal */
-final readonly class Connection implements DriverConnection
+/** @extends AbstractSession<Result> */
+final class Connection extends AbstractSession
 {
+    /** A pipeline size opts into native execution on the Ultra driver, bypassing Doctrine middleware. */
     public function __construct(
-        private Client $client,
-    ) {}
-
-    public function __destruct()
-    {
-        // DBAL close() releases this wrapper. Expire borrowed native handles
-        // and statements even if a test retains them across kernel shutdown.
-        if ($this->client->getAttribute(Client::ATTR_PERSISTENT)) {
-            $this->client->close();
-        }
+        private readonly Doctrine $connection,
+        ?TransactionIsolationLevel $isolationLevel = null,
+        public readonly ?int $pipelineSize = null,
+    ) {
+        parent::__construct(
+            new TransactionManager($connection, $isolationLevel, translateExceptions: true),
+            null === $pipelineSize
+                ? new Pipeline($connection)
+                : new NativePipeline(static fn(): Client => self::borrow($connection), $pipelineSize),
+        );
     }
 
-    public function getNativeConnection(): Client
-    {
-        return $this->client;
-    }
-
-    public function getServerVersion(): string
-    {
-        return (string) $this->client->parameterStatus('server_version');
-    }
-
-    public function prepare(string $sql): Statement
-    {
-        return new Statement($this->client, $this->client->parameters($sql));
-    }
-
-    public function query(string $sql): Result
+    /** Resolve the current client after a Doctrine reconnect. Doctrine still owns the transaction. */
+    private static function borrow(Doctrine $connection): Client
     {
         try {
-            return new Result($this->client->queryRows($sql));
-        } catch (PostgresException $error) {
-            throw new Exception($error);
+            $client = $connection->getNativeConnection();
+        } catch (DriverException $error) {
+            throw self::failure($error);
         }
+        if (!$client instanceof Client) {
+            throw new \LogicException('Pipelining requires the Ultra PostgreSQL DBAL driver.');
+        }
+
+        return $client;
     }
 
-    public function quote(string $value): string
+    protected function createSavepoint(string $name): void
     {
-        return $this->client->quote($value);
+        self::control(fn() => $this->connection->createSavepoint($name));
     }
 
-    public function exec(string $sql): int
+    protected function rollbackSavepoint(string $name): void
+    {
+        self::control(fn() => $this->connection->rollbackSavepoint($name));
+    }
+
+    protected function releaseSavepoint(string $name): void
+    {
+        self::control(fn() => $this->connection->releaseSavepoint($name));
+    }
+
+    /**
+     * @internal Translate only driver commands, never the application's callback.
+     * @param Closure(): void $operation
+     */
+    public static function control(Closure $operation): void
     {
         try {
-            return $this->client->exec($sql);
-        } catch (PostgresException $error) {
-            throw new Exception($error);
+            $operation();
+        } catch (DriverException $error) {
+            throw self::failure($error);
+        } catch (NoActiveTransaction|CommitFailedRollbackOnly $error) {
+            throw new \LogicException($error->getMessage(), previous: $error);
         }
     }
 
-    public function lastInsertId(): string
+    /**
+     * @internal
+     * @param list<mixed> $params
+     */
+    public static function failure(DriverException $error, ?string $sql = null, array $params = []): PostgresException
     {
-        try {
-            return $this->client->lastInsertId();
-        } catch (PostgresException $error) {
-            if ('55000' === $error->sqlState) {
-                throw NoIdentityValue::new($error);
-            }
+        // The optional Ultra driver preserves PostgreSQL diagnostics behind Doctrine's driver exception.
+        $native = $error->getPrevious()?->getPrevious();
 
-            throw new Exception($error);
-        }
-    }
-
-    public function beginTransaction(): void
-    {
-        $this->exec('BEGIN');
-    }
-
-    public function commit(): void
-    {
-        $this->exec('COMMIT');
-    }
-
-    public function rollBack(): void
-    {
-        $this->exec('ROLLBACK');
+        return PostgresException::fromSqlState(
+            $error->getMessage(),
+            $error->getSQLState(),
+            $native instanceof PostgresException ? $native->fields : [],
+            previous: $error,
+        )->withQuery($sql, $params);
     }
 }

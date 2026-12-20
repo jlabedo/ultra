@@ -6,9 +6,9 @@ namespace Ultra\Projection\Tests\Support;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
-use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
+use Ultra\Postgres\Session as SqlConnection;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
 use Ultra\Testing\PostgresConnectionSupport;

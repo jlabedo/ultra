@@ -16,19 +16,19 @@ The events table uses a `sequence BIGINT` identity primary key and an explicit `
 ### Choose a connection
 
 Use `ultra/ultra` or install `ultra/event-store-postgres` with an
-[Ultra DBAL adapter](../dbal/README.md#choose-a-connection).
-Both storage variants take `Ultra\Dbal\Connection` as their first constructor argument.
+[PostgreSQL session](../postgres/session.md#choose-a-connection).
+Both storage variants take `Ultra\Postgres\Session` as their first constructor argument.
 When migrating an existing call, remove the unused `logger` argument. The optional
 `lockStrategy` now follows `tablePrefix`. For a standalone journal, use the native driver directly.
 
 ```php
-$db = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn));
+$db = new Ultra\Postgres\Connection($dsn);
 $store = new Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams($db, 'journal_');
 ```
 
 For an existing Doctrine session, use
-`$db = new Ultra\Dbal_Doctrine\Connection($doctrine)`. To keep Doctrine transaction ownership
-and enable native pipelining, [borrow the Ultra driver's session](../dbal/README.md#choose-a-connection).
+`$db = new Ultra\Postgres_Doctrine\Connection($doctrine)`. To keep Doctrine transaction ownership
+and enable native pipelining, [borrow the Ultra driver's session](../postgres/session.md#choose-a-connection).
 Use the same session for the journal, Mapped Table and projection worker. Selecting an adapter
 does not change the stored events, indexes or checkpoint format.
 
@@ -101,19 +101,19 @@ ultra:
 ```
 
 The bundle configures `EventStore` and its schema provider from this block. Both services receive the
-same prefix and strategy. The default `connection` service ID is `Ultra\Dbal\Connection`.
+same prefix and strategy. The default `connection` service ID is `Ultra\Postgres\Session`.
 Register the [shared adapter](../stored-state/symfony.md#adapter-and-transaction-connection)
 once in `config/services.yaml`. For example, with DoctrineBundle use
 
 ```yaml
 services:
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Doctrine\Connection
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres_Doctrine\Connection
         arguments: ['@doctrine.dbal.default_connection']
 ```
 
-A custom `connection` must also name an Ultra DBAL service. [Schema commands](../schema/README.md#apply-from-symfony)
-use `Ultra\Dbal\Connection` by default and accept a separate `ultra.schema.connection` service ID.
+A custom `connection` must also name a PostgreSQL service. [Schema commands](../schema/README.md#apply-from-symfony)
+use `Ultra\Postgres\Session` by default and accept a separate `ultra.schema.connection` service ID.
 With the `postgres` block present, `variant` defaults to `query-streams`.
 Set `variant: hstore` explicitly to use HStore. The prefix defaults to `event_store_` and the strategy
 defaults to `bucket` for both Symfony and standalone stores and schemas.
@@ -131,7 +131,7 @@ lock strategy's function. The table and function definitions also supply the sta
 
 Set `lock_strategy` to a service ID to use a custom strategy that implements `SchemaLockStrategy`
 and declares its functions for migration generation. Its `acquire()` method receives
-`Ultra\Dbal\Connection`. Submit lock commands on this connection in the active transaction. Await a result if it
+`Ultra\Postgres\Session`. Submit lock commands on this connection in the active transaction. Await a result if it
 determines which lock to request next.
 
 If an existing installation relied on the previous default, set
@@ -165,11 +165,11 @@ have become visible in an open checkpoint gap. The check returns the first stale
 It runs in a separate statement after lock acquisition so `READ COMMITTED` takes a fresh snapshot after
 any wait for the locks. The check reads no event payloads.
 
-The native adapter can send the lock and first check in one pipeline group. PostgreSQL
+The native driver can send the lock and first check in one pipeline group. PostgreSQL
 executes them in order. Doctrine runs them sequentially. Both adapters wait for each batch
 before checking another. A conflict raises `Ultra\EventStore\Exception\ConcurrencyException`
 before the insert runs, so it consumes no journal sequence. A failed SQL command raises
-`Ultra\Dbal\DatabaseException` with its SQLSTATE and underlying driver error.
+`Ultra\Postgres\PostgresException` with its SQLSTATE and PostgreSQL diagnostics.
 
 The configured `LockStrategy` determines which lock function the Event Store calls:
 

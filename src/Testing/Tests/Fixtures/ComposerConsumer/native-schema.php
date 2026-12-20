@@ -6,9 +6,8 @@ use Composer\InstalledVersions;
 use Symfony\Component\Console\DependencyInjection\AddConsoleCommandPass;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Ultra\Dbal\Connection;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection as NativeConnection;
+use Ultra\Postgres\Session;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\Migration\MigrationGenerator;
 use Ultra\Schema\SchemaDefinition;
@@ -17,7 +16,7 @@ use Ultra\SymfonyBundle\UltraBundle;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-dbal')) {
+if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-doctrine')) {
     throw new LogicException('Native migrations must work without Doctrine.');
 }
 
@@ -33,7 +32,7 @@ $bundle->build($container);
 $container->registerExtension($bundle->getContainerExtension());
 $container->addCompilerPass(new AddConsoleCommandPass());
 $container->setParameter('kernel.project_dir', __DIR__);
-$container->register(Connection::class, NativeConnection::class)->setSynthetic(true)->setPublic(true);
+$container->register(Session::class, NativeConnection::class)->setSynthetic(true)->setPublic(true);
 $container->loadFromExtension('ultra', ['schema' => ['metadata_table' => $schema . '.journal']]);
 $container->compile();
 $commands = $container->get('console.command_loader');
@@ -46,8 +45,8 @@ $definition = new SchemaDefinition([new TableDefinition(
 )]);
 new MigrationGenerator(__DIR__ . '/migrations/schema')->generate($definition, 'create-documents');
 
-$db = new NativeConnection(new Client($dsn));
-$container->set(Connection::class, $db);
+$db = new NativeConnection($dsn);
+$container->set(Session::class, $db);
 $db->execute('CREATE SCHEMA ' . $schema);
 try {
     $db->execute('SET search_path TO ' . $schema)->await();

@@ -145,8 +145,8 @@ cannot be removed implicitly.
 
 ### Apply from Symfony
 
-Choose an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection) for PostgreSQL.
-The commands resolve `Ultra\Dbal\Connection` when run. Listing commands, requesting help,
+Choose a [PostgreSQL session](../postgres/session.md#choose-a-connection) for PostgreSQL.
+The commands resolve `Ultra\Postgres\Session` when run. Listing commands, requesting help,
 generating migrations and validating history work without the service.
 
 When migrating from `database_connection`, wrap the existing Doctrine connection in
@@ -155,25 +155,23 @@ reuse that service. With DoctrineBundle the registration in `config/services.yam
 
 ```yaml
 services:
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Doctrine\Connection
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres_Doctrine\Connection
         arguments: ['@doctrine.dbal.default_connection']
 ```
 
-For a native connection, register the client and adapter
+For a native connection, register the driver directly
 with a PostgreSQL DSN in `DATABASE_URL`.
 
 ```yaml
 services:
-    Ultra\Postgres\Connection:
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres\Connection
         arguments: ['%env(DATABASE_URL)%']
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Postgres\Connection
-        arguments: ['@Ultra\Postgres\Connection']
 ```
 
 To run migrations with a separate role, point `ultra.schema.connection` at the service ID
-of a dedicated Ultra DBAL connection.
+of a dedicated PostgreSQL session.
 
 ```yaml
 ultra:
@@ -195,7 +193,7 @@ bin/console ultra:schema:migrate
 holds a session advisory lock for the journal across all its transactions and releases
 it on success or failure.
 
-`migrate` opens a transaction for each entry. The native adapter can pipeline the script
+`migrate` opens a transaction for each entry. The native driver can pipeline the script
 and journal insert together. Doctrine runs them sequentially. Both finish the transaction
 before starting the next entry. If either statement fails, both writes roll back and
 earlier entries stay committed. A retry resumes at the first pending entry.

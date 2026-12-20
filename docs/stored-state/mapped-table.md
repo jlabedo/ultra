@@ -584,14 +584,14 @@ Writes are applied directly to the in-memory tables, `commit()` simply closes th
 
 ## PostgreSQL Adapter
 
-Pass an [Ultra DBAL connection](../dbal/README.md#choose-a-connection) to
+Pass a [PostgreSQL session](../postgres/session.md#choose-a-connection) to
 `PostgresMappedTableAdapter`. For sequential execution on an existing Doctrine connection,
 wrap the connection once with the Doctrine adapter.
 
 ```php
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 
-$connection = new Ultra\Dbal_Doctrine\Connection($doctrine);
+$connection = new Ultra\Postgres_Doctrine\Connection($doctrine);
 $adapter = new PostgresMappedTableAdapter($connection);
 $table = $adapter->compileRowSet($definition)();
 ```
@@ -606,16 +606,16 @@ For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL 
 
 ### Pipelined flushes
 
-Use the [native adapter](../dbal/README.md#choose-a-connection) to run a pipeline. Select the execution mode and group
+Use the [native driver](../postgres/session.md#choose-a-connection) to run a pipeline. Select the execution mode and group
 size when constructing the connection. The same Mapped Table adapter works with either mode.
 
 ```php
-$connection = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn));
+$connection = new Ultra\Postgres\Connection($dsn);
 $adapter = new PostgresMappedTableAdapter($connection);
 ```
 
 Use `$connection->transactions()` for the unit of work. If other participants already use
-Doctrine, [borrow its session](../dbal/README.md#choose-a-connection) instead. This requires
+Doctrine, [borrow its session](../postgres/session.md#choose-a-connection) instead. This requires
 the Ultra PostgreSQL driver and leaves transaction control and nesting with Doctrine.
 Neither mode requires a database function or schema change.
 
@@ -626,14 +626,14 @@ A lock and its dependent read can travel together. Reads whose results determine
 end their group. Check-only expectations complete before writes. Query guard acquisition and replay
 stay synchronous.
 
-The flush shares the connection’s [implicit pipeline](../dbal/README.md#execution) and
+The flush shares the connection’s [implicit pipeline](../postgres/session.md#execution) and
 synchronizes before returning so callers see conflicts before consuming the plans.
 PHP checks affected row counts in order after each group. A mismatch raises `ConcurrencyException`
 and prevents the next group from running. **Later commands in the same group may already have run.**
 A later SQL error is attached as the cause of the earlier conflict when PostgreSQL has acknowledged
 the mismatched command. SQL errors with no preceding mismatch raise
-`Ultra\Dbal\DatabaseException`. Inspect `$sqlState` for the PostgreSQL error code and
-`getPrevious()` for the original driver exception.
+`Ultra\Postgres\PostgresException`. Inspect `$error->sqlState` for the PostgreSQL error code and
+[`$error->fields`](../postgres/session.md#sql-errors) for native diagnostics.
 Native commands bypass DBAL middleware, including [SQL inspection](#sql-inspection).
 
 Choose a smaller positive `pipelineSize` to bound the work done after a mismatch. Set it to 1
@@ -641,7 +641,7 @@ when a later command must never run after a conflict, for example to avoid advan
 The limit applies to commands after SQL batching, so it leaves multi-row statements intact.
 
 ```php
-$connection = new Ultra\Dbal_Postgres\Connection(new Ultra\Postgres\Connection($dsn), pipelineSize: 1);
+$connection = new Ultra\Postgres\Connection($dsn, pipelineSize: 1);
 $adapter = new PostgresMappedTableAdapter($connection);
 ```
 

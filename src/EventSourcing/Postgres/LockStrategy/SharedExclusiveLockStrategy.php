@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres\LockStrategy;
 
-use Ultra\Dbal\Connection;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Session;
 use Ultra\Schema\PostgresFunctionDefinition;
 use Ultra\Schema\PostgresSqlGenerator;
 
@@ -64,7 +64,7 @@ final readonly class SharedExclusiveLockStrategy implements SchemaLockStrategy, 
         ];
     }
 
-    public function acquire(Connection $connection, string $tablePrefix, array $readQueries, array $writeEvents): void
+    public function acquire(Session $connection, string $tablePrefix, array $readQueries, array $writeEvents): void
     {
         $call = $this->lockCall($tablePrefix, $readQueries, $writeEvents);
         if (null !== $call) {

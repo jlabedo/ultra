@@ -24,7 +24,7 @@ Select individual workloads by passing their names, for example `php "$benchmark
 
 ### Compare pipelined flushes
 
-Use the same Ultra DBAL connection settings for all runs. Pass `--pipeline` for the
+Use the same PostgreSQL session settings for all runs. Pass `--pipeline` for the
 [default pipeline](mapped-table.md#pipelined-flushes) of up to 64 SQL commands.
 `--pipeline-size=N` also enables pipelining and selects a positive limit. At size 1, PHP
 checks each command before sending another. All pipeline sizes reuse prepared statements

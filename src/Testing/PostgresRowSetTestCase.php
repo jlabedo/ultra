@@ -6,10 +6,10 @@ namespace Ultra\Testing;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;

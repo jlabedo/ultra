@@ -9,7 +9,7 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
-use Ultra\Dbal\Connection;
+use Ultra\Postgres\Session;
 
 /** @internal */
 final class RunMigrationCommand extends Command
@@ -40,11 +40,11 @@ final class RunMigrationCommand extends Command
         $connection = $this->connections->has($this->connectionId)
             ? $this->connections->get($this->connectionId)
             : null;
-        if (!$connection instanceof Connection) {
+        if (!$connection instanceof Session) {
             throw new \LogicException(sprintf(
-                'Configure ultra.schema.connection with the ID of an Ultra DBAL connection service. Expected "%s" to provide %s.',
+                'Configure ultra.schema.connection with the ID of a PostgreSQL session service. Expected "%s" to provide %s.',
                 $this->connectionId,
-                Connection::class,
+                Session::class,
             ));
         }
         $runner = new PostgresMigrationRunner($connection, $this->directory, $this->metadataTable);

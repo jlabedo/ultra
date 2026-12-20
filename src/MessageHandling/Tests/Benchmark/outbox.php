@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling\Tests\Benchmark;
 
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
@@ -15,6 +13,7 @@ use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
 use Ultra\Messages\MessageTypeMap;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -27,7 +26,7 @@ if (!$dsn) {
 }
 $owner = PostgresConnectionSupport::connection($dsn);
 $native = PostgresTestSupport::sql($owner);
-if (!$native instanceof NativeConnection) {
+if (!$native instanceof DoctrineConnection || null === $native->pipelineSize) {
     throw new \InvalidArgumentException('The comparison requires the Ultra PostgreSQL driver.');
 }
 $adapters = ['doctrine' => new DoctrineConnection($owner), 'native' => $native];

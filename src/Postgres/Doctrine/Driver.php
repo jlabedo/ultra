@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
-namespace Ultra\Postgres_DBAL;
+namespace Ultra\Postgres_Doctrine;
 
 use Doctrine\DBAL\Driver\AbstractPostgreSQLDriver;
 use SensitiveParameter;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Internal\Client;
 use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_Doctrine\Internal\Connection;
+use Ultra\Postgres_Doctrine\Internal\Exception;
 
 final class Driver extends AbstractPostgreSQLDriver
 {

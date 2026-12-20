@@ -3,16 +3,15 @@
 declare(strict_types=1);
 
 use Composer\InstalledVersions;
-use Ultra\Dbal_Postgres\Connection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-dbal')) {
+if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-doctrine')) {
     throw new LogicException('The standalone native adapter must work without Doctrine.');
 }
 
@@ -21,7 +20,7 @@ if (false === $dsn || '' === $dsn) {
     throw new LogicException('Set ULTRA_TEST_POSTGRES_DSN to exercise the native connection.');
 }
 
-$connection = new Connection(new Client($dsn));
+$connection = new Connection($dsn);
 $connection->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY, title text)');
 $adapter = new PostgresMappedTableAdapter($connection);
 $rows = $adapter->compileRowSet(

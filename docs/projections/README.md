@@ -73,9 +73,9 @@ Each tag is the exact partition identifier.
    Each batch commits the applied events and checkpoint together. A restarted
    [worker](../cache-refresh/README.md#worker-and-recovery) resumes there.
 
-For standalone use, pass the journal's [Ultra DBAL connection](../dbal/README.md#choose-a-connection)
+For standalone use, pass the journal's [PostgreSQL session](../postgres/session.md#choose-a-connection)
 to `new PostgresProjectionImplementation($db)` and call `createRefresh($journal, $catalog)`.
-Symfony uses `Ultra\Dbal\Connection` by default. To select a different service, configure
+Symfony uses `Ultra\Postgres\Session` by default. To select a different service, configure
 `ultra.projection.postgres.connection` with its service ID. See [integration tests](../../src/Projection/Tests/PostgresProjectionRefreshTest.php).
 
 ### Freshness and concurrency

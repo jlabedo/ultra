@@ -11,13 +11,12 @@
     ],
     "require": {
         "php": ">=8.5",
-        "ultra/dbal": "self.version",
+        "ultra/postgres": "self.version",
         "ultra/personal-data": "self.version",
         "ultra/schema": "*"
     },
     "suggest": {
-        "ultra/dbal-doctrine": "Share an existing Doctrine connection.",
-        "ultra/dbal-postgres": "Use the native PostgreSQL adapter."
+        "ultra/postgres-doctrine": "Share an existing Doctrine connection."
     },
     "autoload": {
         "psr-4": {

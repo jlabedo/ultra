@@ -7,16 +7,16 @@ namespace Ultra\Postgres\Tests;
 use Doctrine\DBAL\Connection as DbalConnection;
 use Doctrine\DBAL\DriverManager;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Ultra\Postgres\Connection;
+use Ultra\Postgres\Internal\Client;
 use Ultra\Postgres\Internal\Startup;
 use Ultra\Postgres\PostgresException;
-use Ultra\Postgres_DBAL\Driver;
+use Ultra\Postgres_Doctrine\Driver;
 
 final class PersistentConnectionTest extends PostgresTestCase
 {
     protected function tearDown(): void
     {
-        Connection::clearPersistentConnections();
+        Client::clearPersistentConnections();
     }
 
     public function test_rebuilt_symfony_containers_reuse_the_backend_and_expire_previous_handles(): void
@@ -72,7 +72,7 @@ final class PersistentConnectionTest extends PostgresTestCase
 
         $next = $this->persistent();
         self::assertSame($pid, $next->getPid());
-        self::assertFalse($next->inTransaction());
+        self::assertFalse($next->isTransactionActive());
         self::assertSame('00000', $next->errorCode());
         self::assertSame($name, $next->parameterStatus('application_name'));
         self::assertFalse($next->getNotify());
@@ -92,19 +92,19 @@ final class PersistentConnectionTest extends PostgresTestCase
 
         $config = Startup::options($this->dsn);
         unset($config['persistent']);
-        $default = new Connection($config);
-        self::assertFalse($default->getAttribute(Connection::ATTR_PERSISTENT));
+        $default = new Client($config);
+        self::assertFalse($default->getAttribute(Client::ATTR_PERSISTENT));
         self::assertNotSame($pid, $default->getPid());
-        $different = new Connection([...$config, 'application_name' => 'different'], options: [
-            Connection::ATTR_PERSISTENT => true,
+        $different = new Client([...$config, 'application_name' => 'different'], options: [
+            Client::ATTR_PERSISTENT => true,
         ]);
         self::assertNotSame($pid, $different->getPid());
         $same = $this->persistent();
         self::assertSame($pid, $same->getPid());
-        Connection::clearPersistentConnections();
+        Client::clearPersistentConnections();
         self::assertSame($pid, $same->query('SELECT pg_backend_pid()')->fetchColumn());
         $same->close();
-        Connection::clearPersistentConnections();
+        Client::clearPersistentConnections();
         self::assertNotSame($pid, $this->persistent()->getPid());
     }
 
@@ -113,7 +113,7 @@ final class PersistentConnectionTest extends PostgresTestCase
         $params = [
             ...Startup::options($this->dsn),
             'driverClass' => Driver::class,
-            'driverOptions' => [Connection::ATTR_PERSISTENT => true],
+            'driverOptions' => [Client::ATTR_PERSISTENT => true],
         ];
         unset($params['persistent']);
         $dbal = DriverManager::getConnection($params);
@@ -123,7 +123,7 @@ final class PersistentConnectionTest extends PostgresTestCase
 
         $dbal = DriverManager::getConnection($params);
         self::assertSame($pid, $dbal->fetchOne('SELECT pg_backend_pid()'));
-        self::assertFalse($dbal->getNativeConnection()->inTransaction());
+        self::assertFalse($dbal->getNativeConnection()->isTransactionActive());
     }
 
     public function test_terminated_idle_session_is_replaced_before_the_next_command(): void
@@ -137,9 +137,9 @@ final class PersistentConnectionTest extends PostgresTestCase
         self::assertNotSame($pid, $replacement->query('SELECT pg_backend_pid()')->fetchColumn());
     }
 
-    private function persistent(): Connection
+    private function persistent(): Client
     {
-        return new Connection($this->dsn, options: [Connection::ATTR_PERSISTENT => true]);
+        return new Client($this->dsn, options: [Client::ATTR_PERSISTENT => true]);
     }
 
     private function container(): ContainerBuilder

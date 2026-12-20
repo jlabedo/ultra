@@ -16,7 +16,7 @@ use Symfony\Component\DependencyInjection\Compiler\MergeExtensionConfigurationPa
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\Filesystem\Filesystem;
-use Ultra\Dbal\Connection;
+use Ultra\Postgres\Session;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -122,7 +122,7 @@ final class SymfonySchemaDiscoveryTest extends TestCase
             self::assertSame(0, $tester->run(['command' => 'ultra:schema:migrate', '--help' => true]));
             self::assertSame(1, $tester->run(['command' => 'ultra:schema:status']));
             self::assertStringContainsString('Configure ultra.schema.connection', $tester->getDisplay());
-            self::assertStringContainsString(Connection::class, $tester->getDisplay());
+            self::assertStringContainsString(Session::class, $tester->getDisplay());
             $arguments = [
                 'command' => 'ultra:schema:generate',
                 'name' => 'rename-items',

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Ultra\Postgres\Tests;
 
 use InvalidArgumentException;
-use Ultra\Postgres\Connection;
+use Ultra\Postgres\Internal\Client;
 use Ultra\Postgres\PostgresException;
 use Ultra\Postgres\Result;
 use Ultra\Postgres\Statement;
@@ -17,15 +17,15 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame($this->db->query('SELECT pg_backend_pid()')->fetchColumn(), $this->db->getPid());
         self::assertSame('UTF8', $this->db->parameterStatus('client_encoding'));
         $this->db->exec('BEGIN');
-        self::assertTrue($this->db->inTransaction());
+        self::assertTrue($this->db->isTransactionActive());
         $this->db->exec("SET LOCAL application_name = 'temporary'");
         self::assertSame('temporary', $this->db->parameterStatus('application_name'));
         $this->db->rollBack();
-        self::assertFalse($this->db->inTransaction());
+        self::assertFalse($this->db->isTransactionActive());
         self::assertNotSame('temporary', $this->db->parameterStatus('application_name'));
         $this->db->beginTransaction();
         $this->db->commit();
-        self::assertFalse($this->db->inTransaction());
+        self::assertFalse($this->db->isTransactionActive());
         $this->db->close();
         $this->expectException(PostgresException::class);
         $this->db->query('SELECT 1');
@@ -33,22 +33,22 @@ final class ConnectionTest extends PostgresTestCase
 
     public function test_fetch_defaults_apply_to_queries_prepared_statements_and_pipeline_results(): void
     {
-        $db = new Connection($this->dsn, options: [
-            Connection::ATTR_DEFAULT_FETCH_MODE => Result::FETCH_NUM,
-            Connection::ATTR_TIMEOUT => 15,
+        $db = new Client($this->dsn, options: [
+            Client::ATTR_DEFAULT_FETCH_MODE => Result::FETCH_NUM,
+            Client::ATTR_TIMEOUT => 15,
         ]);
-        self::assertSame('pgsql', $db->getAttribute(Connection::ATTR_DRIVER_NAME));
-        self::assertSame(15, $db->getAttribute(Connection::ATTR_TIMEOUT));
+        self::assertSame('pgsql', $db->getAttribute(Client::ATTR_DRIVER_NAME));
+        self::assertSame(15, $db->getAttribute(Client::ATTR_TIMEOUT));
         self::assertSame(
             $db->query('SHOW server_version')->fetchColumn(),
-            $db->getAttribute(Connection::ATTR_SERVER_VERSION),
+            $db->getAttribute(Client::ATTR_SERVER_VERSION),
         );
         $statement = $db->prepare('SELECT 2 AS n');
         self::assertSame([1], $db->query('SELECT 1')->fetch());
         $statement->execute();
         self::assertSame([2], $statement->fetch());
         self::assertSame([2], $db->pipeline([$statement])[0]->fetch());
-        $db->setAttribute(Connection::ATTR_DEFAULT_FETCH_MODE, Result::FETCH_ASSOC);
+        $db->setAttribute(Client::ATTR_DEFAULT_FETCH_MODE, Result::FETCH_ASSOC);
         self::assertSame(['n' => 3], $db->query('SELECT 3 AS n')->fetch());
     }
 
@@ -367,13 +367,13 @@ final class ConnectionTest extends PostgresTestCase
         self::assertSame(1, $notify->columnCount());
         self::assertSame(3, $insert->rowCount());
         self::assertSame('done', $this->db->getNotify()['payload']);
-        self::assertFalse($this->db->inTransaction());
+        self::assertFalse($this->db->isTransactionActive());
         self::assertSame(0, $statement->executeQuery([0])->rowCount());
     }
 
     public function test_notifications_are_received_both_during_and_between_queries(): void
     {
-        $other = new Connection($this->dsn);
+        $other = new Client($this->dsn);
         $channel = 'ultra_' . $this->db->getPid();
         $this->db->exec("LISTEN {$channel}");
         self::assertFalse($this->db->getNotify());

@@ -7,14 +7,14 @@ namespace IamExample;
 use IamExample\Domain\LocalId;
 use IamExample\Domain\Permission;
 use IamExample\Domain\Scope;
-use Ultra\Dbal\Connection;
+use Ultra\Postgres\Session;
 use Ultra\Time\ClockInterface;
 
 /** Policy decision point: one indexed SQL query, no state hydration or permission cache. */
 final readonly class Authorization
 {
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
         private ClockInterface $clock,
     ) {}
 

@@ -7,10 +7,11 @@ namespace Ultra\Postgres\Tests;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\ParameterType;
-use Ultra\Postgres\Connection;
+use Ultra\Postgres\Internal\Client;
 use Ultra\Postgres\Internal\Startup;
-use Ultra\Postgres_DBAL\Driver;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres\UniqueConstraintViolation;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
+use Ultra\Postgres_Doctrine\Driver;
 use Ultra\Testing\PostgresConnectionSupport;
 
 final class DbalTest extends PostgresTestCase
@@ -20,7 +21,7 @@ final class DbalTest extends PostgresTestCase
         $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
         self::assertSame(Driver::class, PostgresConnectionSupport::driverName($dbal));
         $native = $dbal->getNativeConnection();
-        self::assertInstanceOf(Connection::class, $native);
+        self::assertInstanceOf(Client::class, $native);
         $dbal->executeStatement('CREATE TEMP TABLE transfer (id serial PRIMARY KEY, payload bytea)');
         $dbal->beginTransaction();
         $dbal->insert('transfer', ['payload' => "\0\xff"], ['payload' => ParameterType::BINARY]);
@@ -40,7 +41,7 @@ final class DbalTest extends PostgresTestCase
     public function test_borrowed_connection_follows_doctrine_reconnections_and_transaction_boundaries(): void
     {
         $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
-        $borrowed = new Pipeline($dbal)->connection();
+        $borrowed = new DoctrineConnection($dbal, pipelineSize: 64);
         $pid = $borrowed->query('SELECT pg_backend_pid()')->await()->fetchOne();
         $dbal->close();
         $dbal->executeStatement('CREATE TEMP TABLE transfer (id int)');
@@ -57,34 +58,25 @@ final class DbalTest extends PostgresTestCase
         self::assertSame([], $borrowed->query('TABLE transfer')->await()->fetchAllNumeric());
     }
 
-    public function test_pipeline_translates_immediate_and_deferred_errors_with_the_failing_query_when_known(): void
+    public function test_native_failures_identify_the_failing_statement_in_the_doctrine_transaction(): void
     {
         $dbal = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($this->dsn)]);
-        $pipeline = new Pipeline($dbal);
-        $dbal->executeStatement('CREATE TEMP TABLE pending (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)');
+        $db = new DoctrineConnection($dbal, pipelineSize: 64);
+        $dbal->executeStatement('CREATE TEMP TABLE pending (id int UNIQUE)');
         $insert = 'INSERT INTO pending VALUES (?)';
-        try {
-            $pipeline->execute([[$insert, [1]], [$insert, [1]]]);
-            self::fail('The deferred constraint must fail at Sync.');
-        } catch (UniqueConstraintViolationException $error) {
-            self::assertNull($error->getQuery());
-            self::assertSame([1, 1], Pipeline::completedRowCounts($error));
-        }
-
         $dbal->beginTransaction();
         try {
-            $dbal->executeStatement('SET CONSTRAINTS ALL IMMEDIATE');
-            $prepared = $pipeline->client()->prepare($insert);
-            $pipeline->execute([[$prepared, [2]], [$prepared, [2]]]);
-            self::fail('The immediate constraint must fail on the second insert.');
-        } catch (UniqueConstraintViolationException $error) {
-            self::assertSame([1], Pipeline::completedRowCounts($error));
-            self::assertSame($insert, $error->getQuery()->getSQL());
-            self::assertSame([2], $error->getQuery()->getParams());
+            $db->execute($insert, [2]);
+            $db->execute($insert, [2])->await();
+            self::fail('The second insert must fail.');
+        } catch (UniqueConstraintViolation $error) {
+            self::assertSame([1], $error->completedRowCounts);
+            self::assertSame($insert, $error->sql);
+            self::assertSame([2], $error->params);
         } finally {
             $dbal->rollBack();
         }
-        self::assertSame(0, $pipeline->execute([['SELECT count(*) FROM pending', []]])[0]->fetchColumn());
+        self::assertSame(0, $db->query('SELECT count(*) FROM pending')->await()->fetchOne());
     }
 
     public function test_identical_sql_keeps_separate_bindings_and_converts_each_value_at_execution(): void

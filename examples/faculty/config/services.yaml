@@ -46,12 +46,12 @@ services:
             $storage: '@app.faculty.storage'
             $tablePrefix: '%app.faculty_event_store_table_prefix%'
 
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Doctrine\Connection
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres_Doctrine\Connection
         arguments: ['@doctrine.dbal.default_connection']
 
     Ultra\Transaction\TransactionManager:
-        factory: ['@Ultra\Dbal\Connection', 'transactions']
+        factory: ['@Ultra\Postgres\Session', 'transactions']
 
     test.queue_worker:
         alias: Ultra\MessageHandling\Async\QueueWorker

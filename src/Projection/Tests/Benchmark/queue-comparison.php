@@ -12,9 +12,6 @@ use Ultra\Coordination\MessageHandling\ReadModelMessageHandler;
 use Ultra\Coordination\MessageHandling\WakeReadModelCoordinator;
 use Ultra\Coordination_Postgres\Lease\PostgresCoordinatorLeaseSchema;
 use Ultra\Coordination_Postgres\Tracking\PostgresDirtyKeyTrackerSchema;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaderNames;
@@ -24,6 +21,8 @@ use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
 use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueueSchema;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Projection\Coordination\ProjectionActivatorInterface;
 use Ultra\Projection\Coordination\ProjectionActivity;
 use Ultra\Projection\Coordination\ProjectionActivityRecorder;
@@ -93,7 +92,10 @@ try {
     $sql = method_exists(PostgresTestSupport::class, 'sql')
         ? ('doctrine' === $adapter ? new DoctrineConnection($db) : PostgresTestSupport::sql($db))
         : null;
-    if (null !== $adapter && $adapter !== ($sql instanceof NativeConnection ? 'native' : 'doctrine')) {
+    if (
+        null !== $adapter
+        && $adapter !== ($sql instanceof DoctrineConnection && null !== $sql->pipelineSize ? 'native' : 'doctrine')
+    ) {
         throw new \InvalidArgumentException('Use doctrine or, with the Ultra driver and no trace, native.');
     }
     $events = PostgresTestSupport::storeForImplementation($sql ?? $db, 'bench_event_', 'query-streams');
@@ -199,7 +201,7 @@ try {
         json_encode([
             'runtime' => $legacy ? 'coordination' : 'cache_refresh',
             'scenario' => $scenario,
-            'adapter' => $sql instanceof NativeConnection ? 'native' : 'doctrine',
+            'adapter' => $sql instanceof DoctrineConnection && null !== $sql->pipelineSize ? 'native' : 'doctrine',
             'append_ms' => $appendNs / 1e6,
             'drain_ms' => $drainNs / 1e6,
             $usesQueue ? 'messages' : 'refresh_batches' => $processed,

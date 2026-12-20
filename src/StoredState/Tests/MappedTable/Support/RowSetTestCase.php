@@ -11,7 +11,7 @@ use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -57,7 +57,7 @@ abstract class RowSetTestCase extends TestCase
         return $this->fixture(
             'pipeline',
             storage: $db,
-            adapter: new PostgresMappedTableAdapter(new Pipeline($db)->connection($size)),
+            adapter: new PostgresMappedTableAdapter(new DoctrineConnection($db, pipelineSize: $size)),
         );
     }
 
@@ -75,8 +75,8 @@ abstract class RowSetTestCase extends TestCase
             $storage = PostgresConnectionSupport::sharedConnection(self::postgresDsn($pipeline ? 'ultra-pgsql' : null));
             if ($pipeline) {
                 $adapter ??= 'strict' === $backend
-                    ? new PostgresMappedTableAdapter(new Pipeline($storage)->connection(1))
-                    : new PostgresMappedTableAdapter(new Pipeline($storage)->connection());
+                    ? new PostgresMappedTableAdapter(new DoctrineConnection($storage, pipelineSize: 1))
+                    : new PostgresMappedTableAdapter(new DoctrineConnection($storage, pipelineSize: 64));
             }
         }
         $storage ??= new InMemoryRowDatabase();

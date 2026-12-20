@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace IamExample\Infrastructure;
 
 use IamExample\Infrastructure\Rows\IamSchema;
-use Ultra\Dbal\Connection;
+use Ultra\Postgres\Session;
 use Ultra\Schema\PostgresSqlGenerator;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SchemaReconciler;
 
 final class Schema
 {
-    public static function install(Connection $connection): void
+    public static function install(Session $connection): void
     {
         $connection->atomic(static function () use ($connection): void {
             // The IAM tables are installed together, so the tenant table marks a completed installation.

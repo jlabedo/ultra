@@ -6,10 +6,9 @@ namespace Ultra\Sql\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Ultra\Dbal\Connection;
-use Ultra\Dbal_Doctrine\Connection as Doctrine;
-use Ultra\Dbal_Postgres\Connection as Native;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection as Native;
+use Ultra\Postgres\Session;
+use Ultra\Postgres_Doctrine\Connection as Doctrine;
 use Ultra\Sql\Columns;
 use Ultra\Sql\Joins;
 use Ultra\Sql\Where;
@@ -32,16 +31,14 @@ final class PostgresTest extends TestCase
         yield 'Doctrine' => ['doctrine'];
     }
 
-    private function connection(string $adapter): Connection
+    private function connection(string $adapter): Session
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to exercise SQL composition on PostgreSQL.');
         }
 
-        return 'native' === $adapter
-            ? new Native(new Client($dsn))
-            : new Doctrine(PostgresConnectionSupport::connection($dsn));
+        return 'native' === $adapter ? new Native($dsn) : new Doctrine(PostgresConnectionSupport::connection($dsn));
     }
 
     public function test_native_json_operators_work_with_and_without_an_outer_parameter(): void

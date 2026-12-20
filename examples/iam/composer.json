@@ -1,6 +1,6 @@
 {
     "name": "ultra/iam-example",
-    "description": "Tenant authorization with Ultra DBAL, StateStore and PostgreSQL",
+    "description": "Tenant authorization with StateStore and PostgreSQL",
     "type": "project",
     "license": "MIT",
     "repositories": [
@@ -16,7 +16,7 @@
     "prefer-stable": true,
     "require": {
         "php": ">=8.5",
-        "ultra/dbal-postgres": "dev-main",
+        "ultra/postgres": "dev-main",
         "ultra/mapped-table": "dev-main",
         "ultra/mapper": "dev-main",
         "ultra/mapper-compiler": "dev-main",
@@ -28,7 +28,7 @@
     "require-dev": {
         "doctrine/dbal": "^4.0",
         "phpunit/phpunit": "^13.0",
-        "ultra/dbal-doctrine": "dev-main",
+        "ultra/postgres-doctrine": "dev-main",
         "ultra/testing-postgres": "dev-main"
     },
     "autoload": {

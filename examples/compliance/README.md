@@ -48,7 +48,7 @@ La commande traite les lots de rafraîchissement disponibles, puis se termine.
 ## Assemblage Symfony
 
 Le [kernel Symfony](src/Kernel.php) compile le conteneur avec `UltraBundle`. Le
-[runtime](src/Runtime.php) lui fournit une connexion DBAL commune aux services
+[runtime](src/Runtime.php) lui fournit une session PostgreSQL commune aux services
 d’écriture, de projection et de rafraîchissement. La console, la démo et les tests
 démarrent ce même kernel.
 

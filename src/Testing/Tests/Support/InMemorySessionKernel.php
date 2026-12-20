@@ -12,7 +12,6 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\InMemoryCacheRefresh;
 use Ultra\CacheRefresh\RefreshTracking;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Events\Attribute\Event;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
@@ -30,6 +29,7 @@ use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\TagNames;
 use Ultra\Messages\Attribute\Command;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\SymfonyBundle\UltraBundle;

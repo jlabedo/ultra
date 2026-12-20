@@ -9,7 +9,7 @@ use Ultra\CacheRefresh\RefreshQueue;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
-use Ultra\Dbal\Connection;
+use Ultra\Postgres\Session;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -20,7 +20,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     private UnitOfWork $unitOfWork;
 
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
         ?UnitOfWork $unitOfWork = null,
     ) {
         $this->unitOfWork = $unitOfWork ?? new UnitOfWork([], $connection->transactions());

@@ -23,7 +23,7 @@ use Ultra\CacheRefresh\TraversalResult;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
-use Ultra\Dbal\DatabaseException;
+use Ultra\Postgres\PostgresException;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\SqlTrace;
@@ -55,7 +55,7 @@ final class PostgresCacheRefreshTest extends TestCase
             try {
                 $this->peer->transactional($lock);
                 self::fail('The tag lock was released before commit.');
-            } catch (DatabaseException $failure) {
+            } catch (PostgresException $failure) {
                 self::assertSame('55P03', $failure->sqlState);
             }
         });
@@ -99,7 +99,7 @@ final class PostgresCacheRefreshTest extends TestCase
             try {
                 $this->peer->transactional($read);
                 self::fail('A second worker must wait for the first one to commit.');
-            } catch (DatabaseException $failure) {
+            } catch (PostgresException $failure) {
                 self::assertSame('55P03', $failure->sqlState);
             }
         });
@@ -443,7 +443,7 @@ final class PostgresCacheRefreshTest extends TestCase
                 try {
                     $this->peer->transactional(fn() => $this->producer->lockTags([$target]));
                     self::fail('A competing worker acquired the producer lock.');
-                } catch (DatabaseException $failure) {
+                } catch (PostgresException $failure) {
                     self::assertSame('55P03', $failure->sqlState);
                 }
             }
@@ -797,7 +797,7 @@ final class PostgresCacheRefreshTest extends TestCase
                 $this->producer->invalidate([$this->alice()]);
             });
             self::fail('Invalidation must fail.');
-        } catch (DatabaseException $failure) {
+        } catch (PostgresException $failure) {
             self::assertSame('23514', $failure->sqlState);
         }
         foreach (['action', 'cache_refresh_request'] as $table) {

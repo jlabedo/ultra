@@ -11,15 +11,14 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\SingleCommandApplication;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres\Connection as NativeConnection;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -47,7 +46,9 @@ function create_fixture(
             : 'CREATE TEMP TABLE mapped_flush_bench (id TEXT PRIMARY KEY, status TEXT, note TEXT)',
     );
     $adapter = new PostgresMappedTableAdapter(
-        $pipeline ? new Pipeline($connection)->connection($pipelineSize) : new DoctrineConnection($connection),
+        $pipeline
+            ? new DoctrineConnection($connection, pipelineSize: $pipelineSize)
+            : new DoctrineConnection($connection),
     );
     $rows = $adapter->compileRowSet(new TableDefinition(
         $table,

@@ -19,7 +19,7 @@ final class PostgresConnectionSupport
     {
         return DriverManager::getConnection(
             new DsnParser([
-                'ultra_pgsql' => \Ultra\Postgres_DBAL\Driver::class,
+                'ultra_pgsql' => \Ultra\Postgres_Doctrine\Driver::class,
                 'postgres' => 'pgsql',
                 'postgresql' => 'pgsql',
             ])->parse($dsn),

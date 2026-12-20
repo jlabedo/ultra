@@ -6,8 +6,8 @@ namespace Ultra\Projection_Postgres;
 
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
-use Ultra\Dbal\Connection;
 use Ultra\EventStore\EventStore;
+use Ultra\Postgres\Session;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectionCatalog;
 use Ultra\Transaction\TransactionManager;
@@ -16,7 +16,7 @@ use Ultra\UnitOfWork\UnitOfWork;
 final readonly class PostgresProjectionImplementation implements ProjectionImplementationInterface
 {
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
     ) {}
 
     public static function registerServices(ContainerBuilder $container): void

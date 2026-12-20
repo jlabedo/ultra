@@ -6,7 +6,6 @@ namespace Ultra\MessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\Connection;
 use Ultra\Events\Attribute\Event;
 use Ultra\Events\EventRegistryInterface;
 use Ultra\Events\EventsExtension;
@@ -29,6 +28,7 @@ use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
 use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Messages\Attribute\Command;
 use Ultra\Messages\MessageTypeMap;
+use Ultra\Postgres\Session;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
@@ -172,7 +172,7 @@ final class EnvelopeRepresentationTest extends QueueTestCase
                 new QueueExtension(),
                 new PostgresQueueStorage(tablePrefix: $f->tablePrefix),
             )
-            ->withService(PostgresTestSupport::sql($f->connection), Connection::class)
+            ->withService(PostgresTestSupport::sql($f->connection), Session::class)
             ->withService(new UltraNormalizer())
             ->withService(new UnitOfWork([]));
     }

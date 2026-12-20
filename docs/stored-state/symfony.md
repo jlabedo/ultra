@@ -23,7 +23,7 @@ the property's Mapper type, for example `list<OrderLineState>`.
 
 The application provides `MappedTableAdapter` and a configured mapper. The adapter handles query guard
 locks and row sets on the same connection. For PostgreSQL with DoctrineBundle, use the
-[Doctrine adapter](../dbal/README.md#choose-a-connection) and share the Doctrine service.
+[Doctrine adapter](../postgres/session.md#choose-a-connection) and share the Doctrine service.
 
 ```yaml
 services:
@@ -34,26 +34,24 @@ services:
     App\:
         resource: '../src/'
 
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Doctrine\Connection
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres_Doctrine\Connection
         arguments: ['@doctrine.dbal.default_connection']
 
     Ultra\MappedTable\MappedTableAdapter:
         class: Ultra\MappedTable\PostgresMappedTableAdapter
-        arguments: ['@Ultra\Dbal\Connection']
+        arguments: ['@Ultra\Postgres\Session']
 ```
 
 For native pipelining with Doctrine, configure the [Ultra PostgreSQL driver](../postgres/README.md#doctrine-dbal)
-and replace the `Ultra\Dbal\Connection` definition above with these services.
+and set a pipeline size on the same service.
 
 ```yaml
-    Ultra\Postgres_DBAL\Pipeline:
-        arguments: ['@doctrine.dbal.default_connection']
-
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Postgres\Connection
-        factory: ['@Ultra\Postgres_DBAL\Pipeline', 'connection']
-        arguments: [64]
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres_Doctrine\Connection
+        arguments:
+            $connection: '@doctrine.dbal.default_connection'
+            $pipelineSize: 64
 ```
 
 The transaction manager used by `UnitOfWork`, the shared mapped table adapter and query

@@ -11,7 +11,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Uid\UuidV7;
-use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStoreUnitOfWork;
@@ -39,6 +38,7 @@ use Ultra\PersonalData\Subject;
 use Ultra\PersonalData\SubjectErased;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 use Ultra\PersonalData_Postgres\TextIndex;
+use Ultra\Postgres\PostgresException;
 use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\Concurrent\Worker;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -674,7 +674,7 @@ final class PersonalDataTest extends TestCase
         try {
             $work->run(fn() => $data->erase($subject));
             self::fail('The name column refuses NULL.');
-        } catch (DatabaseException $failure) {
+        } catch (PostgresException $failure) {
             self::assertSame('23502', $failure->sqlState);
             self::assertSame($ref->id, $db->fetchOne('SELECT ref FROM search'));
             self::assertSame(['name' => 'Ada'], $data->resolve($ref));

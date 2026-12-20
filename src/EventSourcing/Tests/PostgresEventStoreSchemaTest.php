@@ -16,13 +16,13 @@ use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\Filesystem\Filesystem;
-use Ultra\Dbal\Connection as SqlConnection;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
+use Ultra\Postgres\Session as SqlConnection;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\Symfony\SchemaExtension;
 use Ultra\SymfonyBundle\UltraBundle;
 

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Storage;
 
-use Ultra\Dbal\Sql;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\PostgresKey;
+use Ultra\Postgres\Sql;
 use Ultra\Schema\SqlType;
 
 /** @internal PostgreSQL SQL fragments compiled from a row set definition. */

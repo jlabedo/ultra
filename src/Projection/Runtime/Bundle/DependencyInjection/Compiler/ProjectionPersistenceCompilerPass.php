@@ -7,11 +7,10 @@ namespace Ultra\Projection\Bundle\DependencyInjection\Compiler;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection_Postgres\PostgresProjectionImplementation;
@@ -52,17 +51,8 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
             }
 
             $connection = $container->findDefinition((string) $reference);
-            // Both the sequential adapter and Pipeline::connection() borrow a Doctrine session.
-            $owner = $connection;
-            $factory = $connection->getFactory();
-            if (is_array($factory) && 'connection' === $factory[1] && $factory[0] instanceof Reference) {
-                $provider = $container->findDefinition((string) $factory[0]);
-                if (Pipeline::class === $provider->getClass()) {
-                    $owner = $provider;
-                }
-            }
-            if ($owner !== $connection || DoctrineConnection::class === $connection->getClass()) {
-                $wrapped = $owner->getArguments()[0] ?? null;
+            if (DoctrineConnection::class === $connection->getClass()) {
+                $wrapped = $connection->getArguments()[0] ?? null;
                 if (!$wrapped instanceof Reference || !$container->has((string) $wrapped)) {
                     throw new \LogicException('The Doctrine adapter needs a shared connection service.');
                 }

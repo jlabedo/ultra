@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\Schema\Migration;
 
-use Ultra\Dbal\Connection;
-use Ultra\Dbal\Sql;
+use Ultra\Postgres\Session;
+use Ultra\Postgres\Sql;
 
 /**
  * @internal
@@ -17,7 +17,7 @@ final readonly class PostgresMigrationRunner
     private string $journal;
 
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
         string $directory,
         string $metadataTable,
     ) {

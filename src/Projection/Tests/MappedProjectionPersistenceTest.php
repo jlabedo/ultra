@@ -10,11 +10,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\Dbal\Connection as SqlConnection;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
@@ -29,7 +24,10 @@ use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres\Session as SqlConnection;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\Bundle\ProjectionExtension;
@@ -153,7 +151,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
                     $store->append([$retry]);
                 });
                 self::fail('Expected the projection flush to fail.');
-            } catch (DatabaseException $failure) {
+            } catch (PostgresException $failure) {
                 static::assertSame('23514', $failure->sqlState);
                 static::assertCount(4, $fixture->store->load(StreamQuery::all())->events);
             }
@@ -247,10 +245,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
         ] as $id => $class) {
             $definition = $container->register($id, $class)->setAutowired(true);
             if ($borrowed && SqlConnection::class === $id) {
-                $definition
-                    ->setClass(NativeConnection::class)
-                    ->setFactory([new Reference(Pipeline::class), 'connection']);
-                $definition = $container->register(Pipeline::class)->setAutowired(true);
+                $definition->setArgument('$pipelineSize', 64);
             }
             if (EventStore::class === $id || ProjectionImplementationInterface::class === $id) {
                 $owner = $separate === $id ? 'test.different_connection' : 'test.shared_connection_alias';

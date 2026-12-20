@@ -9,7 +9,7 @@ use function Ultra\Sql\sql;
 
 require __DIR__ . '/vendor/autoload.php';
 
-foreach (['ultra/dbal', 'doctrine/dbal', 'ultra/postgres'] as $package) {
+foreach (['ultra/postgres', 'doctrine/dbal'] as $package) {
     if (InstalledVersions::isInstalled($package)) {
         throw new LogicException("Composing SQL unexpectedly installed {$package}.");
     }

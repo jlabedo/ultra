@@ -9,7 +9,7 @@ use Doctrine\DBAL\Exception\CommitFailedRollbackOnly;
 use Doctrine\DBAL\TransactionIsolationLevel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Transaction\NoTransactionManager;
 use Ultra\Transaction\TransactionManager;

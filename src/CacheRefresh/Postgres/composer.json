@@ -6,13 +6,12 @@
     "require": {
         "php": ">=8.5",
         "ultra/cache-refresh": "self.version",
-        "ultra/dbal": "self.version",
+        "ultra/postgres": "self.version",
         "ultra/schema": "self.version",
         "ultra/unit-of-work": "self.version"
     },
     "suggest": {
-        "ultra/dbal-doctrine": "Share an existing Doctrine connection.",
-        "ultra/dbal-postgres": "Pipeline scope locks and cursor reads on the native driver.",
+        "ultra/postgres-doctrine": "Share an existing Doctrine connection.",
         "symfony/console": "Provides the cache refresh drain command."
     },
     "autoload": {

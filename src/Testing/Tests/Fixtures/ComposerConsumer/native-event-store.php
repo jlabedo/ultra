@@ -3,18 +3,17 @@
 declare(strict_types=1);
 
 use Composer\InstalledVersions;
-use Ultra\Dbal_Postgres\Connection;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-dbal')) {
+if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-doctrine')) {
     throw new LogicException('The standalone event store must work without Doctrine.');
 }
 
@@ -23,7 +22,7 @@ if (false === $dsn || '' === $dsn) {
     throw new LogicException('Set ULTRA_TEST_POSTGRES_DSN to exercise the native connection.');
 }
 
-$db = new Connection(new Client($dsn));
+$db = new Connection($dsn);
 $prefix = 'journal_' . bin2hex(random_bytes(5)) . '_';
 $schema = new PostgresEventStoreQueryStreamsSchema($prefix);
 $store = new PostgresEventStoreQueryStreams($db, $prefix);

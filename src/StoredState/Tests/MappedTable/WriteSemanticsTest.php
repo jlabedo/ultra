@@ -6,9 +6,9 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\DatabaseException;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Postgres\PostgresException;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
@@ -81,7 +81,7 @@ final class WriteSemanticsTest extends RowSetTestCase
             $row->get(['payload']);
             static::fail('A buffered read must reject the invalid document.');
         } catch (\InvalidArgumentException|\OverflowException $exception) {
-            $this->expectException('postgres' === $backend ? DatabaseException::class : $exception::class);
+            $this->expectException('postgres' === $backend ? PostgresException::class : $exception::class);
         }
         $fixture->flush();
     }
@@ -385,7 +385,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         try {
             $fixture->flush();
             static::fail('The candidate for insertion violates the check.');
-        } catch (DatabaseException $exception) {
+        } catch (PostgresException $exception) {
             static::assertSame('23514', $exception->sqlState);
             static::assertSame(['units' => 10], $fixture->stored('existing', ['units']));
         }

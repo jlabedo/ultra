@@ -20,9 +20,9 @@ use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\InMemory\InMemoryTransactionManager;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class InMemoryCacheRefreshTest extends TestCase

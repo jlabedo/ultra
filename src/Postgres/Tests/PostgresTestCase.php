@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Ultra\Postgres\Tests;
 
 use PHPUnit\Framework\TestCase;
-use Ultra\Postgres\Connection;
+use Ultra\Postgres\Internal\Client;
 
 abstract class PostgresTestCase extends TestCase
 {
-    protected Connection $db;
+    protected Client $db {
+        get => $this->db ??= new Client($this->dsn);
+    }
     protected string $dsn;
 
     protected function setUp(): void
@@ -19,6 +21,5 @@ abstract class PostgresTestCase extends TestCase
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run the driver guarantees.');
         }
         $this->dsn = $dsn;
-        $this->db = new Connection($dsn);
     }
 }

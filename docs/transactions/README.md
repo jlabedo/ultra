@@ -42,17 +42,17 @@ exception. Callbacks leave finalization to the transaction owner. The manager ex
 `isTransactionActive()` so decorators can determine whether they can observe finalization.
 `Ultra\Transaction\NoTransactionManager` runs callbacks directly and always reports an inactive transaction.
 
-For [Ultra DBAL](../dbal/README.md#choose-a-connection), obtain the manager from
+For [PostgreSQL](../postgres/session.md#choose-a-connection), obtain the manager from
 `$db->transactions()`. The connection coordinates transaction commands with pending pipeline
-work and applies [SQL error mapping](../dbal/README.md#sql-errors). The unit of work only needs
+work and applies [SQL error mapping](../postgres/session.md#sql-errors). The unit of work only needs
 `Ultra\Transaction\TransactionManager`. Inject the database connection directly into repositories.
 
-For an existing Doctrine session, install `ultra/dbal-doctrine`. An optional isolation override
+For an existing Doctrine session, install `ultra/postgres-doctrine`. An optional isolation override
 applies to transactions the adapter owns.
 
 ```php
 use Doctrine\DBAL\TransactionIsolationLevel;
-use Ultra\Dbal_Doctrine\Connection;
+use Ultra\Postgres_Doctrine\Connection;
 
 $db = new Connection($doctrine, isolationLevel: TransactionIsolationLevel::READ_COMMITTED);
 $transactions = $db->transactions();
@@ -65,12 +65,12 @@ transaction's isolation. Configure isolation through DBAL so its cached connecti
 configuration remains consistent with the database session.
 
 Applications working directly with Doctrine can construct
-[`Ultra\Dbal_Doctrine\TransactionManager`](../../src/Dbal/Doctrine/TransactionManager.php)
+[`Ultra\Postgres_Doctrine\TransactionManager`](../../src/Postgres/Doctrine/TransactionManager.php)
 with the Doctrine connection. This standalone manager preserves Doctrine exceptions by default
-and operates outside Ultra DBAL's pipeline coordination.
+and operates outside the session's pipeline coordination.
 
 When migrating from `Ultra\Transaction\DbalTransactionManager`, use the manager from the shared
-Ultra DBAL connection where available. Replace `DbalUnitOfWork` with `UnitOfWork` and inject
+PostgreSQL session where available. Replace `DbalUnitOfWork` with `UnitOfWork` and inject
 the connection separately where code previously called `$unitOfWork->connection()`.
 
 ### Shared in-memory storage
@@ -124,10 +124,10 @@ are discarded. Start each independent operation with clean buffers.
 ### Recommended ownership
 
 By default, the transaction starts at the first flush. A clean run needs no transaction.
-[Ultra DBAL pipelines](../dbal/README.md#transactions-inside-a-pipeline) are implicit.
+[PostgreSQL pipelines](../postgres/session.md#transactions-inside-a-pipeline) are implicit.
 Give `UnitOfWork` the manager returned by the same `$db->transactions()` so pending reads finish
 before the transaction starts and deferred validations finish before commit. If no transaction
-starts, the application must await or [synchronize](../dbal/README.md#synchronization) any
+starts, the application must await or [synchronize](../postgres/session.md#synchronization) any
 remaining database work before reporting success.
 
 Call `ensureTransaction()` inside `run()` before taking locks or making immediate writes.

@@ -31,7 +31,7 @@ final class PipelineTest extends PostgresTestCase
         $a = $one->fetch();
         self::assertSame(7, $a['n']);
         self::assertSame(['n' => 8, 'tx' => $a['tx']], $two->fetch());
-        self::assertFalse($this->db->inTransaction());
+        self::assertFalse($this->db->isTransactionActive());
     }
 
     public function test_repeated_descriptions_keep_pipeline_cursors_and_prepared_names_independent(): void
@@ -100,7 +100,7 @@ final class PipelineTest extends PostgresTestCase
             self::assertSame([1, 0], $error->completedRowCounts);
             self::assertSame('23505', $error->sqlState);
         }
-        self::assertFalse($this->db->inTransaction());
+        self::assertFalse($this->db->isTransactionActive());
         self::assertSame('1', $this->db->lastInsertId('seen'));
         self::assertSame([], $this->db->query('TABLE numbers')->fetchAll());
     }
@@ -154,11 +154,11 @@ final class PipelineTest extends PostgresTestCase
             self::assertSame([1, 1], $error->completedRowCounts);
         }
 
-        self::assertFalse($this->db->inTransaction());
+        self::assertFalse($this->db->isTransactionActive());
         self::assertSame([], $this->db->query('TABLE pending')->fetchAll());
         $this->db->beginTransaction();
         [$first, $second] = $this->db->pipeline([[$insert, [1]], [$insert, [2]]]);
-        self::assertTrue($this->db->inTransaction());
+        self::assertTrue($this->db->isTransactionActive());
         self::assertSame(1, $first->rowCount());
         self::assertSame(1, $second->rowCount());
         $this->db->rollBack();
@@ -173,7 +173,7 @@ final class PipelineTest extends PostgresTestCase
         } catch (PostgresException $error) {
             self::assertSame('22012', $error->sqlState);
         }
-        self::assertTrue($this->db->inTransaction());
+        self::assertTrue($this->db->isTransactionActive());
         $this->db->rollBack();
         self::assertSame(42, $this->db->query('SELECT 42')->fetchColumn());
     }

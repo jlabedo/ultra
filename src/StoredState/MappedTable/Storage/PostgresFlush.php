@@ -6,8 +6,8 @@ namespace Ultra\MappedTable\Storage;
 
 use Closure;
 use LogicException;
-use Ultra\Dbal\Connection;
-use Ultra\Dbal\Result;
+use Ultra\Postgres\Rows;
+use Ultra\Postgres\Session;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal Keep all tables in one ordered scope. Only dependent reads need to await a result. */
@@ -16,7 +16,7 @@ final class PostgresFlush
     private bool $active = false;
 
     public function __construct(
-        private readonly Connection $connection,
+        private readonly Session $connection,
     ) {}
 
     /** @param Closure(): void $work */
@@ -65,7 +65,7 @@ final class PostgresFlush
         }
     }
 
-    private function writer(): Connection
+    private function writer(): Session
     {
         if (!$this->active) {
             throw new LogicException('A mapped write requires an active flush.');
@@ -74,7 +74,7 @@ final class PostgresFlush
     }
 
     /** @param list<mixed> $params */
-    public function query(string $sql, array $params): Result
+    public function query(string $sql, array $params): Rows
     {
         return $this->connection->query($sql, $params)->await();
     }

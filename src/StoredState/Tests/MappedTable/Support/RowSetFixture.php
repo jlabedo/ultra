@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests\Support;
 
 use Doctrine\DBAL\Connection;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
@@ -14,6 +13,7 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMapping;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;

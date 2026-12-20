@@ -46,14 +46,14 @@ requires Doctrine DBAL 4 and rolls back writes from both adapters in one Doctrin
 The suite requires Composer on `PATH`, network access and the [PostgreSQL test database](#postgresql-tests).
 Run it with `bin/phpunit --group slow src/Testing/Tests/ComposerConsumerTest.php`.
 
-With `pdo_sqlite`, a standalone `ultra/dbal-doctrine` consumer commits a SQLite write in a
-pipeline without installing the PostgreSQL packages or `ultra/unit-of-work`.
+The standalone `ultra/postgres-doctrine` consumer checks transaction sharing with the
+native driver and Doctrine, without installing `ultra/unit-of-work`.
 The same suite exercises [SQL composition](sql/README.md) without a database package, in-memory test services and
 read-model maintenance through DependencyInjection with Symfony Config and HttpKernel absent.
 The Schema cases validate history without a database adapter and exercise Symfony migration
 commands on a native PostgreSQL session. The native Mapped Table, Event Store, Projection and
 outbox cases use the [PostgreSQL test database](#postgresql-tests) to write
-and read through [Ultra DBAL](dbal/README.md) with Doctrine absent. The projection case checks rollback and retry after a worker SQL error.
+and read through [PostgreSQL](postgres/session.md) with Doctrine absent. The projection case checks rollback and retry after a worker SQL error.
 The outbox case commits personal data and messages together, erases the private value and
 checks that the worker receives only the original reference.
 
@@ -327,14 +327,14 @@ Composer installs the monorepo as one package with its runtime dependencies. Nes
 `src/` do not become separate VCS packages. Ultra’s development dependencies,
 development autoload mappings and repository scripts stay outside the consuming application.
 
-`ultra/ultra` includes the native PostgreSQL driver and both [Ultra DBAL adapters](dbal/README.md#choose-a-connection).
+`ultra/ultra` includes the native PostgreSQL driver and the [Doctrine integration](postgres/session.md#choose-a-connection).
 Native applications need no additional database package. If you previously relied on Ultra to
 install Doctrine, add `"doctrine/dbal": "^4.0"` to your application's `require` before updating.
 Use `require-dev` if only your PostgreSQL test helpers need Doctrine.
 
-The root `replace` entries satisfy individual component requirements except for the three
+The root `replace` entries satisfy individual component requirements except for the two
 packages that require Doctrine DBAL. When upgrading an application that directly requires
-`ultra/dbal-doctrine`, `ultra/postgres-dbal` or `ultra/testing-postgres` alongside `ultra/ultra`,
+`ultra/postgres-doctrine` or `ultra/testing-postgres` alongside `ultra/ultra`,
 replace those requirements with the explicit Doctrine dependency. The complete package already
 ships their classes.
 

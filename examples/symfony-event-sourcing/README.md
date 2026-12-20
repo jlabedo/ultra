@@ -64,7 +64,7 @@ $work->run(function () use ($mediator): void {
 
 Les appels imbriqués partagent les événements en attente. Le flush persiste les
 événements et leur activité de projection dans la même transaction. Le gestionnaire
-provient de `$db->transactions()` sur la connexion Ultra DBAL partagée. DoctrineBundle
+provient de `$db->transactions()` sur la connexion PostgreSQL partagée. DoctrineBundle
 fournit la session configurée dans
 [doctrine.yaml](config/packages/doctrine.yaml). Voir les contrats de
 [l'Unit of Work](../../docs/transactions/README.md) et de son
@@ -75,9 +75,9 @@ par constructeur. La déclaration `attributes: [new RowMapping()]` dans
 [OrderSummarySchema](src/Projection/OrderSummarySchema.php) rattache la table au
 même coordinateur que les écritures de l’application. Le worker réutilise ce
 coordinateur pour chaque lot dans sa propre transaction.
-L’event store, Mapped Table et les projections partagent le service `Ultra\Dbal\Connection` déclaré dans
+L’event store, Mapped Table et les projections partagent le service `Ultra\Postgres\Session` déclaré dans
 [services.yaml](config/services.yaml). Le worker utilise ce service pour enregistrer ses points de reprise.
-Le [choix de l’adaptateur](../../docs/dbal/README.md#choose-a-connection)
+Le [choix de l’adaptateur](../../docs/postgres/session.md#choose-a-connection)
 permet aussi d’activer le pipeline natif sur cette session.
 
 Les handlers traitent `OrderPlaced` et `OrderShipped` dans l'ordre de chaque

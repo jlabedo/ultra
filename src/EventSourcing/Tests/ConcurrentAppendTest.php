@@ -8,13 +8,13 @@ use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\PostgresStorageTestCase;
+use Ultra\Postgres\PostgresException;
 use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\Concurrent\Outcome;
 use Ultra\Testing\Concurrent\Worker;
@@ -59,7 +59,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                         try {
                             $writer->append($batch);
                             self::fail('The outstanding read lock must block an unguarded write.');
-                        } catch (DatabaseException $exception) {
+                        } catch (PostgresException $exception) {
                             self::assertSame('55P03', $exception->sqlState);
                         }
                     }
@@ -115,7 +115,7 @@ final class ConcurrentAppendTest extends PostgresStorageTestCase
                     $blocked = false;
                     try {
                         $append($otherStore, $requestedMode, 'competitor');
-                    } catch (DatabaseException $exception) {
+                    } catch (PostgresException $exception) {
                         self::assertSame('55P03', $exception->sqlState);
                         $blocked = true;
                     } finally {

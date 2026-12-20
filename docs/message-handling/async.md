@@ -145,8 +145,8 @@ policy to the queue constructor to choose the total number of attempts and a fix
 failure. Each enqueue records the sending queue’s policy for that message. A manual `release()` can specify
 its own delay.
 
-Install `ultra/message-handling-postgres-queue` with an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection).
-Pass the application's `Ultra\Dbal\Connection` to the queue. Use `$connection->transactions()`
+Install `ultra/message-handling-postgres-queue` with a [PostgreSQL session](../postgres/session.md#choose-a-connection).
+Pass the application's `Ultra\Postgres\Session` to the queue. Use `$connection->transactions()`
 when constructing the unit of work on that session.
 
 ```php
@@ -207,9 +207,9 @@ Both buffers consume completed operations after a successful flush, following th
 For multiple buffered messages, `AsyncQueueUnitOfWork` uses
 [AsyncMessageBatchSender](../../src/MessageHandling/Runtime/Async/AsyncMessageBatchSender.php)
 when the sender supports it. The PostgreSQL sender encodes up to 64 ordinary messages at a
-time in an active transaction. The native adapter pipelines the inserts in enqueue order.
+time in an active transaction. The native driver pipelines the inserts in enqueue order.
 Doctrine executes them sequentially. A replacement by key first completes earlier inserts,
-then runs in its own [atomic scope](../dbal/README.md#recovering-from-a-failed-operation).
+then runs in its own [atomic scope](../postgres/session.md#recovering-from-a-failed-operation).
 An error escaping the flush rolls back the entire owned transaction, including earlier groups.
 A standalone buffer flushed outside a transaction sends each envelope individually and
 can leave earlier messages committed if a later one fails.
@@ -225,11 +225,11 @@ To include the PostgreSQL queue table and its partial indexes in
 ultra:
     async_queue:
         postgres:
-            connection: Ultra\Dbal\Connection
+            connection: Ultra\Postgres\Session
             table_prefix: async_queue_
 ```
 
-`connection` defaults to `Ultra\Dbal\Connection`. When migrating a custom service ID, point
+`connection` defaults to `Ultra\Postgres\Session`. When migrating a custom service ID, point
 it at the adapter sharing the producer's transaction. The schema command keeps its own
 [connection setting](../schema/README.md#apply-from-symfony). Existing `bytea` bodies remain readable.
 `table_prefix` defaults to `async_queue_`. Use the same unqualified prefix when constructing

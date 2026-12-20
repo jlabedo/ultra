@@ -22,11 +22,10 @@ use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal\LockNotAvailable;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection as NativeConnection;
+use Ultra\Postgres\LockNotAvailable;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
@@ -230,7 +229,7 @@ final class IamFlowTest extends TestCase
 
     public function test_native_and_doctrine_sessions_see_each_others_committed_permission_changes(): void
     {
-        $db = new NativeConnection(new Client($this->dsn));
+        $db = new NativeConnection($this->dsn);
         $db->execute('SET search_path TO ' . $this->schema)->await();
         $native = new Runtime($db, $this->clock);
         $binding = $this->readerBinding();
@@ -406,7 +405,7 @@ final class IamFlowTest extends TestCase
         try {
             $this->runtime->administration->defineRole($this->admin, 'failed', 'Failed', [Permission::ReadDocument]);
             self::fail('Audit failure must roll back.');
-        } catch (DatabaseException $exception) {
+        } catch (PostgresException $exception) {
             self::assertSame('P0001', $exception->sqlState);
             self::assertSame(
                 0,

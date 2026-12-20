@@ -13,7 +13,7 @@ use Ultra\Postgres\Internal\RowSet;
 use function count;
 
 /** @implements IteratorAggregate<int, mixed> */
-class Result implements IteratorAggregate
+class Result implements IteratorAggregate, Rows
 {
     public const int FETCH_ASSOC = 2;
     public const int FETCH_NUM = 3;
@@ -39,6 +39,36 @@ class Result implements IteratorAggregate
     {
         $this->set = $set;
         $this->position = 0;
+    }
+
+    public function fetchNumeric(): array|false
+    {
+        return $this->fetch(self::FETCH_NUM);
+    }
+
+    public function fetchAssociative(): array|false
+    {
+        return $this->fetch(self::FETCH_ASSOC);
+    }
+
+    public function fetchOne(): mixed
+    {
+        return $this->fetchColumn();
+    }
+
+    public function fetchAllNumeric(): array
+    {
+        return $this->fetchAll(self::FETCH_NUM);
+    }
+
+    public function fetchAllAssociative(): array
+    {
+        return $this->fetchAll(self::FETCH_ASSOC);
+    }
+
+    public function fetchFirstColumn(): array
+    {
+        return $this->fetchAll(self::FETCH_COLUMN);
     }
 
     public function rowCount(): int

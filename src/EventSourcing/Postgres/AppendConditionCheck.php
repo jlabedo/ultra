@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Ultra\Dbal\Connection;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\Session;
 
 /** @internal Checks append conditions after the lock strategy has acquired its locks. */
 final readonly class AppendConditionCheck
@@ -22,7 +22,7 @@ final readonly class AppendConditionCheck
      * @param \Closure(StreamQuery): array{string, list<int|string>} $queryPredicate
      */
     public static function assertSatisfied(
-        Connection $connection,
+        Session $connection,
         string $table,
         array $conditions,
         \Closure $fromPredicate,
@@ -65,7 +65,7 @@ final readonly class AppendConditionCheck
      * @param list<string> $checks
      * @param list<int|string> $params
      */
-    private static function checkBatch(Connection $connection, array $queries, array $checks, array $params): void
+    private static function checkBatch(Session $connection, array $queries, array $checks, array $params): void
     {
         if ([] === $checks) {
             return;

@@ -10,13 +10,13 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\CacheRefresh_Postgres\DrainRefreshCommand;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
-use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Postgres\PostgresException;
 use Ultra\Projection\ProjectingEventStore;
 use Ultra\Projection\Tests\Support\CourseProjection;
 use Ultra\Projection\Tests\Support\CourseProjectionFixture;
@@ -158,7 +158,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
         try {
             $container->eventStore()->append([self::courseCreatedEvent('A', 'Rolled back')]);
             self::fail('Invalidation must fail.');
-        } catch (DatabaseException $failure) {
+        } catch (PostgresException $failure) {
             self::assertSame('23514', $failure->sqlState);
         }
 

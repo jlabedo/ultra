@@ -6,7 +6,6 @@ namespace Ultra\EventStore\Tests\Benchmark;
 
 use Doctrine\DBAL\Connection;
 use PhpBench\Attributes as Bench;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
@@ -15,7 +14,8 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreSchemaDefinition;
-use Ultra\Postgres_DBAL\Driver;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
+use Ultra\Postgres_Doctrine\Driver;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 

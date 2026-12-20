@@ -18,7 +18,7 @@ write leaves the state unchanged. The erased category stays closed for that cust
 
 The workloads below create and drop their own tables in a test database. Use synthetic data
 because plans and traces can include personal values. The journal and personal data store
-share an [Ultra DBAL session](../../docs/dbal/README.md#choose-a-connection). Use
+share a [PostgreSQL session](../../docs/postgres/session.md#choose-a-connection). Use
 `ultra-pgsql://` to exercise the native adapter. Runs with SQL tracing keep the Doctrine
 adapter so middleware observes the queries.
 

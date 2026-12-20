@@ -6,11 +6,11 @@ namespace Ultra\EventStore\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\DomainIdentifier;
 use Ultra\EventStore\Event;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\Postgres\PostgresException;
 use Ultra\Time\Instant;
 
 /** @internal */
@@ -79,7 +79,7 @@ final class EventValuePersistenceTest extends StorageTestCase
                 self::event('renamed', ['course' => 'c1'], metadata: ['message_id' => 'invalid']),
             ]);
             static::fail('PostgreSQL must reject an invalid message UUID.');
-        } catch (DatabaseException $error) {
+        } catch (PostgresException $error) {
             static::assertSame('22P02', $error->sqlState);
         }
 

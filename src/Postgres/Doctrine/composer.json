@@ -1,6 +1,6 @@
 {
-    "name": "ultra/postgres-dbal",
-    "description": "Doctrine DBAL adapter for the Ultra PostgreSQL driver",
+    "name": "ultra/postgres-doctrine",
+    "description": "PostgreSQL session adapter and driver for Doctrine DBAL",
     "type": "library",
     "license": "MIT",
     "authors": [
@@ -14,13 +14,9 @@
         "doctrine/dbal": "^4.0",
         "ultra/postgres": "self.version"
     },
-    "suggest": {
-        "ultra/dbal-doctrine": "Use with ultra/dbal-postgres to share the Doctrine transaction manager.",
-        "ultra/dbal-postgres": "Use with ultra/dbal-doctrine to borrow the session via Pipeline::connection()."
-    },
     "autoload": {
         "psr-4": {
-            "Ultra\\Postgres_DBAL\\": ""
+            "Ultra\\Postgres_Doctrine\\": ""
         }
     }
 }

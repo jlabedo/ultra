@@ -177,9 +177,9 @@ $work->run(fn() => $data->erase($student));
 ## Assembly and transactions
 
 Use `ultra/personal-data` with `ultra/in-memory-storage` or install `ultra/personal-data-postgres`
-with an [Ultra DBAL adapter](../dbal/README.md#choose-a-connection). The runtime requires UnitOfWork.
+with a [PostgreSQL session](../postgres/session.md#choose-a-connection). The runtime requires UnitOfWork.
 It can also be used without events. For a standalone PostgreSQL assembly, pass the journal's
-`Ultra\Dbal\Connection` to the personal data store and share its transaction manager.
+`Ultra\Postgres\Session` to the personal data store and share its transaction manager.
 
 ```php
 use Ultra\EventStore\EventStoreUnitOfWork;
@@ -212,7 +212,7 @@ services:
                 student.identity: App\Faculty\StudentIdentity
     Ultra\PersonalData\PersonalDataStorage:
         class: Ultra\PersonalData_Postgres\PostgresPersonalDataStorage
-        arguments: ['@Ultra\Dbal\Connection']
+        arguments: ['@Ultra\Postgres\Session']
 ```
 
 With `StatefulMessageHandlingExtension`, register `PersonalData` under its class name.
@@ -359,7 +359,7 @@ and already flushed references. Flush new records first in the same transaction.
 PostgreSQL takes shared locks in UUID order in the single batch read. Ordinary reads
 remain unlocked. Erasure waits for outstanding copies, clears the private versions,
 then executes a separate statement per rule for the entire set of newly erased IDs.
-The native adapter can pipeline those statements in declaration order once the erasure
+The native driver can pipeline those statements in declaration order once the erasure
 returns the IDs. This boundary lets cleanup see copies committed during a lock wait.
 An erasure that wins the race makes the waiting copy reader see `null` after commit.
 Cleanup requires `READ COMMITTED`. The adapter checks the transaction isolation on

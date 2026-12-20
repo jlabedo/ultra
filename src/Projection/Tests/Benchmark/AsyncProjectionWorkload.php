@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Ultra\Projection\Tests\Benchmark;
 
 use Doctrine\DBAL\Connection;
-use Ultra\Dbal\Connection as SqlConnection;
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\Event;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
+use Ultra\Postgres\Session as SqlConnection;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionFlush;
 use Ultra\Projection\Attribute\ProjectionHandler;

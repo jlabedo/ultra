@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\PersonalData_Postgres;
 
-use Ultra\Dbal\Connection;
 use Ultra\PersonalData\CopyTable;
 use Ultra\PersonalData\PersonalDataStorage;
 use Ultra\PersonalData\SubjectErased;
+use Ultra\Postgres\Session;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\IndexDefinition;
@@ -22,7 +22,7 @@ final readonly class PostgresPersonalDataStorage implements PersonalDataStorage
 
     /** @param list<CopyTable> $copies */
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
         private string $tablePrefix = self::DEFAULT_PREFIX,
         private array $copies = [],
     ) {

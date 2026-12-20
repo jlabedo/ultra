@@ -2,82 +2,74 @@
 
 declare(strict_types=1);
 
-namespace Ultra\Postgres_DBAL;
+namespace Ultra\Postgres_Doctrine;
 
-use Doctrine\DBAL\Connection as DbalConnection;
+use Doctrine\DBAL\Connection as Doctrine;
 use Doctrine\DBAL\Exception\DriverException;
-use Ultra\Dbal_Doctrine\Connection as DoctrineAdapter;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
-use Ultra\Postgres\Connection as Client;
-use Ultra\Postgres\PostgresException;
-use Ultra\Postgres\Result;
-use Ultra\Postgres\Statement;
+use Doctrine\DBAL\ParameterType;
+use Throwable;
+use Ultra\Postgres\Future;
+use Ultra\Postgres\Internal\Pipeline as BasePipeline;
+use Ultra\Postgres\Sql;
 
-/** Runs native commands on the current DBAL session with DBAL exception translation. */
-final readonly class Pipeline
+/**
+ * @internal Doctrine executes SQL immediately. Deliver results and validations in submission order.
+ * @extends BasePipeline<Result|int|Throwable, Result>
+ */
+final class Pipeline extends BasePipeline
 {
     public function __construct(
-        private DbalConnection $connection,
+        private readonly Doctrine $connection,
     ) {}
 
-    public function client(): Client
+    public function submit(string $sql, array $params, bool $countOnly): Future
     {
-        $client = $this->connection->getNativeConnection();
-        if (!$client instanceof Client) {
-            throw new \LogicException('Pipelining requires the Ultra PostgreSQL DBAL driver.');
-        }
-
-        return $client;
-    }
-
-    /** Borrow the current session on each operation while Doctrine keeps transaction ownership. */
-    public function connection(int $size = NativeConnection::DEFAULT_PIPELINE_SIZE): NativeConnection
-    {
-        $transactions = new DoctrineTransactionManager($this->connection, translateExceptions: true);
-
-        return new NativeConnection($this->borrow(...), $size, $transactions);
-    }
-
-    private function borrow(): Client
-    {
+        $transactional = $this->connection->isTransactionActive();
+        // Validate before the next write, since Doctrine can stop before sending it.
+        $this->beforeSubmit($transactional || null !== $this->transaction ? 1 : 64);
         try {
-            return $this->client();
-        } catch (DriverException $error) {
-            throw DoctrineAdapter::failure($error);
+            $values = Sql::parameters($params);
+            $types = self::types($params);
+            $result = $countOnly
+                ? (int) $this->connection->executeStatement($sql, $values, $types)
+                : new Result($this->connection->executeQuery($sql, $values, $types));
+        } catch (DriverException $failure) {
+            $result = Connection::failure($failure, $sql, $params);
         }
+
+        return $this->enqueue($result, $transactional);
     }
 
-    /** @return list<int> Counts for commands completed before the failure, in submission order. */
-    public static function completedRowCounts(DriverException $error): array
+    protected function receiveOne(mixed $command): mixed
     {
-        $native = $error->getPrevious()?->getPrevious();
+        if ($command instanceof Throwable) {
+            throw $command;
+        }
+        return $command;
+    }
 
-        return $native instanceof PostgresException ? $native->completedRowCounts : [];
+    protected function receiveTransaction(): void
+    {
+        [$result, $future] = $this->commands[0];
+        $future->resolve($this->receiveOne($result));
     }
 
     /**
-     * Native parameters and results bypass DBAL conversions and middleware.
-     *
-     * @param list<array{string|Statement, list<mixed>}> $queries
-     * @return list<Result>
+     * @param list<mixed> $params
+     * @return array<non-negative-int, ParameterType>
      */
-    public function execute(array $queries): array
+    private static function types(array $params): array
     {
-        try {
-            return $this->client()->pipeline($queries);
-        } catch (PostgresException $error) {
-            $exception = new Exception($error);
-            if (null === $error->pipelineIndex) {
-                throw $this->connection->convertException($exception);
+        $types = [];
+        foreach ($params as $index => $value) {
+            if (is_bool($value)) {
+                $types[$index] = ParameterType::BOOLEAN;
+            } elseif (is_int($value)) {
+                $types[$index] = ParameterType::INTEGER;
+            } elseif (null === $value) {
+                $types[$index] = ParameterType::NULL;
             }
-
-            [$sql, $params] = $queries[$error->pipelineIndex];
-            throw $this->connection->convertExceptionDuringQuery(
-                $exception,
-                $sql instanceof Statement ? $sql->queryString : $sql,
-                $params,
-            );
         }
+        return $types;
     }
 }

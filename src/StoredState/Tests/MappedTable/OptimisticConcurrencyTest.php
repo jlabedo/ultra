@@ -7,12 +7,12 @@ namespace Ultra\MappedTable\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
-use Ultra\Dbal\UniqueConstraintViolation;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Postgres\UniqueConstraintViolation;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 

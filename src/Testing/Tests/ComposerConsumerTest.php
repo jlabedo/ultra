@@ -50,18 +50,15 @@ final class ComposerConsumerTest extends TestCase
         ];
     }
 
-    public function test_the_doctrine_adapter_runs_without_postgres_or_a_unit_of_work(): void
+    public function test_the_doctrine_adapter_runs_without_a_unit_of_work(): void
     {
-        if (!extension_loaded('pdo_sqlite')) {
-            self::markTestSkipped('Enable pdo_sqlite to exercise the standalone Doctrine adapter.');
-        }
         $this->runConsumer([
             'name' => 'ultra-verification/doctrine-consumer',
             'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
-            'require' => ['ultra/dbal-doctrine' => '*'],
-        ], 'doctrine-sqlite.php');
+            'require' => ['ultra/postgres-doctrine' => '*'],
+        ], 'doctrine.php');
     }
 
     public function test_sql_composes_queries_without_a_database_package(): void
@@ -93,7 +90,7 @@ final class ComposerConsumerTest extends TestCase
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
             'require' => [
-                'ultra/dbal-postgres' => '*',
+                'ultra/postgres' => '*',
                 'ultra/schema' => '*',
                 'ultra/symfony-bundle' => '*',
             ],
@@ -118,7 +115,7 @@ final class ComposerConsumerTest extends TestCase
             'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
-            'require' => ['ultra/mapped-table' => '*', 'ultra/dbal-postgres' => '*'],
+            'require' => ['ultra/mapped-table' => '*', 'ultra/postgres' => '*'],
         ], 'native-mapped-table.php');
     }
 
@@ -129,7 +126,7 @@ final class ComposerConsumerTest extends TestCase
             'repositories' => [['type' => 'path', 'url' => dirname(__DIR__, 3) . '/src/*/*']],
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
-            'require' => ['ultra/event-store-postgres' => '*', 'ultra/dbal-postgres' => '*'],
+            'require' => ['ultra/event-store-postgres' => '*', 'ultra/postgres' => '*'],
         ], 'native-event-store.php');
     }
 
@@ -141,7 +138,7 @@ final class ComposerConsumerTest extends TestCase
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
             'require' => [
-                'ultra/dbal-postgres' => '*',
+                'ultra/postgres' => '*',
                 'ultra/event-store-postgres' => '*',
                 'ultra/events' => '*',
                 'ultra/mapper-compiler' => '*',
@@ -158,7 +155,7 @@ final class ComposerConsumerTest extends TestCase
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
             'require' => [
-                'ultra/dbal-postgres' => '*',
+                'ultra/postgres' => '*',
                 'ultra/mapper-compiler' => '*',
                 'ultra/message-handling-postgres-queue' => '*',
                 'ultra/personal-data-postgres' => '*',
@@ -174,7 +171,7 @@ final class ComposerConsumerTest extends TestCase
             'minimum-stability' => 'dev',
             'prefer-stable' => true,
             'require' => [
-                'ultra/dbal-doctrine' => '*',
+                'ultra/postgres-doctrine' => '*',
                 'ultra/event-store-postgres' => '*',
                 'ultra/projection-postgres' => '*',
             ],

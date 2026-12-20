@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Composer\InstalledVersions;
-use Ultra\Dbal_Postgres\Connection;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
@@ -16,7 +15,7 @@ use Ultra\PersonalData\PersonalData;
 use Ultra\PersonalData\Reference;
 use Ultra\PersonalData\Subject;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection;
 use Ultra\UnitOfWork\UnitOfWork;
 
 require __DIR__ . '/vendor/autoload.php';
@@ -28,7 +27,7 @@ final readonly class NotifyStudent
     ) {}
 }
 
-if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-dbal')) {
+if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-doctrine')) {
     throw new LogicException('A native outbox must work without Doctrine.');
 }
 
@@ -37,7 +36,7 @@ if (false === $dsn || '' === $dsn) {
     throw new LogicException('Set ULTRA_TEST_POSTGRES_DSN to exercise the native connection.');
 }
 
-$db = new Connection(new Client($dsn));
+$db = new Connection($dsn);
 $schema = 'native_outbox_' . bin2hex(random_bytes(6));
 $db->execute('CREATE SCHEMA ' . $schema);
 try {

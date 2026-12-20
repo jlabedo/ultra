@@ -6,11 +6,11 @@ namespace Ultra\MessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\DatabaseException;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
+use Ultra\Postgres\PostgresException;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
@@ -132,9 +132,9 @@ final class QueueReplacementTest extends QueueTestCase
                 new AsyncEnqueueOptions(messageId: $failedId, key: 'refresh', replace: true),
             );
             static::fail('Expected an enqueue to reject the quarantined message ID.');
-        } catch (\InvalidArgumentException|DatabaseException $failure) {
+        } catch (\InvalidArgumentException|PostgresException $failure) {
             if ('postgres' === $backend) {
-                static::assertInstanceOf(DatabaseException::class, $failure);
+                static::assertInstanceOf(PostgresException::class, $failure);
                 static::assertSame('23505', $failure->sqlState);
             }
             static::assertNotNull($f->queue->inspectFailed($failedId));

@@ -10,15 +10,14 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
-use Ultra\Postgres_DBAL\Pipeline;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\TableDefinition;
@@ -51,7 +50,7 @@ final class PersistenceLockingTest extends RowSetTestCase
             try {
                 $writer->flush();
                 static::fail('The competing upsert must wait for the insertion.');
-            } catch (DatabaseException $exception) {
+            } catch (PostgresException $exception) {
                 static::assertSame('55P03', $exception->sqlState);
             } finally {
                 $other->rollBack();
@@ -165,7 +164,7 @@ final class PersistenceLockingTest extends RowSetTestCase
             try {
                 $writer->flush();
                 static::fail('The competing write must wait for the observation transaction.');
-            } catch (DatabaseException $exception) {
+            } catch (PostgresException $exception) {
                 static::assertStringContainsString('lock timeout', $exception->getMessage());
             } finally {
                 $other->rollBack();
@@ -267,7 +266,9 @@ final class PersistenceLockingTest extends RowSetTestCase
                 $connection = PostgresConnectionSupport::connection($dsn);
                 try {
                     $adapter = new PostgresMappedTableAdapter(
-                        $pipeline ? new Pipeline($connection)->connection() : new DoctrineConnection($connection),
+                        $pipeline
+                            ? new DoctrineConnection($connection, pipelineSize: 64)
+                            : new DoctrineConnection($connection),
                     );
                     $rows = $adapter->compileRowSet(
                         new TableDefinition(

@@ -9,7 +9,7 @@ use Pdo\Pgsql;
 use PDOStatement;
 use PhpBench\Attributes as Bench;
 use RuntimeException;
-use Ultra\Postgres\Connection;
+use Ultra\Postgres\Internal\Client;
 use Ultra\Postgres\Result;
 use Ultra\Postgres\Statement;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -21,7 +21,7 @@ final class DriverBench
 {
     private const string SELECT_COLUMNS = 'SELECT n::text, n, n + 1, n + 2, n + 3 FROM generate_series(1, ?::integer) n';
 
-    private Connection $connection;
+    private Client $connection;
     private Statement $statement;
     private PDOStatement $pdoStatement;
     private array $batch = [];
@@ -31,7 +31,7 @@ final class DriverBench
     public function prepare(): void
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
-        $this->connection = new Connection($dsn);
+        $this->connection = new Client($dsn);
         $this->statement = $this->connection->prepare('SELECT ?::integer');
         $this->expected = range(1, 100);
         foreach ($this->expected as $value) {

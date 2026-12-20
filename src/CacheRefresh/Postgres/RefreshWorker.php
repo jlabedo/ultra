@@ -9,7 +9,7 @@ use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
-use Ultra\Dbal\Connection;
+use Ultra\Postgres\Session;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -41,7 +41,7 @@ final readonly class RefreshWorker
 
     /** @param array<array-key, TargetedRefresh|Traversal> $families */
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
         private UnitOfWork $unitOfWork,
         private array $families,
         private PostgresCacheRefresh $cache,

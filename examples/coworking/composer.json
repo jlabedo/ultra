@@ -26,7 +26,7 @@
         "symfony/framework-bundle": "^8.0",
         "symfony/runtime": "^8.0",
         "symfony/yaml": "^8.0",
-        "ultra/dbal-doctrine": "dev-main",
+        "ultra/postgres-doctrine": "dev-main",
         "ultra/event-sourced-state": "dev-main",
         "ultra/event-sourced-state-compiler": "dev-main",
         "ultra/event-store": "dev-main",

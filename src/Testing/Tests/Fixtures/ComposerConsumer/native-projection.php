@@ -4,15 +4,14 @@ declare(strict_types=1);
 
 use Composer\InstalledVersions;
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefreshSchema;
-use Ultra\Dbal\Connection;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal_Postgres\Connection as NativeConnection;
 use Ultra\Events\Attribute\Event;
 use Ultra\EventStore\Event as JournalEvent;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\Mapper\UltraNormalizer;
-use Ultra\Postgres\Connection as Client;
+use Ultra\Postgres\Connection as NativeConnection;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres\Session;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Projection\ProjectingEventStore;
@@ -37,7 +36,7 @@ final class Courses
     public ?string $sqlState = null;
 
     public function __construct(
-        private readonly Connection $db,
+        private readonly Session $db,
     ) {}
 
     #[ProjectionHandler]
@@ -47,7 +46,7 @@ final class Courses
         if ($this->fail) {
             try {
                 $this->db->execute('SELECT 1 / 0')->await();
-            } catch (DatabaseException $error) {
+            } catch (PostgresException $error) {
                 $this->sqlState = $error->sqlState;
                 throw $error;
             }
@@ -55,7 +54,7 @@ final class Courses
     }
 }
 
-if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-dbal')) {
+if (InstalledVersions::isInstalled('doctrine/dbal') || InstalledVersions::isInstalled('ultra/postgres-doctrine')) {
     throw new LogicException('A native projection must work without Doctrine.');
 }
 
@@ -64,7 +63,7 @@ if (false === $dsn || '' === $dsn) {
     throw new LogicException('Set ULTRA_TEST_POSTGRES_DSN to exercise the native connection.');
 }
 
-$db = new NativeConnection(new Client($dsn));
+$db = new NativeConnection($dsn);
 $schema = 'native_projection_' . bin2hex(random_bytes(6));
 $db->execute('CREATE SCHEMA ' . $schema);
 try {

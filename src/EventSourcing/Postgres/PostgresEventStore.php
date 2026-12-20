@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\EventStore_Postgres;
 
-use Ultra\Dbal\Connection;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\Event;
@@ -16,6 +15,7 @@ use Ultra\EventStore\TransactionSnapshot;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
+use Ultra\Postgres\Session;
 use Ultra\Time\Instant;
 
 /** @internal Shared journal reads, checkpointing and transactional appends. */
@@ -52,7 +52,7 @@ abstract class PostgresEventStore implements EventStore
     }
 
     public function __construct(
-        protected readonly Connection $connection,
+        protected readonly Session $connection,
         protected readonly string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
         private readonly LockStrategy $lockStrategy = new BucketLockStrategy(),
     ) {}

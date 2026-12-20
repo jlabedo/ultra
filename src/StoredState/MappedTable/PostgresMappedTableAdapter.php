@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-use Ultra\Dbal\Connection;
 use Ultra\MappedTable\Storage\PostgresFlush;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Storage\PostgresRowSetStorage;
+use Ultra\Postgres\Session;
 
 final class PostgresMappedTableAdapter extends MappedTableAdapter
 {
@@ -16,7 +16,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
     private readonly PostgresFlush $execution;
 
     public function __construct(
-        private readonly Connection $connection,
+        private readonly Session $connection,
     ) {
         $this->execution = new PostgresFlush($connection);
     }

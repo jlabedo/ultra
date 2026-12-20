@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\Projection\Tests\Support;
 
-use Ultra\Dbal\Connection;
 use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\Postgres\Session;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 use Ultra\Schema\ColumnDefinition;
@@ -24,7 +24,7 @@ final class BufferedProjection implements UnitOfWorkParticipant
     public ?string $failAt = null;
 
     public function __construct(
-        Connection $connection,
+        Session $connection,
         public readonly string $coursesTable,
         public readonly string $indexTable,
     ) {

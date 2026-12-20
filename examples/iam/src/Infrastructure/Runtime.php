@@ -16,7 +16,6 @@ use IamExample\State\PermissionState;
 use IamExample\State\RoleState;
 use IamExample\State\SubjectState;
 use IamExample\State\TenantState;
-use Ultra\Dbal\Connection;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
@@ -25,6 +24,7 @@ use Ultra\MappedTable\QueryGuardDependency;
 use Ultra\MappedTable\RowMapping;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
+use Ultra\Postgres\Session;
 use Ultra\StateStore\Attribute\StateId;
 use Ultra\StateStore\StateMetadataFactory;
 use Ultra\StateStore\StateMetadataRegistry;
@@ -44,7 +44,7 @@ final readonly class Runtime
     public StateStore $states;
     public UnitOfWork $unitOfWork;
 
-    public function __construct(Connection $connection, ClockInterface $clock, ?TransactionManager $transactions = null)
+    public function __construct(Session $connection, ClockInterface $clock, ?TransactionManager $transactions = null)
     {
         $classes = [
             TenantState::class,

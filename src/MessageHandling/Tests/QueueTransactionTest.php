@@ -7,7 +7,6 @@ namespace Ultra\MessageHandling\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\Container;
-use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
@@ -25,6 +24,7 @@ use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
 use Ultra\Messages\Attribute\Command;
+use Ultra\Postgres\PostgresException;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\PostgresTestSupport;
 use Ultra\Testing\UltraLight;
@@ -229,7 +229,7 @@ final class QueueTransactionTest extends QueueTestCase
                 $buffer->enqueue($this->envelope('duplicate'), new AsyncEnqueueOptions(messageId: $id));
             });
             static::fail('The final insert must reject the duplicate ID.');
-        } catch (DatabaseException $failure) {
+        } catch (PostgresException $failure) {
             static::assertSame('23505', $failure->sqlState);
         }
         static::assertSame(0, $f->count());

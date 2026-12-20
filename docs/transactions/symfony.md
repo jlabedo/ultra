@@ -22,8 +22,8 @@ When MessageHandlingExtension is installed, the unit of work's around advice wra
 
 The unit of work and projections resolve the same `Ultra\Transaction\TransactionManager`
 service. Configuring `ultra.projection.postgres` obtains that manager from the
-[Ultra DBAL connection](../dbal/README.md#choose-a-connection) selected by
-`ultra.projection.postgres.connection` (default `Ultra\Dbal\Connection`).
+[PostgreSQL session](../postgres/session.md#choose-a-connection) selected by
+`ultra.projection.postgres.connection` (default `Ultra\Postgres\Session`).
 The projection implementation creates the cache with this connection and the shared
 `UnitOfWork`. Use this same session for the journal and materialized writes. [Projection batches](../projections/README.md#projection-persistence)
 use the same unit of work within the worker’s transaction.
@@ -45,12 +45,12 @@ services:
             $registry: '@doctrine'
             $managerName: null
 
-    Ultra\Dbal\Connection:
-        class: Ultra\Dbal_Doctrine\Connection
+    Ultra\Postgres\Session:
+        class: Ultra\Postgres_Doctrine\Connection
         arguments: ['@doctrine.dbal.default_connection']
 
     Ultra\Transaction\TransactionManager:
-        factory: ['@Ultra\Dbal\Connection', 'transactions']
+        factory: ['@Ultra\Postgres\Session', 'transactions']
 ```
 
 For a named ORM manager, set `$managerName` and select its matching DBAL connection. Use a normal

@@ -4,7 +4,7 @@ Sending Flush after every Execute made two 1,000-command Mapped Table workloads 
 A single Flush after the first query delivered its result early even when query two was slow.
 These measurements support testing selective Flush for latency-sensitive reads. They give no
 reason to add Flush to every write. At the reference revision `228ca798`, the first await
-synchronized a whole group. The [DBAL adapter](../dbal/README.md#execution) now keeps this
+synchronized a whole group. The [PostgreSQL driver](../postgres/session.md#execution) now keeps this
 behavior in transactions and uses one Sync per command in autocommit.
 
 ## First result and total time

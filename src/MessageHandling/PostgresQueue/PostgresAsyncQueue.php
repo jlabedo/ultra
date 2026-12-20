@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling_PostgresQueue;
 
-use Ultra\Dbal\Connection;
 use Ultra\MessageHandling\Async\AsyncDelivery;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
@@ -15,6 +14,7 @@ use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\DeadLetter;
 use Ultra\MessageHandling\Async\DeadLetterQueue;
+use Ultra\Postgres\Session;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
@@ -31,7 +31,7 @@ final readonly class PostgresAsyncQueue implements AsyncMessageBatchSender, Asyn
     private string $workerId;
 
     public function __construct(
-        private Connection $connection,
+        private Session $connection,
         private AsyncEnvelopeCodecInterface $codec,
         private string $queueName = 'default',
         private string $tablePrefix = self::DEFAULT_TABLE_PREFIX,

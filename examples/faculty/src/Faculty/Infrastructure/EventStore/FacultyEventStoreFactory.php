@@ -6,7 +6,6 @@ namespace App\Faculty\Infrastructure\EventStore;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
@@ -14,6 +13,7 @@ use Ultra\InMemory\InMemoryStorage;
 use Ultra\PersonalData\InMemoryPersonalDataStorage;
 use Ultra\PersonalData\PersonalDataStorage;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 
 final readonly class FacultyEventStoreFactory
 {

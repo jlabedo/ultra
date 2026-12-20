@@ -83,14 +83,14 @@ exemple ne définit pas de politique de récupération ni de compte de secours.
 ## Lecture et intégration applicative
 
 [`Authorization`](src/Authorization.php) et [`Runtime`](src/Infrastructure/Runtime.php)
-reçoivent la même connexion [Ultra DBAL](../../docs/dbal/README.md#choose-a-connection).
+reçoivent la même connexion [PostgreSQL](../../docs/postgres/session.md#choose-a-connection).
 La [démonstration](bin/demo.php) utilise le pilote natif et configure la session en
 `READ COMMITTED`. Les lectures et le flush partagent ainsi une session, y compris
 lorsque MappedTable envoie ses écritures en pipeline.
 
 Pour intégrer IAM à une application Doctrine, passer
-`new Ultra\Dbal_Doctrine\Connection($doctrine)` à `Runtime` et à `Schema::install()`
-sur une session en `READ COMMITTED`. Les [exceptions SQL](../../docs/dbal/README.md#sql-errors)
+`new Ultra\Postgres_Doctrine\Connection($doctrine)` à `Runtime` et à `Schema::install()`
+sur une session en `READ COMMITTED`. Les [exceptions SQL](../../docs/postgres/session.md#sql-errors)
 exposées par IAM restent les mêmes. Les appels directs à Doctrine gardent leurs propres exceptions.
 
 `Authorization::allows()` est le point de décision ; `require()` lève

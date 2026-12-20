@@ -14,7 +14,7 @@
         "doctrine/dbal": "^4.0"
     },
     "suggest": {
-        "ultra/postgres-dbal": "For tests using the ultra-pgsql URL scheme"
+        "ultra/postgres-doctrine": "For tests using the ultra-pgsql URL scheme"
     },
     "autoload": {
         "psr-4": {

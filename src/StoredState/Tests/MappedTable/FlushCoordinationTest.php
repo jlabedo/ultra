@@ -7,8 +7,6 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedKey;
@@ -20,6 +18,8 @@ use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_Doctrine\TransactionManager as DoctrineTransactionManager;
 use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -192,7 +192,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         try {
             $parent->flush($flush);
             static::fail('The database must reject an orphan.');
-        } catch (DatabaseException $error) {
+        } catch (PostgresException $error) {
             static::assertSame('23503', $error->sqlState);
             static::assertNotFalse($parent->stored($order));
             static::assertNotFalse($child->stored($line));

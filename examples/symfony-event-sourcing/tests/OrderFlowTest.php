@@ -16,10 +16,10 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Ultra\CacheRefresh\RefreshReceipt;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
-use Ultra\Dbal\DatabaseException;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\MediatorInterface;
+use Ultra\Postgres\PostgresException;
 use Ultra\Projection_Postgres\PostgresProjectionRefresh;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -161,7 +161,7 @@ final class OrderFlowTest extends KernelTestCase
         try {
             $this->mediator->send(new PlaceOrder('order-1', 'Ada'));
             self::fail('The activity write must fail.');
-        } catch (DatabaseException $failure) {
+        } catch (PostgresException $failure) {
             self::assertSame('23514', $failure->sqlState);
             self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM event_store_events'));
             self::assertSame([], self::getContainer()->get(EventStore::class)->load(StreamQuery::all())->events);

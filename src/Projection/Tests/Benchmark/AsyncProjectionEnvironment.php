@@ -70,7 +70,7 @@ final class AsyncProjectionEnvironment
             $this->activity = new ProjectionActivity($projection->createDirtyKeyTracker());
             $this->activator = new InMemoryProjectionActivator();
             $this->leases = $projection->createCoordinatorLease();
-            $this->transactions = new \Ultra\Dbal_Doctrine\TransactionManager($this->connection);
+            $this->transactions = new \Ultra\Postgres_Doctrine\TransactionManager($this->connection);
             $this->states = method_exists($projection, 'createStateRepository')
                 ? $projection->createStateRepository()
                 : null;

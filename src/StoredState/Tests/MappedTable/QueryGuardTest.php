@@ -7,8 +7,6 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Configuration;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\Dbal\DatabaseException;
-use Ultra\Dbal_Doctrine\Connection as DoctrineConnection;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
@@ -25,6 +23,8 @@ use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Postgres\PostgresException;
+use Ultra\Postgres_Doctrine\Connection as DoctrineConnection;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -471,7 +471,7 @@ final class QueryGuardTest extends RowSetTestCase
                     $writer->flush();
                 });
                 static::fail('The empty reconciliation must take the writer lock.');
-            } catch (DatabaseException $exception) {
+            } catch (PostgresException $exception) {
                 static::assertStringContainsString('lock timeout', $exception->getMessage());
                 static::assertTrue($writer->hasPendingChanges());
             }

@@ -11,14 +11,13 @@
     ],
     "require": {
         "php": ">=8.5",
-        "ultra/dbal": "self.version",
+        "ultra/postgres": "self.version",
         "ultra/event-store": "self.version",
         "ultra/schema": "self.version",
         "ultra/time": "self.version"
     },
     "suggest": {
-        "ultra/dbal-doctrine": "Share an existing Doctrine connection.",
-        "ultra/dbal-postgres": "Use native PostgreSQL pipelines for guarded appends."
+        "ultra/postgres-doctrine": "Share an existing Doctrine connection."
     },
     "autoload": {
         "psr-4": {

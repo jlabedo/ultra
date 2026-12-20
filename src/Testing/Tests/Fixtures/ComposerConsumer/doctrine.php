@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
-use Ultra\Dbal_Doctrine\Connection;
-use Ultra\Postgres_DBAL\Pipeline as PostgresPipeline;
-use Ultra\Testing\PostgresConnectionSupport;
+use Composer\InstalledVersions;
+use Doctrine\DBAL\DriverManager;
+use Ultra\Postgres\Internal\Startup;
+use Ultra\Postgres_Doctrine\Connection;
+use Ultra\Postgres_Doctrine\Driver;
 
 require __DIR__ . '/vendor/autoload.php';
 
@@ -13,9 +15,12 @@ if (false === $dsn || '' === $dsn) {
     throw new LogicException('Set ULTRA_TEST_POSTGRES_DSN to exercise the Doctrine connection.');
 }
 
-$doctrine = PostgresConnectionSupport::connection((string) preg_replace('/^[^:]+:/', 'ultra-pgsql:', $dsn));
+if (InstalledVersions::isInstalled('ultra/unit-of-work') && !InstalledVersions::isInstalled('ultra/ultra')) {
+    throw new LogicException('The standalone Doctrine adapter installed UnitOfWork.');
+}
+$doctrine = DriverManager::getConnection(['driverClass' => Driver::class, ...Startup::options($dsn)]);
 $db = new Connection($doctrine);
-$native = new PostgresPipeline($doctrine)->connection();
+$native = new Connection($doctrine, pipelineSize: 64);
 $db->execute('CREATE TEMP TABLE documents (id integer PRIMARY KEY)')->await();
 $doctrine->beginTransaction();
 try {
