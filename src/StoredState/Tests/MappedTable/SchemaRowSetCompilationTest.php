@@ -11,13 +11,17 @@ use PHPUnit\Framework\TestCase;
 use Psr\Container\NotFoundExceptionInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\RowMappings;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\Codec\IntegerCodec;
@@ -34,6 +38,42 @@ use Ultra\Schema\TableDefinition;
 #[CoversNamespace('Ultra\MappedTable')]
 final class SchemaRowSetCompilationTest extends TestCase
 {
+    public function test_manual_compilation_requires_an_explicit_mapping(): void
+    {
+        $table = new TableDefinition(
+            'unmapped',
+            columns: [new ColumnDefinition('id', type: 'text')],
+            primaryKey: ['id'],
+        );
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Table "unmapped" requires an explicit');
+        new InMemoryMappedTableAdapter(new InMemoryRowDatabase())->compileRowSet($table);
+    }
+
+    public function test_an_owner_cannot_acquire_a_mapping_implicitly(): void
+    {
+        $root = new TableDefinition(
+            'test.roots',
+            columns: [new ColumnDefinition('id', type: 'integer')],
+            primaryKey: ['id'],
+        );
+        $child = MappedCollectionsSchema::ownership()->table('test.parents');
+        $schema = new SchemaDefinition([$root, $child]);
+        self::assertSame(['test.parents' => $child], RowMappings::tablesIn($schema));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Table "test.roots" requires an explicit');
+        new InMemoryMappedTableAdapter(new InMemoryRowDatabase())->compileRowSet($child, $schema);
+    }
+
+    public function test_a_table_cannot_choose_both_write_models(): void
+    {
+        $table = new TableDefinition('ambiguous', attributes: [new BatchedRowMapping(), new OptimisticRowMapping()]);
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Multiple row mappings for table "ambiguous"');
+        new InMemoryMappedTableAdapter(new InMemoryRowDatabase())->compileRowSet($table);
+    }
+
     public function test_manually_compiled_row_set_can_create_independent_buffers(): void
     {
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
@@ -55,7 +95,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $php = new PhpDumper($container)->dump(['class' => $class]);
         self::assertStringNotContainsString(SchemaDefinition::class, $php);
         self::assertStringNotContainsString(TableDefinition::class, $php);
-        self::assertStringNotContainsString(RowMapping::class, $php);
+        self::assertStringNotContainsString(OptimisticRowMapping::class, $php);
         $file = tempnam(sys_get_temp_dir(), 'schema-mapped-table-');
         assert(is_string($file));
         try {
@@ -96,7 +136,7 @@ final class SchemaRowSetCompilationTest extends TestCase
                 new ColumnDefinition('code', 'entry_code', ColumnType::Text),
                 new ColumnDefinition('tenant', type: ColumnType::Text),
             ],
-            attributes: [new RowMapping(key: ['code'], scope: ['tenant'])],
+            attributes: [new OptimisticRowMapping(key: ['code'], scope: ['tenant'])],
         );
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
         $rows = $adapter->compileRowSet($table)();
@@ -126,7 +166,7 @@ final class SchemaRowSetCompilationTest extends TestCase
                 new ColumnDefinition('instant', type: 'timestamptz'),
             ],
             primaryKey: ['id'],
-            attributes: [new RowMapping(key: $key)],
+            attributes: [new OptimisticRowMapping(key: $key)],
         );
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
 
@@ -143,6 +183,7 @@ final class SchemaRowSetCompilationTest extends TestCase
                 new ColumnDefinition('entered_at', type: 'timestamptz'),
             ],
             primaryKey: ['entered_at'],
+            attributes: [new OptimisticRowMapping()],
         )]);
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
 
@@ -192,7 +233,12 @@ final class SchemaRowSetCompilationTest extends TestCase
     {
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
         $rows = $adapter->compileRowSet(
-            new TableDefinition('records', columns: [new ColumnDefinition('id', type: 'integer')], primaryKey: ['id']),
+            new TableDefinition(
+                'records',
+                columns: [new ColumnDefinition('id', type: 'integer')],
+                primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
+            ),
         )();
         new MappedTableUnitOfWork(['records' => $rows], $adapter);
 
@@ -217,7 +263,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $schema = MappedCollectionsSchema::ownership();
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
         $rows = [];
-        foreach (RowMapping::tablesIn($schema) as $id => $table) {
+        foreach (RowMappings::tablesIn($schema) as $id => $table) {
             $rows[$id] = $adapter->compileRowSet($table, schema: $schema)();
         }
         new MappedTableUnitOfWork($rows, $adapter);
@@ -239,7 +285,9 @@ final class SchemaRowSetCompilationTest extends TestCase
         $parents = $container->get('public.test.parents');
         $roots = $container->get('public.test.roots');
         $unit = $container->get('public.' . MappedTableUnitOfWork::class);
-        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insert()->setColumn('child_id', 7);
+        self::assertInstanceOf(BatchedRowSet::class, $children);
+        self::assertInstanceOf(OptimisticRowSet::class, $parents);
+        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insertIfAbsent()->setColumn('child_id', 7);
         $parents->withKey(['root' => 1, 'id' => 2])->insert();
         $roots->withKey(1)->insert();
         $database->transactional($unit->flush(...));
@@ -287,7 +335,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $container->register(DuplicateEntryRowSet::class)->setAutoconfigured(true);
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Multiple RowMapping declarations for table "test.entries".');
+        $this->expectExceptionMessage('Multiple row mappings for table "test.entries".');
         $container->compile();
     }
 
@@ -307,7 +355,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Multiple RowMapping declarations for table "test.entries".');
+        $this->expectExceptionMessage('Multiple row mappings for table "test.entries".');
         $adapter->compileRowSet($schema->table('test.entries'));
     }
 
@@ -315,7 +363,7 @@ final class SchemaRowSetCompilationTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Choose a foreign-key owner or owner columns');
-        new RowMapping(owner: 'parent', ownerColumns: ['parent_id']);
+        new OptimisticRowMapping(owner: 'parent', ownerColumns: ['parent_id']);
     }
 
     public function test_an_unknown_owner_is_rejected_by_the_mapping_consumer(): void
@@ -324,7 +372,7 @@ final class SchemaRowSetCompilationTest extends TestCase
             'items',
             columns: [new ColumnDefinition('id', type: 'text')],
             primaryKey: ['id'],
-            attributes: [new RowMapping(owner: 'parent')],
+            attributes: [new OptimisticRowMapping(owner: 'parent')],
         );
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
 
@@ -384,7 +432,7 @@ final class MappedRowSetsSchema
                     new ColumnDefinition('internal', type: SqlType::fromSql('hstore')),
                 ],
                 primaryKey: ['id'],
-                attributes: [new \stdClass(), new RowMapping()],
+                attributes: [new \stdClass(), new OptimisticRowMapping()],
             ),
         ]);
     }
@@ -401,6 +449,7 @@ final class MappedCollectionsSchema
                 'test.roots',
                 columns: [new ColumnDefinition('id', type: ColumnType::Int32)],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 'test.parents',
@@ -410,7 +459,7 @@ final class MappedCollectionsSchema
                 ],
                 primaryKey: ['root', 'id'],
                 foreignKeys: ['root_reference' => new ForeignKeyDefinition('test.roots', ['root' => 'id'])],
-                attributes: [new RowMapping(owner: 'root_reference', protectAbsentKeys: true)],
+                attributes: [new OptimisticRowMapping(owner: 'root_reference', protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 'test.children',
@@ -427,7 +476,11 @@ final class MappedCollectionsSchema
                         'parent' => 'id',
                     ]),
                 ],
-                attributes: [new RowMapping(owner: 'parent_reference', key: ['root', 'parent', 'id'])],
+                attributes: [new BatchedRowMapping(
+                    owner: 'parent_reference',
+                    singleWriter: true,
+                    key: ['root', 'parent', 'id'],
+                )],
             ),
         ]);
     }
@@ -442,7 +495,7 @@ final class ServiceKeySchema
             'test.records',
             columns: [new ColumnDefinition('id', type: 'integer', codec: 'test.integer')],
             primaryKey: ['id'],
-            attributes: [new RowMapping()],
+            attributes: [new OptimisticRowMapping()],
         )]);
     }
 }
@@ -456,7 +509,7 @@ final class AmbiguousCodecSchema
             'test.ambiguous_codec',
             columns: [new ColumnDefinition('id', type: 'integer', codec: new ScalarCodec())],
             primaryKey: ['id'],
-            attributes: [new RowMapping()],
+            attributes: [new OptimisticRowMapping()],
         )]);
     }
 }
@@ -470,7 +523,7 @@ final class ExplicitCollationSchema
             'test.explicit_collation',
             columns: [new ColumnDefinition('id', type: 'text', constraints: ['COLLATE case_insensitive'])],
             primaryKey: ['id'],
-            attributes: [new RowMapping()],
+            attributes: [new OptimisticRowMapping()],
         )]);
     }
 }
@@ -480,6 +533,6 @@ final class DuplicateEntryRowSet
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
-        return new SchemaDefinition([new TableDefinition('test.entries', attributes: [new RowMapping()])]);
+        return new SchemaDefinition([new TableDefinition('test.entries', attributes: [new OptimisticRowMapping()])]);
     }
 }

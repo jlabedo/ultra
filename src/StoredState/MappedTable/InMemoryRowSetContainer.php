@@ -10,7 +10,7 @@ use Ultra\MappedTable\Exception\UnknownRowSetException;
 /** Exposes manually assembled row sets by Schema table ID. */
 final readonly class InMemoryRowSetContainer implements ContainerInterface
 {
-    /** @param array<string, MappedRowSet> $rowSets */
+    /** @param array<string, BatchedRowSet|OptimisticRowSet> $rowSets */
     public function __construct(
         private array $rowSets,
     ) {}
@@ -20,7 +20,7 @@ final readonly class InMemoryRowSetContainer implements ContainerInterface
         return isset($this->rowSets[$id]);
     }
 
-    public function get(string $id): MappedRowSet
+    public function get(string $id): BatchedRowSet|OptimisticRowSet
     {
         return $this->rowSets[$id] ?? throw new UnknownRowSetException($id);
     }

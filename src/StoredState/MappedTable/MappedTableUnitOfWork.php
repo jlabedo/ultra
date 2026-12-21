@@ -19,7 +19,7 @@ use Ultra\UnitOfWork\UnitOfWorkParticipant;
  */
 final class MappedTableUnitOfWork implements UnitOfWorkParticipant
 {
-    /** @var array<string, MappedRowSet> */
+    /** @var array<string, BatchedRowSet|OptimisticRowSet> */
     private array $rowSets = [];
 
     /** @var Schedule */
@@ -28,7 +28,7 @@ final class MappedTableUnitOfWork implements UnitOfWorkParticipant
     private readonly QueryGuardWork $guards;
 
     /**
-     * @param array<string, MappedRowSet> $rowSets Keyed by row set ID when used with declared dependencies or guards.
+     * @param array<string, BatchedRowSet|OptimisticRowSet> $rowSets Keyed by row set ID when used with declared dependencies or guards.
      * @param Schedule|null $compiledSchedule Supplied by the container compiler.
      * @param list<QueryGuardDefinition>|QueryGuardRules $queryGuards
      */
@@ -57,7 +57,7 @@ final class MappedTableUnitOfWork implements UnitOfWorkParticipant
     }
 
     /** @internal Symfony calls this configurator after the adapter creates a shared row set. */
-    public function register(MappedRowSet $rows): void
+    public function register(BatchedRowSet|OptimisticRowSet $rows): void
     {
         $rows->assertCanEnroll($this->adapter);
         $table = $rows->mappingForCoordination()->table;
@@ -91,7 +91,10 @@ final class MappedTableUnitOfWork implements UnitOfWorkParticipant
     {
         return (
             $this->guards->hasPendingChanges()
-            || array_any($this->rowSets, static fn(MappedRowSet $rowSet): bool => $rowSet->hasPendingChanges())
+            || array_any(
+                $this->rowSets,
+                static fn(BatchedRowSet|OptimisticRowSet $rowSet): bool => $rowSet->hasPendingChanges(),
+            )
         );
     }
 

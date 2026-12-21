@@ -6,10 +6,12 @@ namespace Ultra\MappedTable\Tests\Support;
 
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -37,6 +39,7 @@ abstract class RowSetTestCase extends TestCase
         bool $protectAbsentKeys = false,
         Connection|InMemoryRowDatabase|null $storage = null,
         ?MappedTableAdapter $adapter = null,
+        bool $batched = false,
     ): RowSetFixture {
         if (null === $storage && 'postgres' === $backend) {
             $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
@@ -53,13 +56,14 @@ abstract class RowSetTestCase extends TestCase
             $columnTypes,
             $protectAbsentKeys,
             $adapter,
+            $batched,
         );
         $this->fixtures[] = $fixture;
         return $fixture;
     }
 
-    /** @return array{RowSetFixture, MappedRowSet} */
-    protected function ownedRows(string $backend, bool $protectAbsentKeys = false): array
+    /** @return array{RowSetFixture, OptimisticRowSet|BatchedRowSet} */
+    protected function ownedRows(string $backend, bool $protectAbsentKeys = false, bool $batched = false): array
     {
         $keys = ['tenant', 'owner', 'id'];
         $fixture = $this->fixture($backend, $keys);
@@ -75,7 +79,14 @@ abstract class RowSetTestCase extends TestCase
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: $keys,
-                attributes: [new RowMapping(ownerColumns: ['tenant', 'owner'], protectAbsentKeys: $protectAbsentKeys)],
+                attributes: [
+                    $batched
+                        ? new BatchedRowMapping(ownerColumns: ['tenant', 'owner'])
+                        : new OptimisticRowMapping(
+                            ownerColumns: ['tenant', 'owner'],
+                            protectAbsentKeys: $protectAbsentKeys,
+                        ),
+                ],
             ),
         ]);
         $rows = $fixture->adapter->compileRowSet($schema->table($fixture->tableName))();
@@ -92,6 +103,7 @@ abstract class RowSetTestCase extends TestCase
                 'event_count' => new ColumnDefinition('event_count', type: ColumnType::Int64),
             ],
             protectAbsentKeys: $protectAbsentKeys,
+            batched: true,
         );
     }
 

@@ -17,12 +17,12 @@ use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Attribute\Projection;
@@ -259,9 +259,9 @@ readonly class CompiledMappedProjection
     public function __construct(
         private ProjectionCourseRows $courses,
         #[Autowire(service: ProjectionTablesSchema::COURSES)]
-        private MappedRowSet $courseHistory,
+        private OptimisticRowSet $courseHistory,
         #[Autowire(service: ProjectionTablesSchema::DETAILS)]
-        private MappedRowSet $details,
+        private OptimisticRowSet $details,
         private Connection $connection,
         #[DefineQueryGuard('compiled_projection_courses', [new QueryGuardDependency(
             ProjectionTablesSchema::COURSES,
@@ -299,7 +299,7 @@ final readonly class ProjectionCourseRows
 {
     public function __construct(
         #[Autowire(service: ProjectionTablesSchema::COURSES)]
-        public MappedRowSet $rows,
+        public OptimisticRowSet $rows,
     ) {}
 }
 
@@ -320,7 +320,7 @@ final class ProjectionTablesSchema
                     new ColumnDefinition('name', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::DETAILS,
@@ -329,7 +329,7 @@ final class ProjectionTablesSchema
                     new ColumnDefinition('id', type: ColumnType::Text),
                 ],
                 primaryKey: ['course_id', 'id'],
-                attributes: [new RowMapping(owner: 'owner')],
+                attributes: [new OptimisticRowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::COURSES, ['course_id' => 'id'])],
             ),
             new TableDefinition(
@@ -348,6 +348,6 @@ final class ApplicationMappedProjectionRows
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
-        return new SchemaDefinition([new TableDefinition(ProjectionTablesSchema::APPLICATION, attributes: [new RowMapping()])]);
+        return new SchemaDefinition([new TableDefinition(ProjectionTablesSchema::APPLICATION, attributes: [new OptimisticRowMapping()])]);
     }
 }

@@ -12,6 +12,7 @@ use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\MappedTable\RowWriteMode;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\TextCodec;
@@ -73,7 +74,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $projection,
                 $this->sql->table,
                 null === $owner ? '' : $this->sql->ownerWhere,
-                $this->mapping->singleWriter ? '' : ' ORDER BY ' . $this->sql->keyList,
+                RowWriteMode::SingleWriter === $this->mapping->writeMode ? '' : ' ORDER BY ' . $this->sql->keyList,
             ),
             $this->ownerParams($owner),
         );
@@ -349,7 +350,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      */
     private function writeBatches(array $updates): iterable
     {
-        if (!$this->mapping->singleWriter) {
+        if (RowWriteMode::SingleWriter !== $this->mapping->writeMode) {
             yield from $this->groupConsecutive($updates);
 
             return;
@@ -388,7 +389,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $mixedInsert = false;
         foreach ($updates as $index => $update) {
             $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
-            $hasExpressions = [] !== $update->expressions || [] !== $update->expectedExpressions;
+            $hasExpressions = [] !== $update->expressions;
             // An isolated update takes the single-row path and needs no batch expression SQL.
             if (
                 $hasExpressions
@@ -484,11 +485,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     private function hasUpdateExpressions(?RowUpdatePlan $update): bool
     {
-        return (
-            null !== $update
-            && RowUpdatePlan::MODE_UPDATE === $update->mode
-            && ([] !== $update->expressions || [] !== $update->expectedExpressions)
-        );
+        return null !== $update && RowUpdatePlan::MODE_UPDATE === $update->mode && [] !== $update->expressions;
     }
 
     private function batchKey(RowUpdatePlan $update, ?PostgresUpdateExpressions $expressions): string
@@ -496,11 +493,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         if (RowUpdatePlan::MODE_INSERT === $update->mode || RowUpdatePlan::MODE_DELETE === $update->mode) {
             return serialize([$update->mode, $update->allowMissing]);
         }
-        if (
-            !$this->mapping->singleWriter
-            && RowUpdatePlan::MODE_REPLACE === $update->mode
-            && [] !== $update->expectedColumns
-        ) {
+        if (RowUpdatePlan::MODE_REPLACE === $update->mode && [] !== $update->expectedColumns) {
             return serialize([$update->mode, $update->key->fingerprint()]);
         }
 
@@ -508,15 +501,14 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $incremented = array_keys($update->increments);
         // The delete half of a replacement uses its own predicates for each row.
         $expected = RowUpdatePlan::MODE_UPDATE === $update->mode ? array_keys($update->expectedColumns) : [];
-        if ($this->mapping->singleWriter) {
+        if (RowWriteMode::SingleWriter === $this->mapping->writeMode) {
             sort($assigned, SORT_STRING);
             sort($incremented, SORT_STRING);
-            sort($expected, SORT_STRING);
         }
 
         $key = [$update->mode, $update->allowMissing, $assigned, $incremented, $expected];
         if (null !== $expressions) {
-            $key[] = [$expressions->assignments, $expressions->predicates, $expressions->placeholders];
+            $key[] = [$expressions->assignments, $expressions->placeholders];
         }
 
         return serialize($key);
@@ -540,14 +532,13 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         );
         $render = static fn(ColumnExpression $expression): string => $expression->sql($quote, $bindColumn, $bind);
         $assignments = $update->expressions;
-        if ($this->mapping->singleWriter) {
+        if (RowWriteMode::SingleWriter === $this->mapping->writeMode) {
             ksort($assignments, SORT_STRING);
         }
 
         $assignmentSql = array_map($render, $assignments);
-        $predicateSql = array_map($render, $update->expectedExpressions);
 
-        return new PostgresUpdateExpressions($assignmentSql, $predicateSql, $placeholders, $values);
+        return new PostgresUpdateExpressions($assignmentSql, $placeholders, $values);
     }
 
     /** @param list<RowUpdatePlan> $updates */
@@ -746,7 +737,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             foreach ($expressions[0]->assignments as $column => $expression) {
                 $set[] = $this->quoteColumn($column) . ' = ' . $expression;
             }
-            array_push($where, ...$expressions[0]->predicates);
             foreach ($expressions[0]->placeholders as $alias => $placeholder) {
                 $aliases[] = $alias;
                 $placeholders[] = $placeholder;
@@ -800,7 +790,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      */
     private function lockAbsentKeys(array $updates): void
     {
-        if ($this->mapping->singleWriter || !$this->mapping->protectAbsentKeys) {
+        if (RowWriteMode::OptimisticWithAbsenceChecks !== $this->mapping->writeMode) {
             return;
         }
 
@@ -863,12 +853,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 array_push($params, ...$whereParams);
             }
             $matched = $this->connection->fetchAllAssociative(
-                sprintf(
-                    'SELECT 1 FROM %s WHERE %s%s',
-                    $this->sql->table,
-                    implode(' OR ', $branches),
-                    $this->mapping->singleWriter ? '' : ' FOR SHARE',
-                ),
+                sprintf('SELECT 1 FROM %s WHERE %s FOR SHARE', $this->sql->table, implode(' OR ', $branches)),
                 $params,
             );
             if (count($matched) !== count($present)) {
@@ -939,12 +924,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     private function assertExpectedRowKeys(RowMembershipPlan $membership): void
     {
-        if (!$this->mapping->singleWriter) {
-            $this->connection->executeStatement('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
-                $this->tableName,
-                $this->membershipLockKey($membership),
-            ]);
-        }
+        $this->connection->executeStatement('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', [
+            $this->tableName,
+            $this->membershipLockKey($membership),
+        ]);
 
         $this->assertMatchingMembership($membership, $this->rows($this->keyColumns(), $membership->owner));
     }
@@ -952,9 +935,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     /** @param list<RowMembershipPlan> $batch */
     private function assertExpectedOwnerRows(array $batch): void
     {
-        if (!$this->mapping->singleWriter) {
-            $this->lockExpectedOwners($batch);
-        }
+        $this->lockExpectedOwners($batch);
 
         $aliases = ['position'];
         $types = ['-1'];
@@ -1110,9 +1091,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         foreach ($update->expectedColumns as $column => $value) {
             $where[] = $this->sql->columns[$column]['compare'];
             $params[] = $this->encodeColumnValue($column, $value);
-        }
-        foreach ($update->expectedExpressions as $expression) {
-            $where[] = $this->expressionSql($expression, $params);
         }
 
         return [$where, $params];

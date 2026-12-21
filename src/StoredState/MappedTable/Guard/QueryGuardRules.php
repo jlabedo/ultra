@@ -50,6 +50,12 @@ final readonly class QueryGuardRules
                     $name,
                     $dependency->rowSet,
                 ));
+                if (!$mapping->writeMode->isOptimistic()) {
+                    throw new \InvalidArgumentException(sprintf(
+                        'Query guards require an OptimisticRowMapping for "%s".',
+                        $mapping->table,
+                    ));
+                }
                 $valueColumn = $mapping->column($dependency->valueColumn);
                 if (
                     true === $valueColumn->nullable

@@ -7,7 +7,7 @@ namespace MappedTableSymfonyExample;
 use Doctrine\DBAL\Connection;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -18,9 +18,9 @@ final readonly class WorkshopRegistration
     public function __construct(
         private UnitOfWork $unitOfWork,
         #[Autowire(service: WorkshopSchema::WORKSHOPS)]
-        private MappedRowSet $workshops,
+        private OptimisticRowSet $workshops,
         #[Autowire(service: WorkshopSchema::RESERVATIONS)]
-        private MappedRowSet $reservations,
+        private OptimisticRowSet $reservations,
         #[Autowire(service: QueryGuard::class . '.' . self::CAPACITY_GUARD)]
         private QueryGuard $capacityGuard,
         private Connection $connection,

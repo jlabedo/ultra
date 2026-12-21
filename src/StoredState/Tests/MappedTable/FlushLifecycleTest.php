@@ -7,9 +7,11 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RecordingRowSetStorage;
@@ -22,10 +24,12 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class FlushLifecycleTest extends RowSetTestCase
 {
-    public function test_known_projections_skip_storage_but_optional_updates_need_presence(): void
+    #[TestWith([false], 'optimistic')]
+    #[TestWith([true], 'batched')]
+    public function test_known_projections_skip_storage_but_optional_updates_need_presence(bool $batched): void
     {
         $storage = new RecordingRowSetStorage();
-        [$rows] = $storage->assemble();
+        [$rows] = $storage->assemble($batched);
         $row = $rows->withKey('a')->setColumn('status', null);
         $rows->withKey('b')->upsert()->setColumn('status', 'ready');
         static::assertSame(['status' => null], $row->get(['status']));
@@ -76,7 +80,12 @@ final class FlushLifecycleTest extends RowSetTestCase
         $connection = DriverManager::getConnection(['driver' => 'pdo_pgsql', 'host' => '127.0.0.1', 'port' => 1]);
         $adapter = new PostgresMappedTableAdapter($connection);
         $rows = $adapter->compileRowSet(
-            new TableDefinition('documents', columns: [new ColumnDefinition('id', type: 'text')], primaryKey: ['id']),
+            new TableDefinition(
+                'documents',
+                columns: [new ColumnDefinition('id', type: 'text')],
+                primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
+            ),
         )();
         $rows->withKey('clé')->insert();
 

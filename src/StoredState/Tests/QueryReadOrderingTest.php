@@ -9,8 +9,9 @@ use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\Exception\UnknownQueryGuardException;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
@@ -176,7 +177,7 @@ final class QueryReadOrderingTest extends StateStoreTestCase
         static::assertTrue($guard->observe('acme', static fn(): bool => true));
     }
 
-    /** @return array{InMemoryRowDatabase, MappedRowSet, MappedRowSet, MappedTableUnitOfWork, QueryGuard} */
+    /** @return array{InMemoryRowDatabase, OptimisticRowSet, OptimisticRowSet, MappedTableUnitOfWork, QueryGuard} */
     private function fixture(bool $numeric = false): array
     {
         $database = new InMemoryRowDatabase();
@@ -261,6 +262,7 @@ final class QueryReadSchema
                     new ColumnDefinition('note', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::NOTES,
@@ -269,6 +271,7 @@ final class QueryReadSchema
                     new ColumnDefinition('text', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

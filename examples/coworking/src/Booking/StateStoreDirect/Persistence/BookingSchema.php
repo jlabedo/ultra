@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Booking\StateStoreDirect\Persistence;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -45,7 +45,7 @@ final class BookingSchema
                     ]),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
                 foreignKeys: [
                     'cw_direct_bookings_room_id_fkey' => new ForeignKeyDefinition(
                         self::ROOMS,
@@ -72,7 +72,7 @@ final class BookingSchema
                     new ColumnDefinition('monthly_minutes', type: ColumnType::Int32),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::MEMBERS,
@@ -82,7 +82,7 @@ final class BookingSchema
                     new ColumnDefinition('email', type: ColumnType::Text, constraints: ['UNIQUE']),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
                 foreignKeys: [
                     'cw_direct_members_company_id_fkey' => new ForeignKeyDefinition(
                         self::COMPANIES,
@@ -98,7 +98,7 @@ final class BookingSchema
                     new ColumnDefinition('name', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

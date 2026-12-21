@@ -25,7 +25,7 @@ final class BufferedMembership
 
     /**
      * @param list<MappedKey> $keys
-     * @param list<BufferedRowUpdate> $updates
+     * @param list<OptimisticRowUpdate> $updates
      */
     public function expect(array $keys, array $updates): void
     {
@@ -69,7 +69,7 @@ final class BufferedMembership
             ksort($written, SORT_STRING);
             $this->expected = array_values($committed);
             foreach ($written as $update) {
-                $update->preserveAbsenceExpectation();
+                $update->preservePresenceExpectation();
                 $this->ignored[] = $update->key;
             }
 
@@ -89,7 +89,7 @@ final class BufferedMembership
     }
 
     /**
-     * @param iterable<BufferedRowUpdate> $updates
+     * @param iterable<OptimisticRowUpdate|BatchedRowUpdate> $updates
      * @return array<string, MappedKey>|null
      */
     public function retained(iterable $updates): ?array

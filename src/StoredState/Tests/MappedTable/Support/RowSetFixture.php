@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -28,14 +30,14 @@ use Ultra\UnitOfWork\UnitOfWorkParticipant;
 /** Storage setup and independent committed reads; assertions stay in the guarantee suites. */
 final class RowSetFixture
 {
-    public MappedRowSet $rows {
+    public OptimisticRowSet|BatchedRowSet $rows {
         get => $this->defaultRows ??= $this->newRows();
     }
 
-    private ?MappedRowSet $defaultRows = null;
+    private OptimisticRowSet|BatchedRowSet|null $defaultRows = null;
     public readonly MappedTableAdapter $adapter;
     private readonly TableDefinition $definition;
-    /** @var \WeakMap<MappedRowSet, MappedTableUnitOfWork> */
+    /** @var \WeakMap<OptimisticRowSet|BatchedRowSet, MappedTableUnitOfWork> */
     private \WeakMap $units;
 
     /**
@@ -49,6 +51,7 @@ final class RowSetFixture
         array $columnTypes = [],
         private readonly bool $protectAbsentKeys = false,
         ?MappedTableAdapter $adapter = null,
+        private readonly bool $batched = false,
     ) {
         $types = array_replace(
             array_fill_keys($keyColumns, ColumnType::Text)
@@ -88,16 +91,16 @@ final class RowSetFixture
         ?MappedTableAdapter $adapter = null,
         bool $singleWriter = false,
         array $scope = [],
-    ): MappedRowSet {
+    ): OptimisticRowSet|BatchedRowSet {
         $table = new TableDefinition(
             $this->tableName,
             columns: $this->definition->columns,
             primaryKey: $this->keyColumns,
-            attributes: [new RowMapping(
-                scope: $scope,
-                singleWriter: $singleWriter,
-                protectAbsentKeys: $this->protectAbsentKeys,
-            )],
+            attributes: [
+                $singleWriter || $this->batched
+                    ? new BatchedRowMapping(scope: $scope, singleWriter: $singleWriter)
+                    : new OptimisticRowMapping(scope: $scope, protectAbsentKeys: $this->protectAbsentKeys),
+            ],
         );
 
         return ($adapter ?? $this->adapter)->compileRowSet($table)();
@@ -159,16 +162,19 @@ final class RowSetFixture
         return $row;
     }
 
-    public function unit(?MappedRowSet $rows = null): MappedTableUnitOfWork
+    public function unit(OptimisticRowSet|BatchedRowSet|null $rows = null): MappedTableUnitOfWork
     {
         $rows ??= $this->rows;
 
         return $this->units[$rows] ??= new MappedTableUnitOfWork([$this->tableName => $rows], $this->adapter);
     }
 
-    public function flush(UnitOfWork|UnitOfWorkParticipant|MappedRowSet|null $rows = null): void
+    public function flush(UnitOfWork|UnitOfWorkParticipant|OptimisticRowSet|BatchedRowSet|null $rows = null): void
     {
-        $unit = null === $rows || $rows instanceof MappedRowSet ? $this->unit($rows) : $rows;
+        $unit =
+            null === $rows || $rows instanceof OptimisticRowSet || $rows instanceof BatchedRowSet
+                ? $this->unit($rows)
+                : $rows;
         $this->storage->beginTransaction();
         try {
             $unit->flush();

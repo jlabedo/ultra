@@ -16,13 +16,14 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\FlushSqlSnapshot;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -48,7 +49,7 @@ final class SqlInspectionTest extends TestCase
         require_once dirname(__DIR__, 4) . '/examples/mapped-table-sql/bootstrap.php';
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
-            static::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to inspect MappedRowSet SQL.');
+            static::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to inspect OptimisticRowSet SQL.');
         }
         $this->dsn = $dsn;
         $this->trace = new SqlTrace();
@@ -80,7 +81,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('name', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(scope: ['tenant', 'region'])],
+                attributes: [new OptimisticRowMapping(scope: ['tenant', 'region'])],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['products' => $rows], $adapter);
@@ -123,7 +124,7 @@ final class SqlInspectionTest extends TestCase
 
     #[TestWith([false], 'default')]
     #[TestWith([true], 'single writer')]
-    public function test_single_writer_flush_skips_lock_ordering_and_observation_locks(bool $singleWriter): void
+    public function test_single_writer_flush_preserves_write_order_without_observation_locks(bool $singleWriter): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE single_writer_rows (id TEXT PRIMARY KEY, status TEXT)');
         $this->connection->insert('single_writer_rows', ['id' => 'present', 'status' => 'ready']);
@@ -136,14 +137,11 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(singleWriter: $singleWriter, protectAbsentKeys: true)],
+                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);
 
-        $rows->expectSameRowKeys(['present']);
-        $rows->withKey('present')->expectColumnValue('status', 'ready');
-        $rows->withKey('absent')->expectAbsent();
         $rows->withKey('b')->upsert()->setColumn('status', 'second');
         $rows->withKey('a')->upsert()->setColumn('status', 'first');
         $this->trace->clear();
@@ -154,17 +152,9 @@ final class SqlInspectionTest extends TestCase
             static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
         ));
         $sql = implode("\n", array_column($queries, 'sql'));
-        if ($singleWriter) {
-            static::assertCount(4, $queries);
-            static::assertStringNotContainsString('pg_advisory_xact_lock', $sql);
-            static::assertStringNotContainsString('FOR SHARE', $sql);
-            static::assertStringNotContainsString('ORDER BY', $sql);
-        } else {
-            static::assertCount(6, $queries);
-            static::assertStringContainsString('pg_advisory_xact_lock', $sql);
-            static::assertStringContainsString('FOR SHARE', $sql);
-            static::assertStringContainsString('ORDER BY "id"', $sql);
-        }
+        static::assertCount(1, $queries);
+        static::assertStringNotContainsString('pg_advisory_xact_lock', $sql);
+        static::assertStringNotContainsString('FOR SHARE', $sql);
         $upsert = array_last($queries);
         static::assertStringStartsWith('INSERT', $upsert->sql);
         static::assertSame(
@@ -202,28 +192,22 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
 
-        $rows
-            ->withKey('a')
-            ->expectColumnValues(['status' => 'old', 'note' => null])
-            ->setColumns([
-                'status' => 'updated-a',
-                'note' => 'note-a',
-            ]);
+        $rows->withKey('a')->setColumns([
+            'status' => 'updated-a',
+            'note' => 'note-a',
+        ]);
         $rows->withKey('b')->insert()->setColumns(['status' => 'inserted-b', 'note' => 'note-b']);
         $rows->withKey('c')->upsert()->incrementColumn('units', -2);
         $rows->withKey('d')->upsert()->setColumns(['status' => 'upserted-d', 'note' => 'note-d']);
-        $rows
-            ->withKey('e')
-            ->expectColumnValues(['note' => 'before', 'status' => 'old'])
-            ->setColumns([
-                'note' => null,
-                'status' => 'updated-e',
-            ]);
+        $rows->withKey('e')->setColumns([
+            'note' => null,
+            'status' => 'updated-e',
+        ]);
         $rows->withKey('f')->insert()->setColumns(['note' => 'note-f', 'status' => 'inserted-f']);
         $rows->withKey('g')->upsert()->incrementColumn('units', 3);
         $rows->withKey('h')->upsert()->setColumns(['note' => null, 'status' => 'upserted-h']);
@@ -264,6 +248,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('note', type: 'text', nullable: true, defaultExpression: "'generated'"),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['plain_records' => $rows], $adapter);
@@ -304,6 +289,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['plain_stock' => $rows], $adapter);
@@ -340,13 +326,13 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['lists' => $rows], $adapter);
         $this->trace->clear();
         foreach (['a', 'b'] as $id) {
-            $rows->withKey($id)->appendJsonValue('payload', $id)->insertIfAbsent();
+            $rows->withKey($id)->insertIfAbsent()->appendJsonValue('payload', $id);
         }
         $rows
             ->withKey('c')
@@ -381,6 +367,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('payload', type: 'jsonb'),
                 ],
                 primaryKey: ['id'],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
@@ -419,6 +406,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('payload', type: 'jsonb', nullable: true),
                 ],
                 primaryKey: ['tenant', 'id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
@@ -476,31 +464,26 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['conditional_rows' => $rows], $adapter);
-        $conditional = static function (
-            string $id,
-            string $status,
-            int $delta,
-            RowCondition $threshold,
-            int $result,
-        ) use ($rows): void {
+        $conditional = static function (string $id, string $status, int $delta, RowCondition $threshold) use (
+            $rows,
+        ): void {
             $rows
                 ->withKey($id)
                 ->incrementColumn('units', $delta, when: RowCondition::equals('status', $status))
                 ->incrementColumn('units', 1, when: $threshold)
-                ->expectColumnValue('units', $result)
                 ->setColumn('status', 'done');
         };
-        $conditional('a', 'draft', 2, RowCondition::atLeast('units', 4), 5);
-        $conditional('b', 'draft', 7, RowCondition::atLeast('units', 3), 4);
+        $conditional('a', 'draft', 2, RowCondition::atLeast('units', 4));
+        $conditional('b', 'draft', 7, RowCondition::atLeast('units', 3));
         $rows->withKey('c')->incrementColumn('units', 2);
         $rows->withKey('d')->incrementColumn('units', -2);
-        $conditional('e', 'draft', 3, RowCondition::atLeast('units', 9), 4);
-        $conditional('f', 'queue', 1, RowCondition::atLeast('units', 6), 7);
-        $conditional('g', 'draft', 1, RowCondition::equals('units', 5), 4);
+        $conditional('e', 'draft', 3, RowCondition::atLeast('units', 9));
+        $conditional('f', 'queue', 1, RowCondition::atLeast('units', 6));
+        $conditional('g', 'draft', 1, RowCondition::equals('units', 5));
 
         $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
 
@@ -546,6 +529,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('note', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['conflicting_rows' => $rows], $adapter);
@@ -570,7 +554,7 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('optimistic-conflict.rollback');
     }
 
-    public function test_single_writer_batches_conditional_deletes_and_replacements_with_rollback(): void
+    public function test_single_writer_batches_strict_deletes_and_replacements_with_rollback(): void
     {
         $this->connection->executeStatement(
             "CREATE TEMP TABLE replaced_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT DEFAULT 'default')",
@@ -589,26 +573,21 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('note', type: 'text', nullable: true, defaultExpression: "'default'"),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(singleWriter: true)],
+                attributes: [new BatchedRowMapping(singleWriter: true)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['replaced_rows' => $rows], $adapter);
-        $buffer = static function (string $expectedNote) use ($rows): void {
-            $rows->withKey('a')->expectColumnValue('status', 'old')->delete();
-            $rows->withKey('b')->expectColumnValue('note', 'note')->delete();
-            $rows->withKey('c')->expectColumnValue('status', 'old')->delete()->insert()->setColumn('status', 'new-c');
-            $rows
-                ->withKey('d')
-                ->expectColumnValue('note', $expectedNote)
-                ->delete()
-                ->insert()
-                ->setColumn('status', 'new-d');
+        $buffer = static function (string $replacementKey) use ($rows): void {
+            $rows->withKey('a')->delete();
+            $rows->withKey('b')->delete();
+            $rows->withKey('c')->delete()->insert()->setColumn('status', 'new-c');
+            $rows->withKey($replacementKey)->delete()->insert()->setColumn('status', 'new-d');
         };
 
         $buffer('incorrect');
         try {
             $this->connection->transactional($unit->flush(...));
-            static::fail('Expected the replacement batch to enforce the individual condition.');
+            static::fail('Expected the replacement batch to require every initial row.');
         } catch (ConcurrencyException) {
             static::assertSame(
                 ['a', 'b', 'c', 'd'],
@@ -616,7 +595,7 @@ final class SqlInspectionTest extends TestCase
             );
         }
         $unit->clear();
-        $buffer('note');
+        $buffer('d');
         $this->trace->clear();
         $this->connection->transactional($unit->flush(...));
 
@@ -634,7 +613,7 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_single_writer_checks_and_reconciles_multiple_owners_in_batches(): void
+    public function test_single_writer_reconciles_multiple_owners_in_batches(): void
     {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE reconciled_rows (owner TEXT, id TEXT, PRIMARY KEY (owner, id))',
@@ -652,25 +631,19 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('id', type: 'text'),
                 ],
                 primaryKey: ['owner', 'id'],
-                attributes: [new RowMapping(ownerColumns: ['owner'], singleWriter: true)],
+                attributes: [new BatchedRowMapping(ownerColumns: ['owner'], singleWriter: true)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['reconciled_rows' => $rows], $adapter);
-        $rows->expectSameRowKeysForOwner(['owner' => 'a'], [
-            ['owner' => 'a', 'id' => 'keep'],
-            ['owner' => 'a', 'id' => 'remove'],
-        ]);
-        $rows->expectSameRowKeysForOwner(['owner' => 'b'], [['owner' => 'b', 'id' => 'remove']]);
         $rows->reconcileForOwner(['owner' => 'a'], [new MappedRow(['owner' => 'a', 'id' => 'keep'], [])]);
         $rows->reconcileForOwner(['owner' => 'b'], []);
         $this->trace->clear();
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(3, $sql);
-        static::assertStringStartsWith('SELECT requested.position', $sql[0]);
-        static::assertStringStartsWith('DELETE', $sql[1]);
-        static::assertStringStartsWith('INSERT', $sql[2]);
+        static::assertCount(2, $sql);
+        static::assertStringStartsWith('DELETE', $sql[0]);
+        static::assertStringStartsWith('INSERT', $sql[1]);
         static::assertSame(
             [['a', 'keep'], ['c', 'keep']],
             $this->connection->fetchAllNumeric('SELECT owner, id FROM reconciled_rows ORDER BY owner, id'),
@@ -694,6 +667,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('payload', type: ColumnType::Jsonb, nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new BatchedRowMapping()],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('stock'))();
@@ -703,16 +677,8 @@ final class SqlInspectionTest extends TestCase
         $rows->withKey('a')->upsert()->incrementColumn('units', -2)->incrementColumn('event_count', 1);
         $rows->withKey('a')->incrementColumn('units', -1);
         $rows->withKey('b')->upsert()->incrementColumn('event_count', 1)->incrementColumn('units', 2);
-        $rows
-            ->withKey('c')
-            ->expectColumnValue('payload', null)
-            ->setColumn('tags', ['one'])
-            ->incrementColumn('units', 3);
-        $rows
-            ->withKey('d')
-            ->expectColumnValue('payload', null)
-            ->incrementColumn('units', -4)
-            ->setColumn('tags', ['two', 'three']);
+        $rows->withKey('c')->setColumn('tags', ['one'])->incrementColumn('units', 3);
+        $rows->withKey('d')->incrementColumn('units', -4)->setColumn('tags', ['two', 'three']);
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
@@ -720,7 +686,7 @@ final class SqlInspectionTest extends TestCase
         static::assertStringStartsWith('INSERT', $sql[0]);
         static::assertStringContainsString('VALUES (?, ?, ?), (?, ?, ?)', $sql[0]);
         static::assertStringStartsWith('UPDATE', $sql[1]);
-        static::assertStringContainsString('VALUES (?::text, ?::text[], ?::bigint, ?::jsonb)', $sql[1]);
+        static::assertStringContainsString('VALUES (?::text, ?::text[], ?::bigint)', $sql[1]);
         static::assertSame(
             [
                 ['id' => 'a', 'units' => 17, 'event_count' => 2, 'tags' => null],
@@ -765,6 +731,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('recorded', type: SqlType::timestamp(3), nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['conditional_types' => $rows], $adapter);
@@ -892,7 +859,7 @@ final class SqlInspectionTest extends TestCase
         static::assertCount(1, $this->trace->entries());
     }
 
-    private function ownerReadRows(): MappedRowSet
+    private function ownerReadRows(): OptimisticRowSet
     {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE owner_read_rows (owner_id TEXT, id TEXT, status TEXT, PRIMARY KEY (owner_id, id))',
@@ -907,7 +874,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['owner_id', 'id'],
-                attributes: [new RowMapping(ownerColumns: ['owner_id'])],
+                attributes: [new OptimisticRowMapping(ownerColumns: ['owner_id'])],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('owner_read_rows'))();
@@ -948,7 +915,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('id', type: 'text'),
                 ],
                 primaryKey: ['tenant', 'owner_id', 'id'],
-                attributes: [new RowMapping(ownerColumns: ['tenant', 'owner_id'])],
+                attributes: [new OptimisticRowMapping(ownerColumns: ['tenant', 'owner_id'])],
             ),
         )();
         $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
@@ -985,6 +952,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('observed_uuids'))();
@@ -1064,7 +1032,7 @@ final class SqlInspectionTest extends TestCase
     public function test_deletes_with_different_expectations_share_one_statement(): void
     {
         $inspection = new Inspector($this->connection, $this->trace)->run(
-            new Scenario(static function (MappedRowSet $rows): void {
+            new Scenario(static function (OptimisticRowSet $rows): void {
                 $rows->withKey('a')->expectColumnValue('status', 'pending')->delete();
                 $rows->withKey('b')->expectColumnValue('note', null)->delete();
                 $rows->withKey('c')->delete();
@@ -1086,7 +1054,7 @@ final class SqlInspectionTest extends TestCase
     {
         $error = new \RuntimeException('Decision failed.');
         $inspector = new Inspector($this->connection, $this->trace);
-        $inspection = $inspector->run(new Scenario(static function (MappedRowSet $rows) use ($error): void {
+        $inspection = $inspector->run(new Scenario(static function (OptimisticRowSet $rows) use ($error): void {
             $rows->withKey('a')->insert()->setColumn('status', 'pending');
             throw $error;
         }));
@@ -1094,7 +1062,7 @@ final class SqlInspectionTest extends TestCase
         static::assertCount(1, $inspection->plan->rowUpdates);
         static::assertSame([], $this->scenarioEntries($inspection));
         $this->assertCleanedUp($inspection);
-        $next = $inspector->run(new Scenario(static function (MappedRowSet $rows): void {
+        $next = $inspector->run(new Scenario(static function (OptimisticRowSet $rows): void {
             $rows->withKey('next')->insert()->setColumn('status', 'active');
         }));
         static::assertTrue($next->succeeded());
@@ -1122,7 +1090,7 @@ final class SqlInspectionTest extends TestCase
     public function test_a_scenario_can_declare_a_column_added_during_setup(): void
     {
         $inspection = new Inspector($this->connection, $this->trace)->run(new Scenario(
-            static function (MappedRowSet $rows): void {
+            static function (OptimisticRowSet $rows): void {
                 $row = $rows->withKey('a');
                 static::assertSame(['attempts' => 0], $row->observe(['attempts']));
                 $row->setColumn('attempts', 1);

@@ -18,7 +18,7 @@ final class BufferedViewTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_json_object_assignments_compose_in_call_order_and_preserve_numeric_property_names(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'doc']);
         $row = $fixture
             ->rows
@@ -32,12 +32,7 @@ final class BufferedViewTest extends RowSetTestCase
         $fixture->flush();
         static::assertEquals(['payload' => $expected], $fixture->stored('doc', ['payload']));
 
-        $fixture
-            ->rows
-            ->withKey('doc')
-            ->incrementJsonKey('payload', '0', 1)
-            ->expectColumnValue('payload', (object) ['0' => 5])
-            ->setColumn('payload', ['finished' => true]);
+        $fixture->rows->withKey('doc')->incrementJsonKey('payload', '0', 1)->setColumn('payload', ['finished' => true]);
         $fixture->flush();
         static::assertSame(['payload' => ['finished' => true]], $fixture->stored('doc', ['payload']));
     }
@@ -45,7 +40,7 @@ final class BufferedViewTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_conditional_values_are_visible_in_owner_and_grouped_projections(string $backend): void
     {
-        [$fixture, $rows] = $this->ownedRows($backend);
+        [$fixture, $rows] = $this->ownedRows($backend, batched: true);
         $owner = ['tenant' => 'shop', 'owner' => 'order'];
         $key = new MappedKey($owner + ['id' => 'row']);
         $fixture->seed($key->values + ['status' => null, 'note' => 'old']);
@@ -73,7 +68,7 @@ final class BufferedViewTest extends RowSetTestCase
         static::assertSame(['units' => 16, 'event_count' => 9], $row->get(['units', 'event_count']));
 
         $row->setColumns(['units' => 10, 'event_count' => 2])->incrementColumn('event_count', -1);
-        static::assertSame(['units' => 10, 'event_count' => 1], $row->observe(['units', 'event_count']));
+        static::assertSame(['units' => 10, 'event_count' => 1], $row->get(['units', 'event_count']));
         $new = $fixture
             ->rows
             ->withKey('new')

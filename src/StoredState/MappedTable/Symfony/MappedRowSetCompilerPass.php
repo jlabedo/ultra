@@ -9,7 +9,6 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MappedTable\MappedColumn;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetCompiler;
 use Ultra\MappedTable\MappedRowSetMapping;
 use Ultra\MappedTable\MappedRowSetMetadata;
@@ -18,7 +17,7 @@ use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\Plan\RowSetDependencies;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\RowMappings;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\Codec\BooleanCodec;
@@ -44,7 +43,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
     {
         $scopes = [];
         foreach (self::schema($container)->tables as $table) {
-            $mapping = RowMapping::forTable($table);
+            $mapping = RowMappings::forTable($table);
             if (null === $mapping || [] === $mapping->scope) {
                 continue;
             }
@@ -66,7 +65,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $schema = self::schema($container);
-        $tables = RowMapping::tablesIn($schema);
+        $tables = RowMappings::tablesIn($schema);
         if ([] === $tables) {
             $container->setParameter(self::MAPPINGS, []);
 
@@ -131,17 +130,16 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->nonKeyColumns,
                 $mapping->keyColumnSet,
                 $mapping->ownerColumnSet,
-                $mapping->singleWriter,
+                $mapping->writeMode,
                 $mapping->scopeColumns,
                 $mapping->foreignKeyTargets,
-                $mapping->protectAbsentKeys,
                 $mapping->scopeColumnSet,
                 $mapping->unscopedKey,
                 $mapping->incrementableColumnSet,
             ]);
             $rowSet = $postgres
                 ? $this->postgresRowSet($container, $mapping, $metadata, $serviceKeys)
-                : new Definition(MappedRowSet::class)->setFactory([
+                : new Definition($mapping->rowSetClass())->setFactory([
                     new Reference(MappedTableAdapter::class),
                     'createDefined',
                 ])->setArguments([$metadata]);
@@ -254,7 +252,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             ],
         ));
 
-        return new Definition(MappedRowSet::class)->setFactory([
+        return new Definition($mapping->rowSetClass())->setFactory([
             new Reference(MappedTableAdapter::class),
             'createCompiled',
         ])->setArguments([] === $serviceKeys ? [$metadata, $compiledSql] : [$metadata, $compiledSql, $serviceKeys]);

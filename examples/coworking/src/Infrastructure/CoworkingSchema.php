@@ -10,7 +10,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -39,7 +39,7 @@ final readonly class CoworkingSchema
                     new ColumnDefinition('member_id', type: ColumnType::Text, constraints: ['UNIQUE']),
                 ],
                 primaryKey: ['email'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

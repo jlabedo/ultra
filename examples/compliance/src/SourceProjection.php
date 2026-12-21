@@ -11,8 +11,8 @@ use ComplianceExample\Refresh\QualificationRequirements;
 use ComplianceExample\Refresh\SubjectEvidence;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Ultra\CacheRefresh\Invalidations;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
 
@@ -23,9 +23,9 @@ final readonly class SourceProjection
 
     public function __construct(
         #[Autowire(service: ComplianceSchema::EVIDENCE)]
-        private MappedRowSet $evidence,
+        private BatchedRowSet $evidence,
         #[Autowire(service: ComplianceSchema::QUALIFICATIONS)]
-        private MappedRowSet $qualifications,
+        private BatchedRowSet $qualifications,
         private Invalidations $tags,
     ) {}
 

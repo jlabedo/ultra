@@ -9,8 +9,8 @@ use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\Exception\UnknownQueryGuardException;
 use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
@@ -27,7 +27,7 @@ final class QueryGuardWork
     /** @var list<array{name: ?string, query: \Closure(): mixed, expected: mixed}> */
     private array $observations = [];
 
-    /** @var array<string, MappedRowSet> */
+    /** @var array<string, OptimisticRowSet> */
     private array $resolved = [];
 
     private bool $replaying = false;
@@ -37,15 +37,15 @@ final class QueryGuardWork
         private readonly ContainerInterface $rowSets,
     ) {}
 
-    private function rowSet(string $definition): MappedRowSet
+    private function rowSet(string $definition): OptimisticRowSet
     {
         if (isset($this->resolved[$definition])) {
             return $this->resolved[$definition];
         }
 
         $rows = $this->rowSets->get($definition);
-        if (!$rows instanceof MappedRowSet) {
-            throw new \LogicException(sprintf('Expected a mapped row set for "%s".', $definition));
+        if (!$rows instanceof OptimisticRowSet) {
+            throw new \LogicException(sprintf('Expected an OptimisticRowSet for "%s".', $definition));
         }
 
         return $this->resolved[$definition] = $rows;

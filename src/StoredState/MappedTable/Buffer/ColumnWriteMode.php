@@ -10,4 +10,5 @@ enum ColumnWriteMode
     case NORMAL;
     case IF_PRESENT;
     case INSERT_DEFAULTS;
+    case SKIP_DEFAULTS;
 }

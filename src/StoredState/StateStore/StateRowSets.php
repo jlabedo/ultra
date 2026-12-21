@@ -7,15 +7,15 @@ namespace Ultra\StateStore;
 use Psr\Container\ContainerInterface;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowHandle;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowHandle;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal The coordinated row sets used by StateStore views. */
 final class StateRowSets
 {
-    /** @var array<string, MappedRowSet> */
+    /** @var array<string, OptimisticRowSet> */
     private array $resolved = [];
 
     public function __construct(
@@ -23,15 +23,15 @@ final class StateRowSets
         private readonly ?MappedTableUnitOfWork $unitOfWork,
     ) {}
 
-    private function resolve(string $id): MappedRowSet
+    private function resolve(string $id): OptimisticRowSet
     {
         if (isset($this->resolved[$id])) {
             return $this->resolved[$id];
         }
 
         $rows = $this->tables->get($id);
-        if (!$rows instanceof MappedRowSet) {
-            throw new \LogicException(sprintf('Expected a mapped row set for "%s".', $id));
+        if (!$rows instanceof OptimisticRowSet) {
+            throw new \LogicException(sprintf('Expected an OptimisticRowSet for "%s".', $id));
         }
 
         return $this->resolved[$id] = $rows;
@@ -47,7 +47,7 @@ final class StateRowSets
         );
     }
 
-    public function tableFor(StateMetadata $metadata): MappedRowSet
+    public function tableFor(StateMetadata $metadata): OptimisticRowSet
     {
         return $this->resolve($metadata->tableId);
     }
@@ -83,7 +83,7 @@ final class StateRowSets
     }
 
     /** @param array<string, mixed> $scope */
-    public function forSave(StateMetadata $metadata, MappedKey $key, array $scope): MappedRowHandle
+    public function forSave(StateMetadata $metadata, MappedKey $key, array $scope): OptimisticRowHandle
     {
         $handle = $this->tableFor($metadata)->withKey($key, $scope);
         if ($handle->hasPendingDeletion()) {

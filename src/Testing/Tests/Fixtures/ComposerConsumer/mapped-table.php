@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Composer\InstalledVersions;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableUnitOfWork;
@@ -24,6 +25,7 @@ $definition = new TableDefinition(
         new ColumnDefinition('title', type: 'text'),
     ],
     primaryKey: ['id'],
+    attributes: [new BatchedRowMapping()],
 );
 $rows = $adapter->compileRowSet($definition)();
 $writer = new MappedTableUnitOfWork(['documents' => $rows], $adapter);

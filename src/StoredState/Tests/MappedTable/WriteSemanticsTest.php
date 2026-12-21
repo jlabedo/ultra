@@ -7,6 +7,7 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
@@ -17,10 +18,145 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class WriteSemanticsTest extends RowSetTestCase
 {
+    /** @return iterable<string, array{string, bool}> */
+    public static function writeModels(): iterable
+    {
+        foreach (self::backends() as $name => [$backend]) {
+            yield "$name optimistic" => [$backend, false];
+            yield "$name batched" => [$backend, true];
+        }
+    }
+
+    #[DataProvider('backends')]
+    public function test_skipped_insert_defaults_do_not_evaluate_against_required_writes(string $backend): void
+    {
+        $stock = $this->stock($backend);
+        $stock->seed(['id' => 'item', 'units' => 1, 'event_count' => 0]);
+        $stock
+            ->rows
+            ->withKey('item')
+            ->setColumn('event_count', PHP_INT_MAX)
+            ->insertIfAbsent()
+            ->incrementColumn('event_count', 1);
+        $stock->flush();
+        static::assertSame(['event_count' => PHP_INT_MAX], $stock->stored('item', ['event_count']));
+
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture
+            ->rows
+            ->withKey('item')
+            ->deleteIfPresent()
+            ->insert()
+            ->setColumn('payload', ['key' => 'value'])
+            ->insertIfAbsent()
+            ->appendJsonValue('payload', 1)
+            ->incrementJsonKey('payload', 'missing', 1);
+        $fixture->flush();
+        static::assertSame(['payload' => ['key' => 'value']], $fixture->stored('item', ['payload']));
+    }
+
+    #[DataProvider('writeModels')]
+    public function test_upsert_preserves_replacement_and_discards_the_old_values(string $backend, bool $batched): void
+    {
+        $fixture = $this->fixture($backend, batched: $batched);
+        foreach (['strict', 'optional'] as $id) {
+            $fixture->seed(['id' => $id, 'status' => 'old', 'note' => 'discard']);
+            $row = $fixture->rows->withKey($id);
+            if ('strict' === $id) {
+                $row->delete();
+            } else {
+                $row->deleteIfPresent();
+            }
+            $row->insert()->setColumn('status', 'new')->upsert();
+            static::assertSame(['status' => 'new'], $row->get(['status', 'note']));
+        }
+        $fixture->flush();
+        foreach (['strict', 'optional'] as $id) {
+            static::assertSame(['status' => 'new', 'note' => null], $fixture->stored($id, ['status', 'note']));
+        }
+    }
+
+    #[DataProvider('writeModels')]
+    public function test_strict_deletion_then_upsert_requires_a_stored_row(string $backend, bool $batched): void
+    {
+        $fixture = $this->fixture($backend, batched: $batched);
+        $fixture->rows->withKey('missing')->delete()->upsert()->setColumn('status', 'new');
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_insert_defaults_do_not_replace_an_earlier_required_update(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'row', 'status' => 'old', 'note' => 'keep']);
+        $row = $fixture->rows->withKey('row')->setColumn('status', 'changed');
+        $row->insertIfAbsent()->setColumns(['status' => 'default', 'note' => 'default']);
+        $expected = ['status' => 'changed', 'note' => 'keep'];
+        static::assertSame($expected, $row->get(['status', 'note']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('row', ['status', 'note']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_list_edits_before_insert_if_absent_update_the_stored_list(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['old']);
+        $fixture->flush();
+
+        $row = $fixture->rows->withKey('doc')->appendJsonValue('payload', 'added');
+        $row->insertIfAbsent()->appendJsonValue('payload', 'default');
+        static::assertSame(['payload' => ['old', 'added']], $row->get(['payload']));
+        $fixture->flush();
+        static::assertSame(['payload' => ['old', 'added']], $fixture->stored('doc', ['payload']));
+
+        $fixture->rows->withKey('missing')->appendJsonValue('payload', 'added')->insertIfAbsent();
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_insert_defaults_cannot_relax_a_required_update(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $row = $fixture->rows->withKey('missing')->setColumn('status', 'required');
+        $row->insertIfAbsent()->setColumn('status', 'default');
+        $row->updateIfPresent()->setColumn('note', 'later');
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('writeModels')]
+    public function test_a_later_upsert_preserves_the_cancelled_strict_insertion_precondition(
+        string $backend,
+        bool $batched,
+    ): void {
+        $fixture = $this->fixture($backend, batched: $batched);
+        $fixture->rows->withKey('late')->insert()->delete()->upsert()->setColumn('status', 'new');
+        $fixture->seed(['id' => 'late', 'status' => 'concurrent']);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_deletion_after_insert_if_absent_removes_a_concurrent_insert_and_tolerates_absence(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        foreach (['late', 'absent'] as $id) {
+            $row = $fixture->rows->withKey($id)->insertIfAbsent()->setColumn('status', 'new')->delete();
+            static::assertNull($row->get());
+        }
+        $fixture->seed(['id' => 'late', 'status' => 'existing']);
+        $fixture->flush();
+        static::assertFalse($fixture->stored('late'));
+        static::assertFalse($fixture->stored('absent'));
+    }
+
     #[DataProvider('backends')]
     public function test_separate_handles_keep_optional_updates_out_of_insert_defaults(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'existing', 'status' => 'old', 'note' => 'keep']);
         foreach (['new', 'existing'] as $id) {
             $fixture->rows->withKey($id)->updateIfPresent()->setColumn('status', 'changed');
@@ -44,9 +180,13 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     public function test_a_skipped_conditional_assignment_allows_a_declared_database_default(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: [
-            'note' => new ColumnDefinition('note', type: 'text', defaultExpression: "'initial'"),
-        ]);
+        $fixture = $this->fixture(
+            'postgres',
+            columnTypes: [
+                'note' => new ColumnDefinition('note', type: 'text', defaultExpression: "'initial'"),
+            ],
+            batched: true,
+        );
         $fixture
             ->rows
             ->withKey('new')
@@ -59,7 +199,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_optional_edits_before_insert_if_absent_only_apply_on_conflict(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture
             ->rows
             ->withKey('existing')
@@ -94,7 +234,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_rejected_optional_edits_leave_insert_defaults_unchanged(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'existing', 'note' => 'keep']);
         foreach (['new', 'existing'] as $id) {
             $row = $fixture->rows->withKey($id)->insertIfAbsent()->setColumn('status', 'initial');
@@ -122,7 +262,11 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_missing_required_conditional_assignment_is_rejected_before_flush(string $backend): void
     {
-        $fixture = $this->fixture($backend, columnTypes: ['note' => new ColumnDefinition('note', type: 'text')]);
+        $fixture = $this->fixture(
+            $backend,
+            columnTypes: ['note' => new ColumnDefinition('note', type: 'text')],
+            batched: true,
+        );
         $fixture->seed(['id' => 'existing', 'status' => 'open', 'note' => 'old']);
         $row = $fixture
             ->rows
@@ -143,7 +287,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_insert_defaults_preserve_preceding_updates_and_only_apply_on_creation(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'present', 'status' => 'old', 'note' => 'keep']);
         $fixture->seed(['id' => 'checked', 'status' => 'old', 'note' => 'keep']);
         foreach (['new', 'present'] as $id) {
@@ -161,7 +305,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         $fixture
             ->rows
             ->withKey('checked')
-            ->expectPresent()
+            ->upsert()
             ->setColumn('status', 'changed', when: RowCondition::equals('status', 'old'))
             ->insertIfAbsent()
             ->setColumn('note', 'default');
@@ -180,7 +324,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_optional_edits_follow_insert_defaults_on_both_branches(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'existing', 'note' => 'keep']);
         foreach (['new', 'existing'] as $id) {
             $fixture
@@ -201,7 +345,11 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_skipped_required_increment_starts_at_zero_without_masking_a_conflict(string $backend): void
     {
-        $fixture = $this->fixture($backend, columnTypes: ['units' => new ColumnDefinition('units', type: 'integer')]);
+        $fixture = $this->fixture(
+            $backend,
+            columnTypes: ['units' => new ColumnDefinition('units', type: 'integer')],
+            batched: true,
+        );
         $fixture->seed(['id' => 'existing', 'status' => 'open', 'units' => 2]);
         foreach (['new', 'existing', 'strict'] as $id) {
             $row = $fixture->rows->withKey($id);
@@ -219,9 +367,13 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     public function test_skipped_first_increment_leaves_a_declared_database_default_intact(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: [
-            'units' => new ColumnDefinition('units', type: 'integer', defaultExpression: '12'),
-        ]);
+        $fixture = $this->fixture(
+            'postgres',
+            columnTypes: [
+                'units' => new ColumnDefinition('units', type: 'integer', defaultExpression: '12'),
+            ],
+            batched: true,
+        );
         $row = $fixture
             ->rows
             ->withKey('item')
@@ -249,7 +401,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_an_upsert_after_insert_if_absent_preserves_existing_values_and_extends_defaults(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture
             ->rows
             ->withKey('existing')
@@ -281,16 +433,11 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_list_edits_initialize_null_and_skip_missing_optional_rows(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'empty', 'payload' => null]);
         $fixture->rows->withKey('empty')->appendJsonValue('payload', null)->addJsonValueIfAbsent('payload', null);
         $fixture->rows->withKey('missing')->updateIfPresent()->appendJsonValue('payload', 'ignored');
-        $fixture
-            ->rows
-            ->withKey('removed')
-            ->expectAbsent()
-            ->appendJsonValue('payload', 1)
-            ->removeJsonValue('payload', 1);
+        $fixture->rows->withKey('removed')->insert()->appendJsonValue('payload', 1)->removeJsonValue('payload', 1);
         $fixture->flush();
         static::assertSame(['payload' => [null]], $fixture->stored('empty', ['payload']));
         static::assertSame(['payload' => []], $fixture->stored('removed', ['payload']));
@@ -300,7 +447,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_insert_if_absent_keeps_a_concurrent_insert_and_composes_initial_values(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         foreach (['new', 'taken'] as $id) {
             $fixture
                 ->rows
@@ -320,7 +467,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_list_edits_compare_whole_json_values_and_keep_order(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $expected = [];
         foreach (['a', 'b'] as $id) {
             $fixture
@@ -357,7 +504,6 @@ final class WriteSemanticsTest extends RowSetTestCase
             $row = $fixture->rows->withKey($id);
             ('insert' === $id ? $row->insert() : $row->upsert())
                 ->setColumn('note', 'known', when: RowCondition::equals('id', $id))
-                ->expectColumnValue('note', 'known')
                 ->incrementColumn('units', 2)
                 ->incrementColumn('event_count', 1, when: RowCondition::atLeast('units', 2))
                 ->setColumn('status', 'large', when: RowCondition::atLeast('units', 4))
@@ -386,7 +532,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_json_object_writes_merge_top_level_keys_and_use_each_rows_operands(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $rows = $fixture->rows;
         $original = ['nested' => ['old' => true], 'keep' => [1, 2]];
         foreach (['a', 'b'] as $id) {
@@ -438,7 +584,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         mixed $base,
         int $delta,
     ): void {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->rows->withKey('doc')->insert()->setColumn('payload', $base);
         $fixture->flush();
         $row = $fixture->rows->withKey('doc')->updateIfPresent()->incrementJsonKey('payload', 'n', $delta);
@@ -455,7 +601,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_json_object_writes_require_an_existing_row_unless_optional(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $missing = $fixture
             ->rows
             ->withKey('doc')
@@ -473,7 +619,7 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     public function test_json_writes_reject_invalid_operands_before_registering_work(): void
     {
-        $rows = $this->fixture()->rows;
+        $rows = $this->fixture(batched: true)->rows;
         $row = $rows->withKey('doc');
         foreach ([
             fn() => $row->appendJsonValue('status', 1),
@@ -497,11 +643,11 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_json_mutations_use_the_pending_insert_document(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $rows = $fixture->rows;
         $rows->withKey('assigned')->insert()->setColumn('payload', ['attempts' => 1, 'source' => 'import']);
         $rows->withKey('initialized')->insert();
-        $rows->withKey('absent')->expectAbsent()->mergeJsonObject('payload', ['attempts' => 0]);
+        $rows->withKey('absent')->insert()->mergeJsonObject('payload', ['attempts' => 0]);
         $rows
             ->withKey('assigned')
             ->incrementJsonKey('payload', 'attempts', 2)
@@ -529,7 +675,7 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_a_replacement_cannot_increment_the_previous_documents_counter(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['attempts' => 2, 'old' => true]);
         $fixture->flush();
         $new = $fixture->rows->withKey('doc')->delete()->insert();
@@ -546,7 +692,7 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     public function test_json_writes_requiring_a_stored_value_reject_plans_that_can_create_a_row(): void
     {
-        $rows = $this->fixture()->rows;
+        $rows = $this->fixture(batched: true)->rows;
         foreach ([
             fn() => $rows->withKey('b')->upsert()->incrementJsonKey('payload', 'n', 1),
             fn() => $rows->withKey('c')->incrementJsonKey('payload', 'n', 1)->insert(),
@@ -707,7 +853,7 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     public function test_increment_rejects_keys_nullable_untyped_and_non_integer_columns(): void
     {
-        $fixture = $this->fixture();
+        $fixture = $this->fixture(batched: true);
         $definition = new TableDefinition(
             $fixture->tableName,
             columns: [
@@ -718,6 +864,7 @@ final class WriteSemanticsTest extends RowSetTestCase
                 new ColumnDefinition('text', type: 'text'),
             ],
             primaryKey: ['id'],
+            attributes: [new BatchedRowMapping()],
         );
         $rows = $fixture->adapter->compileRowSet($definition)();
         foreach (['id', 'nullable', 'untyped', 'text', 'missing'] as $column) {
@@ -967,10 +1114,12 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertFalse($fixture->stored('delete-new'));
     }
 
-    #[DataProvider('backends')]
-    public function test_optional_writes_compose_with_local_insertions_and_deletions(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
+    #[DataProvider('writeModels')]
+    public function test_optional_writes_compose_with_local_insertions_and_deletions(
+        string $backend,
+        bool $batched,
+    ): void {
+        $fixture = $this->fixture($backend, batched: $batched);
         $rows = $fixture->rows;
         $fixture->seed(['id' => 'existing', 'status' => 'old', 'note' => 'discard']);
         $fixture->seed(['id' => 'removed', 'status' => 'old']);

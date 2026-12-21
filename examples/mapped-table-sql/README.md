@@ -57,16 +57,18 @@ counts and throughput across revisions.
 
 ## Write a scenario
 
-Create a PHP file returning a [Scenario](src/Scenario.php). It uses the usual `MappedRowSet` methods:
+Create a PHP file returning a [Scenario](src/Scenario.php). The example helper declares an `OptimisticRowMapping` by default. For a projection, pass
+`mapping: new BatchedRowMapping()` and type the callback with `BatchedRowSet`, as in
+[batch-writes](scenarios/batch-writes.php).
 
 ```php
 <?php
 
 use MappedTableSqlExample\Scenario;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\OptimisticRowSet;
 
 return new Scenario(
-    static function (MappedRowSet $rows): void {
+    static function (OptimisticRowSet $rows): void {
         $pending = $rows->withKey('order-1');
         $row = $pending->observe(['status']);
         if (null === $row) {
@@ -88,7 +90,7 @@ dedicated connection. Reads and decisions run before the flush transaction; succ
 rolls back through `UnitOfWork`. Cleanup drops the temporary table and closes the
 connection. The example addresses one row set with the default `id` key. For different keys, owner
 collections or column codecs, reuse the collector below in a PHP script assembling the corresponding row set.
-Pass `mapping: new RowMapping(protectAbsentKeys: true)` to `Scenario` for
+Pass `mapping: new OptimisticRowMapping(protectAbsentKeys: true)` to `Scenario` for
 [absence checks without a write](../../docs/stored-state/mapped-table.md#protecting-absent-keys),
 as in [check-only](scenarios/check-only.php).
 

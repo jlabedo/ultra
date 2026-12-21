@@ -20,7 +20,7 @@ The signature can declare event-sourced states, stored states, or neither. An ev
 For `#[Decision]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. Append conditions from all event-sourced loading rounds guard the event batch or, when there is no batch, [returned commands](#commands-as-decision-effects). Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
 
 If a decision can observe a missing state without creating it, set
-[`protectAbsentKeys: true`](../stored-state/mapped-table.md#protecting-absent-keys) on the table's `RowMapping`.
+[`protectAbsentKeys: true`](../stored-state/mapped-table.md#protecting-absent-keys) on the table's `OptimisticRowMapping`.
 
 Use `#[StateReader]` on a `#[Handles]` method to read event-sourced states, stored states, or both.
 The reader uses the same [identifier bindings](decisions.md#dependent-states) as a decision.

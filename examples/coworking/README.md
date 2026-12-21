@@ -35,7 +35,7 @@ or usage copies to maintain. `BookingService` calls `UnitOfWork::run()` explicit
 `#[Command]` or `Decision`. The unit of work prepares the decision outside a transaction and flushes once in one
 transaction: acquire the query guards, replay the SQL expectations, then check and write the row plans.
 `MappedTableUnitOfWork` owns guard requests. `PostgresMappedTableAdapter` acquires the locks and applies the row
-plans on the connection used by the repository queries. `MappedRowSet` buffers row changes and optimistic expectations.
+plans on the connection used by the repository queries. `OptimisticRowSet` buffers row changes and optimistic expectations.
 The repository's constructor declares company-usage and room-booking dependencies with MappedTable’s `#[DefineQueryGuard]`.
 Queries register shared guards through `QueryGuard::observe()`; affected writes automatically register exclusive
 guards, including cancellations and both rooms of a move. The service requests no manual locks. Company plan

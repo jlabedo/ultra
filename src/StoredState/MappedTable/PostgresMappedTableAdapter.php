@@ -67,7 +67,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
         }
     }
 
-    public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet
+    public function createDefined(MappedRowSetMetadata $mapping): BatchedRowSet|OptimisticRowSet
     {
         return $this->createCompiled($mapping, PostgresRowSetSql::compile($mapping));
     }
@@ -80,7 +80,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
         MappedRowSetMetadata $mapping,
         PostgresRowSetSql $sql,
         array $serviceKeys = [],
-    ): MappedRowSet {
+    ): BatchedRowSet|OptimisticRowSet {
         if ([] !== $serviceKeys) {
             PostgresKey::assertSupported($mapping, $serviceKeys);
         }
@@ -88,7 +88,7 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
         return $this->bind(
             $mapping,
             new PostgresRowSetStorage($this->connection, $mapping->table, $mapping->keyColumns, $sql, $mapping),
-            sortPlans: !$mapping->singleWriter,
+            sortPlans: RowWriteMode::SingleWriter !== $mapping->writeMode,
         );
     }
 }

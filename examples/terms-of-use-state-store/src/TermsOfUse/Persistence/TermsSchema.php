@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\TermsOfUse\Persistence;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -28,7 +28,7 @@ final class TermsSchema
                     new ColumnDefinition('accepted_terms_url', type: ColumnType::Text),
                 ],
                 primaryKey: ['user_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::CURRENT_TERMS,
@@ -38,7 +38,7 @@ final class TermsSchema
                     new ColumnDefinition('terms_url', type: ColumnType::Text),
                 ],
                 primaryKey: ['state_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

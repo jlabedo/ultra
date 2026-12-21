@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace App\Projection;
 
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\BatchedRowSet;
 
 final readonly class OrderSummaryRepository
 {
     public function __construct(
         #[Autowire(service: OrderSummarySchema::ORDER_SUMMARY)]
-        private MappedRowSet $rows,
+        private BatchedRowSet $rows,
     ) {}
 
     public function place(string $orderId, string $customer): void

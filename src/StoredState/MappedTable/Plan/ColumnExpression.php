@@ -156,31 +156,28 @@ final readonly class ColumnExpression
      * An empty list denotes an unknown value, including an unavailable input to the selected branch.
      *
      * @param array<string, mixed> $row
-     * @param array<string, mixed> $used
      * @return array{}|array{mixed}
      */
-    public function value(array $row, array &$used = [], bool $creating = false): array
+    public function value(array $row, bool $creating = false): array
     {
         $cache = [];
-        return $this->cachedValue($row, $used, $creating, $cache);
+        return $this->cachedValue($row, $creating, $cache);
     }
 
     /**
      * The predicate and its selected branch can share an entire preceding expression.
-     * All visited nodes contribute to the same observation for this evaluation only.
      *
      * @param array<string, mixed> $row
-     * @param array<string, mixed> $used
      * @param array<int, array{}|array{mixed}> $cache
      * @return array{}|array{mixed}
      */
-    private function cachedValue(array $row, array &$used, bool $creating, array &$cache): array
+    private function cachedValue(array $row, bool $creating, array &$cache): array
     {
         $id = spl_object_id($this);
         if (isset($cache[$id])) {
             return $cache[$id];
         }
-        $result = $this->evaluate($row, $used, $creating, $cache);
+        $result = $this->evaluate($row, $creating, $cache);
         $cache[$id] = $result;
 
         return $result;
@@ -188,11 +185,10 @@ final readonly class ColumnExpression
 
     /**
      * @param array<string, mixed> $row
-     * @param array<string, mixed> $used
      * @param array<int, array{}|array{mixed}> $cache
      * @return array{}|array{mixed}
      */
-    private function evaluate(array $row, array &$used, bool $creating, array &$cache): array
+    private function evaluate(array $row, bool $creating, array &$cache): array
     {
         $operation = $this->operation;
         switch ($operation['kind']) {
@@ -205,18 +201,17 @@ final readonly class ColumnExpression
                 if (!array_key_exists($this->column, $row)) {
                     return [];
                 }
-                return $operation['base']->cachedValue($row, $used, false, $cache);
+                return $operation['base']->cachedValue($row, false, $cache);
             case 'stored':
                 if (!array_key_exists($this->column, $row)) {
                     return [];
                 }
-                $used[$this->column] = $row[$this->column];
 
                 return [$row[$this->column]];
             case 'literal':
                 return [$this->type->copy($operation['value'])];
             case 'increment':
-                $base = $operation['base']->cachedValue($row, $used, $creating, $cache);
+                $base = $operation['base']->cachedValue($row, $creating, $cache);
 
                 return (
                     [] === $base && !$creating
@@ -224,7 +219,7 @@ final readonly class ColumnExpression
                         : [$this->type->increment([] === $base ? 0 : $base[0], $operation['delta'])]
                 );
             case 'jsonList':
-                $base = $operation['base']->cachedValue($row, $used, $creating, $cache);
+                $base = $operation['base']->cachedValue($row, $creating, $cache);
                 if ([] === $base && !$creating) {
                     return [];
                 }
@@ -243,7 +238,7 @@ final readonly class ColumnExpression
                 return [$this->type->copy($list)];
             case 'jsonMerge':
             case 'jsonIncrement':
-                $base = $operation['base']->cachedValue($row, $used, $creating, $cache);
+                $base = $operation['base']->cachedValue($row, $creating, $cache);
                 if ([] === $base) {
                     if ($creating) {
                         throw new \LogicException('This column expression requires an update of an existing row.');
@@ -262,7 +257,7 @@ final readonly class ColumnExpression
 
                 return [$this->type->normalize((object) $entries)];
             case 'comparison':
-                $operand = $operation['operand']->cachedValue($row, $used, $creating, $cache);
+                $operand = $operation['operand']->cachedValue($row, $creating, $cache);
                 if ([] === $operand) {
                     return [];
                 }
@@ -274,13 +269,13 @@ final readonly class ColumnExpression
                         : $this->type->equivalent($operand[0], $expected),
                 ];
             case 'conditional':
-                $test = $operation['condition']->cachedValue($row, $used, $creating, $cache);
+                $test = $operation['condition']->cachedValue($row, $creating, $cache);
                 if ([] === $test && !$creating) {
                     return [];
                 }
 
                 $selected = true === ($test[0] ?? false) ? $operation['ifTrue'] : $operation['otherwise'];
-                $result = $selected->cachedValue($row, $used, $creating, $cache);
+                $result = $selected->cachedValue($row, $creating, $cache);
                 // A skipped first increment still needs a valid insert candidate.
                 if (
                     [] === $result

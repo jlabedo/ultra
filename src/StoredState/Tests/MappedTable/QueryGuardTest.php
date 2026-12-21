@@ -13,14 +13,13 @@ use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowCondition;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -37,19 +36,25 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class QueryGuardTest extends RowSetTestCase
 {
+    public function test_a_query_guard_requires_an_optimistic_table(): void
+    {
+        $fixture = $this->fixture(batched: true);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Query guards require an OptimisticRowMapping');
+        new MappedTableUnitOfWork(['products' => $fixture->rows], $fixture->adapter, queryGuards: [
+            new QueryGuardDefinition('usage', [new QueryGuardDependency('products', 'id')]),
+        ]);
+    }
+
     public static function tenantColumns(): iterable
     {
         yield 'scoped key' => [true, 'AAAAAAAA-0000-0000-0000-000000000001'];
         yield 'writable column' => [false, 'aaaaaaaa-0000-0000-0000-000000000001'];
-        yield 'insert if absent' => [false, 'aaaaaaaa-0000-0000-0000-000000000001', true];
     }
 
     #[DataProvider('tenantColumns')]
-    public function test_guard_rejects_pending_writes_for_equivalent_uuid_spellings(
-        bool $scoped,
-        string $reader,
-        bool $ifAbsent = false,
-    ): void {
+    public function test_guard_rejects_pending_writes_for_equivalent_uuid_spellings(bool $scoped, string $reader): void
+    {
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
         $table = new TableDefinition(
             'products',
@@ -58,7 +63,7 @@ final class QueryGuardTest extends RowSetTestCase
                 new ColumnDefinition('tenant', type: ColumnType::Uuid),
             ],
             primaryKey: ['id'],
-            attributes: [new RowMapping(scope: $scoped ? ['tenant'] : [])],
+            attributes: [new OptimisticRowMapping(scope: $scoped ? ['tenant'] : [])],
         );
         $rows = $adapter->compileRowSet($table)();
         $unit = new MappedTableUnitOfWork(['products' => $rows], $adapter, queryGuards: [
@@ -68,8 +73,6 @@ final class QueryGuardTest extends RowSetTestCase
         $tenant = 'AAAAAAAA-0000-0000-0000-000000000001';
         if ($scoped) {
             $rows->withKey('product', ['tenant' => $tenant])->insert();
-        } elseif ($ifAbsent) {
-            $rows->withKey('product')->insertIfAbsent()->setColumn('tenant', $tenant);
         } else {
             $rows->withKey('product')->insert()->setColumn('tenant', $tenant);
         }
@@ -78,15 +81,7 @@ final class QueryGuardTest extends RowSetTestCase
         $unit->queryGuard('usage')->observe($reader, static fn(): never => static::fail('Query must not run.'));
     }
 
-    /** @return iterable<string, array{?RowCondition}> */
-    public static function incrementConditions(): iterable
-    {
-        yield 'unconditional' => [null];
-        yield 'conditional on status' => [RowCondition::equals('status', 'open')];
-    }
-
-    #[DataProvider('incrementConditions')]
-    public function test_increments_request_guards_for_watched_columns_and_both_values_of_a_move(?RowCondition $condition): void
+    public function test_assignments_request_guards_for_watched_columns_and_both_values_of_a_move(): void
     {
         $storage = new InMemoryRowDatabase();
         $trace = new \ArrayObject();
@@ -106,12 +101,14 @@ final class QueryGuardTest extends RowSetTestCase
             new QueryGuardDefinition('by_units', [new QueryGuardDependency('stock', 'units', [])]),
         ]);
         $fixture->seed(['id' => 'item', 'units' => 10, 'status' => 'open']);
-        $row = $rows->withKey('item')->incrementColumn('units', -3, when: $condition);
+        $row = $rows->withKey('item');
+        static::assertSame(['units' => 10], $row->observe(['units']));
+        $row->setColumn('units', 7);
         static::assertSame(['units' => 7], $row->observe(['units']));
 
         try {
             $unit->queryGuard('by_units')->observe(7, static fn(): never => static::fail('Query must not run.'));
-            static::fail('The pending increment affects the observed guard value.');
+            static::fail('The pending assignment affects the observed guard value.');
         } catch (PendingQueryChangesException $exception) {
             static::assertSame(7, $exception->guardValue);
         }
@@ -498,7 +495,7 @@ final class QueryGuardTest extends RowSetTestCase
         }
     }
 
-    /** @return array{RowSetFixture, MappedRowSet, MappedTableUnitOfWork} */
+    /** @return array{RowSetFixture, OptimisticRowSet, MappedTableUnitOfWork} */
     private function bookings(): array
     {
         $fixture = $this->fixture();
@@ -514,7 +511,7 @@ final class QueryGuardTest extends RowSetTestCase
         return [$fixture, $rows, $unit];
     }
 
-    /** @return array{RowSetFixture, MappedRowSet} */
+    /** @return array{RowSetFixture, OptimisticRowSet} */
     private function lineCollection(string $backend = 'memory', ?RowSetFixture $sharedWith = null): array
     {
         $fixture = $this->fixture(
@@ -533,7 +530,7 @@ final class GuardedSchema
     public const string BOOKINGS = 'guarded_booking';
     public const string LINES = 'guarded_line';
 
-    public static function bookings(MappedTableAdapter $adapter, string $table): MappedRowSet
+    public static function bookings(MappedTableAdapter $adapter, string $table): OptimisticRowSet
     {
         $schema = new SchemaDefinition([
             new TableDefinition(
@@ -546,13 +543,14 @@ final class GuardedSchema
                     new ColumnDefinition('version_a', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
 
         return $adapter->compileRowSet($schema->table(self::BOOKINGS))();
     }
 
-    public static function lines(MappedTableAdapter $adapter, string $table): MappedRowSet
+    public static function lines(MappedTableAdapter $adapter, string $table): OptimisticRowSet
     {
         $schema = new SchemaDefinition([
             new TableDefinition(
@@ -564,7 +562,7 @@ final class GuardedSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['owner', 'id'],
-                attributes: [new RowMapping(ownerColumns: ['owner'])],
+                attributes: [new OptimisticRowMapping(ownerColumns: ['owner'])],
             ),
         ]);
 

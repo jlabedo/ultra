@@ -10,63 +10,35 @@ UPDATE "conditional_rows" AS mapped_target
     WHEN (mapped_expression_0.mapped_value >= incoming.expression_2)
     THEN (mapped_expression_0.mapped_value + incoming.expression_3)::integer
     ELSE mapped_expression_0.mapped_value END FROM mapped_expression_0) FROM
-    (VALUES (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
-    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
-    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer),
-    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint, ?::text, ?::bigint, ?::integer, ?::bigint, ?::integer)) AS incoming (key_0, value_0, expression_0, expression_1, expression_2, expression_3, expression_4, expression_5, expression_6, expression_7, expression_8)
+    (VALUES (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint),
+    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint),
+    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint),
+    (?::text, ?::text, ?::text, ?::bigint, ?::integer, ?::bigint)) AS incoming (key_0, value_0, expression_0, expression_1, expression_2, expression_3)
     WHERE mapped_target."id" = incoming.key_0
-    AND (WITH mapped_expression_0 AS NOT MATERIALIZED (SELECT CASE
-    WHEN (mapped_target."status" IS NOT DISTINCT FROM incoming.expression_4)
-    THEN (mapped_target."units" + incoming.expression_5)::integer
-    ELSE mapped_target."units" END AS mapped_value OFFSET 0)
-    SELECT (CASE
-    WHEN (mapped_expression_0.mapped_value >= incoming.expression_6)
-    THEN (mapped_expression_0.mapped_value + incoming.expression_7)::integer
-    ELSE mapped_expression_0.mapped_value END IS NOT DISTINCT FROM incoming.expression_8) FROM mapped_expression_0)
 -- Bind 1 [STRING] "a"
 -- Bind 2 [STRING] "done"
 -- Bind 3 [STRING] "draft"
 -- Bind 4 [STRING] 2
 -- Bind 5 [STRING] 4
 -- Bind 6 [STRING] 1
--- Bind 7 [STRING] "draft"
--- Bind 8 [STRING] 2
--- Bind 9 [STRING] 4
--- Bind 10 [STRING] 1
--- Bind 11 [STRING] 5
--- Bind 12 [STRING] "b"
--- Bind 13 [STRING] "done"
--- Bind 14 [STRING] "draft"
--- Bind 15 [STRING] 7
+-- Bind 7 [STRING] "b"
+-- Bind 8 [STRING] "done"
+-- Bind 9 [STRING] "draft"
+-- Bind 10 [STRING] 7
+-- Bind 11 [STRING] 3
+-- Bind 12 [STRING] 1
+-- Bind 13 [STRING] "e"
+-- Bind 14 [STRING] "done"
+-- Bind 15 [STRING] "draft"
 -- Bind 16 [STRING] 3
--- Bind 17 [STRING] 1
--- Bind 18 [STRING] "draft"
--- Bind 19 [STRING] 7
--- Bind 20 [STRING] 3
--- Bind 21 [STRING] 1
--- Bind 22 [STRING] 4
--- Bind 23 [STRING] "e"
--- Bind 24 [STRING] "done"
--- Bind 25 [STRING] "draft"
--- Bind 26 [STRING] 3
--- Bind 27 [STRING] 9
--- Bind 28 [STRING] 1
--- Bind 29 [STRING] "draft"
--- Bind 30 [STRING] 3
--- Bind 31 [STRING] 9
--- Bind 32 [STRING] 1
--- Bind 33 [STRING] 4
--- Bind 34 [STRING] "f"
--- Bind 35 [STRING] "done"
--- Bind 36 [STRING] "queue"
--- Bind 37 [STRING] 1
--- Bind 38 [STRING] 6
--- Bind 39 [STRING] 1
--- Bind 40 [STRING] "queue"
--- Bind 41 [STRING] 1
--- Bind 42 [STRING] 6
--- Bind 43 [STRING] 1
--- Bind 44 [STRING] 7
+-- Bind 17 [STRING] 9
+-- Bind 18 [STRING] 1
+-- Bind 19 [STRING] "f"
+-- Bind 20 [STRING] "done"
+-- Bind 21 [STRING] "queue"
+-- Bind 22 [STRING] 1
+-- Bind 23 [STRING] 6
+-- Bind 24 [STRING] 1
 
 -- 03 EXECUTE
 UPDATE "conditional_rows" AS mapped_target
@@ -90,24 +62,11 @@ UPDATE "conditional_rows"
     THEN (mapped_expression_0.mapped_value + ?::bigint)::integer
     ELSE mapped_expression_0.mapped_value END FROM mapped_expression_0)
     WHERE "id" = ?
-    AND (WITH mapped_expression_0 AS NOT MATERIALIZED (SELECT CASE
-    WHEN ("status" IS NOT DISTINCT FROM ?::text)
-    THEN ("units" + ?::bigint)::integer
-    ELSE "units" END AS mapped_value OFFSET 0)
-    SELECT (CASE
-    WHEN (mapped_expression_0.mapped_value IS NOT DISTINCT FROM ?::integer)
-    THEN (mapped_expression_0.mapped_value + ?::bigint)::integer
-    ELSE mapped_expression_0.mapped_value END IS NOT DISTINCT FROM ?::integer) FROM mapped_expression_0)
 -- Bind 1 [STRING] "done"
 -- Bind 2 [STRING] "draft"
 -- Bind 3 [STRING] 1
 -- Bind 4 [STRING] 5
 -- Bind 5 [STRING] 1
 -- Bind 6 [STRING] "g"
--- Bind 7 [STRING] "draft"
--- Bind 8 [STRING] 1
--- Bind 9 [STRING] 5
--- Bind 10 [STRING] 1
--- Bind 11 [STRING] 4
 
 -- 05 COMMIT

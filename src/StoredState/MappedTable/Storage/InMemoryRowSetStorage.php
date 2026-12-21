@@ -242,11 +242,6 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
                 throw $this->concurrency($message, $update);
             }
         }
-        foreach ($update->expectedExpressions as $expected) {
-            if (true !== $this->storedValue($expected, $row)) {
-                throw $this->concurrency($message, $update);
-            }
-        }
 
         return $row;
     }

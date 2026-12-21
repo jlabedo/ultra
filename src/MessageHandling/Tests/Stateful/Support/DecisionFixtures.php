@@ -16,7 +16,7 @@ use Ultra\EventSourcedState\Tests\Example\State\CourseCapacityState;
 use Ultra\EventStore\Event as StoredEvent;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\InMemoryEventStore;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\MessageContext;
@@ -1205,7 +1205,7 @@ final class DecisionSchema
                     new ColumnDefinition('name', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(scope: ['tenant'])],
+                attributes: [new OptimisticRowMapping(scope: ['tenant'])],
             ),
             new TableDefinition(
                 self::ORDERS,
@@ -1214,7 +1214,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
-                attributes: [new RowMapping(protectAbsentKeys: true)],
+                attributes: [new OptimisticRowMapping(protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 self::DELIVERIES,
@@ -1223,7 +1223,7 @@ final class DecisionSchema
                     new ColumnDefinition('address', type: ColumnType::Uuid),
                 ],
                 primaryKey: ['order_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::TERMS,
@@ -1232,7 +1232,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['terms_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::ACCEPTANCES,
@@ -1242,7 +1242,7 @@ final class DecisionSchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['identity_id', 'terms_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::DEPENDENT_MEMBERS,
@@ -1251,7 +1251,7 @@ final class DecisionSchema
                     new ColumnDefinition('company_id', type: ColumnType::Text),
                 ],
                 primaryKey: ['member_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::DEPENDENT_COMPANIES,
@@ -1260,7 +1260,7 @@ final class DecisionSchema
                     new ColumnDefinition('monthly_minutes', type: ColumnType::Int32),
                 ],
                 primaryKey: ['company_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::DEPENDENT_USAGES,
@@ -1269,7 +1269,7 @@ final class DecisionSchema
                     new ColumnDefinition('used_minutes', type: ColumnType::Int32),
                 ],
                 primaryKey: ['company_month_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

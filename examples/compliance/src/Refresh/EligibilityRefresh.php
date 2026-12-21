@@ -17,7 +17,7 @@ use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeResult;
 use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\BatchedRowSet;
 
 #[CacheFamily(ComplianceSchema::ELIGIBILITY)]
 final readonly class EligibilityRefresh implements RefreshWork
@@ -26,7 +26,7 @@ final readonly class EligibilityRefresh implements RefreshWork
         private Connection $connection,
         private ReferenceQueries $reference,
         #[Autowire(service: ComplianceSchema::ELIGIBILITY)]
-        private MappedRowSet $resultRows,
+        private BatchedRowSet $resultRows,
         private SubjectBatchSize $subjectBatchSize,
     ) {}
 

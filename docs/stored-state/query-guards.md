@@ -70,14 +70,8 @@ For other columns the guard uses the string form of the value. Choose dependenci
 semantics. If they produce different keys for a supplied value, `lock()` and `observe()` reject it before
 the query runs. External writers must use the same canonical spelling.
 
-A relative increment participates when its column is watched. When it changes the guard value,
-the previous-value expectation also determines the new guard value. An observation of the
-[incremented column](mapped-table.md#incrementing-integer-columns) can supply the previous value.
-
-A [conditional assignment](mapped-table.md#conditional-column-writes) participates when its target
-column is watched. When it assigns the guard value, the plan needs expectations on the stored inputs
-that determine the resulting value, in addition to the previous guard value. An observation can supply
-the expected inputs of its evaluated branch.
+Every dependency requires an `OptimisticRowMapping`. To move a row between guard values,
+observe the previous value before assigning the new one. The coordinator locks both values.
 
 Reconciliation, including a request to retain zero items, participates even when it has zero row mutations.
 The owner key must provide the guard value for every dependency affected by that reconciliation. A column

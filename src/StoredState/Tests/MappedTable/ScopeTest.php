@@ -90,7 +90,11 @@ final class ScopeTest extends RowSetTestCase
     #[DataProvider('writes')]
     public function test_wrong_scope_fails_atomically(string $backend, string $mode): void
     {
-        $fixture = $this->fixture($backend, columnTypes: ['tenant' => new ColumnDefinition('tenant', type: 'text')]);
+        $fixture = $this->fixture(
+            $backend,
+            columnTypes: ['tenant' => new ColumnDefinition('tenant', type: 'text')],
+            batched: true,
+        );
         $fixture->seed(['id' => 'x', 'tenant' => 'a', 'status' => 'ok']);
         $rows = $fixture->newRows(scope: ['tenant']);
         $handle = $rows->withKey('x', self::B);

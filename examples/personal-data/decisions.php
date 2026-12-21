@@ -15,7 +15,7 @@ use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Bundle\MapperExtension;
@@ -150,7 +150,7 @@ final class Deliveries
                     new ColumnDefinition('access', type: ColumnType::Uuid, nullable: true),
                 ],
                 primaryKey: ['customer_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

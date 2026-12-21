@@ -13,10 +13,10 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\SingleCommandApplication;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\TableDefinition;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -28,7 +28,7 @@ require dirname(__DIR__) . '/bootstrap.php';
 
 const OWNER_WORKLOADS = ['reconcile-owners', 'owner-memberships'];
 
-/** @return array{MappedRowSet, MappedTableUnitOfWork} */
+/** @return array{OptimisticRowSet, MappedTableUnitOfWork} */
 function create_fixture(Connection $connection, bool $owned): array
 {
     $connection->executeStatement('SET search_path TO pg_temp');
@@ -48,7 +48,7 @@ function create_fixture(Connection $connection, bool $owned): array
             new ColumnDefinition('note', type: 'text', nullable: true),
         ],
         primaryKey: $owned ? ['owner', 'id'] : ['id'],
-        attributes: [$owned ? new RowMapping(ownerColumns: ['owner']) : new RowMapping(protectAbsentKeys: true)],
+        attributes: [$owned ? new OptimisticRowMapping(ownerColumns: ['owner']) : new OptimisticRowMapping(protectAbsentKeys: true)],
     ))();
 
     return [$rows, new MappedTableUnitOfWork([$table => $rows], $adapter)];
@@ -80,7 +80,7 @@ function prepare_fixture(Connection $connection, string $workload, int $size): v
 
 function sample_flush(
     Connection $connection,
-    MappedRowSet $rows,
+    OptimisticRowSet $rows,
     MappedTableUnitOfWork $unitOfWork,
     string $workload,
     int $size,

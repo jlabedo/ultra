@@ -16,7 +16,7 @@ use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\MutableDomainId;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling_Compiler\DefaultMessageDeclarations;
 use Ultra\MessageHandling_Compiler\MessageRouterCompilerPass;
@@ -456,7 +456,7 @@ final class StateInjectionTest extends DecisionTestCase
                         $table->name,
                         $table->columns,
                         primaryKey: $table->primaryKey,
-                        attributes: [new RowMapping()],
+                        attributes: [new OptimisticRowMapping()],
                     );
                 }
                 $container->setParameter(SchemaExtension::COMPILED_SCHEMA, [new SchemaDefinition($tables)]);

@@ -12,11 +12,12 @@ use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetMapping;
 use Ultra\MappedTable\MappedRowSetOwner;
 use Ultra\MappedTable\MappedTableUnitOfWork;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
+use Ultra\MappedTable\RowWriteMode;
 use Ultra\MappedTable\Tests\Support\RowSetFixture;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Codec\TextCodec;
@@ -121,7 +122,13 @@ final class FlushCoordinationTest extends RowSetTestCase
         ));
         $id = new ColumnDefinition('id', type: ColumnType::Text);
         $notifications = $parent->adapter->compileRowSet(
-            new TableDefinition('notifications', $parent->tableName, [$id], primaryKey: ['id']),
+            new TableDefinition(
+                'notifications',
+                $parent->tableName,
+                [$id],
+                primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
+            ),
         )();
         $deliveries = $child->adapter->compileRowSet(
             new TableDefinition(
@@ -130,6 +137,7 @@ final class FlushCoordinationTest extends RowSetTestCase
                 [$id, new ColumnDefinition('notification_id', type: ColumnType::Text, nullable: true)],
                 primaryKey: ['id'],
                 foreignKeys: ['notification' => new ForeignKeyDefinition('notifications', ['notification_id' => 'id'])],
+                attributes: [new OptimisticRowMapping()],
             ),
         )();
         $flush = new MappedTableUnitOfWork([
@@ -320,6 +328,7 @@ final class FlushCoordinationTest extends RowSetTestCase
                     'self_ref' => new ForeignKeyDefinition('first', ['ref' => 'id']),
                     'external_ref' => new ForeignKeyDefinition('external', ['ref' => 'id']),
                 ],
+                attributes: [new OptimisticRowMapping()],
             ),
         )();
         $second = $adapter->compileRowSet(
@@ -328,6 +337,7 @@ final class FlushCoordinationTest extends RowSetTestCase
                 columns: $columns,
                 primaryKey: ['id'],
                 foreignKeys: ['first_ref' => new ForeignKeyDefinition('first', ['ref' => 'id'], $timing)],
+                attributes: [new OptimisticRowMapping()],
             ),
         )();
 
@@ -348,12 +358,14 @@ final class FlushCoordinationTest extends RowSetTestCase
             $parent->tableName,
             $columns,
             ['owner', 'id'],
+            RowWriteMode::Batched,
             owner: new MappedRowSetOwner(FlushSchema::LINES, ['owner' => 'id']),
         ));
         $lines = $child->adapter->createDefined(new MappedRowSetMapping(
             $child->tableName,
             $columns,
             ['owner', 'id'],
+            RowWriteMode::Batched,
             owner: new MappedRowSetOwner(FlushSchema::ORDERS, ['owner' => 'id']),
         ));
 
@@ -365,7 +377,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         ], $parent->adapter);
     }
 
-    /** @return array{RowSetFixture, RowSetFixture, MappedRowSet, MappedRowSet, MappedTableUnitOfWork} */
+    /** @return array{RowSetFixture, RowSetFixture, OptimisticRowSet, OptimisticRowSet, MappedTableUnitOfWork} */
     private function tables(string $backend): array
     {
         $parent = $this->fixture($backend, ['tenant', 'id']);
@@ -387,7 +399,7 @@ final class FlushCoordinationTest extends RowSetTestCase
         return [$parent, $child, ...$this->coordinate($parent, $child)];
     }
 
-    /** @return array{MappedRowSet, MappedRowSet, MappedTableUnitOfWork} */
+    /** @return array{OptimisticRowSet, OptimisticRowSet, MappedTableUnitOfWork} */
     private function coordinate(RowSetFixture $parent, RowSetFixture $child): array
     {
         $schema = FlushSchema::definition($parent->tableName, $child->tableName);
@@ -425,6 +437,7 @@ final class FlushSchema
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['tenant', 'id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::LINES,
@@ -436,7 +449,7 @@ final class FlushSchema
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['order_tenant', 'order_id', 'id'],
-                attributes: [new RowMapping(owner: 'owner')],
+                attributes: [new OptimisticRowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, [
                     'order_tenant' => 'tenant',
                     'order_id' => 'id',

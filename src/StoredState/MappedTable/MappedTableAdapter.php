@@ -20,13 +20,15 @@ abstract class MappedTableAdapter
     /**
      * Compile a definition once and return a factory for fresh row buffers.
      *
-     * @return \Closure(): MappedRowSet
+     * @return \Closure(): (BatchedRowSet|OptimisticRowSet)
      */
     final public function compileRowSet(TableDefinition $table, ?SchemaDefinition $schema = null): \Closure
     {
         // PHP accepts extra positional arguments. Never drop a caller's scope silently.
         if (func_num_args() > 2) {
-            throw new \ArgumentCountError('Declare singleWriter and scope on the table with RowMapping.');
+            throw new \ArgumentCountError(
+                'Declare singleWriter and scope on the table with BatchedRowMapping or OptimisticRowMapping.',
+            );
         }
         $mapping = MappedRowSetCompiler::compile($table, $schema);
 
@@ -34,14 +36,14 @@ abstract class MappedTableAdapter
         if ($adapter instanceof PostgresMappedTableAdapter) {
             $sql = PostgresRowSetSql::compile($mapping);
 
-            return static fn(): MappedRowSet => $adapter->createCompiled($mapping, $sql);
+            return static fn(): BatchedRowSet|OptimisticRowSet => $adapter->createCompiled($mapping, $sql);
         }
 
-        return fn(): MappedRowSet => $this->createDefined($mapping);
+        return fn(): BatchedRowSet|OptimisticRowSet => $this->createDefined($mapping);
     }
 
     /** @internal Bind compiled row-set metadata. */
-    abstract public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet;
+    abstract public function createDefined(MappedRowSetMetadata $mapping): BatchedRowSet|OptimisticRowSet;
 
     /** @internal Require a transaction on the storage used by this adapter. */
     abstract public function assertActiveTransaction(): void;
@@ -122,7 +124,7 @@ abstract class MappedTableAdapter
         MappedRowSetMetadata $mapping,
         RowSetStorage $storage,
         bool $sortPlans = true,
-    ): MappedRowSet {
+    ): BatchedRowSet|OptimisticRowSet {
         if ($mapping->keyColumns !== $storage->keyColumns()) {
             throw new \InvalidArgumentException('A defined row set must use its declared key.');
         }
@@ -137,6 +139,8 @@ abstract class MappedTableAdapter
         }
         $this->tables[$table] ??= $storage;
 
-        return new MappedRowSet($this, $mapping, $sortPlans);
+        return $mapping->writeMode->isOptimistic()
+            ? new OptimisticRowSet($this, $mapping, $sortPlans)
+            : new BatchedRowSet($this, $mapping, $sortPlans);
     }
 }

@@ -5,12 +5,12 @@ declare(strict_types=1);
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\SchemaDefinition;
@@ -43,7 +43,7 @@ function prepare(Connection $connection, string $workload): void
 function execute_workload(
     string $workload,
     Connection $connection,
-    MappedRowSet $rows,
+    OptimisticRowSet $rows,
     MappedTableUnitOfWork $unit,
     UnitOfWork $unitOfWork,
 ): void {
@@ -138,7 +138,7 @@ function benchmark(Connection $connection, string $workload, int $warmups, int $
                 new ColumnDefinition('status', type: ColumnType::Text),
             ],
             primaryKey: ['owner', 'id'],
-            attributes: [new RowMapping(ownerColumns: ['owner'])],
+            attributes: [new OptimisticRowMapping(ownerColumns: ['owner'])],
         ),
     ]);
     $adapter = new PostgresMappedTableAdapter($connection);

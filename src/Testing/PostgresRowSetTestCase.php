@@ -7,8 +7,8 @@ namespace Ultra\Testing;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -18,8 +18,10 @@ use Ultra\Schema\TableDefinition;
 
 abstract class PostgresRowSetTestCase extends TestCase
 {
-    protected function withMappedRowSet(callable $callback, RowMapping $mapping = new RowMapping()): void
-    {
+    protected function withMappedRowSet(
+        callable $callback,
+        OptimisticRowMapping $mapping = new OptimisticRowMapping(),
+    ): void {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
             self::markTestSkipped('Set ULTRA_TEST_POSTGRES_DSN to run Postgres mapped-row-set integration tests.');

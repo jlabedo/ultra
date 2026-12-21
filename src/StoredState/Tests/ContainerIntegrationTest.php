@@ -13,15 +13,16 @@ use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore\EventStore;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\Exception\PendingQueryChangesException;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Mapper_Bundle\TagNames as MapperTagNames;
@@ -215,8 +216,8 @@ final class ContainerIntegrationTest extends StateStoreTestCase
 
         $orders = $container->get('test.orders');
         $lines = $container->get('test.lines');
-        static::assertInstanceOf(MappedRowSet::class, $orders);
-        static::assertInstanceOf(MappedRowSet::class, $lines);
+        static::assertInstanceOf(OptimisticRowSet::class, $orders);
+        static::assertInstanceOf(OptimisticRowSet::class, $lines);
 
         $store->save(new BundleOrderState('order-123', 'pending', 'draft'));
         static::assertSame(['status' => 'pending'], $orders->withKey('order-123')->get(['status']));
@@ -277,7 +278,7 @@ final class ContainerIntegrationTest extends StateStoreTestCase
             ->withKey(['order_id' => 'order', 'line_id' => 'line'])
             ->upsert()
             ->setColumn('sku', 'SKU')
-            ->incrementColumn('quantity', 2);
+            ->setColumn('quantity', 2);
 
         $order = $store->observe(OrderWithLinesState::class, 'order');
         static::assertSame(2, $order->lines[0]->quantity);
@@ -552,6 +553,13 @@ final class ContainerIntegrationTest extends StateStoreTestCase
         $this->createContainer(schema: ScopeOnlyStateStoreSchema::class);
     }
 
+    public function test_states_require_optimistic_rows(): void
+    {
+        $this->expectException(InvalidStateConfigurationException::class);
+        $this->expectExceptionMessage('requires an OptimisticRowMapping');
+        $this->createContainer(schema: BatchedOrdersSchema::class);
+    }
+
     public function test_states_require_a_mapped_table(): void
     {
         $this->expectException(InvalidStateConfigurationException::class);
@@ -675,7 +683,7 @@ final class BundleOrdersSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['surrogate'],
-                attributes: [new RowMapping(key: ['id'])],
+                attributes: [new OptimisticRowMapping(key: ['id'])],
             ),
         ]);
     }
@@ -877,6 +885,23 @@ final class UnmappedStateStoreSchema
 
         return new SchemaDefinition([
             new TableDefinition($orders->id, columns: $orders->columns, primaryKey: $orders->primaryKey),
+        ]);
+    }
+}
+
+final class BatchedOrdersSchema
+{
+    #[DefineSchema]
+    public static function definition(): SchemaDefinition
+    {
+        $orders = StateStoreSchema::schema()->table(StateStoreSchema::ORDERS);
+        return new SchemaDefinition([
+            new TableDefinition(
+                $orders->id,
+                columns: $orders->columns,
+                primaryKey: $orders->primaryKey,
+                attributes: [new BatchedRowMapping()],
+            ),
         ]);
     }
 }

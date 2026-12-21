@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ComplianceExample;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -38,7 +38,7 @@ final class ComplianceSchema
                     ]),
                 ],
                 primaryKey: ['account_id', 'subject_id', 'evidence_id'],
-                attributes: [new RowMapping()],
+                attributes: [new BatchedRowMapping()],
             ),
             new TableDefinition(
                 self::QUALIFICATIONS,
@@ -49,7 +49,7 @@ final class ComplianceSchema
                     new ColumnDefinition('ready', type: ColumnType::Boolean, defaultExpression: 'false'),
                 ],
                 primaryKey: ['account_id', 'qualification_id'],
-                attributes: [new RowMapping()],
+                attributes: [new BatchedRowMapping()],
             ),
             new TableDefinition(
                 self::ELIGIBILITY,
@@ -66,7 +66,7 @@ final class ComplianceSchema
                     ]),
                 ],
                 primaryKey: ['account_id', 'subject_id', 'qualification_id'],
-                attributes: [new RowMapping()],
+                attributes: [new BatchedRowMapping()],
             ),
         ]);
     }

@@ -2,14 +2,14 @@
 
 Un atelier a une capacité et des réservations par groupe. Chaque réservation a pour clé
 `(workshop_id, reference)`, ce qui permet de réutiliser la même référence dans un autre atelier.
-Le service de réservation travaille directement avec deux `MappedRowSet` injectés par un
+Le service de réservation travaille directement avec deux `OptimisticRowSet` injectés par un
 conteneur Symfony compilé. Il adresse les clés composites avec des tableaux associatifs. Le total des places réservées est lu par une requête PostgreSQL.
 [Service de réservation](src/WorkshopRegistration.php) · [Déclaration du schéma](src/WorkshopSchema.php)
 
 ## Ce que montre l’exemple
 
 - `WorkshopSchema` déclare les deux tables et leur relation une seule fois. Symfony découvre cette
-  définition via `#[DefineSchema]`. Sur la table des réservations, `RowMapping` désigne la clé
+  définition via `#[DefineSchema]`. Chaque table déclare un `OptimisticRowMapping`. Celui des réservations désigne la clé
   étrangère vers l’atelier avec `owner`. Le compilateur active les deux tables dans le même
   coordinateur. La même méthode fournit
   le schéma utilisé pour générer le DDL PostgreSQL.

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace MappedTableSymfonyExample;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -31,6 +31,7 @@ final class WorkshopSchema
                     new ColumnDefinition('capacity', type: ColumnType::Int32, constraints: ['CHECK (capacity > 0)']),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::RESERVATIONS,
@@ -41,7 +42,7 @@ final class WorkshopSchema
                     new ColumnDefinition('seats', type: ColumnType::Int32, constraints: ['CHECK (seats > 0)']),
                 ],
                 primaryKey: ['workshop', 'reference'],
-                attributes: [new RowMapping(owner: self::WORKSHOP_REFERENCE)],
+                attributes: [new OptimisticRowMapping(owner: self::WORKSHOP_REFERENCE)],
                 foreignKeys: [
                     self::WORKSHOP_REFERENCE => new ForeignKeyDefinition(self::WORKSHOPS, ['workshop' => 'id']),
                 ],

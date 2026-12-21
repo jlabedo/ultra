@@ -13,7 +13,7 @@
 Inside a [unit of work](../transactions/README.md#unitofwork), ship the
 [example order](../../src/StoredState/Tests/Support/States.php) only if it exists.
 For an absent order, the observation still needs a check at flush.
-Set [`protectAbsentKeys: true`](mapped-table.md#protecting-absent-keys) on the orders table's `RowMapping`.
+Set [`protectAbsentKeys: true`](mapped-table.md#protecting-absent-keys) on the orders table's `OptimisticRowMapping`.
 
 ```php
 $state = $stateStore->observe(OrderState::class, 'order-123');
@@ -30,7 +30,7 @@ if (null !== $state) {
 
 ## Scoped states
 
-For a [scoped table](mapped-table.md#row-scope), declare `new RowMapping(scope: ['organization_id'])`
+For a [scoped table](mapped-table.md#row-scope), declare `new OptimisticRowMapping(scope: ['organization_id'])`
 in the table attributes and keep `#[StateId]` on the global ID.
 Map each scope column to a regular property on every root state for that table.
 Use property names in the store, even with a custom column name.
@@ -112,7 +112,7 @@ If the decision can leave the row absent, enable
 - the [MappedTable coordinator](mapped-table.md#coordinated-flush) flushes compiled state mappings and direct row-set writes together
 
 State classes targeting the same physical table and complete key mapping share the container's
-`MappedRowSet`. Each state class reads and writes the columns it maps. See [Symfony integration](symfony.md)
+`OptimisticRowSet`. Each state class reads and writes the columns it maps. See [Symfony integration](symfony.md)
 for the required definitions and [mapping](mapping.md) for column and collection attributes.
 
 ## Deletion

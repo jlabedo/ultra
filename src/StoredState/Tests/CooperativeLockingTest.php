@@ -10,12 +10,12 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowMapping;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -43,7 +43,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 {
     public function test_readers_share_a_guard_and_hold_back_a_writer_until_commit(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $this->insertRow($connection, $tableName, ['id' => 'one', 'status' => 'acme', 'note' => 'old']);
             [$table, $registry] = $this->guardedRows($connection, $tableName);
             $guard = $registry->queryGuard('usage');
@@ -91,7 +91,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
         string $mutation,
         array $scopes,
     ): void {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName) use (
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName) use (
             $mutation,
             $scopes,
         ): void {
@@ -159,7 +159,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_shared_observation_and_direct_write_are_consolidated_to_exclusive(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $this->insertRow($connection, $tableName, ['id' => 'one', 'status' => 'acme', 'note' => 'old']);
             [$table, $combined] = $this->guardedRows($connection, $tableName);
             $guard = $combined->queryGuard('usage');
@@ -187,7 +187,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_changes_to_unwatched_columns_do_not_block_on_a_query_guard(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $this->insertRow($connection, $tableName, ['id' => 'one', 'status' => 'acme', 'note' => 'old']);
             [$table, $registry] = $this->guardedRows($connection, $tableName);
             $registry->queryGuard('usage')->lock('acme');
@@ -213,7 +213,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_a_mutation_without_an_observed_scope_is_rejected(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             [$table, $unitOfWork] = $this->guardedRows($connection, $tableName);
             $table->withKey('one')->setColumn('note', 'new');
             $this->expectException(\LogicException::class);
@@ -232,7 +232,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
     #[DataProvider('collectionMutations')]
     public function test_collection_writers_participate_without_calling_the_guarded_query(string $mutation): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName) use (
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName) use (
             $mutation,
         ): void {
             $connection->executeStatement('ALTER TABLE ' . $tableName . ' ADD UNIQUE (status, version_a, id)');
@@ -286,7 +286,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
         });
     }
 
-    /** @return array{MappedRowSet, MappedTableUnitOfWork} */
+    /** @return array{OptimisticRowSet, MappedTableUnitOfWork} */
     private function guardedRows(Connection $connection, string $table, bool $collection = false): array
     {
         $adapter = new PostgresMappedTableAdapter($connection);
@@ -323,7 +323,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_guard_on_a_uuid_scope_excludes_a_writer_until_commit(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $connection->executeStatement("ALTER TABLE {$tableName} ADD tenant uuid NOT NULL");
             $definition = new TableDefinition(
                 $tableName,
@@ -332,7 +332,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                     new ColumnDefinition('tenant', type: ColumnType::Uuid),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(scope: ['tenant'])],
+                attributes: [new OptimisticRowMapping(scope: ['tenant'])],
             );
             $guard = new QueryGuardDefinition('usage', [new QueryGuardDependency($tableName, 'tenant')]);
             $other = PostgresConnectionSupport::sharedConnection(
@@ -364,7 +364,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_scoped_state_locks_share_the_canonical_row_identity(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $other = PostgresConnectionSupport::sharedConnection(
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
@@ -379,7 +379,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                         new ColumnDefinition('status', type: 'uuid'),
                     ],
                     primaryKey: ['id'],
-                    attributes: [new RowMapping(scope: ['status'])],
+                    attributes: [new OptimisticRowMapping(scope: ['status'])],
                 ),
             )();
             $registry = new MappedTableUnitOfWork(['manual_state' => $rows], $adapter);
@@ -419,7 +419,11 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_manual_locks_are_deferred_and_held_until_the_transaction_ends(): void
     {
-        $this->withMappedRowSet(static function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(static function (
+            Connection $connection,
+            OptimisticRowSet $table,
+            string $tableName,
+        ): void {
             $other = PostgresConnectionSupport::sharedConnection(
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
@@ -462,7 +466,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
     {
         $this->withMappedRowSet(static function (
             Connection $connection,
-            MappedRowSet $table,
+            OptimisticRowSet $table,
             string $tableName,
             MappedTableUnitOfWork $persistence,
         ): void {
@@ -485,12 +489,12 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
                 PostgresConnectionSupport::resetSharedConnection($other);
                 $connection->rollBack();
             }
-        }, new RowMapping(protectAbsentKeys: true));
+        }, new OptimisticRowMapping(protectAbsentKeys: true));
     }
 
     public function test_manual_guards_require_a_transaction_when_flushed(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $registry = new MappedTableUnitOfWork([], new PostgresMappedTableAdapter($connection));
             $registry->lockRow($tableName, new MappedKey(['id' => 'anchor']));
             self::assertFalse($connection->isTransactionActive());
@@ -501,7 +505,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
     public function test_every_manual_guard_is_held_before_queries_are_replayed_and_rows_are_written(): void
     {
-        $this->withMappedRowSet(function (Connection $connection, MappedRowSet $table, string $tableName): void {
+        $this->withMappedRowSet(function (Connection $connection, OptimisticRowSet $table, string $tableName): void {
             $other = PostgresConnectionSupport::sharedConnection(
                 (string) getenv('ULTRA_TEST_POSTGRES_DSN'),
                 self::class,
@@ -639,7 +643,7 @@ final class CooperativeLockingTest extends PostgresRowSetTestCase
 
 final class CooperativeSchema
 {
-    public static function rows(PostgresMappedTableAdapter $adapter, string $table, bool $collection): MappedRowSet
+    public static function rows(PostgresMappedTableAdapter $adapter, string $table, bool $collection): OptimisticRowSet
     {
         $schema = new SchemaDefinition([
             new TableDefinition(
@@ -651,7 +655,7 @@ final class CooperativeSchema
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: $collection ? ['id', 'status', 'version_a'] : ['id'],
-                attributes: [new RowMapping(ownerColumns: $collection ? ['status', 'version_a'] : [])],
+                attributes: [new OptimisticRowMapping(ownerColumns: $collection ? ['status', 'version_a'] : [])],
             ),
         ]);
 

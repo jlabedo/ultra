@@ -18,11 +18,13 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
  *
  * @internal
  */
-final class BufferedRowUpdate
+final class BatchedRowUpdate
 {
-    private ?string $expectedPresence = null;
+    /** Strict deletes and replacements require an existing row at flush. */
+    private bool $requireStoredRow = false;
 
-    private bool $preserveAbsence = false;
+    /** A later upsert must still honor a cancelled strict insert. */
+    private bool $cancelledInsert = false;
 
     private ?string $mode = null;
 
@@ -32,9 +34,6 @@ final class BufferedRowUpdate
     private array $requiredOnInsert = [];
 
     /** @var array<string, mixed> */
-    private array $expectedColumns = [];
-
-    /** @var array<string, mixed> */
     private array $setColumns = [];
 
     /** @var array<string, int> */
@@ -42,9 +41,6 @@ final class BufferedRowUpdate
 
     /** @var array<string, ColumnExpression> */
     private array $expressions = [];
-
-    /** @var list<ColumnExpression> */
-    private array $expectedExpressions = [];
 
     public function __construct(
         public readonly MappedKey $key,
@@ -57,7 +53,6 @@ final class BufferedRowUpdate
         return $this->locallyAbsent || RowUpdatePlan::MODE_DELETE === $this->mode;
     }
 
-    /** An explicit mutation can affect membership even when it reduces to a check at flush. */
     public function hasWriteIntent(): bool
     {
         return null !== $this->mode;
@@ -65,7 +60,7 @@ final class BufferedRowUpdate
 
     public function writes(): bool
     {
-        return null !== $this->writeMode();
+        return null !== $this->mode;
     }
 
     public function replacesStoredRow(): bool
@@ -109,6 +104,15 @@ final class BufferedRowUpdate
         return true;
     }
 
+    /**
+     * @param list<string> $projection
+     * @return array<string, true>|null Additional source columns, or null when the buffer covers the projection.
+     */
+    public function readDependencies(array $projection): ?array
+    {
+        return $this->covers($projection) ? null : $this->dependenciesFor($projection);
+    }
+
     public function canCreate(): bool
     {
         return $this->replacesStoredRow() || $this->insertsIfAbsent() || RowUpdatePlan::MODE_UPSERT === $this->mode;
@@ -120,22 +124,10 @@ final class BufferedRowUpdate
         return RowUpdatePlan::MODE_UPDATE === $this->mode && ColumnWriteMode::IF_PRESENT === $this->columnMode;
     }
 
-    /** Keep the insert's precondition when a separate expectation relies on its row plan. */
-    public function preserveAbsenceExpectation(): void
-    {
-        $this->preserveAbsence = true;
-    }
-
     /** @return array<string, mixed> */
     public function writtenColumns(): array
     {
         return $this->mapping->copyValues($this->setColumns);
-    }
-
-    /** @return array<string, int> */
-    public function increments(): array
-    {
-        return $this->increments;
     }
 
     /** @return array<string, ColumnExpression> */
@@ -162,6 +154,47 @@ final class BufferedRowUpdate
         return $dependencies;
     }
 
+    /**
+     * @param array<string, mixed>|false $stored
+     * @param list<string> $projection
+     * @return array<string,mixed>
+     */
+    public function project(array|false $stored, array $projection): array
+    {
+        $key = $this->key;
+        $useStored = $this->insertsIfAbsent() && false !== $stored;
+        $creating = $this->canCreate() && (false === $stored || $this->replacesStoredRow());
+        $stored = false === $stored || $this->replacesStoredRow() ? [] : $stored;
+        $written = $useStored ? [] : $this->writtenColumns();
+        $increments = $useStored ? [] : $this->increments;
+        $expressions = $useStored ? [] : $this->expressions;
+        $expressionInput = [] === $expressions ? [] : $key->values + $stored;
+        $values = [];
+        foreach ($projection as $column) {
+            if (isset($key->values[$column])) {
+                $values[$column] = $key->values[$column];
+                continue;
+            }
+            if (array_key_exists($column, $written)) {
+                $values[$column] = $written[$column];
+            } elseif (isset($expressions[$column])) {
+                $result = $expressions[$column]->value($expressionInput, creating: $creating);
+                if ([] === $result) {
+                    continue;
+                }
+                $values[$column] = $result[0];
+            } elseif (array_key_exists($column, $stored)) {
+                $values[$column] = isset($increments[$column])
+                    ? $this->mapping->column($column)->increment($stored[$column], $increments[$column])
+                    : $stored[$column];
+            } elseif ($creating && isset($increments[$column])) {
+                $values[$column] = $this->mapping->column($column)->increment(0, $increments[$column]);
+            }
+        }
+
+        return $values;
+    }
+
     public function excludeFromReconciliation(): void
     {
         $this->columnMode = ColumnWriteMode::NORMAL;
@@ -171,54 +204,21 @@ final class BufferedRowUpdate
         $this->increments = [];
         $this->expressions = [];
         $this->locallyAbsent = true;
-    }
-
-    /**
-     * Apply an observation to this candidate. Null represents absence, and an empty array observes presence alone.
-     *
-     * @param array<string, mixed>|null $storedValues
-     * @param ?bool $observedPresence Stored presence needed to select an observed branch.
-     */
-    public function applyObservation(?array $storedValues, ?bool $observedPresence): void
-    {
-        if (null === $storedValues) {
-            $this->expectAbsent();
-
-            return;
-        }
-
-        if (false === $observedPresence) {
-            $this->insert();
-            $this->preserveAbsenceExpectation();
-
-            return;
-        }
-
-        if (true === $observedPresence && RowUpdatePlan::MODE_UPSERT === $this->mode) {
-            $this->mode = RowUpdatePlan::MODE_UPDATE;
-            $this->expectedPresence = RowUpdatePlan::EXPECTED_PRESENT;
-        }
-        $this->expectPresent();
-        foreach ($storedValues as $column => $value) {
-            $this->expectStoredColumnValue($column, $this->mapping->normalizeValue($column, $value));
-        }
-    }
-
-    /** @param array<string, mixed> $values */
-    public function expectColumnValues(array $values): void
-    {
-        foreach ($values as $column => $value) {
-            $this->expectColumnValue($column, $value);
-        }
+        $this->requireStoredRow = false;
+        $this->cancelledInsert = false;
     }
 
     public function insertIfAbsent(): void
     {
-        if ($this->isDeleted() || RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
+        if (
+            $this->cancelledInsert
+            || RowUpdatePlan::MODE_DELETE === $this->mode
+            || RowUpdatePlan::MODE_INSERT === $this->mode
+        ) {
             $this->insert();
             return;
         }
-        if (RowUpdatePlan::MODE_UPSERT === $this->mode || RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
+        if (RowUpdatePlan::MODE_UPSERT === $this->mode) {
             $this->columnMode = ColumnWriteMode::INSERT_DEFAULTS;
             return;
         }
@@ -234,8 +234,14 @@ final class BufferedRowUpdate
             $this->columnMode = ColumnWriteMode::INSERT_DEFAULTS;
             return;
         }
-        if (null === $this->mode || RowUpdatePlan::MODE_UPDATE === $this->mode) {
-            $this->materializeInsertExpressions();
+        if (RowUpdatePlan::MODE_UPDATE === $this->mode || RowUpdatePlan::MODE_REPLACE === $this->mode) {
+            // A required update or replacement already establishes presence. There is no insert branch.
+            $this->columnMode = ColumnWriteMode::SKIP_DEFAULTS;
+            return;
+        }
+        if (null === $this->mode) {
+            // Retaining a key excluded by reconciliation also excludes it from the bulk deletion.
+            $this->locallyAbsent = false;
             $this->mode = RowUpdatePlan::MODE_INSERT_IF_ABSENT;
         }
     }
@@ -243,7 +249,9 @@ final class BufferedRowUpdate
     /** A later optional edit sees the row established by the pending insertion. */
     public function resumeUpdates(): void
     {
-        if ($this->insertsIfAbsent() || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode) {
+        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
+            $this->columnMode = ColumnWriteMode::NORMAL;
+        } elseif ($this->insertsIfAbsent() || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode) {
             $this->upsert();
         }
     }
@@ -272,20 +280,14 @@ final class BufferedRowUpdate
 
     public function insert(): void
     {
-        if (
-            $this->isDeleted()
-            && (
-                RowUpdatePlan::MODE_DELETE === $this->mode
-                || RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence
-            )
-        ) {
+        if (RowUpdatePlan::MODE_DELETE === $this->mode) {
             $this->mode = RowUpdatePlan::MODE_REPLACE;
             $this->locallyAbsent = false;
 
             return;
         }
 
-        if (RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
+        if ($this->requireStoredRow) {
             throw new ConcurrencyException(sprintf(
                 'Cannot mark table "%s", row "%s" for insert because the row is already expected to exist.',
                 $this->mapping->table,
@@ -295,101 +297,51 @@ final class BufferedRowUpdate
 
         $this->materializeInsertExpressions();
         $this->columnMode = ColumnWriteMode::NORMAL;
-        $this->expectedPresence = RowUpdatePlan::EXPECTED_ABSENT;
+        $this->cancelledInsert = false;
         $this->mode = RowUpdatePlan::MODE_INSERT;
         $this->locallyAbsent = false;
     }
 
-    public function expectAbsent(): void
+    /** @param array<string, mixed> $values Normalized columns of a retained row. */
+    public function reconcile(array $values): void
     {
-        if ($this->isDeleted()) {
-            if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
-                $this->preserveAbsenceExpectation();
-            }
-
-            return;
+        $this->applyUpsert();
+        foreach ($values as $column => $value) {
+            $this->assign($column, $value);
         }
-
-        if ($this->writes() && !$this->updatesIfPresent()) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot mark table "%s", row "%s" as expected absent because it is written in this unit of work.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-
-        if (RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot mark table "%s", row "%s" as expected absent because it is already expected to exist.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-
-        if ($this->updatesIfPresent()) {
-            $this->columnMode = ColumnWriteMode::NORMAL;
-            $this->requiredOnInsert = [];
-            $this->mode = null;
-            $this->setColumns = [];
-            $this->increments = [];
-            $this->expressions = [];
-        }
-        $this->expectedPresence = RowUpdatePlan::EXPECTED_ABSENT;
-        $this->preserveAbsenceExpectation();
-    }
-
-    public function expectPresent(): void
-    {
-        if ($this->isDeleted()) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot expect table "%s", row "%s" to be present because it is deleted in this unit of work.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-        if ($this->writes() && !$this->updatesIfPresent()) {
-            if (RowUpdatePlan::MODE_INSERT === $this->mode) {
-                $this->preserveAbsenceExpectation();
-            }
-
-            return;
-        }
-        if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot expect table "%s", row "%s" to be present because it is already expected absent.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-
-        $this->expectedPresence = RowUpdatePlan::EXPECTED_PRESENT;
     }
 
     /** @param array<string, mixed> $overwrittenColumns Columns supplied by a reconciliation. */
-    public function assertCanUpsert(array $overwrittenColumns = []): void
+    public function validateUpsert(array $overwrittenColumns = []): void
     {
-        if (RowUpdatePlan::MODE_UPDATE === $this->mode && RowUpdatePlan::EXPECTED_PRESENT !== $this->expectedPresence) {
+        if (RowUpdatePlan::MODE_UPDATE === $this->mode) {
             foreach (array_diff_key($this->expressions, $overwrittenColumns) as $expression) {
                 $expression->value($this->key->values, creating: true);
             }
         }
     }
 
-    /** @param array<string, mixed> $overwrittenColumns */
-    public function upsert(array $overwrittenColumns = []): void
+    public function upsert(): void
     {
-        $this->assertCanUpsert($overwrittenColumns);
+        $this->validateUpsert();
+        $this->applyUpsert();
+    }
+
+    private function applyUpsert(): void
+    {
         $this->columnMode = ColumnWriteMode::NORMAL;
+        if ($this->cancelledInsert) {
+            $this->insert();
+            return;
+        }
         $this->locallyAbsent = false;
         if ($this->insertsIfAbsent()) {
             // Keep the defaults on the insert side only, including during reconciliation.
-            if (RowUpdatePlan::EXPECTED_PRESENT !== $this->expectedPresence) {
-                foreach ($this->setColumns + $this->increments as $column => $value) {
-                    $this->expressions[$column] = ColumnExpression::stored(
-                        $column,
-                        $this->mapping->column($column),
-                    )->withInitialResult([$value]);
-                }
+            foreach ($this->setColumns + $this->increments as $column => $value) {
+                $this->expressions[$column] = ColumnExpression::stored(
+                    $column,
+                    $this->mapping->column($column),
+                )->withInitialResult([$value]);
             }
             $this->setColumns = [];
             $this->increments = [];
@@ -401,22 +353,9 @@ final class BufferedRowUpdate
             return;
         }
 
-        if (RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
-            $this->mode ??= RowUpdatePlan::MODE_UPDATE;
-
-            return;
+        if (!$this->replacesStoredRow()) {
+            $this->mode = RowUpdatePlan::MODE_UPSERT;
         }
-
-        if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
-            $this->mode ??= RowUpdatePlan::MODE_INSERT;
-            if (RowUpdatePlan::MODE_UPDATE === $this->mode) {
-                $this->mode = RowUpdatePlan::MODE_INSERT;
-            }
-
-            return;
-        }
-
-        $this->mode = RowUpdatePlan::MODE_UPSERT;
     }
 
     public function delete(bool $requirePresence = true): void
@@ -427,12 +366,11 @@ final class BufferedRowUpdate
         if ($this->locallyAbsent) {
             return;
         }
-        if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
+        if (RowUpdatePlan::MODE_INSERT === $this->mode) {
             // Keep the key locally absent and discard the insertion's values.
             $this->mode = null;
             $this->locallyAbsent = true;
-            $this->expectedColumns = [];
-            $this->expectedExpressions = [];
+            $this->cancelledInsert = true;
             $this->setColumns = [];
             $this->increments = [];
             $this->expressions = [];
@@ -441,131 +379,12 @@ final class BufferedRowUpdate
         }
 
         if ($requirePresence && !$this->insertsIfAbsent()) {
-            $this->expectedPresence ??= RowUpdatePlan::EXPECTED_PRESENT;
+            $this->requireStoredRow = true;
         }
         $this->mode = RowUpdatePlan::MODE_DELETE;
         $this->setColumns = [];
         $this->increments = [];
         $this->expressions = [];
-    }
-
-    public function expectColumnValue(string $column, mixed $value): void
-    {
-        if ($this->key->contains($column)) {
-            if ($this->key->value($column) !== $this->mapping->keyValue($column, $value)) {
-                throw new ConcurrencyException('Expected key column value differs from the mapped row key.');
-            }
-
-            $this->expectPresent();
-
-            return;
-        }
-
-        $value = $this->mapping->normalizeValue($column, $value);
-        if ($this->isDeleted()) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot register expected column values for table "%s", row "%s" because it is deleted in this unit of work.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-
-        if ($this->insertsIfAbsent()) {
-            $this->expectStoredColumnValue($column, $value);
-            return;
-        }
-
-        if (isset($this->expressions[$column])) {
-            $expression = $this->expressions[$column];
-            $comparison = $expression->comparedTo($value);
-            $result = $comparison->value($this->key->values);
-            if ([] === $result) {
-                if (RowUpdatePlan::MODE_UPSERT === $this->mode) {
-                    $this->mode = RowUpdatePlan::MODE_UPDATE;
-                }
-                $this->expectedExpressions[] = $comparison;
-                $this->expectedPresence = RowUpdatePlan::EXPECTED_PRESENT;
-
-                return;
-            }
-
-            if ([true] !== $result) {
-                $this->rejectBufferedValue($column);
-            }
-            if ($this->updatesIfPresent()) {
-                $this->expectPresent();
-            }
-
-            return;
-        }
-
-        if (array_key_exists($column, $this->setColumns) || $this->replacesStoredRow()) {
-            $written = $this->setColumns[$column] ?? $this->increments[$column] ?? null;
-            if (!$this->mapping->column($column)->equivalent($written, $value)) {
-                $this->rejectBufferedValue($column);
-            }
-            if (RowUpdatePlan::MODE_INSERT === $this->mode) {
-                $this->preserveAbsenceExpectation();
-            } elseif ($this->updatesIfPresent()) {
-                $this->expectPresent();
-            }
-
-            return;
-        }
-
-        $delta = $this->increments[$column] ?? null;
-        if (null !== $delta) {
-            if (
-                !is_int($value)
-                || $delta > 0 && $value < (PHP_INT_MIN + $delta)
-                || $delta < 0 && $value > (PHP_INT_MAX + $delta)
-            ) {
-                throw new ConcurrencyException('The expected incremented value has no integer base value.');
-            }
-            $value = $this->mapping->normalizeValue($column, $value - $delta);
-        }
-
-        $this->expectStoredColumnValue($column, $value);
-    }
-
-    private function rejectBufferedValue(string $column): never
-    {
-        throw new ConcurrencyException(sprintf(
-            'Expected value for table "%s", row "%s", column "%s" differs from the value written in this unit of work.',
-            $this->mapping->table,
-            (string) $this->key,
-            $column,
-        ));
-    }
-
-    private function expectStoredColumnValue(string $column, mixed $value): void
-    {
-        if (RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot register expected column values for table "%s", row "%s" because it is already expected to be absent.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-
-        $this->expectedPresence = RowUpdatePlan::EXPECTED_PRESENT;
-        if (RowUpdatePlan::MODE_UPSERT === $this->mode) {
-            $this->mode = RowUpdatePlan::MODE_UPDATE;
-        }
-
-        if (
-            array_key_exists($column, $this->expectedColumns)
-            && !$this->mapping->column($column)->equivalent($this->expectedColumns[$column], $value)
-        ) {
-            throw new ConcurrencyException(sprintf(
-                'Conflicting expected values were registered for table "%s", row "%s", column "%s".',
-                $this->mapping->table,
-                (string) $this->key,
-                $column,
-            ));
-        }
-
-        $this->expectedColumns[$column] ??= $value;
     }
 
     public function setColumn(
@@ -582,7 +401,11 @@ final class BufferedRowUpdate
                 $allowMissing,
                 $when,
             );
-            if ($this->hasWriteIntent() && !$this->isDeleted()) {
+            if (
+                ColumnWriteMode::SKIP_DEFAULTS !== $this->columnMode
+                && $this->hasWriteIntent()
+                && !$this->isDeleted()
+            ) {
                 $this->requireInsertValueIfNeeded($column);
             }
 
@@ -637,6 +460,9 @@ final class BufferedRowUpdate
             return;
         }
 
+        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
+            return;
+        }
         if (isset($this->setColumns[$column])) {
             $this->setColumn(
                 $column,
@@ -690,11 +516,13 @@ final class BufferedRowUpdate
 
     private function writeJsonExpression(string $column, ColumnExpression $expression, bool $allowMissing): void
     {
+        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
+            return;
+        }
         if (
             $this->replacesStoredRow()
             || $this->insertsIfAbsent()
             || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
-            || RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence && !$allowMissing && !$this->isDeleted()
         ) {
             // A prior assignment is a literal in the expression. An unset insert column starts as an empty object.
             $result = $expression->value([$column => new \stdClass()]);
@@ -751,12 +579,14 @@ final class BufferedRowUpdate
             $expression = $this->expressionFor($column)->withConditionalValue($condition, $expression);
         }
 
+        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
+            return;
+        }
         if (
             $this->replacesStoredRow()
             || $this->insertsIfAbsent()
             || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
             || RowUpdatePlan::MODE_UPSERT === $this->mode && [] === $expression->dependencies
-            || !$allowMissing && !$this->isDeleted() && RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
         ) {
             $result = $expression->value($this->key->values, creating: true);
             if ([] !== $result) {
@@ -774,20 +604,10 @@ final class BufferedRowUpdate
 
     private function prepareColumnWrite(bool $allowMissing): bool
     {
-        if (
-            ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
-            && RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence
-        ) {
+        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
             return false;
         }
-        if (
-            $allowMissing
-            && (
-                $this->isDeleted()
-                || null === $this->mode
-                && RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
-            )
-        ) {
+        if ($allowMissing && $this->isDeleted()) {
             return false;
         }
 
@@ -802,11 +622,7 @@ final class BufferedRowUpdate
         if (null === $this->mode || $this->updatesIfPresent()) {
             $this->columnMode = $allowMissing ? ColumnWriteMode::IF_PRESENT : ColumnWriteMode::NORMAL;
         }
-        if (null === $this->mode) {
-            $this->mode = RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
-                ? RowUpdatePlan::MODE_INSERT
-                : RowUpdatePlan::MODE_UPDATE;
-        }
+        $this->mode ??= RowUpdatePlan::MODE_UPDATE;
 
         return true;
     }
@@ -827,29 +643,29 @@ final class BufferedRowUpdate
 
     public function hasPendingChanges(): bool
     {
-        return null !== $this->expectedPresenceForFlush() || null !== $this->writeMode();
+        return null !== $this->mode;
     }
 
-    /** A write, a check-only plan, or null when nothing was registered. */
     public function toPlan(): ?RowUpdatePlan
     {
-        $mode = $this->writeMode();
-        $expectedPresence = $this->expectedPresenceForFlush();
-        if (null === $mode && null === $expectedPresence) {
+        $mode = $this->mode;
+        if (null === $mode) {
             return null;
         }
-
-        $expected = $this->mapping->copyValues($this->expectedColumns);
-        $values = null === $mode ? [] : $this->writtenColumns();
-        $increments = null === $mode ? [] : $this->increments;
+        $expectedPresence = match (true) {
+            RowUpdatePlan::MODE_INSERT === $mode => RowUpdatePlan::EXPECTED_ABSENT,
+            $this->requireStoredRow => RowUpdatePlan::EXPECTED_PRESENT,
+            default => null,
+        };
+        $values = $this->writtenColumns();
+        $increments = $this->increments;
         if ([] !== $increments) {
-            ksort($expected, SORT_STRING);
             ksort($values, SORT_STRING);
             ksort($increments, SORT_STRING);
         }
 
         $initialValues = RowUpdatePlan::MODE_UPSERT === $mode ? $this->initialValues() : [];
-        if (null !== $mode && $this->canCreate() && [] !== $this->requiredOnInsert) {
+        if ($this->canCreate() && [] !== $this->requiredOnInsert) {
             $column = array_key_first(array_diff_key($this->requiredOnInsert, $values, $increments, $initialValues));
             if (null !== $column) {
                 throw new \LogicException(sprintf(
@@ -863,8 +679,8 @@ final class BufferedRowUpdate
         return new RowUpdatePlan(
             key: $this->key,
             expectedPresence: $expectedPresence,
-            mode: $mode ?? RowUpdatePlan::MODE_EXPECT,
-            expectedColumns: $expected,
+            mode: $mode,
+            expectedColumns: [],
             setColumns: $values,
             increments: $increments,
             allowMissing: null === $expectedPresence
@@ -874,57 +690,7 @@ final class BufferedRowUpdate
                 default => false,
             },
             expressions: $this->expressions,
-            expectedExpressions: $this->expectedExpressions,
             initialValues: $initialValues,
         );
-    }
-
-    private function expectedPresenceForFlush(): ?string
-    {
-        if (
-            null === $this->mode
-            && RowUpdatePlan::EXPECTED_ABSENT === $this->expectedPresence
-            && !$this->preserveAbsence
-        ) {
-            return null;
-        }
-
-        return $this->expectedPresence;
-    }
-
-    private function writeMode(): ?string
-    {
-        if ($this->insertsIfAbsent() && RowUpdatePlan::EXPECTED_PRESENT === $this->expectedPresence) {
-            return null;
-        }
-
-        if (
-            RowUpdatePlan::MODE_UPDATE === $this->mode
-            && [] === $this->increments
-            && [] === $this->expressions
-            && $this->updatesOnlyExpectedValues()
-        ) {
-            return null;
-        }
-
-        return $this->mode;
-    }
-
-    /**
-     * An update that sets every column to the value it expects changes nothing: it is only a check. This keeps
-     * saving an unchanged state (or unchanged collection items) from rewriting rows one statement at a time.
-     */
-    private function updatesOnlyExpectedValues(): bool
-    {
-        foreach ($this->setColumns as $column => $value) {
-            if (
-                !array_key_exists($column, $this->expectedColumns)
-                || !$this->mapping->column($column)->equivalent($this->expectedColumns[$column], $value)
-            ) {
-                return false;
-            }
-        }
-
-        return true;
     }
 }

@@ -34,26 +34,31 @@ readonly class MappedRowSetMetadata
         public array $nonKeyColumns,
         public array $keyColumnSet,
         public array $ownerColumnSet,
-        public bool $singleWriter,
+        public RowWriteMode $writeMode,
         public array $scopeColumns,
         public array $foreignKeyTargets,
-        public bool $protectAbsentKeys,
         public array $scopeColumnSet,
         public array $unscopedKey,
         public array $incrementableColumnSet,
     ) {}
 
+    /** @return class-string<BatchedRowSet|OptimisticRowSet> */
+    public function rowSetClass(): string
+    {
+        return $this->writeMode->isOptimistic() ? OptimisticRowSet::class : BatchedRowSet::class;
+    }
+
     /** Validate the final plan before the adapter checks storage or applies writes. */
     public function assertAbsenceChecksSupported(RowSetUpdatePlan $plan): void
     {
-        if ($this->protectAbsentKeys) {
+        if (RowWriteMode::OptimisticWithAbsenceChecks === $this->writeMode) {
             return;
         }
 
         foreach ($plan->rowUpdates as $update) {
             if (!$update->writes() && RowUpdatePlan::EXPECTED_ABSENT === $update->expectedPresence) {
                 throw new \LogicException(sprintf(
-                    'Check-only absence observations are disabled for table "%s". Set protectAbsentKeys: true on its RowMapping.',
+                    'Check-only absence observations are disabled for table "%s". Set protectAbsentKeys: true on its OptimisticRowMapping.',
                     $this->table,
                 ));
             }

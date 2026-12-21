@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests\Support;
 
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\MappedTableAdapter;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Storage\InMemoryRowSetStorage;
 
 final class RecordingGuardMappedTableAdapter extends MappedTableAdapter
@@ -19,7 +20,7 @@ final class RecordingGuardMappedTableAdapter extends MappedTableAdapter
         private readonly \Closure $record,
     ) {}
 
-    public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet
+    public function createDefined(MappedRowSetMetadata $mapping): BatchedRowSet|OptimisticRowSet
     {
         return $this->bind($mapping, new InMemoryRowSetStorage($this->database, $mapping));
     }

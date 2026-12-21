@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StateStore\Tests\Support;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -40,7 +40,7 @@ final class StateStoreSchema
                     new ColumnDefinition('title', type: ColumnType::Text),
                 ],
                 primaryKey: ['project_id'],
-                attributes: [new RowMapping(scope: ['tenant'], protectAbsentKeys: true)],
+                attributes: [new OptimisticRowMapping(scope: ['tenant'], protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 'tasks',
@@ -52,7 +52,7 @@ final class StateStoreSchema
                     new ColumnDefinition('title', type: ColumnType::Text),
                 ],
                 primaryKey: ['project_id', 'task_id'],
-                attributes: [new RowMapping(scope: ['tenant'], owner: 'owner')],
+                attributes: [new OptimisticRowMapping(scope: ['tenant'], owner: 'owner')],
                 foreignKeys: [
                     'owner' => new ForeignKeyDefinition('projects', ['project_id' => 'project_id']),
                 ],
@@ -67,7 +67,7 @@ final class StateStoreSchema
                     new ColumnDefinition('shipping_zip', type: ColumnType::Text),
                 ],
                 primaryKey: ['order_id'],
-                attributes: [new RowMapping(protectAbsentKeys: true)],
+                attributes: [new OptimisticRowMapping(protectAbsentKeys: true)],
             ),
             new TableDefinition(
                 self::ORDER_LINES,
@@ -79,7 +79,9 @@ final class StateStoreSchema
                 ],
                 primaryKey: ['order_id', 'line_id'],
                 attributes: [
-                    $withOrderLinesOwner ? new RowMapping(owner: 'owner') : new RowMapping(ownerColumns: ['order_id']),
+                    $withOrderLinesOwner
+                        ? new OptimisticRowMapping(owner: 'owner')
+                        : new OptimisticRowMapping(ownerColumns: ['order_id']),
                 ],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, ['order_id' => 'order_id'])],
             ),
@@ -90,6 +92,7 @@ final class StateStoreSchema
                     new ColumnDefinition('order_number', type: ColumnType::Text),
                 ],
                 primaryKey: ['tenant_id', 'order_number'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::COMPOSITE_ORDER_LINES,
@@ -101,7 +104,7 @@ final class StateStoreSchema
                     new ColumnDefinition('quantity', type: ColumnType::Int32),
                 ],
                 primaryKey: ['tenant_id', 'order_number', 'line_sku', 'line_variant'],
-                attributes: [new RowMapping(owner: 'owner')],
+                attributes: [new OptimisticRowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::COMPOSITE_ORDERS, [
                     'tenant_id' => 'tenant_id',
                     'order_number' => 'order_number',
@@ -114,6 +117,7 @@ final class StateStoreSchema
                     new ColumnDefinition('count', type: ColumnType::Int32),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::ARCHIVED_COUNTERS,
@@ -122,6 +126,7 @@ final class StateStoreSchema
                     new ColumnDefinition('count', type: ColumnType::Int32),
                 ],
                 primaryKey: ['id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::TERMS_ACCEPTANCES,
@@ -131,6 +136,7 @@ final class StateStoreSchema
                     new ColumnDefinition('accepted_at', type: ColumnType::Text),
                 ],
                 primaryKey: ['identity_id', 'terms_id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::CONVENTIONAL_NAMES,
@@ -142,6 +148,7 @@ final class StateStoreSchema
                     new ColumnDefinition('shipping_url_label', type: ColumnType::Text),
                 ],
                 primaryKey: ['record_id'],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

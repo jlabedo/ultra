@@ -11,9 +11,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowCondition;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -29,9 +29,13 @@ final class PersistenceLockingTest extends RowSetTestCase
 {
     public function test_competing_postgres_upserts_add_their_deltas_to_the_row_created_by_another_writer(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: [
-            'units' => new ColumnDefinition('units', type: ColumnType::Int64),
-        ]);
+        $fixture = $this->fixture(
+            'postgres',
+            columnTypes: [
+                'units' => new ColumnDefinition('units', type: ColumnType::Int64),
+            ],
+            batched: true,
+        );
         $connection = $fixture->connection();
         $other = PostgresConnectionSupport::connection((string) getenv('ULTRA_TEST_POSTGRES_DSN'));
         $adapter = new PostgresMappedTableAdapter($other);
@@ -243,7 +247,7 @@ final class PersistenceLockingTest extends RowSetTestCase
                                 new ColumnDefinition('id', type: 'text'),
                             ],
                             primaryKey: ['tenant', 'owner', 'id'],
-                            attributes: [new RowMapping(ownerColumns: ['tenant', 'owner'])],
+                            attributes: [new OptimisticRowMapping(ownerColumns: ['tenant', 'owner'])],
                         ),
                     )();
                     $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
@@ -272,7 +276,7 @@ final class PersistenceLockingTest extends RowSetTestCase
     #[Group('slow')]
     public function test_a_waiting_json_update_uses_the_document_committed_by_the_lock_holder(): void
     {
-        $fixture = $this->fixture('postgres');
+        $fixture = $this->fixture('postgres', batched: true);
         $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
         $fixture->flush();
         $holder = $fixture->connection();
@@ -300,6 +304,7 @@ final class PersistenceLockingTest extends RowSetTestCase
                                 new ColumnDefinition('payload', type: 'jsonb', nullable: true),
                             ],
                             primaryKey: ['id'],
+                            attributes: [new OptimisticRowMapping()],
                         ),
                     )();
                     $rows

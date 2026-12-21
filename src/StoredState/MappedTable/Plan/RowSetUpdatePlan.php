@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Plan;
 
-use Ultra\MappedTable\MappedRowSet;
-
 /**
- * Immutable row-set mutation plan prepared by MappedRowSet before it reaches an adapter.
+ * Immutable row-set mutation plan prepared by a row set before it reaches an adapter.
  */
 final readonly class RowSetUpdatePlan
 {

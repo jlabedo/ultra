@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Booking\StateStore\Persistence;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -43,7 +43,7 @@ final class BookingSchema
                     new IndexDefinition('cw_ss_bookings_company_id_start_at_idx', columns: ['company_id', 'start_at']),
                 ],
                 primaryKey: ['booking_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
                 foreignKeys: [
                     'cw_ss_bookings_room_id_fkey' => new ForeignKeyDefinition(
                         self::ROOMS,
@@ -70,7 +70,7 @@ final class BookingSchema
                     new ColumnDefinition('monthly_minutes', type: ColumnType::Int32),
                 ],
                 primaryKey: ['company_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::MEMBER_EMAILS,
@@ -79,7 +79,7 @@ final class BookingSchema
                     new ColumnDefinition('member_id', type: ColumnType::Text),
                 ],
                 primaryKey: ['email'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::MEMBERS,
@@ -89,7 +89,7 @@ final class BookingSchema
                     new ColumnDefinition('email', type: ColumnType::Text),
                 ],
                 primaryKey: ['member_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::ROOMS,
@@ -98,7 +98,7 @@ final class BookingSchema
                     new ColumnDefinition('name', type: ColumnType::Text),
                 ],
                 primaryKey: ['room_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

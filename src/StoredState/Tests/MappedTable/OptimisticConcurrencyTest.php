@@ -7,7 +7,7 @@ namespace Ultra\MappedTable\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -19,65 +19,9 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
-    public function test_observing_different_insert_and_update_literals_protects_the_selected_branch(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $fixture->seed(['id' => 'doc', 'status' => 'stored']);
-        $row = $fixture
-            ->rows
-            ->withKey('doc')
-            ->upsert()
-            ->setColumn('status', 'changed')
-            ->insertIfAbsent()
-            ->setColumn('status', 'created');
-        static::assertSame(['status' => 'changed'], $row->observe(['status']));
-        $fixture->delete('doc');
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
-    public function test_an_omitted_conditional_value_does_not_require_absence(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $row = $fixture
-            ->rows
-            ->withKey('doc')
-            ->upsert()
-            ->setColumn('status', 'done', when: RowCondition::equals('note', 'yes'));
-        static::assertSame([], $row->observe(['status']));
-        $fixture->seed(['id' => 'doc', 'note' => 'yes']);
-        $fixture->flush();
-        static::assertSame(['status' => 'done'], $fixture->stored('doc', ['status']));
-    }
-
-    #[DataProvider('backends')]
-    public function test_observing_the_insert_candidate_protects_absence(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $row = $fixture->rows->withKey('doc')->upsert()->appendJsonValue('payload', 'new');
-        static::assertSame(['payload' => ['new']], $row->observe(['payload']));
-        $fixture->seed(['id' => 'doc']);
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
-    public function test_insert_if_absent_checks_observed_stored_values(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $fixture->seed(['id' => 'doc', 'status' => 'stored']);
-        $row = $fixture->rows->withKey('doc')->insertIfAbsent()->setColumn('status', 'candidate');
-        static::assertSame(['status' => 'stored'], $row->observe(['status']));
-        $fixture->seed(['id' => 'doc', 'status' => 'changed']);
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
     public function test_json_updates_accumulate_across_units_and_preserve_unrelated_keys(string $backend): void
     {
-        $fixture = $this->fixture($backend);
+        $fixture = $this->fixture($backend, batched: true);
         $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
         $fixture->flush();
 
@@ -96,109 +40,6 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
             ['payload' => ['n' => 9, 'first' => true, 'second' => true]],
             $fixture->stored('doc', ['payload']),
         );
-    }
-
-    #[DataProvider('backends')]
-    public function test_observing_a_json_increment_protects_the_whole_object(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
-        $fixture->flush();
-
-        $row = $fixture->rows->withKey('doc')->incrementJsonKey('payload', 'n', 1);
-        static::assertSame(['payload' => ['n' => 11]], $row->observe(['payload']));
-        $other = $fixture->newRows();
-        $other->withKey('doc')->mergeJsonObject('payload', ['status' => 'ready']);
-        $fixture->flush($other);
-
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
-    public function test_observing_a_conditional_value_protects_the_columns_used_for_its_result(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $fixture->seed(['id' => 'row', 'status' => 'draft', 'note' => 'old']);
-        $row = $fixture->rows->withKey('row')->setColumn('note', 'new', when: RowCondition::equals('status', 'draft'));
-        static::assertSame([['note' => 'new']], $fixture->rows->observeMany(['row'], ['note']));
-        $row->setColumn('note', 'overwritten');
-        $fixture->seed(['id' => 'row', 'status' => 'ready', 'note' => 'old']);
-
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
-    public function test_expecting_a_conditional_value_checks_it_before_later_writes(string $backend): void
-    {
-        $fixture = $this->fixture($backend);
-        $fixture->seed(['id' => 'row', 'status' => 'draft', 'note' => 'old']);
-        $fixture
-            ->rows
-            ->withKey('row')
-            ->setColumn('note', 'new', when: RowCondition::equals('status', 'draft'))
-            ->expectColumnValue('note', 'new')
-            ->setColumn('note', 'overwritten');
-        $fixture->seed(['id' => 'row', 'status' => 'ready', 'note' => 'old']);
-
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
-    public function test_observing_an_increment_guards_the_stored_base_after_an_assignment(string $backend): void
-    {
-        $fixture = $this->stock($backend);
-        $fixture->seed(['id' => 'row', 'units' => 10, 'event_count' => 1]);
-        $row = $fixture->rows->withKey('row')->upsert()->incrementColumn('units', 6);
-        static::assertSame(['units' => 16], $row->observe(['units']));
-        $row->setColumn('units', 17);
-        $fixture->seed(['id' => 'row', 'units' => 16, 'event_count' => 1]);
-
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    /** @return iterable<string, array{string, bool}> */
-    public static function observedCounterWrites(): iterable
-    {
-        foreach (self::backends() as $name => [$backend]) {
-            yield "$name insertion" => [$backend, false];
-            yield "$name cancelled insertion" => [$backend, true];
-        }
-    }
-
-    #[DataProvider('observedCounterWrites')]
-    public function test_observing_a_new_counter_guards_the_absence_that_supplied_its_base(
-        string $backend,
-        bool $cancel,
-    ): void {
-        $fixture = $this->stock($backend, protectAbsentKeys: $cancel);
-        $row = $fixture->rows->withKey('new')->upsert()->incrementColumn('units', 6)->incrementColumn('event_count', 1);
-        static::assertSame([['units' => 6]], $fixture->rows->observeMany(['new'], ['units']));
-        if ($cancel) {
-            $row->delete();
-        }
-        $fixture->seed(['id' => 'new', 'units' => 10, 'event_count' => 1]);
-
-        $this->expectException(ConcurrencyException::class);
-        $fixture->flush();
-    }
-
-    #[DataProvider('backends')]
-    public function test_expecting_an_incremented_value_checks_its_base(string $backend): void
-    {
-        $fixture = $this->stock($backend);
-        $fixture->seed(['id' => 'row', 'units' => 10, 'event_count' => 1]);
-        $fixture
-            ->rows
-            ->withKey('row')
-            ->incrementColumn('units', -2)
-            ->expectColumnValue('units', 8)
-            ->incrementColumn('units', 1);
-        $fixture->flush();
-        static::assertSame(['units' => 9], $fixture->stored('row', ['units']));
     }
 
     #[DataProvider('backends')]
@@ -328,7 +169,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         static::assertCount(2, $fixture->rows->updatePlan()->rowUpdates);
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Set protectAbsentKeys: true on its RowMapping.');
+        $this->expectExceptionMessage('Set protectAbsentKeys: true on its OptimisticRowMapping.');
         $fixture->storage->beginTransaction();
         try {
             $fixture->unit()->flush();
@@ -340,17 +181,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    /** @return iterable<string, array{string, string, bool, bool}> */
+    /** @return iterable<string, array{string, string, bool}> */
     public static function observations(): iterable
     {
         foreach (['memory', 'postgres'] as $backend) {
             foreach (['columns', 'present', 'absent'] as $expectation) {
-                yield $backend . ' explicit ' . $expectation => [$backend, $expectation, false, false];
-                yield $backend . ' read ' . $expectation => [$backend, $expectation, true, false];
+                yield $backend . ' explicit ' . $expectation => [$backend, $expectation, false];
+                yield $backend . ' read ' . $expectation => [$backend, $expectation, true];
             }
-        }
-        foreach (['columns', 'absent'] as $expectation) {
-            yield 'Postgres single writer ' . $expectation => ['postgres', $expectation, false, true];
         }
     }
 
@@ -359,10 +197,9 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         string $backend,
         string $expectation,
         bool $observe,
-        bool $singleWriter,
     ): void {
         $fixture = $this->fixture($backend, protectAbsentKeys: 'absent' === $expectation);
-        $rows = $fixture->newRows(singleWriter: $singleWriter);
+        $rows = $fixture->rows;
         if ('absent' !== $expectation) {
             $fixture->seed(['id' => 'row', 'status' => 'pending', 'note' => null]);
         }
@@ -571,10 +408,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
 
     public function test_postgres_optional_increments_merge_across_integer_aliases(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: [
-            'id' => 'integer',
-            'units' => new ColumnDefinition('units', type: 'integer'),
-        ]);
+        $fixture = $this->fixture(
+            'postgres',
+            columnTypes: [
+                'id' => 'integer',
+                'units' => new ColumnDefinition('units', type: 'integer'),
+            ],
+            batched: true,
+        );
         $fixture->seed(['id' => 1, 'units' => 10]);
         $rows = $fixture->rows;
         $rows->withKey('01')->updateIfPresent()->incrementColumn('units', 2);
@@ -590,10 +431,14 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
 
     public function test_postgres_conditional_updates_apply_in_order_for_distinct_spellings_of_one_key(): void
     {
-        $fixture = $this->fixture('postgres', columnTypes: [
-            'id' => 'integer',
-            'units' => new ColumnDefinition('units', type: 'integer'),
-        ]);
+        $fixture = $this->fixture(
+            'postgres',
+            columnTypes: [
+                'id' => 'integer',
+                'units' => new ColumnDefinition('units', type: 'integer'),
+            ],
+            batched: true,
+        );
         $fixture->seed(['id' => 1, 'units' => 10, 'status' => 'pending']);
         $rows = $fixture->rows;
         $rows
@@ -749,52 +594,55 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         static::assertFalse($fixture->stored('deleted'));
     }
 
-    /** @return iterable<string, array{\Closure(MappedRowSet): mixed}> */
+    /** @return iterable<string, array{\Closure(OptimisticRowSet): mixed}> */
     public static function localConflicts(): iterable
     {
         yield 'stale buffered value' => [
-            static fn(MappedRowSet $rows) => $rows
+            static fn(OptimisticRowSet $rows) => $rows
                 ->withKey('row')
                 ->expectColumnValue('status', 'old')
                 ->setColumn('status', 'new')
                 ->expectColumnValue('status', 'old'),
         ];
         yield 'contradictory committed values' => [
-            static fn(MappedRowSet $rows) => $rows
+            static fn(OptimisticRowSet $rows) => $rows
                 ->withKey('row')
                 ->expectColumnValue('status', 'old')
                 ->expectColumnValue('status', 'other'),
         ];
         yield 'presence after deletion' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->delete()->expectPresent(),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->delete()->expectPresent(),
         ];
         yield 'column after deletion' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->delete()->expectColumnValue('status', 'old'),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->delete()->expectColumnValue('status', 'old'),
         ];
         yield 'write after deletion' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->delete()->setColumn('status', 'new'),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->delete()->setColumn('status', 'new'),
         ];
         yield 'absence after write' => [
-            static fn(MappedRowSet $rows) => $rows
+            static fn(OptimisticRowSet $rows) => $rows
                 ->withKey('row')
                 ->upsert()
                 ->setColumn('status', 'new')
                 ->expectAbsent(),
         ];
         yield 'presence after absence' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->expectAbsent()->expectPresent(),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->expectAbsent()->expectPresent(),
         ];
         yield 'absence after presence' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->expectPresent()->expectAbsent(),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->expectPresent()->expectAbsent(),
         ];
         yield 'column after absence' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->expectAbsent()->expectColumnValue('status', 'old'),
+            static fn(OptimisticRowSet $rows) => $rows
+                ->withKey('row')
+                ->expectAbsent()
+                ->expectColumnValue('status', 'old'),
         ];
         yield 'insert after presence' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->expectPresent()->insert(),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->expectPresent()->insert(),
         ];
         yield 'unwritten column on inserted row' => [
-            static fn(MappedRowSet $rows) => $rows->withKey('row')->insert()->expectColumnValue('status', 'old'),
+            static fn(OptimisticRowSet $rows) => $rows->withKey('row')->insert()->expectColumnValue('status', 'old'),
         ];
     }
 
@@ -810,25 +658,23 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    /** @return iterable<string, array{string, string, bool}> */
+    /** @return iterable<string, array{string, string}> */
     public static function membershipChanges(): iterable
     {
         foreach (['memory', 'postgres'] as $backend) {
             foreach (['insertion', 'deletion'] as $change) {
-                yield $backend . ' ' . $change => [$backend, $change, false];
+                yield $backend . ' ' . $change => [$backend, $change];
             }
         }
-        yield 'Postgres single writer insertion' => ['postgres', 'insertion', true];
     }
 
     #[DataProvider('membershipChanges')]
     public function test_membership_expectations_detect_both_insertions_and_deletions(
         string $backend,
         string $change,
-        bool $singleWriter,
     ): void {
         $fixture = $this->fixture($backend);
-        $rows = $fixture->newRows(singleWriter: $singleWriter);
+        $rows = $fixture->rows;
         $fixture->seed(['id' => 'first']);
         $fixture->seed(['id' => 'second']);
         $rows->expectSameRowKeys(['second', 'first']);

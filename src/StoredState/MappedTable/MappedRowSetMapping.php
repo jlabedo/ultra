@@ -20,12 +20,11 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         string $table,
         array $columns,
         array $keyColumns,
+        RowWriteMode $writeMode,
         array $ownerColumns = [],
         ?MappedRowSetOwner $owner = null,
-        bool $singleWriter = false,
         array $scope = [],
         array $foreignKeyTargets = [],
-        bool $protectAbsentKeys = false,
     ) {
         if ('' === $table) {
             throw new \InvalidArgumentException('A mapped table name cannot be empty.');
@@ -91,7 +90,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         $columnNames = array_keys($columns);
         $nonKeyColumns = array_values(array_diff($columnNames, $keyColumns));
         $incrementable = [];
-        foreach ($nonKeyColumns as $name) {
+        foreach ($writeMode->isOptimistic() ? [] : $nonKeyColumns as $name) {
             $column = $columns[$name];
             if (!$column->nullable && is_a($column->codec, IntegerCodec::class, true)) {
                 $incrementable[$name] = true;
@@ -108,10 +107,9 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             $nonKeyColumns,
             array_fill_keys($keyColumns, true),
             array_fill_keys($ownerColumns, true),
-            $singleWriter,
+            $writeMode,
             $scope,
             $foreignKeyTargets,
-            $protectAbsentKeys,
             array_fill_keys($scope, true),
             [] === $scope ? $keyColumns : array_values(array_diff($keyColumns, $scope)),
             $incrementable,

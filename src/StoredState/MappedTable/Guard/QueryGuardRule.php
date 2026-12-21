@@ -8,7 +8,6 @@ use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
-use Ultra\Schema\Codec\IntegerCodec;
 
 /** @internal A dependency on one compiled row set. */
 final readonly class QueryGuardRule
@@ -66,10 +65,7 @@ final readonly class QueryGuardRule
             }
         }
 
-        return (
-            [] !== array_intersect_key($row->increments, $watched)
-            || [] !== array_intersect_key($row->expressions, $watched)
-        );
+        return false;
     }
 
     /** @return iterable<string> */
@@ -83,7 +79,7 @@ final readonly class QueryGuardRule
 
         $column = $this->valueColumn;
         $before = null;
-        if (RowUpdatePlan::MODE_INSERT !== $row->mode && RowUpdatePlan::MODE_INSERT_IF_ABSENT !== $row->mode) {
+        if (RowUpdatePlan::MODE_INSERT !== $row->mode) {
             $before = $row->expectedColumns[$column] ?? null;
             if (RowUpdatePlan::MODE_UPSERT === $row->mode || null === $before) {
                 throw new \LogicException(sprintf(
@@ -98,31 +94,11 @@ final readonly class QueryGuardRule
 
         if (RowUpdatePlan::MODE_DELETE !== $row->mode) {
             $createsRow = RowUpdatePlan::MODE_INSERT === $row->mode || RowUpdatePlan::MODE_REPLACE === $row->mode;
-            $after = $this->valueAfterWrite($row, $column, $createsRow ? null : $before);
+            $after = $row->setColumns[$column] ?? ($createsRow ? null : $before);
             if (null === $before || $before !== $after) {
                 yield $this->lockValue($mapping, $after);
             }
         }
-    }
-
-    private function valueAfterWrite(RowUpdatePlan $row, string $column, mixed $before): mixed
-    {
-        if (isset($row->expressions[$column])) {
-            $value = $row->expressions[$column]->value($row->key->values + $row->expectedColumns);
-            if ([] === $value) {
-                throw new \LogicException(sprintf(
-                    'Query guard "%s" requires expectations on the columns used to compute "%s".',
-                    $this->name,
-                    $column,
-                ));
-            }
-
-            return $value[0];
-        }
-
-        return isset($row->increments[$column])
-            ? IntegerCodec::add($before ?? 0, $row->increments[$column])
-            : $row->setColumns[$column] ?? $before;
     }
 
     public function lockValue(MappedRowSetMetadata $mapping, mixed $value): string

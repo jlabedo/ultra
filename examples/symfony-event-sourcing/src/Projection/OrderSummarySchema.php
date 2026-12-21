@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Projection;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -27,7 +27,7 @@ final class OrderSummarySchema
                     new ColumnDefinition('status', type: ColumnType::Text),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new BatchedRowMapping()],
             ),
         ]);
     }

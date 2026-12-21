@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests\Support;
 
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Storage\RowSetStorage;
 use Ultra\Schema\ColumnDefinition;
@@ -52,15 +55,15 @@ final class RecordingRowSetStorage implements RowSetStorage
         return [];
     }
 
-    /** @return array{MappedRowSet, MappedTableUnitOfWork} */
-    public function assemble(): array
+    /** @return array{OptimisticRowSet|BatchedRowSet, MappedTableUnitOfWork} */
+    public function assemble(bool $batched = false): array
     {
         $adapter = new class($this) extends MappedTableAdapter {
             public function __construct(
                 private readonly RecordingRowSetStorage $storage,
             ) {}
 
-            public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet
+            public function createDefined(MappedRowSetMetadata $mapping): BatchedRowSet|OptimisticRowSet
             {
                 return $this->bind($mapping, $this->storage);
             }
@@ -78,6 +81,7 @@ final class RecordingRowSetStorage implements RowSetStorage
                     new ColumnDefinition('note', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['id'],
+                attributes: [$batched ? new BatchedRowMapping() : new OptimisticRowMapping()],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('rows'))();

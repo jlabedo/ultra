@@ -7,7 +7,8 @@ namespace Ultra\Projection\Tests\Benchmark;
 use Doctrine\DBAL\Connection;
 use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\Event;
-use Ultra\MappedTable\MappedRowSet;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
@@ -65,6 +66,7 @@ final class AsyncProjectionWorkload
                     new ColumnDefinition('event_count', type: 'bigint'),
                 ],
                 primaryKey: ['partition_id'],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
 
@@ -287,7 +289,7 @@ final readonly class ItemStockProjection
 final readonly class MappedItemStockProjection
 {
     public function __construct(
-        private MappedRowSet $rows,
+        private BatchedRowSet $rows,
         private MappedTableUnitOfWork $unit,
     ) {}
 

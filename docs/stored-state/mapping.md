@@ -7,8 +7,9 @@ Read when changing state attributes, identifiers, embedded values or collections
 Mark state classes with `#[Ultra\StateStore\Attribute\State(...)]` and one identifier property with `#[Ultra\StateStore\Attribute\StateId]`.
 
 Use the stable Schema table ID in `#[State(tableId: ...)]` for both roots and collection items.
+Every state and collection item requires an explicit `OptimisticRowMapping`.
 For a table with ID `orders` and SQL name `sales_orders`, declare
-[`attributes: [new RowMapping()]`](mapped-table.md#compile-row-sets-from-schema) on the table
+[`attributes: [new OptimisticRowMapping()]`](mapped-table.md#compile-row-sets-from-schema) on the table
 and `#[State(tableId: 'orders')]` on the state. Renaming the SQL table leaves the state
 declaration unchanged. Column mappings still refer to physical column names.
 
@@ -49,7 +50,7 @@ final readonly class OrderState
 ## Owner collections
 
 Map a collection to a separate row set with `#[Ultra\StateStore\Attribute\StateCollection(...)]`.
-StateStore maps collection items to keyed rows and delegates their reconciliation to `MappedRowSet`.
+StateStore maps collection items to keyed rows and delegates their reconciliation to `OptimisticRowSet`.
 The parent state key is combined with each item's own key. Owner columns inherit the parent's physical key mapping by default and can be overridden with `ownerColumns`. Item identities are relative to their owner. Load items through the parent state.
 
 Saving a collection buffers its desired membership and mapped values without reading storage.
@@ -133,7 +134,7 @@ use a temporal codec on the mapped column, or derive the [default codec from Sch
 Each physical table has one coordinated row set with a complete canonical key. Every StateStore view of
 that table uses the same key columns and shares the row set's buffer. The [Symfony integration](symfony.md#services-and-state-discovery)
 checks that the state identifier matches the [mapped key](mapped-table.md#compile-row-sets-from-schema)
-during compilation. When you override the primary key with `RowMapping(key: ...)`, you guarantee
+during compilation. When you override the primary key with `OptimisticRowMapping(key: ...)`, you guarantee
 the uniqueness of the chosen columns.
 
 ## Embedded value objects

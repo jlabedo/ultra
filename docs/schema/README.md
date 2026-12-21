@@ -344,7 +344,7 @@ implementations of an interface. The consumer defines their meaning and validate
 how many can appear on one table.
 
 For example, [Mapped Table](../stored-state/mapped-table.md#compile-row-sets-from-schema)
-uses `RowMapping` to declare row sets and collection ownership. Foreign keys remain
+uses `BatchedRowMapping` and `OptimisticRowMapping` to declare row sets and collection ownership. Foreign keys remain
 physical constraints on the table. A `ColumnDefinition` can also declare a `codec`
 for application values. Table attributes and codecs are excluded from migration
 comparison, generated SQL and schema snapshots.

@@ -6,8 +6,8 @@ namespace Ultra\StateStore\Tests\Support;
 
 use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\InMemoryRowDatabase;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\StateStore\StateStore;
 use Ultra\UnitOfWork\UnitOfWork;
 
@@ -36,7 +36,7 @@ abstract class StateStoreTestCase extends TestCase
 
     /**
      * @param list<class-string> $stateClasses
-     * @return array{InMemoryRowDatabase, MappedRowSet, StateStore, MappedTableUnitOfWork}
+     * @return array{InMemoryRowDatabase, OptimisticRowSet, StateStore, MappedTableUnitOfWork}
      */
     protected function newStore(array $stateClasses): array
     {

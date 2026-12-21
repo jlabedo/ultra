@@ -5,10 +5,9 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Plan;
 
 use Ultra\MappedTable\MappedKey;
-use Ultra\MappedTable\MappedRowSet;
 
 /**
- * Immutable row mutation plan prepared by MappedRowSet before it reaches an adapter.
+ * Immutable row mutation plan prepared by a row set before it reaches an adapter.
  */
 final readonly class RowUpdatePlan
 {
@@ -30,7 +29,6 @@ final readonly class RowUpdatePlan
      * @param array<string, int> $increments
      * @param bool $allowMissing Whether the update or deletion of the stored row may match zero rows.
      * @param array<string, ColumnExpression> $expressions
-     * @param list<ColumnExpression> $expectedExpressions
      * @param array<string, mixed> $initialValues Insert-side results of upsert expressions.
      */
     public function __construct(
@@ -42,7 +40,6 @@ final readonly class RowUpdatePlan
         public array $increments = [],
         public bool $allowMissing = false,
         public array $expressions = [],
-        public array $expectedExpressions = [],
         public array $initialValues = [],
     ) {}
 

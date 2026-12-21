@@ -9,10 +9,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
+use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Attribute\DefineSchema;
@@ -151,7 +151,7 @@ final class LevelsSchema
                 new ColumnDefinition('counter', type: 'bigint', codec: 'test.counter'),
             ],
             primaryKey: ['id'],
-            attributes: [new RowMapping()],
+            attributes: [new BatchedRowMapping()],
         )]);
     }
 }

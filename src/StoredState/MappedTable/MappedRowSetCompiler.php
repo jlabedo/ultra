@@ -21,7 +21,7 @@ final class MappedRowSetCompiler
         ?SchemaDefinition $schema = null,
         array $codecServices = [],
     ): MappedRowSetMapping {
-        $mapping = RowMapping::forTable($table) ?? new RowMapping();
+        $mapping = RowMappings::requireMapping($table);
         if (null === $mapping->key && [] === $table->primaryKey) {
             throw new \InvalidArgumentException(sprintf(
                 'Mapped schema table "%s" requires a primary key or an explicit mapped key.',
@@ -52,7 +52,13 @@ final class MappedRowSetCompiler
         $declared = $table->columnsById();
         $key = self::columnNames($mapping->key ?? $table->primaryKey, $declared, $table->id, 'key');
         $ownerColumns = self::columnNames($mapping->ownerColumns, $declared, $table->id, 'owner');
-        $reference = $mapping->ownerReference($table);
+        $reference = null === $mapping->owner
+            ? null
+            : $table->foreignKeys[$mapping->owner] ?? throw new \InvalidArgumentException(sprintf(
+                'Unknown owner foreign key "%s" on schema table "%s".',
+                $mapping->owner,
+                $table->id,
+            ));
         $owner = null;
         if (null !== $reference) {
             if (null === $schema) {
@@ -63,6 +69,7 @@ final class MappedRowSetCompiler
                 ));
             }
             $parent = $schema->table($reference->table);
+            RowMappings::requireMapping($parent);
             if (array_values($reference->columns) !== $parent->primaryKey) {
                 throw new \InvalidArgumentException(sprintf(
                     'The owner of "%s" must reference the complete primary key of "%s" in key order.',
@@ -90,12 +97,11 @@ final class MappedRowSetCompiler
             $table->name,
             $columns,
             $key,
+            RowWriteMode::forMapping($mapping),
             $ownerColumns,
             $owner,
-            $mapping->singleWriter,
             $mapping->scope,
             array_keys($targets),
-            $mapping->protectAbsentKeys,
         );
     }
 

@@ -138,6 +138,13 @@ final readonly class StateRowSetBindings
             $context,
             $table,
         ));
+        if (!$mapping->writeMode->isOptimistic()) {
+            throw new InvalidStateConfigurationException(sprintf(
+                '%s requires an OptimisticRowMapping for "%s".',
+                $context,
+                $table,
+            ));
+        }
         if ($mapping->unscopedKey !== $keys) {
             throw new InvalidStateConfigurationException(sprintf(
                 '%s must map the complete key of table "%s" [%s].',

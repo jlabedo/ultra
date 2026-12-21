@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\StatefulMessageHandling\Tests\Example\Shipment;
 
-use Ultra\MappedTable\RowMapping;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
@@ -26,7 +26,7 @@ final class ShipmentSchema
                     new ColumnDefinition('expired', type: ColumnType::Boolean),
                 ],
                 primaryKey: ['order_id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
         ]);
     }

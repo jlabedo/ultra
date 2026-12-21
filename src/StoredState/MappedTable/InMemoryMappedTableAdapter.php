@@ -21,7 +21,7 @@ final class InMemoryMappedTableAdapter extends MappedTableAdapter
 
     public function acquireGuardLock(string $namespace, string $key, GuardLockMode $mode): void {}
 
-    public function createDefined(MappedRowSetMetadata $mapping): MappedRowSet
+    public function createDefined(MappedRowSetMetadata $mapping): BatchedRowSet|OptimisticRowSet
     {
         return $this->bind($mapping, new InMemoryRowSetStorage($this->database, $mapping));
     }

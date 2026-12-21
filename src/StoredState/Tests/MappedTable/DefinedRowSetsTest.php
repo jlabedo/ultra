@@ -18,14 +18,14 @@ use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
-use Ultra\MappedTable\MappedRowSet;
 use Ultra\MappedTable\MappedTableAdapter;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
+use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\QueryGuard;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
@@ -44,20 +44,18 @@ use Ultra\UnitOfWork\UnitOfWorkExtension;
 #[CoversNamespace('Ultra\MappedTable')]
 final class DefinedRowSetsTest extends RowSetTestCase
 {
-    /** @return iterable<string, array{string, bool, bool}> */
+    /** @return iterable<string, array{string, bool}> */
     public static function configuredAdapters(): iterable
     {
-        yield 'memory adapter resolved at runtime' => ['memory', true, true];
-        yield 'Postgres adapter resolved at runtime' => ['postgres', true, false];
-        yield 'Postgres adapter configured as a service' => ['postgres', false, false];
-        yield 'single-writer Postgres adapter' => ['postgres', true, true];
+        yield 'memory adapter resolved at runtime' => ['memory', true];
+        yield 'Postgres adapter resolved at runtime' => ['postgres', true];
+        yield 'Postgres adapter configured as a service' => ['postgres', false];
     }
 
     #[DataProvider('configuredAdapters')]
     public function test_definitions_compile_to_shared_row_sets_using_the_application_adapter(
         string $backend,
         bool $syntheticAdapter,
-        bool $singleWriter,
     ): void {
         $fixture = $this->fixture($backend);
         $storage = $fixture->storage;
@@ -73,15 +71,12 @@ final class DefinedRowSetsTest extends RowSetTestCase
         CompileTimeRowsSchema::$definitions = 0;
 
         try {
-            $container = self::container(
-                $singleWriter ? SingleWriterCompileTimeLines::class : CompileTimeLines::class,
-                [
-                    new QueryGuardDefinition('lines', [
-                        new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['tags']),
-                        new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['aliases']),
-                    ]),
-                ],
-            );
+            $container = self::container(CompileTimeLines::class, [
+                new QueryGuardDefinition('lines', [
+                    new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['tags']),
+                    new QueryGuardDependency(CompileTimeRowsSchema::LINES, 'owner', ['aliases']),
+                ]),
+            ]);
             new UnitOfWorkExtension()->build($container);
             if ($syntheticAdapter) {
                 $container->register(MappedTableAdapter::class, $adapter::class)->setSynthetic(true)->setPublic(true);
@@ -199,7 +194,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
             $lines->withKey(['owner' => 'one', 'id' => 'b'])->insert();
             $lines->withKey(['owner' => 'one', 'id' => 'a'])->insert();
             static::assertSame(
-                'postgres' === $backend && $singleWriter ? ['b', 'a'] : ['a', 'b'],
+                ['a', 'b'],
                 array_map(
                     static fn(MappedKey $key) => $key->value('id'),
                     array_column($lines->updatePlan()->rowUpdates, 'key'),
@@ -368,7 +363,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new RowMapping(ownerColumns: ['user_id'], key: ['user_id', 'workspace_id'])],
+                attributes: [new OptimisticRowMapping(ownerColumns: ['user_id'], key: ['user_id', 'workspace_id'])],
             ),
         )();
         $owner = ['user_id' => 'user'];
@@ -408,7 +403,7 @@ final class DefinedRowSetsTest extends RowSetTestCase
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['id', 'owner'],
-                attributes: [new RowMapping(ownerColumns: ['owner'])],
+                attributes: [new OptimisticRowMapping(ownerColumns: ['owner'])],
             ),
         ]);
         $rows = $fixture->adapter->compileRowSet($schema->table($table))();
@@ -469,7 +464,7 @@ final class CompileTimeRowsSchema
                 self::ORDERS,
                 columns: [new ColumnDefinition('id', type: ColumnType::Text)],
                 primaryKey: ['id'],
-                attributes: [new RowMapping()],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::LINES,
@@ -490,7 +485,7 @@ final readonly class DirectLineWriter
 {
     public function __construct(
         #[Autowire(service: CompileTimeRowsSchema::LINES)]
-        public MappedRowSet $lines,
+        public OptimisticRowSet $lines,
         #[Autowire(service: QueryGuard::class . '.lines')]
         public QueryGuard $guard,
     ) {}
@@ -527,20 +522,8 @@ final class CompileTimeLines
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
-        return new SchemaDefinition([new TableDefinition(CompileTimeRowsSchema::LINES, attributes: [new RowMapping(
+        return new SchemaDefinition([new TableDefinition(CompileTimeRowsSchema::LINES, attributes: [new OptimisticRowMapping(
             owner: 'owner',
-        )])]);
-    }
-}
-
-final class SingleWriterCompileTimeLines
-{
-    #[DefineSchema]
-    public static function definition(): SchemaDefinition
-    {
-        return new SchemaDefinition([new TableDefinition(CompileTimeRowsSchema::LINES, attributes: [new RowMapping(
-            owner: 'owner',
-            singleWriter: true,
         )])]);
     }
 }

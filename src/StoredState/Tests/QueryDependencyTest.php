@@ -11,9 +11,9 @@ use Ultra\MappedTable\GuardLockMode;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\InMemoryRowSetContainer;
 use Ultra\MappedTable\MappedTableUnitOfWork;
+use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\QueryGuardDefinition;
 use Ultra\MappedTable\QueryGuardDependency;
-use Ultra\MappedTable\RowMapping;
 use Ultra\MappedTable\Tests\Support\RecordingGuardMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Mapper_Compiler\NormalizationShapeAnalyzer;
@@ -266,6 +266,7 @@ final class GuardStateSchema
                     new ColumnDefinition('display_name', type: ColumnType::Text),
                 ],
                 primaryKey: ['tenant_id', 'role_id'],
+                attributes: [new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::PERMISSIONS,
@@ -276,7 +277,7 @@ final class GuardStateSchema
                     new ColumnDefinition('description', type: ColumnType::Text),
                 ],
                 primaryKey: ['owner_tenant', 'owner_role', 'permission_name'],
-                attributes: [new RowMapping(owner: 'owner')],
+                attributes: [new OptimisticRowMapping(owner: 'owner')],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ROLES, [
                     'owner_tenant' => 'tenant_id',
                     'owner_role' => 'role_id',
