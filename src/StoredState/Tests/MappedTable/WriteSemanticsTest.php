@@ -8,6 +8,7 @@ use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
@@ -139,37 +140,81 @@ final class WriteSemanticsTest extends RowSetTestCase
         $fixture->flush();
     }
 
-    #[DataProvider('backends')]
-    public function test_deletion_after_insert_if_absent_removes_a_concurrent_insert_and_tolerates_absence(string $backend): void
+    /** @return iterable<string, array{string, list<string>, bool, bool, bool}> */
+    public static function deletions(): iterable
     {
-        $fixture = $this->fixture($backend, batched: true);
-        foreach (['plain', 'optional', 'upsert'] as $prefix) {
-            foreach (['late', 'absent'] as $suffix) {
-                $row = $fixture->rows->withKey("$prefix-$suffix");
-                if ('optional' === $prefix) {
-                    $row->updateIfPresent()->setColumn('note', 'changed');
-                } elseif ('upsert' === $prefix) {
-                    $row->upsert()->setColumn('note', 'changed');
+        // Prefix, strict delete requires storage, optional delete requires storage.
+        $cases = [
+            [[], true, false],
+            [['update'], true, true],
+            [['updateIfPresent'], true, false],
+            [['insert'], false, false],
+            [['insertIfAbsent'], false, false],
+            [['upsert'], false, false],
+            [['reconcile'], false, false],
+            [['delete', 'reconcile'], true, true],
+            [['deleteIfPresent', 'reconcile'], false, false],
+            [['updateIfPresent', 'insertIfAbsent'], false, false],
+            [['update', 'insertIfAbsent'], true, true],
+            [['upsert', 'insertIfAbsent'], false, false],
+            [['insertIfAbsent', 'updateIfPresent'], false, false],
+            [['insertIfAbsent', 'upsert'], false, false],
+            [['delete', 'insertIfAbsent'], true, true],
+            [['delete', 'upsert'], true, true],
+            [['delete', 'insert'], true, true],
+            [['deleteIfPresent', 'insert'], false, false],
+            [['deleteIfPresent', 'insertIfAbsent'], false, false],
+            [['deleteIfPresent', 'upsert'], false, false],
+            [['deleteIfPresent', 'insert', 'upsert'], false, false],
+            [['deleteIfPresent', 'insert', 'insertIfAbsent'], false, false],
+            [['update', 'deleteIfPresent', 'insert'], true, true],
+        ];
+        foreach (self::backends() as $name => [$backend]) {
+            foreach ($cases as [$prefix, $strict, $optional]) {
+                foreach (['delete' => $strict, 'deleteIfPresent' => $optional] as $operation => $requiresRow) {
+                    foreach ([false, true] as $stored) {
+                        $label = implode(' ', [...$prefix, $operation, $stored ? 'present' : 'absent']);
+                        yield "$name $label" => [$backend, $prefix, 'delete' === $operation, $stored, $requiresRow];
+                    }
                 }
-                $row->insertIfAbsent()->setColumn('status', 'new')->delete();
-                static::assertNull($row->get());
             }
-            $fixture->seed(['id' => "$prefix-late", 'status' => 'existing']);
-        }
-        $fixture->flush();
-        foreach (['plain', 'optional', 'upsert'] as $prefix) {
-            static::assertFalse($fixture->stored("$prefix-late"));
-            static::assertFalse($fixture->stored("$prefix-absent"));
         }
     }
 
-    #[DataProvider('backends')]
-    public function test_deletion_after_skipped_insert_defaults_still_requires_the_updated_row(string $backend): void
-    {
+    /** @param list<string> $prefix */
+    #[DataProvider('deletions')]
+    public function test_batched_deletion_respects_the_initial_row_requirement(
+        string $backend,
+        array $prefix,
+        bool $strict,
+        bool $stored,
+        bool $requiresRow,
+    ): void {
         $fixture = $this->fixture($backend, batched: true);
-        $fixture->rows->withKey('missing')->setColumn('note', 'required')->insertIfAbsent()->delete();
-        $this->expectException(ConcurrencyException::class);
+        $row = $fixture->rows->withKey('item');
+        foreach ($prefix as $operation) {
+            match ($operation) {
+                'update' => $row->setColumn('status', 'changed'),
+                'updateIfPresent' => $row->updateIfPresent()->setColumn('note', 'changed'),
+                'insert' => $row->insert()->setColumn('status', 'created'),
+                'insertIfAbsent' => $row->insertIfAbsent()->setColumn('status', 'default'),
+                'upsert' => $row->upsert()->setColumn('status', 'saved'),
+                'reconcile' => $fixture->rows->reconcileRows([new MappedRow(['id' => 'item'], ['status' => 'saved'])]),
+                'delete' => $row->delete(),
+                'deleteIfPresent' => $row->deleteIfPresent(),
+            };
+        }
+        $strict ? $row->delete() : $row->deleteIfPresent();
+        static::assertNull($row->get());
+        if ($stored) {
+            $fixture->seed(['id' => 'item', 'status' => 'original']);
+        } elseif ($requiresRow) {
+            $this->expectException(ConcurrencyException::class);
+        }
         $fixture->flush();
+        // Cancelling a strict insertion leaves an independently created row alone.
+        $expected = $stored && ['insert'] === $prefix ? ['status' => 'original'] : false;
+        static::assertSame($expected, $fixture->stored('item', ['status']));
     }
 
     #[DataProvider('backends')]

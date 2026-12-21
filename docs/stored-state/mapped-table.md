@@ -577,14 +577,32 @@ $database->transactional($unitOfWork->flush(...));
 ```
 
 `withKey($key)->delete()` buffers a conditional deletion, retaining existing column and presence expectations.
+
 ### Deletion and cancelled inserts
 
-Deleting a row without a buffered insertion or absence expectation requires it to exist at flush.
+On batched rows, a pending creation can satisfy the presence requirement of `delete()`.
+The buffer tracks the outcome for an initially missing row and for an initially present row without
+reading storage. The table shows what happens when the final operation is `delete()`.
+
+| Earlier batched writes | Initially missing | Initially present |
+| --- | --- | --- |
+| None or only an optional update | Conflict | Delete |
+| Required update, even with subsequent insert defaults | Conflict | Delete |
+| Strict insert | Cancel | Cancel and leave the stored row untouched |
+| Upsert, reconciliation retaining this key, or insert if absent | Stay absent | Delete |
+| Optional deletion followed by creation | Stay absent | Delete |
+| Strict deletion followed by creation | Conflict | Delete |
+
+For example, `deleteIfPresent()->insertIfAbsent()->setColumn('status', 'new')->delete()` leaves the
+key absent in either case. Changing the first call to `delete()` keeps the original presence requirement.
+A final `deleteIfPresent()` also preserves any presence requirement of an earlier strict deletion or update.
+
 A deletion cancels a buffered strict insertion and keeps the row absent in the local view until flush or clear.
 When only the insertion required absence, the cancellation emits no SQL for that key. Any row already in
 storage is left in place.
 
-An explicit or observed absence survives cancellation. An observation of the buffered insertion or a
+On optimistic rows, deleting a row without a buffered insertion or absence expectation requires it to exist
+at flush. An explicit or observed absence survives cancellation. An observation of the buffered insertion or a
 membership expectation that delegates checking its key to the insertion's row plan also retains the
 absence check. Deleting an expected-absent row without a pending insertion checks that absence and
 rejects a competing creation.

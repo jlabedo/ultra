@@ -14,19 +14,16 @@ use Ultra\Schema\Codec\JsonbCodec;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**
- * Pending row changes and their composition rules.
+ * Track the outcome for each possible initial state until the plan is requested.
+ * The two branches share column expressions and may have different initial values.
  *
  * @internal
  */
 final class BatchedRowUpdate
 {
-    /** Strict deletes and replacements require an existing row at flush. */
-    private bool $requireStoredRow = false;
-
-    /** A later upsert must still honor a cancelled strict insert. */
-    private bool $cancelledInsert = false;
-
-    private ?string $mode = null;
+    /** @var RowBranch::ABSENT|RowBranch::CREATED|RowBranch::CONFLICT */
+    private RowBranch $whenAbsent = RowBranch::ABSENT;
+    private RowBranch $whenPresent = RowBranch::ORIGINAL;
 
     private ColumnWriteMode $columnMode = ColumnWriteMode::NORMAL;
 
@@ -50,27 +47,34 @@ final class BatchedRowUpdate
 
     public function isDeleted(): bool
     {
-        return $this->locallyAbsent || RowUpdatePlan::MODE_DELETE === $this->mode;
+        return $this->locallyAbsent || RowBranch::ABSENT === $this->whenPresent;
     }
 
     public function hasWriteIntent(): bool
     {
-        return null !== $this->mode;
+        return $this->writes();
     }
 
     public function writes(): bool
     {
-        return null !== $this->mode;
+        return (
+            !$this->locallyAbsent
+            && (RowBranch::ORIGINAL !== $this->whenPresent || RowBranch::CREATED === $this->whenAbsent)
+        );
     }
 
     public function replacesStoredRow(): bool
     {
-        return RowUpdatePlan::MODE_INSERT === $this->mode || RowUpdatePlan::MODE_REPLACE === $this->mode;
+        return (
+            RowBranch::CREATED === $this->whenPresent
+            || RowBranch::CONFLICT === $this->whenPresent
+            && !$this->locallyAbsent
+        );
     }
 
     public function insertsIfAbsent(): bool
     {
-        return RowUpdatePlan::MODE_INSERT_IF_ABSENT === $this->mode;
+        return RowBranch::ORIGINAL === $this->whenPresent && RowBranch::CREATED === $this->whenAbsent;
     }
 
     /** @param list<string> $projection */
@@ -115,13 +119,17 @@ final class BatchedRowUpdate
 
     public function canCreate(): bool
     {
-        return $this->replacesStoredRow() || $this->insertsIfAbsent() || RowUpdatePlan::MODE_UPSERT === $this->mode;
+        return RowBranch::CREATED === $this->whenAbsent || RowBranch::CREATED === $this->whenPresent;
     }
 
-    /** A buffered update whose column values are visible only when there is a stored row. */
     public function updatesIfPresent(): bool
     {
-        return RowUpdatePlan::MODE_UPDATE === $this->mode && ColumnWriteMode::IF_PRESENT === $this->columnMode;
+        return RowBranch::UPDATED === $this->whenPresent && RowBranch::ABSENT === $this->whenAbsent;
+    }
+
+    private function updatesOrCreates(): bool
+    {
+        return RowBranch::UPDATED === $this->whenPresent && RowBranch::CREATED === $this->whenAbsent;
     }
 
     /** @return array<string, mixed> */
@@ -197,52 +205,38 @@ final class BatchedRowUpdate
 
     public function excludeFromReconciliation(): void
     {
-        $this->columnMode = ColumnWriteMode::NORMAL;
-        $this->requiredOnInsert = [];
-        $this->mode = null;
-        $this->setColumns = [];
-        $this->increments = [];
-        $this->expressions = [];
+        $this->discardColumns();
+        $this->whenAbsent = RowBranch::ABSENT;
+        $this->whenPresent = RowBranch::ORIGINAL;
         $this->locallyAbsent = true;
-        $this->requireStoredRow = false;
-        $this->cancelledInsert = false;
     }
 
     public function insertIfAbsent(): void
     {
-        if (
-            $this->cancelledInsert
-            || RowUpdatePlan::MODE_DELETE === $this->mode
-            || RowUpdatePlan::MODE_INSERT === $this->mode
-        ) {
+        if (RowBranch::ABSENT === $this->whenPresent || RowBranch::CONFLICT === $this->whenPresent) {
             $this->insert();
             return;
         }
-        if (RowUpdatePlan::MODE_UPSERT === $this->mode) {
-            $this->columnMode = ColumnWriteMode::INSERT_DEFAULTS;
+
+        if (RowBranch::CONFLICT === $this->whenAbsent || RowBranch::CREATED === $this->whenPresent) {
+            $this->columnMode = ColumnWriteMode::SKIP_DEFAULTS;
             return;
         }
+
         if ($this->updatesIfPresent()) {
-            // Earlier optional edits belong exclusively to the conflict branch.
+            // Earlier optional edits belong exclusively to the stored row.
             foreach (array_keys($this->setColumns + $this->increments + $this->expressions) as $column) {
                 $this->expressions[$column] = $this->expressionFor($column)->withInitialResult([]);
                 $this->requireInsertValueIfNeeded($column);
             }
             $this->setColumns = [];
             $this->increments = [];
-            $this->mode = RowUpdatePlan::MODE_UPSERT;
+        }
+
+        $this->locallyAbsent = false;
+        $this->whenAbsent = RowBranch::CREATED;
+        if (RowBranch::UPDATED === $this->whenPresent) {
             $this->columnMode = ColumnWriteMode::INSERT_DEFAULTS;
-            return;
-        }
-        if (RowUpdatePlan::MODE_UPDATE === $this->mode || RowUpdatePlan::MODE_REPLACE === $this->mode) {
-            // A required update or replacement already establishes presence. There is no insert branch.
-            $this->columnMode = ColumnWriteMode::SKIP_DEFAULTS;
-            return;
-        }
-        if (null === $this->mode) {
-            // Retaining a key excluded by reconciliation also excludes it from the bulk deletion.
-            $this->locallyAbsent = false;
-            $this->mode = RowUpdatePlan::MODE_INSERT_IF_ABSENT;
         }
     }
 
@@ -280,14 +274,12 @@ final class BatchedRowUpdate
 
     public function insert(): void
     {
-        if (RowUpdatePlan::MODE_DELETE === $this->mode) {
-            $this->mode = RowUpdatePlan::MODE_REPLACE;
-            $this->locallyAbsent = false;
-
+        if (RowBranch::ABSENT === $this->whenPresent) {
+            $this->createAfterDeletion();
             return;
         }
 
-        if ($this->requireStoredRow) {
+        if (RowBranch::CREATED === $this->whenPresent && RowBranch::CONFLICT === $this->whenAbsent) {
             throw new ConcurrencyException(sprintf(
                 'Cannot mark table "%s", row "%s" for insert because the row is already expected to exist.',
                 $this->mapping->table,
@@ -297,9 +289,17 @@ final class BatchedRowUpdate
 
         $this->materializeInsertExpressions();
         $this->columnMode = ColumnWriteMode::NORMAL;
-        $this->cancelledInsert = false;
-        $this->mode = RowUpdatePlan::MODE_INSERT;
+        $this->whenAbsent = RowBranch::CREATED;
+        $this->whenPresent = RowBranch::CONFLICT;
         $this->locallyAbsent = false;
+    }
+
+    private function createAfterDeletion(): void
+    {
+        if (RowBranch::ABSENT === $this->whenAbsent) {
+            $this->whenAbsent = RowBranch::CREATED;
+        }
+        $this->whenPresent = RowBranch::CREATED;
     }
 
     /** @param array<string, mixed> $values Normalized columns of a retained row. */
@@ -314,7 +314,7 @@ final class BatchedRowUpdate
     /** @param array<string, mixed> $overwrittenColumns Columns supplied by a reconciliation. */
     public function validateUpsert(array $overwrittenColumns = []): void
     {
-        if (RowUpdatePlan::MODE_UPDATE === $this->mode) {
+        if (RowBranch::UPDATED === $this->whenPresent && RowBranch::CREATED !== $this->whenAbsent) {
             foreach (array_diff_key($this->expressions, $overwrittenColumns) as $expression) {
                 $expression->value($this->key->values, creating: true);
             }
@@ -330,11 +330,19 @@ final class BatchedRowUpdate
     private function applyUpsert(): void
     {
         $this->columnMode = ColumnWriteMode::NORMAL;
-        if ($this->cancelledInsert) {
-            $this->insert();
+        $this->locallyAbsent = false;
+        if (RowBranch::CONFLICT === $this->whenPresent) {
+            // Even a cancelled strict insertion still requires absence on a later creation.
+            $this->whenAbsent = RowBranch::CREATED;
             return;
         }
-        $this->locallyAbsent = false;
+        if (RowBranch::ABSENT === $this->whenPresent) {
+            $this->createAfterDeletion();
+            return;
+        }
+        if (RowBranch::CREATED === $this->whenPresent) {
+            return;
+        }
         if ($this->insertsIfAbsent()) {
             // Keep the defaults on the insert side only, including during reconciliation.
             foreach ($this->setColumns + $this->increments as $column => $value) {
@@ -345,48 +353,37 @@ final class BatchedRowUpdate
             }
             $this->setColumns = [];
             $this->increments = [];
-            $this->mode = null;
         }
-        if (RowUpdatePlan::MODE_DELETE === $this->mode) {
-            $this->mode = RowUpdatePlan::MODE_REPLACE;
-
-            return;
-        }
-
-        if (!$this->replacesStoredRow()) {
-            $this->mode = RowUpdatePlan::MODE_UPSERT;
-        }
+        $this->whenAbsent = RowBranch::CREATED;
+        $this->whenPresent = RowBranch::UPDATED;
     }
 
     public function delete(bool $requirePresence = true): void
     {
-        // An optional edit followed by insertIfAbsent uses an upsert with separate insert defaults.
-        if ($this->insertsIfAbsent() || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode) {
-            $requirePresence = false;
-        } elseif (RowUpdatePlan::MODE_UPDATE === $this->mode && !$this->updatesIfPresent()) {
-            $requirePresence = true;
-        }
-        $this->columnMode = ColumnWriteMode::NORMAL;
-        $this->requiredOnInsert = [];
         if ($this->locallyAbsent) {
             return;
         }
-        if (RowUpdatePlan::MODE_INSERT === $this->mode) {
-            // Keep the key locally absent and discard the insertion's values.
-            $this->mode = null;
+        $this->discardColumns();
+        if (RowBranch::CONFLICT === $this->whenPresent) {
+            // Cancel a strict insert without deleting a competing creation.
+            $this->whenAbsent = RowBranch::ABSENT;
             $this->locallyAbsent = true;
-            $this->cancelledInsert = true;
-            $this->setColumns = [];
-            $this->increments = [];
-            $this->expressions = [];
-
             return;
         }
 
-        if ($requirePresence) {
-            $this->requireStoredRow = true;
-        }
-        $this->mode = RowUpdatePlan::MODE_DELETE;
+        // A row created in this batch already satisfies a strict delete.
+        $this->whenAbsent = match ($this->whenAbsent) {
+            RowBranch::CREATED => RowBranch::ABSENT,
+            RowBranch::ABSENT => $requirePresence ? RowBranch::CONFLICT : RowBranch::ABSENT,
+            RowBranch::CONFLICT => RowBranch::CONFLICT,
+        };
+        $this->whenPresent = RowBranch::ABSENT;
+    }
+
+    private function discardColumns(): void
+    {
+        $this->columnMode = ColumnWriteMode::NORMAL;
+        $this->requiredOnInsert = [];
         $this->setColumns = [];
         $this->increments = [];
         $this->expressions = [];
@@ -537,7 +534,7 @@ final class BatchedRowUpdate
             return;
         }
 
-        if (RowUpdatePlan::MODE_UPSERT === $this->mode) {
+        if ($this->updatesOrCreates()) {
             $expression->value($this->key->values, creating: true);
         }
         $this->writeExpression($column, $expression, $allowMissing);
@@ -591,7 +588,7 @@ final class BatchedRowUpdate
             $this->replacesStoredRow()
             || $this->insertsIfAbsent()
             || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
-            || RowUpdatePlan::MODE_UPSERT === $this->mode && [] === $expression->dependencies
+            || $this->updatesOrCreates() && [] === $expression->dependencies
         ) {
             $result = $expression->value($this->key->values, creating: true);
             if ([] !== $result) {
@@ -624,10 +621,12 @@ final class BatchedRowUpdate
             ));
         }
 
-        if (null === $this->mode || $this->updatesIfPresent()) {
-            $this->columnMode = $allowMissing ? ColumnWriteMode::IF_PRESENT : ColumnWriteMode::NORMAL;
+        if (RowBranch::ABSENT === $this->whenAbsent) {
+            $this->whenPresent = RowBranch::UPDATED;
+            if (!$allowMissing) {
+                $this->whenAbsent = RowBranch::CONFLICT;
+            }
         }
-        $this->mode ??= RowUpdatePlan::MODE_UPDATE;
 
         return true;
     }
@@ -648,19 +647,30 @@ final class BatchedRowUpdate
 
     public function hasPendingChanges(): bool
     {
-        return null !== $this->mode;
+        return $this->writes();
     }
 
     public function toPlan(): ?RowUpdatePlan
     {
-        $mode = $this->mode;
-        if (null === $mode) {
+        if (!$this->writes()) {
             return null;
         }
-        $expectedPresence = match (true) {
-            RowUpdatePlan::MODE_INSERT === $mode => RowUpdatePlan::EXPECTED_ABSENT,
-            $this->requireStoredRow => RowUpdatePlan::EXPECTED_PRESENT,
-            default => null,
+        // A strict update checks its own affected row count. Deletes and replacements
+        // also carry the presence requirement into the deletion phase.
+        [$mode, $expectedPresence, $allowMissing] = match ($this->whenPresent) {
+            RowBranch::ORIGINAL => [RowUpdatePlan::MODE_INSERT_IF_ABSENT, null, false],
+            RowBranch::CONFLICT => [RowUpdatePlan::MODE_INSERT, RowUpdatePlan::EXPECTED_ABSENT, false],
+            RowBranch::UPDATED => match ($this->whenAbsent) {
+                RowBranch::ABSENT => [RowUpdatePlan::MODE_UPDATE, null, true],
+                RowBranch::CONFLICT => [RowUpdatePlan::MODE_UPDATE, null, false],
+                RowBranch::CREATED => [RowUpdatePlan::MODE_UPSERT, null, false],
+            },
+            RowBranch::ABSENT => RowBranch::CONFLICT === $this->whenAbsent
+                ? [RowUpdatePlan::MODE_DELETE, RowUpdatePlan::EXPECTED_PRESENT, false]
+                : [RowUpdatePlan::MODE_DELETE, null, true],
+            RowBranch::CREATED => RowBranch::CONFLICT === $this->whenAbsent
+                ? [RowUpdatePlan::MODE_REPLACE, RowUpdatePlan::EXPECTED_PRESENT, false]
+                : [RowUpdatePlan::MODE_REPLACE, null, true],
         };
         $values = $this->writtenColumns();
         $increments = $this->increments;
@@ -688,12 +698,7 @@ final class BatchedRowUpdate
             expectedColumns: [],
             setColumns: $values,
             increments: $increments,
-            allowMissing: null === $expectedPresence
-            && match ($mode) {
-                RowUpdatePlan::MODE_UPDATE => ColumnWriteMode::IF_PRESENT === $this->columnMode,
-                RowUpdatePlan::MODE_DELETE, RowUpdatePlan::MODE_REPLACE => true,
-                default => false,
-            },
+            allowMissing: $allowMissing,
             expressions: $this->expressions,
             initialValues: $initialValues,
         );
