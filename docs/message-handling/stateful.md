@@ -63,6 +63,25 @@ public function decide(ReservationState $reservation): array
 }
 ```
 
+When the decision only needs to ensure absence, return
+[`DeleteIfPresent`](../../src/MessageHandling/Stateful/DeleteIfPresent.php) by identity.
+This avoids loading the state and its collections.
+
+```php
+use Ultra\StatefulMessageHandling\DeleteIfPresent;
+
+#[Decision]
+public function decide(): DeleteIfPresent
+{
+    return new DeleteIfPresent(ReservationState::class, $this->reservationId);
+}
+```
+
+Pass `scope` as the third argument for a scoped state. A missing root at flush is acceptable
+unless an earlier operation required its presence. Both effects preserve all expectations
+registered by injected states. A companion event is dispatched even if no row matches,
+so only return it when its meaning is independent of whether a row was removed.
+
 The aspect buffers saves and deletions in return order. A deletion supersedes an earlier save.
 Saving the same row after deletion raises `ConcurrencyException` until flush or clear.
 Synchronous handlers already see the row as absent. The caller receives the original result.

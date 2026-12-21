@@ -97,9 +97,18 @@ final class StateRowSets
     }
 
     /** @param array<string, mixed> $scope */
-    public function delete(StateMetadata $metadata, mixed $normalizedId, array $scope): void
-    {
-        $this->tableFor($metadata)->withKey($metadata->keyFromNormalizedId($normalizedId), $scope)->delete();
+    public function delete(
+        StateMetadata $metadata,
+        mixed $normalizedId,
+        array $scope,
+        bool $requirePresence = true,
+    ): void {
+        $row = $this->tableFor($metadata)->withKey($metadata->keyFromNormalizedId($normalizedId), $scope);
+        if ($requirePresence) {
+            $row->delete();
+        } else {
+            $row->deleteIfPresent();
+        }
         foreach ($metadata->collections as $collection) {
             $this->reconcileCollection($collection, $collection->ownerKey($normalizedId, $scope), []);
         }

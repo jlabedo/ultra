@@ -361,6 +361,21 @@ final class CollectionOwnershipTest extends StateStoreTestCase
             ] as $change) {
                 yield $name . ' ' . $change => [$backend, 'observe', $change, true];
             }
+            yield $name . ' optional deletion removes late items' => [$backend, null, 'blind additions', false, true];
+            yield $name . ' optional deletion tolerates a competing delete' => [
+                $backend,
+                null,
+                'root deletion',
+                false,
+                true,
+            ];
+            yield $name . ' optional deletion retains observed presence' => [
+                $backend,
+                'observeExists',
+                'root deletion',
+                true,
+                true,
+            ];
             yield $name . ' blind deletion imposes membership' => [$backend, null, 'blind additions', false];
             yield $name . ' presence only ignores values and membership' => [
                 $backend,
@@ -378,6 +393,7 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         ?string $read,
         string $change,
         bool $conflict,
+        bool $optional = false,
     ): void {
         $fixture = $this->stateFixture($backend, [OrderWithLinesState::class]);
         $initial = new OrderWithLinesState(
@@ -398,7 +414,11 @@ final class CollectionOwnershipTest extends StateStoreTestCase
         if ('root value after buffered save' === $change) {
             $fixture->store->save(new OrderWithLinesState('one', 'prepared', [new OrderLineState('new', 'NEW', 2)]));
         }
-        $fixture->store->delete(OrderWithLinesState::class, 'one');
+        if ($optional) {
+            $fixture->store->deleteIfPresent(OrderWithLinesState::class, 'one');
+        } else {
+            $fixture->store->delete(OrderWithLinesState::class, 'one');
+        }
         [$competitor, $registry] = $fixture->newStore([OrderWithLinesState::class]);
         $competitor->observe(OrderWithLinesState::class, 'one');
         match ($change) {

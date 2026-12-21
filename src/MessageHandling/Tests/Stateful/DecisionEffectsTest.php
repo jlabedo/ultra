@@ -36,6 +36,7 @@ use Ultra\PersonalData\Subject;
 use Ultra\PersonalData\SubjectErased;
 use Ultra\StatefulMessageHandling\Attribute\Decision;
 use Ultra\StatefulMessageHandling\Delete;
+use Ultra\StatefulMessageHandling\DeleteIfPresent;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -63,12 +64,37 @@ final class DecisionEffectsTest extends DecisionTestCase
         static::assertNull($states->load(DecisionOrderState::class, 'order'));
     }
 
-    public function test_delete_requires_a_state_store_even_without_injected_states(): void
+    public function test_delete_if_present_by_identity_can_be_repeated_without_injecting_the_order(): void
+    {
+        $container = $this->storedApplication(InspectDecisionWithoutState::class)->boot();
+        $states = $container->get('test.state_store');
+        $states->save(new DecisionOrderState('order', 'paid'));
+        $this->flush($container);
+
+        $delete = new DeleteIfPresent(DecisionOrderState::class, 'order');
+        $command = new InspectDecisionWithoutState($delete);
+        $mediator = $container->get('test.mediator');
+        static::assertSame($delete, $mediator->send($command));
+        static::assertNull($states->load(DecisionOrderState::class, 'order'));
+        $this->flush($container);
+        static::assertNull($states->load(DecisionOrderState::class, 'order'));
+        $mediator->send($command);
+        $this->flush($container);
+    }
+
+    public static function deletions(): iterable
+    {
+        yield 'strict' => [new Delete(new DecisionOrderState('order', 'paid'))];
+        yield 'optional' => [new DeleteIfPresent(DecisionOrderState::class, 'order')];
+    }
+
+    #[DataProvider('deletions')]
+    public function test_delete_requires_a_state_store_even_without_injected_states(Delete|DeleteIfPresent $effect): void
     {
         $mediator = $this->application([InspectDecisionWithoutState::class])->boot()->get('test.mediator');
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('state store');
-        $mediator->send(new InspectDecisionWithoutState(new Delete(new DecisionOrderState('order', 'paid'))));
+        $mediator->send(new InspectDecisionWithoutState($effect));
     }
 
     public function test_delete_rejects_an_unmapped_target(): void

@@ -99,7 +99,7 @@ final readonly class DecisionAspect
                 continue;
             }
 
-            if ($effect instanceof Delete) {
+            if ($effect instanceof Delete || $effect instanceof DeleteIfPresent) {
                 if (null === $this->storedStates) {
                     throw new \LogicException('Deleting returned states requires a state store.');
                 }

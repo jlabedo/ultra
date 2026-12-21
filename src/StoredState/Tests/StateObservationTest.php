@@ -48,6 +48,9 @@ final class StateObservationTest extends StateStoreTestCase
         static::assertSame([null], $store->observeMany(ProjectState::class, ['p'], $b));
         $store->expect($project);
         $fixture->flush();
+        $store->deleteIfPresent(ProjectState::class, 'p', $b);
+        $fixture->flush();
+        static::assertEquals($project, $store->load(ProjectState::class, 'p', $a));
         $store->delete(ProjectState::class, 'p', $b);
         static::assertEquals($project, $store->load(ProjectState::class, 'p', $a));
         try {

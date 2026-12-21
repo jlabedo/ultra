@@ -216,10 +216,30 @@ final readonly class StateStore
      */
     public function delete(string $stateClass, int|string|object $id, array $scope = []): void
     {
+        $this->deleteById($stateClass, $id, $scope, requirePresence: true);
+    }
+
+    /**
+     * Delete the root and its declared collections without adding a presence expectation.
+     *
+     * @param class-string $stateClass
+     * @param array<string, mixed> $scope
+     */
+    public function deleteIfPresent(string $stateClass, int|string|object $id, array $scope = []): void
+    {
+        $this->deleteById($stateClass, $id, $scope, requirePresence: false);
+    }
+
+    /**
+     * @param class-string $stateClass
+     * @param array<string, mixed> $scope
+     */
+    private function deleteById(string $stateClass, int|string|object $id, array $scope, bool $requirePresence): void
+    {
         $metadata = $this->metadataRegistry->metadataFor($stateClass);
         $this->assertIdentifierType($metadata, $id);
         $normalizedId = is_object($id) ? $this->normalizer->toScalar($id) : $id;
-        $this->rowSets->delete($metadata, $normalizedId, $this->scopeColumns($metadata, $scope));
+        $this->rowSets->delete($metadata, $normalizedId, $this->scopeColumns($metadata, $scope), $requirePresence);
     }
 
     /**

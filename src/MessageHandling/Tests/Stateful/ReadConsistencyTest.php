@@ -20,6 +20,7 @@ use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\StatefulMessageHandling\Delete;
+use Ultra\StatefulMessageHandling\DeleteIfPresent;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -264,8 +265,10 @@ final class ReadConsistencyTest extends DecisionTestCase
     }
 
     #[DataProvider('readObservations')]
-    public function test_stored_reads_are_expected_through_flush(bool $exists, ?Delete $effect = null): void
-    {
+    public function test_stored_reads_are_expected_through_flush(
+        bool $exists,
+        Delete|DeleteIfPresent|null $effect = null,
+    ): void {
         $container = $this->inspectedApplication('stored')->boot();
         $database = $container->get(InMemoryRowDatabase::class);
         if ($exists) {
@@ -281,6 +284,8 @@ final class ReadConsistencyTest extends DecisionTestCase
     {
         yield 'loaded' => [true];
         yield 'deleted' => [true, new Delete(new DecisionOrderState('order', 'paid'))];
+        yield 'optional deletion after observation' => [true, new DeleteIfPresent(DecisionOrderState::class, 'order')];
+        yield 'optional deletion after miss' => [false, new DeleteIfPresent(DecisionOrderState::class, 'order')];
         yield 'missing' => [false];
     }
 

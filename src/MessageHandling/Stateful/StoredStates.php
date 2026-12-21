@@ -82,6 +82,11 @@ final readonly class StoredStates
             return;
         }
 
+        if ($effect instanceof DeleteIfPresent) {
+            $this->stateStore->deleteIfPresent($effect->stateClass, $effect->id, $effect->scope);
+            return;
+        }
+
         if ($this->metadataRegistry->has($effect::class)) {
             $this->stateStore->save($effect);
         }

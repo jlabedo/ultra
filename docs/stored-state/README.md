@@ -51,7 +51,7 @@ $product = $store->observe(Product::class, $productId, scope: $scope);
 ```
 
 Pass the same argument to `load()`, `exists()`, `observeExists()`, `observeMany()`,
-`expectMissing()` and `delete()`. A batch can share one scope. Mapper normalizes
+`expectMissing()`, `delete()` and `deleteIfPresent()`. A batch can share one scope. Mapper normalizes
 value objects. A missing result means there is no visible row in this organization.
 The primary key may already exist elsewhere.
 
@@ -134,10 +134,15 @@ operation. A [decision can return `new Delete($state)`](../message-handling/stat
 Deletion retains all previously registered expectations, including those registered through another state view
 of the same mapped row. Use `observe()`, or `load()` followed by `expect()`, before deletion to protect
 collection membership and optimistic values on the root and its items. Without these expectations,
-deletion only requires the root to exist at flush. It also removes items added or changed before flush.
-A missing or concurrently deleted root causes `ConcurrencyException`.
+deletion also removes items added or changed before flush.
+With `delete()` or `deleteState()`, a missing or concurrently deleted root causes `ConcurrencyException`.
 When absence was already expected, deletion only checks that absence; it also cancels a buffered insertion made
 after that expectation while retaining the check against competing creation.
+
+Use `$stateStore->deleteIfPresent(OrderWithLinesState::class, $id)` to skip the root presence
+requirement. A missing root or a root outside the supplied scope is ignored. The store still
+empties the declared collections for that owner and scope. Earlier expectations remain in
+force, so a concurrent deletion after observing presence still causes `ConcurrencyException`.
 
 `load()` and presence observations immediately see the buffered deletion, while storage changes only at flush.
 Deletion supersedes buffered updates and collection saves for that owner. Repeating deletion is allowed. A later
