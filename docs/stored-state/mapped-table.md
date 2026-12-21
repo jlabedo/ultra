@@ -380,17 +380,17 @@ After `insertIfAbsent()`, a direct `delete()` behaves like `deleteIfPresent()`. 
 a row that exists at flush and tolerates a missing row. This also applies when an optional update
 or an upsert precedes the insert defaults. A prior required update still requires a stored row.
 
-A required update before `insertIfAbsent()` still requires a stored row. Its changes apply
-and the insert defaults are skipped. After a required update or replacement, the buffer validates the
-default arguments without evaluating increments or JSON edits against the pending row.
-To initialize a list only on creation, call
-`insertIfAbsent()->appendJsonValue(...)` in that order. Reversing the calls makes the
-append a required update.
+After a strict `insert()`, a replacement or a required update, `insertIfAbsent()` skips the defaults.
+The buffer validates their arguments without evaluating increments or JSON edits against the pending row.
+For example, `insert()->setColumn('status', 'active')->insertIfAbsent()->setColumn('status', 'new')`
+keeps `active`. To initialize a list only on creation, call `insertIfAbsent()->appendJsonValue(...)`.
+Reversing the calls makes the append a required update.
 
-When `updateIfPresent()` edits precede `insertIfAbsent()`, the earlier edits apply only to
-an existing row. The handle returned by `insertIfAbsent()` supplies the new row's defaults.
-This also works across handles for the same key. If an optional edit fails validation,
-the buffer keeps its previous values and write mode.
+Earlier `updateIfPresent()` edits apply only to an existing row. A subsequent strict `insert()` discards
+those edits because it requires absence. With `insertIfAbsent()`, `upsert()` or reconciliation, the edits
+apply to the stored row and supply no initial values for a new row. The insert candidate still needs
+values for required columns without defaults. These rules also apply across handles for the same key.
+If an optional edit fails validation, the buffer keeps its previous values and write mode.
 
 After `upsert()`, use `insertIfAbsent()` to restrict subsequent assignments to the insert
 candidate. Earlier assignments still apply on conflict. A subsequent `upsert()` or

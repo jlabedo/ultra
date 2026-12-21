@@ -25,7 +25,8 @@ final class BatchedRowUpdate
     private RowBranch $whenAbsent = RowBranch::ABSENT;
     private RowBranch $whenPresent = RowBranch::ORIGINAL;
 
-    private ColumnWriteMode $columnMode = ColumnWriteMode::NORMAL;
+    /** Restrict later edits to insert defaults when another write already targets this key. */
+    private bool $defaultsOnly = false;
 
     /** @var array<string, true> Required targets that a conditional write can leave unset. */
     private array $requiredOnInsert = [];
@@ -63,7 +64,7 @@ final class BatchedRowUpdate
         );
     }
 
-    public function replacesStoredRow(): bool
+    private function replacesStoredRow(): bool
     {
         return (
             RowBranch::CREATED === $this->whenPresent
@@ -72,7 +73,7 @@ final class BatchedRowUpdate
         );
     }
 
-    public function insertsIfAbsent(): bool
+    private function insertsIfAbsent(): bool
     {
         return RowBranch::ORIGINAL === $this->whenPresent && RowBranch::CREATED === $this->whenAbsent;
     }
@@ -117,7 +118,7 @@ final class BatchedRowUpdate
         return $this->covers($projection) ? null : $this->dependenciesFor($projection);
     }
 
-    public function canCreate(): bool
+    private function canCreate(): bool
     {
         return RowBranch::CREATED === $this->whenAbsent || RowBranch::CREATED === $this->whenPresent;
     }
@@ -133,7 +134,7 @@ final class BatchedRowUpdate
     }
 
     /** @return array<string, mixed> */
-    public function writtenColumns(): array
+    private function writtenColumns(): array
     {
         return $this->mapping->copyValues($this->setColumns);
     }
@@ -213,41 +214,39 @@ final class BatchedRowUpdate
 
     public function insertIfAbsent(): void
     {
-        if (RowBranch::ABSENT === $this->whenPresent || RowBranch::CONFLICT === $this->whenPresent) {
+        if (RowBranch::ORIGINAL === $this->whenPresent) {
+            // Retaining a key excluded by reconciliation leaves any stored row untouched.
+            $this->locallyAbsent = false;
+            $this->whenAbsent = RowBranch::CREATED;
+            return;
+        }
+        if ($this->isDeleted()) {
             $this->insert();
             return;
         }
-
-        if (RowBranch::CONFLICT === $this->whenAbsent || RowBranch::CREATED === $this->whenPresent) {
-            $this->columnMode = ColumnWriteMode::SKIP_DEFAULTS;
-            return;
-        }
-
         if ($this->updatesIfPresent()) {
-            // Earlier optional edits belong exclusively to the stored row.
-            foreach (array_keys($this->setColumns + $this->increments + $this->expressions) as $column) {
-                $this->expressions[$column] = $this->expressionFor($column)->withInitialResult([]);
-                $this->requireInsertValueIfNeeded($column);
-            }
-            $this->setColumns = [];
-            $this->increments = [];
+            $this->applyUpsert();
         }
-
-        $this->locallyAbsent = false;
-        $this->whenAbsent = RowBranch::CREATED;
-        if (RowBranch::UPDATED === $this->whenPresent) {
-            $this->columnMode = ColumnWriteMode::INSERT_DEFAULTS;
-        }
+        $this->defaultsOnly = true;
     }
 
     /** A later optional edit sees the row established by the pending insertion. */
     public function resumeUpdates(): void
     {
-        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
-            $this->columnMode = ColumnWriteMode::NORMAL;
-        } elseif ($this->insertsIfAbsent() || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode) {
-            $this->upsert();
+        $this->defaultsOnly = false;
+        if ($this->insertsIfAbsent()) {
+            $this->applyUpsert();
         }
+    }
+
+    private function keepEditsOnExistingRow(): void
+    {
+        foreach (array_keys($this->setColumns + $this->increments + $this->expressions) as $column) {
+            $this->expressions[$column] = $this->expressionFor($column)->withInitialResult([]);
+            $this->requireInsertValueIfNeeded($column);
+        }
+        $this->setColumns = [];
+        $this->increments = [];
     }
 
     /** @return array<string, mixed> */
@@ -262,14 +261,6 @@ final class BatchedRowUpdate
         }
 
         return $values;
-    }
-
-    private function materializeInsertExpressions(): void
-    {
-        if ([] !== $this->expressions) {
-            $this->setColumns += $this->initialValues();
-            $this->expressions = [];
-        }
     }
 
     public function insert(): void
@@ -287,8 +278,13 @@ final class BatchedRowUpdate
             ));
         }
 
-        $this->materializeInsertExpressions();
-        $this->columnMode = ColumnWriteMode::NORMAL;
+        if ($this->updatesIfPresent()) {
+            $this->discardColumns();
+        } elseif ([] !== $this->expressions) {
+            $this->setColumns += $this->initialValues();
+            $this->expressions = [];
+        }
+        $this->defaultsOnly = false;
         $this->whenAbsent = RowBranch::CREATED;
         $this->whenPresent = RowBranch::CONFLICT;
         $this->locallyAbsent = false;
@@ -314,7 +310,7 @@ final class BatchedRowUpdate
     /** @param array<string, mixed> $overwrittenColumns Columns supplied by a reconciliation. */
     public function validateUpsert(array $overwrittenColumns = []): void
     {
-        if (RowBranch::UPDATED === $this->whenPresent && RowBranch::CREATED !== $this->whenAbsent) {
+        if (RowBranch::UPDATED === $this->whenPresent && RowBranch::CONFLICT === $this->whenAbsent) {
             foreach (array_diff_key($this->expressions, $overwrittenColumns) as $expression) {
                 $expression->value($this->key->values, creating: true);
             }
@@ -329,7 +325,7 @@ final class BatchedRowUpdate
 
     private function applyUpsert(): void
     {
-        $this->columnMode = ColumnWriteMode::NORMAL;
+        $this->defaultsOnly = false;
         $this->locallyAbsent = false;
         if (RowBranch::CONFLICT === $this->whenPresent) {
             // Even a cancelled strict insertion still requires absence on a later creation.
@@ -343,7 +339,9 @@ final class BatchedRowUpdate
         if (RowBranch::CREATED === $this->whenPresent) {
             return;
         }
-        if ($this->insertsIfAbsent()) {
+        if ($this->updatesIfPresent()) {
+            $this->keepEditsOnExistingRow();
+        } elseif ($this->insertsIfAbsent()) {
             // Keep the defaults on the insert side only, including during reconciliation.
             foreach ($this->setColumns + $this->increments as $column => $value) {
                 $this->expressions[$column] = ColumnExpression::stored(
@@ -382,7 +380,7 @@ final class BatchedRowUpdate
 
     private function discardColumns(): void
     {
-        $this->columnMode = ColumnWriteMode::NORMAL;
+        $this->defaultsOnly = false;
         $this->requiredOnInsert = [];
         $this->setColumns = [];
         $this->increments = [];
@@ -403,18 +401,10 @@ final class BatchedRowUpdate
                 $allowMissing,
                 $when,
             );
-            if (
-                ColumnWriteMode::SKIP_DEFAULTS !== $this->columnMode
-                && $this->hasWriteIntent()
-                && !$this->isDeleted()
-            ) {
-                $this->requireInsertValueIfNeeded($column);
-            }
-
             return;
         }
 
-        if ($this->prepareColumnWrite($allowMissing)) {
+        if (ColumnWriteMode::NONE !== $this->prepareColumnWrite($allowMissing)) {
             $this->assign($column, $value);
         }
     }
@@ -429,7 +419,7 @@ final class BatchedRowUpdate
 
     private function assign(string $column, mixed $value): void
     {
-        if (ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode) {
+        if ($this->defaultsOnly) {
             $this->expressions[$column] = $this->expressionFor($column)->withInitialResult([$value]);
             unset($this->setColumns[$column], $this->increments[$column]);
             return;
@@ -452,19 +442,12 @@ final class BatchedRowUpdate
                 $column,
             ));
         }
-        if (
-            ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
-            || null !== $when
-            || isset($this->expressions[$column])
-        ) {
+        if ($this->defaultsOnly || null !== $when || isset($this->expressions[$column])) {
             $this->writeExpression($column, $this->expressionFor($column)->incrementedBy($delta), $allowMissing, $when);
 
             return;
         }
 
-        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
-            return;
-        }
         if (isset($this->setColumns[$column])) {
             $this->setColumn(
                 $column,
@@ -476,7 +459,7 @@ final class BatchedRowUpdate
         }
 
         $sum = IntegerCodec::add($this->increments[$column] ?? 0, $delta);
-        if ($this->prepareColumnWrite($allowMissing)) {
+        if (ColumnWriteMode::NONE !== $this->prepareColumnWrite($allowMissing)) {
             $this->increments[$column] = $sum;
         }
     }
@@ -491,19 +474,19 @@ final class BatchedRowUpdate
     public function mergeJsonObject(string $column, array|\stdClass $properties, bool $allowMissing): void
     {
         $expression = $this->jsonObjectExpression($column)->mergedWith($properties);
-        $this->writeJsonExpression($column, $expression, $allowMissing);
+        $this->writeExpression($column, $expression, $allowMissing, objectEdit: true);
     }
 
     public function incrementJsonKey(string $column, string $key, int $delta, bool $allowMissing): void
     {
         $expression = $this->jsonObjectExpression($column)->withIncrementedKey($key, $delta);
-        $this->writeJsonExpression($column, $expression, $allowMissing);
+        $this->writeExpression($column, $expression, $allowMissing, objectEdit: true);
     }
 
     private function jsonObjectExpression(string $column): ColumnExpression
     {
         $base = $this->jsonExpression($column);
-        if (ColumnWriteMode::INSERT_DEFAULTS !== $this->columnMode) {
+        if (!$this->defaultsOnly || !$this->updatesOrCreates()) {
             return $base;
         }
 
@@ -514,30 +497,6 @@ final class BatchedRowUpdate
             $this->mapping->column($column),
             [] === $initial ? new \stdClass() : $initial[0],
         );
-    }
-
-    private function writeJsonExpression(string $column, ColumnExpression $expression, bool $allowMissing): void
-    {
-        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
-            return;
-        }
-        if (
-            $this->replacesStoredRow()
-            || $this->insertsIfAbsent()
-            || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
-        ) {
-            // A prior assignment is a literal in the expression. An unset insert column starts as an empty object.
-            $result = $expression->value([$column => new \stdClass()]);
-            assert([] !== $result, 'The insert supplies the base document.');
-            $this->setColumn($column, $result[0], $allowMissing);
-
-            return;
-        }
-
-        if ($this->updatesOrCreates()) {
-            $expression->value($this->key->values, creating: true);
-        }
-        $this->writeExpression($column, $expression, $allowMissing);
     }
 
     private function jsonExpression(string $column): ColumnExpression
@@ -575,45 +534,42 @@ final class BatchedRowUpdate
         ColumnExpression $expression,
         bool $allowMissing,
         ?RowCondition $when = null,
+        bool $objectEdit = false,
     ): void {
         if (null !== $when) {
             $condition = $when->bind($this->mapping, $this->expressionFor($when->column));
             $expression = $this->expressionFor($column)->withConditionalValue($condition, $expression);
         }
 
-        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
+        $mode = $this->prepareColumnWrite($allowMissing);
+        if (ColumnWriteMode::NONE === $mode) {
             return;
         }
-        if (
-            $this->replacesStoredRow()
-            || $this->insertsIfAbsent()
-            || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode
-            || $this->updatesOrCreates() && [] === $expression->dependencies
-        ) {
-            $result = $expression->value($this->key->values, creating: true);
+        if (ColumnWriteMode::CREATE === $mode || ColumnWriteMode::BOTH === $mode && [] === $expression->dependencies) {
+            $result = $objectEdit && ColumnWriteMode::CREATE === $mode
+                ? $expression->value([$column => new \stdClass()])
+                : $expression->value($this->key->values, creating: true);
             if ([] !== $result) {
-                $this->setColumn($column, $result[0], $allowMissing);
+                $this->assign($column, $result[0]);
             }
-
-            return;
-        }
-
-        if ($this->prepareColumnWrite($allowMissing)) {
+        } else {
+            if ($objectEdit && ColumnWriteMode::BOTH === $mode) {
+                $expression->value($this->key->values, creating: true);
+            }
             $this->expressions[$column] = $expression;
             unset($this->setColumns[$column], $this->increments[$column]);
         }
+        if (null !== $when) {
+            $this->requireInsertValueIfNeeded($column);
+        }
     }
 
-    private function prepareColumnWrite(bool $allowMissing): bool
+    private function prepareColumnWrite(bool $allowMissing): ColumnWriteMode
     {
-        if (ColumnWriteMode::SKIP_DEFAULTS === $this->columnMode) {
-            return false;
-        }
-        if ($allowMissing && $this->isDeleted()) {
-            return false;
-        }
-
         if ($this->isDeleted()) {
+            if ($allowMissing) {
+                return ColumnWriteMode::NONE;
+            }
             throw new ConcurrencyException(sprintf(
                 'Cannot register column updates for table "%s", row "%s" because it is already marked for delete.',
                 $this->mapping->table,
@@ -621,14 +577,21 @@ final class BatchedRowUpdate
             ));
         }
 
-        if (RowBranch::ABSENT === $this->whenAbsent) {
-            $this->whenPresent = RowBranch::UPDATED;
-            if (!$allowMissing) {
-                $this->whenAbsent = RowBranch::CONFLICT;
-            }
+        if ($this->updatesOrCreates()) {
+            return $this->defaultsOnly ? ColumnWriteMode::CREATE : ColumnWriteMode::BOTH;
+        }
+        if ($this->defaultsOnly) {
+            return ColumnWriteMode::NONE;
+        }
+        if ($this->canCreate()) {
+            return ColumnWriteMode::CREATE;
+        }
+        $this->whenPresent = RowBranch::UPDATED;
+        if (!$allowMissing) {
+            $this->whenAbsent = RowBranch::CONFLICT;
         }
 
-        return true;
+        return ColumnWriteMode::UPDATE;
     }
 
     /** @param array<string, mixed> $values */
@@ -638,7 +601,7 @@ final class BatchedRowUpdate
         foreach ($values as $column => $value) {
             $value = $this->mapping->normalizeWritableValue($column, $value);
             // Validate the first value before changing the row's write mode.
-            $shouldWrite ??= $this->prepareColumnWrite($allowMissing);
+            $shouldWrite ??= ColumnWriteMode::NONE !== $this->prepareColumnWrite($allowMissing);
             if ($shouldWrite) {
                 $this->assign($column, $value);
             }

@@ -7,7 +7,8 @@ namespace Ultra\MappedTable\Buffer;
 /** @internal How column edits participate in the current row operation. */
 enum ColumnWriteMode
 {
-    case NORMAL;
-    case INSERT_DEFAULTS;
-    case SKIP_DEFAULTS;
+    case NONE;
+    case CREATE;
+    case UPDATE;
+    case BOTH;
 }

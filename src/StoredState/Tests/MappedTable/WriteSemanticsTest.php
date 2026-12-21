@@ -29,6 +29,87 @@ final class WriteSemanticsTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_insert_defaults_cannot_overwrite_a_strict_insert(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->rows;
+        $row = $rows
+            ->withKey('new')
+            ->insert()
+            ->setColumns(['units' => 3, 'event_count' => PHP_INT_MAX, 'status' => 'active', 'payload' => ['a']]);
+        $rows
+            ->withKey('new')
+            ->insertIfAbsent()
+            ->setColumn('status', 'default')
+            ->setColumns(['units' => 0, 'note' => 'default'])
+            ->incrementColumn('event_count', 1)
+            ->setColumn('note', 'conditional', when: RowCondition::equals('status', 'active'))
+            ->appendJsonValue('payload', 'default');
+        $row->updateIfPresent()->incrementColumn('units', 1);
+        $expected = ['units' => 4, 'event_count' => PHP_INT_MAX, 'status' => 'active', 'payload' => ['a']];
+        static::assertSame($expected, $row->get([...array_keys($expected), 'note']));
+        $fixture->flush();
+        static::assertSame($expected + ['note' => null], $fixture->stored('new', [...array_keys($expected), 'note']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_optional_edits_are_discarded_when_a_strict_insert_requires_absence(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->rows;
+        $rows
+            ->withKey('new')
+            ->updateIfPresent()
+            ->setColumn('status', 'existing')
+            ->incrementColumn('units', 10)
+            ->incrementJsonKey('payload', 'count', 1);
+        $row = $rows->withKey('new')->insert()->incrementColumn('units', 2)->setColumn('event_count', 1);
+        $columns = ['units', 'status', 'payload'];
+        static::assertSame(['units' => 2], $row->get($columns));
+        $fixture->flush();
+        static::assertSame(['units' => 2, 'status' => null, 'payload' => null], $fixture->stored('new', $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_optional_edits_only_affect_the_existing_branch_of_an_upsert_or_reconciliation(string $backend): void
+    {
+        $columns = ['status', 'payload', 'note'];
+        $existing = ['status' => 'edited', 'payload' => ['count' => 2], 'note' => 'saved'];
+        foreach (['upsert', 'reconcile'] as $operation) {
+            $fixture = $this->fixture($backend, batched: true);
+            $rows = $fixture->rows;
+            $rows
+                ->withKey('old')
+                ->insert()
+                ->setColumns(['status' => 'old', 'payload' => ['count' => 1]]);
+            $fixture->flush();
+
+            $desired = [];
+            foreach (['old', 'new'] as $id) {
+                $row = $rows->withKey($id);
+                $row->updateIfPresent()->setColumn('status', 'edited')->incrementJsonKey('payload', 'count', 1);
+                if ('upsert' === $operation) {
+                    $row->upsert()->setColumn('note', 'saved');
+                } else {
+                    $desired[] = new MappedRow(['id' => $id], ['note' => 'saved']);
+                }
+            }
+            if ('reconcile' === $operation) {
+                $rows->reconcileRows($desired);
+            }
+
+            static::assertSame($existing, $rows->withKey('old')->get($columns));
+            static::assertSame(['note' => 'saved'], $rows->withKey('new')->get($columns));
+            $fixture->flush();
+            static::assertSame($existing, $fixture->stored('old', $columns));
+            static::assertSame(
+                ['status' => null, 'payload' => null, 'note' => 'saved'],
+                $fixture->stored('new', $columns),
+            );
+        }
+    }
+
+    #[DataProvider('backends')]
     public function test_skipped_insert_defaults_do_not_evaluate_against_required_writes(string $backend): void
     {
         $stock = $this->stock($backend);
