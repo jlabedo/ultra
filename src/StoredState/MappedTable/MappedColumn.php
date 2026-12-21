@@ -20,6 +20,7 @@ final readonly class MappedColumn
         public ColumnCodec|string $codec,
         public string $sqlType,
         public bool $hasExplicitCollation = false,
+        public bool $hasDefault = false,
     ) {
         $this->type = $codec::representation();
         $this->keyType = $codec::supportsKeys() ? $this->type : null;

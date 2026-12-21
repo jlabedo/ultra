@@ -18,6 +18,249 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class WriteSemanticsTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_insert_defaults_preserve_preceding_updates_and_only_apply_on_creation(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'present', 'status' => 'old', 'note' => 'keep']);
+        $fixture->seed(['id' => 'checked', 'status' => 'old', 'note' => 'keep']);
+        foreach (['new', 'present'] as $id) {
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->upsert()
+                ->setColumn('status', 'changed')
+                ->insertIfAbsent()
+                ->setColumns(['note' => 'default', 'status' => 'created'])
+                ->appendJsonValue('payload', 1)
+                ->upsert()
+                ->appendJsonValue('payload', 2);
+        }
+        $fixture
+            ->rows
+            ->withKey('checked')
+            ->expectPresent()
+            ->setColumn('status', 'changed', when: RowCondition::equals('status', 'old'))
+            ->insertIfAbsent()
+            ->setColumn('note', 'default');
+        $columns = ['status', 'note', 'payload'];
+        $expected = [
+            ['status' => 'created', 'note' => 'default', 'payload' => [1, 2]],
+            ['status' => 'changed', 'note' => 'keep', 'payload' => [2]],
+            ['status' => 'changed', 'note' => 'keep', 'payload' => null],
+        ];
+        $keys = ['new', 'present', 'checked'];
+        static::assertSame($expected, $fixture->rows->getMany($keys, $columns));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany($keys, $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_optional_edits_follow_insert_defaults_on_both_branches(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'existing', 'note' => 'keep']);
+        foreach (['new', 'existing'] as $id) {
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->insertIfAbsent()
+                ->setColumn('note', 'default')
+                ->updateIfPresent()
+                ->setColumn('status', 'changed');
+        }
+        $fixture->flush();
+        static::assertSame(
+            [['note' => 'default', 'status' => 'changed'], ['note' => 'keep', 'status' => 'changed']],
+            $fixture->rows->getMany(['new', 'existing'], ['note', 'status']),
+        );
+    }
+
+    #[DataProvider('backends')]
+    public function test_skipped_required_increment_starts_at_zero_without_masking_a_conflict(string $backend): void
+    {
+        $fixture = $this->fixture($backend, columnTypes: ['units' => new ColumnDefinition('units', type: 'integer')]);
+        $fixture->seed(['id' => 'existing', 'status' => 'open', 'units' => 2]);
+        foreach (['new', 'existing', 'strict'] as $id) {
+            $row = $fixture->rows->withKey($id);
+            ('strict' === $id ? $row->insert() : $row->upsert())->incrementColumn(
+                'units',
+                1,
+                when: RowCondition::equals('status', 'open'),
+            );
+        }
+        $expected = [['units' => 0], ['units' => 3], ['units' => 0]];
+        static::assertSame($expected, $fixture->rows->getMany(['new', 'existing', 'strict'], ['units']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany(['new', 'existing', 'strict'], ['units']));
+    }
+
+    public function test_skipped_first_increment_leaves_a_declared_database_default_intact(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: [
+            'units' => new ColumnDefinition('units', type: 'integer', defaultExpression: '12'),
+        ]);
+        $row = $fixture
+            ->rows
+            ->withKey('item')
+            ->upsert()
+            ->incrementColumn('units', 1, when: RowCondition::equals('status', 'open'));
+        static::assertSame([], $row->get(['units']));
+        $fixture->flush();
+        static::assertSame(['units' => 12], $fixture->stored('item', ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_long_chain_of_conditions_reuses_preceding_increment_results(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $row = $fixture->rows->withKey('item')->upsert()->incrementColumn('units', 1)->setColumn('event_count', 0);
+        for ($i = 1; $i <= 32; ++$i) {
+            $row->incrementColumn('units', 1, when: RowCondition::atLeast('units', $i));
+        }
+        static::assertSame(['units' => 33], $row->get(['units']));
+        $fixture->seed(['id' => 'item', 'units' => 2, 'event_count' => 0]);
+        $fixture->flush();
+        static::assertSame(['units' => 35], $fixture->stored('item', ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_an_upsert_after_insert_if_absent_preserves_existing_values_and_extends_defaults(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture
+            ->rows
+            ->withKey('existing')
+            ->insert()
+            ->setColumns(['status' => 'old', 'payload' => ['a']]);
+        $fixture->flush();
+        foreach (['existing', 'new'] as $id) {
+            $fixture->rows->withKey($id)->insertIfAbsent()->setColumns(['status' => 'new', 'payload' => []]);
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->upsert()
+                ->addJsonValueIfAbsent('payload', 'b')
+                ->setColumn('note', 'changed', when: RowCondition::equals('status', 'old'));
+        }
+        $columns = ['status', 'payload', 'note'];
+        static::assertSame(
+            ['status' => 'old', 'payload' => ['a', 'b'], 'note' => 'changed'],
+            $fixture->rows->withKey('existing')->get($columns),
+        );
+        $fixture->flush();
+        static::assertSame(
+            ['status' => 'old', 'payload' => ['a', 'b'], 'note' => 'changed'],
+            $fixture->stored('existing', $columns),
+        );
+        static::assertSame(['status' => 'new', 'payload' => ['b'], 'note' => null], $fixture->stored('new', $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_list_edits_initialize_null_and_skip_missing_optional_rows(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'empty', 'payload' => null]);
+        $fixture->rows->withKey('empty')->appendJsonValue('payload', null)->addJsonValueIfAbsent('payload', null);
+        $fixture->rows->withKey('missing')->updateIfPresent()->appendJsonValue('payload', 'ignored');
+        $fixture
+            ->rows
+            ->withKey('removed')
+            ->expectAbsent()
+            ->appendJsonValue('payload', 1)
+            ->removeJsonValue('payload', 1);
+        $fixture->flush();
+        static::assertSame(['payload' => [null]], $fixture->stored('empty', ['payload']));
+        static::assertSame(['payload' => []], $fixture->stored('removed', ['payload']));
+        static::assertFalse($fixture->stored('missing'));
+    }
+
+    #[DataProvider('backends')]
+    public function test_insert_if_absent_keeps_a_concurrent_insert_and_composes_initial_values(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        foreach (['new', 'taken'] as $id) {
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->insertIfAbsent()
+                ->appendJsonValue('payload', 'first')
+                ->setColumn('status', 'ready', when: RowCondition::equals('payload', ['first']));
+        }
+        $fixture->seed(['id' => 'taken', 'status' => 'original', 'payload' => 'memory' === $backend ? [] : '[]']);
+        $expected = [['status' => 'original', 'payload' => []], ['status' => 'ready', 'payload' => ['first']]];
+        $columns = ['status', 'payload'];
+        static::assertSame($expected, $fixture->rows->getMany(['taken', 'new'], $columns));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany(['taken', 'new'], $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_list_edits_compare_whole_json_values_and_keep_order(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $expected = [];
+        foreach (['a', 'b'] as $id) {
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->insert()
+                ->setColumn('payload', [1, '1', 1, null, ['a' => 1, 'b' => 2]]);
+        }
+        $fixture->flush();
+        foreach (['a', 'b'] as $id) {
+            $row = $fixture
+                ->rows
+                ->withKey($id)
+                ->removeJsonValue('payload', 1.0)
+                ->addJsonValueIfAbsent('payload', ['b' => 2, 'a' => 1])
+                ->addJsonValueIfAbsent('payload', ['a' => 1])
+                ->appendJsonValue('payload', [$id])
+                ->appendJsonValue('payload', [$id])
+                ->removeJsonValue('payload', null);
+            $expected[$id] = ['payload' => ['1', ['a' => 1, 'b' => 2], ['a' => 1], [$id], [$id]]];
+            static::assertSame($expected[$id], $row->get(['payload']));
+        }
+        $fixture->flush();
+        foreach ($expected as $id => $values) {
+            static::assertSame($values, $fixture->stored($id, ['payload']));
+        }
+    }
+
+    #[DataProvider('backends')]
+    public function test_creation_conditions_see_previous_writes_and_upserts_use_the_current_row(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        foreach (['insert', 'new', 'existing'] as $id) {
+            $row = $fixture->rows->withKey($id);
+            ('insert' === $id ? $row->insert() : $row->upsert())
+                ->setColumn('note', 'known', when: RowCondition::equals('id', $id))
+                ->expectColumnValue('note', 'known')
+                ->incrementColumn('units', 2)
+                ->incrementColumn('event_count', 1, when: RowCondition::atLeast('units', 2))
+                ->setColumn('status', 'large', when: RowCondition::atLeast('units', 4))
+                ->appendJsonValue('payload', 'added');
+            static::assertSame(['event_count' => 1, 'payload' => ['added']], $row->get(['event_count', 'payload']));
+        }
+        $fixture->seed([
+            'id' => 'existing',
+            'units' => 3,
+            'event_count' => 8,
+            'payload' => 'memory' === $backend ? ['old'] : '["old"]',
+        ]);
+        $fixture->flush();
+        static::assertSame(
+            ['units' => 5, 'event_count' => 9, 'status' => 'large', 'payload' => ['old', 'added']],
+            $fixture->stored('existing', ['units', 'event_count', 'status', 'payload']),
+        );
+        foreach (['insert', 'new'] as $id) {
+            static::assertSame(
+                ['units' => 2, 'event_count' => 1, 'payload' => ['added']],
+                $fixture->stored($id, ['units', 'event_count', 'payload']),
+            );
+        }
+    }
+
+    #[DataProvider('backends')]
     public function test_json_object_writes_merge_top_level_keys_and_use_each_rows_operands(string $backend): void
     {
         $fixture = $this->fixture($backend);
@@ -105,11 +348,14 @@ final class WriteSemanticsTest extends RowSetTestCase
         $fixture->flush();
     }
 
-    public function test_json_object_writes_reject_invalid_operands_before_registering_work(): void
+    public function test_json_writes_reject_invalid_operands_before_registering_work(): void
     {
         $rows = $this->fixture()->rows;
         $row = $rows->withKey('doc');
         foreach ([
+            fn() => $row->appendJsonValue('status', 1),
+            fn() => $row->removeJsonValue('payload', "bad\0value"),
+            fn() => $row->addJsonValueIfAbsent('payload', INF),
             fn() => $row->mergeJsonObject('payload', []),
             fn() => $row->mergeJsonObject('payload', [1, 2]),
             fn() => $row->incrementJsonKey('payload', "bad\0key", 1),
@@ -118,7 +364,7 @@ final class WriteSemanticsTest extends RowSetTestCase
         ] as $invalidWrite) {
             try {
                 $invalidWrite();
-                static::fail('Expected an invalid JSON object write.');
+                static::fail('Expected an invalid JSON write.');
             } catch (\InvalidArgumentException) {
                 static::assertFalse($rows->hasPendingChanges());
             }

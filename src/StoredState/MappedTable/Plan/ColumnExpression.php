@@ -11,7 +11,9 @@ use Ultra\Schema\Codec\IntegerCodec;
  * @internal An immutable expression over the stored row.
  *
  * @phpstan-type Operation array{kind: 'stored'}|array{kind: 'literal', value: mixed}
+ *     |array{kind: 'initial', base: self, initial: mixed}
  *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
+ *     |array{kind: 'jsonList', base: self, action: 'append'|'add'|'remove', item: mixed}
  *     |array{kind: 'jsonMerge', base: self, properties: array<array-key, mixed>}
  *     |array{kind: 'jsonIncrement', base: self, key: string, delta: int}
  *     |array{kind: 'comparison', operand: self, value: mixed, atLeast: bool}
@@ -35,6 +37,17 @@ final readonly class ColumnExpression
         return new self($column, $type, [$column => true], ['kind' => 'stored']);
     }
 
+    /** Override creation while retaining the preceding expression on conflict. */
+    public function withInitialValue(mixed $value): self
+    {
+        $base = 'initial' === $this->operation['kind'] ? $this->operation['base'] : $this;
+        return new self($this->column, $this->type, $this->dependencies + [$this->column => true], [
+            'kind' => 'initial',
+            'base' => $base,
+            'initial' => $value,
+        ]);
+    }
+
     public static function literal(string $column, MappedColumn $type, mixed $value): self
     {
         return new self($column, $type, [], ['kind' => 'literal', 'value' => $value]);
@@ -52,6 +65,21 @@ final readonly class ColumnExpression
             'base' => $this,
             'delta' => $delta,
             'sqlType' => $codec->int32 ? 'integer' : 'bigint',
+        ]);
+    }
+
+    /** @param 'append'|'add'|'remove' $action */
+    public function withListEdit(string $action, mixed $value): self
+    {
+        // Normalize as a list element, including nested arrays and JSON null.
+        /** @var array{mixed} $list */
+        $list = $this->type->normalize([$value]);
+
+        return new self($this->column, $this->type, $this->dependencies, [
+            'kind' => 'jsonList',
+            'base' => $this,
+            'action' => $action,
+            'item' => $list[0],
         ]);
     }
 
@@ -128,10 +156,52 @@ final readonly class ColumnExpression
      * @param array<string, mixed> $used
      * @return array{}|array{mixed}
      */
-    public function value(array $row, array &$used = []): array
+    public function value(array $row, array &$used = [], bool $creating = false): array
+    {
+        $cache = [];
+        return $this->cachedValue($row, $used, $creating, $cache);
+    }
+
+    /**
+     * The predicate and its selected branch can share an entire preceding expression.
+     * All visited nodes contribute to the same observation for this evaluation only.
+     *
+     * @param array<string, mixed> $row
+     * @param array<string, mixed> $used
+     * @param array<int, array{}|array{mixed}> $cache
+     * @return array{}|array{mixed}
+     */
+    private function cachedValue(array $row, array &$used, bool $creating, array &$cache): array
+    {
+        $id = spl_object_id($this);
+        if (isset($cache[$id])) {
+            return $cache[$id];
+        }
+        $result = $this->evaluate($row, $used, $creating, $cache);
+        $cache[$id] = $result;
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param array<string, mixed> $used
+     * @param array<int, array{}|array{mixed}> $cache
+     * @return array{}|array{mixed}
+     */
+    private function evaluate(array $row, array &$used, bool $creating, array &$cache): array
     {
         $operation = $this->operation;
         switch ($operation['kind']) {
+            case 'initial':
+                if ($creating) {
+                    return [$this->type->copy($operation['initial'])];
+                }
+                // A key-only evaluation cannot decide which branch applies.
+                if (!array_key_exists($this->column, $row)) {
+                    return [];
+                }
+                return $operation['base']->cachedValue($row, $used, false, $cache);
             case 'stored':
                 if (!array_key_exists($this->column, $row)) {
                     return [];
@@ -142,13 +212,38 @@ final readonly class ColumnExpression
             case 'literal':
                 return [$this->type->copy($operation['value'])];
             case 'increment':
-                $base = $operation['base']->value($row, $used);
+                $base = $operation['base']->cachedValue($row, $used, $creating, $cache);
 
-                return [] === $base ? [] : [$this->type->increment($base[0], $operation['delta'])];
+                return (
+                    [] === $base && !$creating
+                        ? []
+                        : [$this->type->increment([] === $base ? 0 : $base[0], $operation['delta'])]
+                );
+            case 'jsonList':
+                $base = $operation['base']->cachedValue($row, $used, $creating, $cache);
+                if ([] === $base && !$creating) {
+                    return [];
+                }
+                $list = $base[0] ?? [];
+                if (!is_array($list) || !array_is_list($list)) {
+                    throw new \InvalidArgumentException('JSON list edits require an array.');
+                }
+                $item = $operation['item'];
+                $matches = fn(mixed $entry): bool => $this->type->equivalent($entry, $item);
+                if ('remove' === $operation['action']) {
+                    $list = array_values(array_filter($list, static fn(mixed $entry): bool => !$matches($entry)));
+                } elseif ('append' === $operation['action'] || !array_any($list, $matches)) {
+                    $list[] = $item;
+                }
+
+                return [$this->type->copy($list)];
             case 'jsonMerge':
             case 'jsonIncrement':
-                $base = $operation['base']->value($row, $used);
+                $base = $operation['base']->cachedValue($row, $used, $creating, $cache);
                 if ([] === $base) {
+                    if ($creating) {
+                        throw new \LogicException('This column expression requires an update of an existing row.');
+                    }
                     return [];
                 }
                 /** @var array<array-key, mixed>|\stdClass $object The caller supplies an object-valued column. */
@@ -163,7 +258,7 @@ final readonly class ColumnExpression
 
                 return [$this->type->normalize((object) $entries)];
             case 'comparison':
-                $operand = $operation['operand']->value($row, $used);
+                $operand = $operation['operand']->cachedValue($row, $used, $creating, $cache);
                 if ([] === $operand) {
                     return [];
                 }
@@ -175,12 +270,24 @@ final readonly class ColumnExpression
                         : $this->type->equivalent($operand[0], $expected),
                 ];
             case 'conditional':
-                $test = $operation['condition']->value($row, $used);
-                if ([] === $test) {
+                $test = $operation['condition']->cachedValue($row, $used, $creating, $cache);
+                if ([] === $test && !$creating) {
                     return [];
                 }
 
-                return (true === $test[0] ? $operation['ifTrue'] : $operation['otherwise'])->value($row, $used);
+                $selected = true === ($test[0] ?? false) ? $operation['ifTrue'] : $operation['otherwise'];
+                $result = $selected->cachedValue($row, $used, $creating, $cache);
+                // A skipped first increment still needs a valid insert candidate.
+                if (
+                    [] === $result
+                    && $creating
+                    && !$this->type->hasDefault
+                    && 'increment' === $operation['ifTrue']->operation['kind']
+                ) {
+                    return [0];
+                }
+
+                return $result;
         }
 
         throw new \LogicException('Unknown column expression.');
@@ -257,7 +364,7 @@ final readonly class ColumnExpression
         $operation = $this->operation;
         $needed = match ($operation['kind']) {
             'stored', 'literal' => [],
-            'increment', 'jsonMerge', 'jsonIncrement' => $operation['base']->collectNodes(
+            'initial', 'increment', 'jsonList', 'jsonMerge', 'jsonIncrement' => $operation['base']->collectNodes(
                 $references,
                 $nodes,
                 $required,
@@ -295,6 +402,21 @@ final readonly class ColumnExpression
 
         $operation = $this->operation;
 
+        if ('jsonList' === $operation['kind']) {
+            $input = $operation['base']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn);
+            $item = $bind($this->column, [$operation['item']]);
+            // Compare complete elements. JSONB containment would also match partial objects.
+            $edit = match ($operation['action']) {
+                'append' => 'CASE WHEN jsonb_array_length(doc) >= 0 THEN doc || item END',
+                'add'
+                    => 'CASE WHEN EXISTS (SELECT FROM jsonb_array_elements(doc) AS e(v) WHERE v = item -> 0) THEN doc ELSE doc || item END',
+                'remove'
+                    => "(SELECT COALESCE(jsonb_agg(v ORDER BY pos), '[]'::jsonb) FROM jsonb_array_elements(doc) WITH ORDINALITY AS e(v, pos) WHERE v <> item -> 0)",
+            };
+
+            return "(SELECT {$edit} FROM (SELECT COALESCE({$input}, '[]'::jsonb) AS doc, {$item} AS item OFFSET 0) AS operand)";
+        }
+
         if ('jsonIncrement' === $operation['kind']) {
             $base = $operation['base'];
             $document = $references[spl_object_id($base)] ?? null;
@@ -321,6 +443,7 @@ final readonly class ColumnExpression
 
         return match ($operation['kind']) {
             'stored' => $quote($this->column),
+            'initial' => $operation['base']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn),
             'literal' => $bind($this->column, $this->type->copy($operation['value'])),
             'increment' => sprintf(
                 '(%s + %s)::%s',

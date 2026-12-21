@@ -196,6 +196,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             $codec instanceof ColumnCodec ? $this->inlineCodec($codec) : $service,
             $container->getParameterBag()->escapeValue($column->sqlType),
             $column->hasExplicitCollation,
+            $column->hasDefault,
         ]);
         if (null === $id) {
             return $definition;

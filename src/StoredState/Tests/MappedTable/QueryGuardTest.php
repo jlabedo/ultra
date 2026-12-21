@@ -41,11 +41,15 @@ final class QueryGuardTest extends RowSetTestCase
     {
         yield 'scoped key' => [true, 'AAAAAAAA-0000-0000-0000-000000000001'];
         yield 'writable column' => [false, 'aaaaaaaa-0000-0000-0000-000000000001'];
+        yield 'insert if absent' => [false, 'aaaaaaaa-0000-0000-0000-000000000001', true];
     }
 
     #[DataProvider('tenantColumns')]
-    public function test_guard_rejects_pending_writes_for_equivalent_uuid_spellings(bool $scoped, string $reader): void
-    {
+    public function test_guard_rejects_pending_writes_for_equivalent_uuid_spellings(
+        bool $scoped,
+        string $reader,
+        bool $ifAbsent = false,
+    ): void {
         $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
         $table = new TableDefinition(
             'products',
@@ -64,6 +68,8 @@ final class QueryGuardTest extends RowSetTestCase
         $tenant = 'AAAAAAAA-0000-0000-0000-000000000001';
         if ($scoped) {
             $rows->withKey('product', ['tenant' => $tenant])->insert();
+        } elseif ($ifAbsent) {
+            $rows->withKey('product')->insertIfAbsent()->setColumn('tenant', $tenant);
         } else {
             $rows->withKey('product')->insert()->setColumn('tenant', $tenant);
         }

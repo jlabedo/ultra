@@ -264,7 +264,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 RowUpdatePlan::MODE_DELETE => $this->flushBatchDelete($batch),
                 RowUpdatePlan::MODE_INSERT => $this->flushBatchInsert($batch),
                 RowUpdatePlan::MODE_REPLACE => $this->flushBatchReplace($batch),
-                RowUpdatePlan::MODE_UPSERT => $this->flushUpsert($batch),
+                RowUpdatePlan::MODE_INSERT_IF_ABSENT, RowUpdatePlan::MODE_UPSERT => $this->flushUpsert($batch),
                 RowUpdatePlan::MODE_UPDATE => $this->flushBatchUpdate($batch, $expressions),
                 default => array_map($this->flushOne(...), $batch),
             };
@@ -337,7 +337,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             RowUpdatePlan::MODE_DELETE => $this->flushDelete($update),
             RowUpdatePlan::MODE_INSERT => $this->flushInsert($update),
             RowUpdatePlan::MODE_REPLACE => $this->flushReplace($update),
-            RowUpdatePlan::MODE_UPSERT => $this->flushUpsert([$update]),
+            RowUpdatePlan::MODE_INSERT_IF_ABSENT, RowUpdatePlan::MODE_UPSERT => $this->flushUpsert([$update]),
             RowUpdatePlan::MODE_UPDATE => $this->flushUpdate($update),
             default => throw new \LogicException(sprintf('Unsupported row update mode "%s".', $update->mode)),
         };
@@ -426,7 +426,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $columnsWritten = count($update->setColumns) + count($update->increments);
             $paramsForRow = match (true) {
-                null !== $insertColumns, RowUpdatePlan::MODE_UPSERT === $update->mode => $keyCount + $columnsWritten,
+                null !== $insertColumns,
+                RowUpdatePlan::MODE_INSERT_IF_ABSENT === $update->mode,
+                RowUpdatePlan::MODE_UPSERT === $update->mode,
+                    => $keyCount + $columnsWritten,
                 $delete => $keyCount + count($update->expectedColumns),
                 $replace => $keyCount + max($columnsWritten, count($update->expectedColumns)),
                 default => 0,
@@ -653,10 +656,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             array_push($params, ...$rowParams);
         }
-        $assignments = array_map($this->conflictAssignment(...), array_keys($first->setColumns));
-        foreach ($first->increments as $column => $_) {
-            $name = $this->quoteColumn($column);
-            $assignments[] = $name . ' = mapped_target.' . $name . ' + EXCLUDED.' . $name;
+        $assignments = [];
+        if (RowUpdatePlan::MODE_UPSERT === $first->mode) {
+            $assignments = array_map($this->conflictAssignment(...), array_keys($first->setColumns));
+            foreach ($first->increments as $column => $_) {
+                $name = $this->quoteColumn($column);
+                $assignments[] = $name . ' = mapped_target.' . $name . ' + EXCLUDED.' . $name;
+            }
+            foreach ($first->expressions as $column => $expression) {
+                $assignments[] =
+                    $this->quoteColumn($column) . ' = ' . $this->expressionSql($expression, $params, qualified: true);
+            }
         }
         $action = [] === $assignments ? 'DO NOTHING' : 'DO UPDATE SET ' . implode(', ', $assignments);
         $scoped = '' !== $this->sql->scopePredicate;
@@ -670,7 +680,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $affected = $this->connection->executeStatement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) %s',
-                $this->sql->table . ([] === $first->increments && !$scoped ? '' : ' AS mapped_target'),
+                $this->sql->table
+                . ([] === $first->increments && [] === $first->expressions && !$scoped ? '' : ' AS mapped_target'),
                 implode(', ', array_map($this->quoteColumn(...), $columns)),
                 implode(', ', array_fill(0, count($updates), $rowPlaceholder)),
                 $this->sql->conflictKey,
@@ -797,6 +808,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         foreach ($updates as $update) {
             $forWrite =
                 RowUpdatePlan::MODE_INSERT === $update->mode
+                || RowUpdatePlan::MODE_INSERT_IF_ABSENT === $update->mode
                 || RowUpdatePlan::MODE_UPSERT === $update->mode
                 || RowUpdatePlan::MODE_REPLACE === $update->mode && $update->allowMissing;
             if (!$forWrite && ($update->writes() || RowUpdatePlan::EXPECTED_ABSENT !== $update->expectedPresence)) {
@@ -1107,10 +1119,12 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /** @param list<mixed> $params */
-    private function expressionSql(ColumnExpression $expression, array &$params): string
+    private function expressionSql(ColumnExpression $expression, array &$params, bool $qualified = false): string
     {
         return $expression->sql(
-            $this->quoteColumn(...),
+            $qualified
+                ? fn(string $column): string => 'mapped_target.' . $this->quoteColumn($column)
+                : $this->quoteColumn(...),
             function (string $column, mixed $value) use (&$params): string {
                 $params[] = $this->encodeColumnValue($column, $value);
 
@@ -1129,7 +1143,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     {
         $columns = $this->keyColumns();
         $params = $this->encodedKeyValues($update->key);
-        foreach ([...$update->setColumns, ...$update->increments] as $column => $value) {
+        foreach ([...$update->setColumns, ...$update->increments, ...$update->initialValues] as $column => $value) {
             $columns[] = $column;
             $params[] = $this->encodeColumnValue($column, $value);
         }

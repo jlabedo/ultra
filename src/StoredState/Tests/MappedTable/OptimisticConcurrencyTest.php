@@ -19,6 +19,62 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class OptimisticConcurrencyTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_observing_different_insert_and_update_literals_protects_the_selected_branch(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'doc', 'status' => 'stored']);
+        $row = $fixture
+            ->rows
+            ->withKey('doc')
+            ->upsert()
+            ->setColumn('status', 'changed')
+            ->insertIfAbsent()
+            ->setColumn('status', 'created');
+        static::assertSame(['status' => 'changed'], $row->observe(['status']));
+        $fixture->delete('doc');
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_an_omitted_conditional_value_does_not_require_absence(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $row = $fixture
+            ->rows
+            ->withKey('doc')
+            ->upsert()
+            ->setColumn('status', 'done', when: RowCondition::equals('note', 'yes'));
+        static::assertSame([], $row->observe(['status']));
+        $fixture->seed(['id' => 'doc', 'note' => 'yes']);
+        $fixture->flush();
+        static::assertSame(['status' => 'done'], $fixture->stored('doc', ['status']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_observing_the_insert_candidate_protects_absence(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $row = $fixture->rows->withKey('doc')->upsert()->appendJsonValue('payload', 'new');
+        static::assertSame(['payload' => ['new']], $row->observe(['payload']));
+        $fixture->seed(['id' => 'doc']);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_insert_if_absent_checks_observed_stored_values(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'doc', 'status' => 'stored']);
+        $row = $fixture->rows->withKey('doc')->insertIfAbsent()->setColumn('status', 'candidate');
+        static::assertSame(['status' => 'stored'], $row->observe(['status']));
+        $fixture->seed(['id' => 'doc', 'status' => 'changed']);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
     public function test_json_updates_accumulate_across_units_and_preserve_unrelated_keys(string $backend): void
     {
         $fixture = $this->fixture($backend);

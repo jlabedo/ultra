@@ -81,7 +81,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
                 RowUpdatePlan::MODE_DELETE => $this->applyDelete($update),
                 RowUpdatePlan::MODE_INSERT => $this->applyInsert($update),
                 RowUpdatePlan::MODE_REPLACE => $this->applyReplace($update),
-                RowUpdatePlan::MODE_UPSERT => $this->applyUpsert($update),
+                RowUpdatePlan::MODE_INSERT_IF_ABSENT, RowUpdatePlan::MODE_UPSERT => $this->applyUpsert($update),
                 RowUpdatePlan::MODE_UPDATE => $this->applyUpdate($update),
                 default => throw new \LogicException(sprintf('Unsupported row update mode "%s".', $update->mode)),
             };
@@ -188,6 +188,10 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
         foreach ($update->increments as $column => $delta) {
             $this->mapping->column($column)->increment(0, $delta);
         }
+        if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $update->mode) {
+            return;
+        }
+
         $this->writeValues($update, $row, startsAtZero: false);
     }
 
@@ -202,9 +206,11 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
     /** @param array<string, mixed> $row */
     private function writeValues(RowUpdatePlan $update, array $row, bool $startsAtZero = true): void
     {
-        $evaluated = [];
-        foreach ($update->expressions as $column => $expression) {
-            $evaluated[$column] = $this->storedValue($expression, $row);
+        $evaluated = $update->initialValues;
+        if (!$startsAtZero) {
+            foreach ($update->expressions as $column => $expression) {
+                $evaluated[$column] = $this->storedValue($expression, $row);
+            }
         }
         foreach ($update->increments as $column => $delta) {
             $row[$column] = $this->mapping->column($column)->increment(

@@ -8,7 +8,7 @@ orders and flushes its row sets through one adapter on one storage resource.
 | Map a table | [Schema compilation](#compile-row-sets-from-schema) or [manual assembly](#manual-assembly-and-whole-table-membership) | Declare the full immutable key and [column codecs](#column-codecs). |
 | Reconcile a collection | [Owner keys](#defined-row-sets-and-owner-collections) | Observe membership if concurrent inserts or deletions must invalidate the decision. |
 | Protect a read | [Row observations](#reading-and-observing-rows) or [query guards](query-guards.md) | Enable [absence checks](#protecting-absent-keys) for missing keys that may remain check-only. |
-| Compose writes | [Increments](#incrementing-integer-columns), [JSONB](#updating-jsonb-objects) or [conditions](#conditional-column-writes) | Check missing-row behavior and operation order. |
+| Compose writes | [Insert if absent](#inserting-only-absent-rows), [increments](#incrementing-integer-columns), JSONB [objects](#updating-jsonb-objects) and [lists](#editing-jsonb-lists), or [conditions](#conditional-column-writes) | Check missing-row behavior and operation order. |
 | Implement storage | [Adapter contract](#adapter-contract) and [coordinated flush](#coordinated-flush) | Keep checks and writes in the same transaction. |
 | Investigate PostgreSQL | [Key requirements](#postgresql-adapter), [batches](#statement-batching) and [SQL inspection](#sql-inspection) | Verify the actual statements and rollback path. |
 
@@ -316,6 +316,11 @@ depend on existence alone.
 is a list in input order, including repeated keys and `null` for each missing row. An empty input
 returns an empty list without reading storage.
 
+Both methods skip storage for keys whose presence and projected values the buffer determines.
+For example, after a required assignment, reading just the assigned column needs no query.
+An optional update still needs to check presence. Reading a relative update needs its stored
+base unless a preceding assignment already supplied it.
+
 For grouped reads, the row set normalizes an explicit [scope](#row-scope) once per batch.
 When all keys sent to PostgreSQL share the same scope, each scope value is bound once
 in the query. PostgreSQL uses equality for one distinct key. For multiple keys
@@ -340,6 +345,38 @@ After `reconcileForOwner()`, `rowsForOwner()` skips storage when buffered writes
 the visible keys and the requested values. This includes an empty collection. `observeKeysForOwner()`
 uses the same optimization for keys alone. If a requested value still depends on storage, the
 row set reads the owner's rows as usual.
+
+## Inserting only absent rows
+
+```php
+$documents->withKey($id)
+    ->insertIfAbsent()
+    ->setColumn('status', 'draft')
+    ->appendJsonValue('tags', 'imported');
+```
+
+`insertIfAbsent()` buffers initial values for the key. An existing row keeps all its values,
+even if another writer creates it before flush. A read of those columns returns the stored
+values when present and the candidate values otherwise. Observing a candidate value protects
+the absence it depends on. Explicit expectations still apply. Use `insert()` to require absence.
+
+After `upsert()`, use `insertIfAbsent()` to restrict subsequent assignments to the insert
+candidate. Earlier assignments still apply on conflict. With an explicit presence expectation,
+the defaults are skipped and earlier updates remain in effect. A subsequent `upsert()` or
+column edit through `updateIfPresent()` applies to either branch, including a new row with
+its defaults. For example, the following write preserves the original creation date on conflict.
+
+```php
+$documents->withKey($id)
+    ->upsert()
+    ->setColumn('status', 'ready')
+    ->insertIfAbsent()
+    ->setColumn('created_at', $now);
+```
+
+For a standalone unscoped `insertIfAbsent()`, PostgreSQL uses `ON CONFLICT DO NOTHING`.
+As for a scoped key-only upsert, it checks the scope on conflict and can fire update triggers.
+A conflicting scope raises `ConcurrencyException`.
 
 ## Incrementing integer columns
 
@@ -410,6 +447,29 @@ accumulate increments and preserve each other's edits to distinct keys. Observin
 with `observe()` or `observeMany()` protects the entire stored column if it supplied the base.
 A later `setColumn()` replaces the pending result and preserves earlier expectations.
 
+## Editing JSONB lists
+
+```php
+$documents->withKey($id)
+    ->upsert()
+    ->appendJsonValue('tags', 'imported')
+    ->addJsonValueIfAbsent('tags', 'review')
+    ->removeJsonValue('tags', 'obsolete');
+```
+
+Use a `jsonb` column with the built-in `JsonbCodec`. An unset list on insertion or SQL `NULL`
+starts as an empty list. Other values must be JSON arrays. Each argument represents one
+element, including a nested array, object or PHP `null` (JSON null).
+
+`appendJsonValue()` always appends. `addJsonValueIfAbsent()` appends only if no element is
+equal and preserves existing duplicates. `removeJsonValue()` removes every equal element
+and keeps the remaining order. Equality compares complete JSONB values, including numeric
+equivalence and object properties independent of key order.
+
+Edits run in call order against the current list at flush. A plain update requires a row and
+`updateIfPresent()` skips missing rows. Assigning the column replaces earlier edits.
+Observing a result that depends on the stored list protects the whole column.
+
 ## Conditional column writes
 
 `setColumn()` and `incrementColumn()` accept a `when:` predicate on any exposed column of the same row.
@@ -430,9 +490,16 @@ columns. `RowCondition::atLeast()` accepts integer thresholds on columns mapped 
 An ordered comparison to a stored null is false. An increment still requires a non-null integer
 target outside the key.
 
-Conditional writes are buffered without reading storage and apply to updates of existing rows,
-including `updateIfPresent()`. A pending conditional assignment cannot be part of a plan that
-can create the row. For reconciliation, a supplied value supersedes a conditional assignment
+Conditional writes require no preliminary read. They work with updates, `updateIfPresent()`,
+`insert()`, `insertIfAbsent()`, replacements and `upsert()`. On creation, predicates see the key
+and earlier assignments or increments. A predicate on an unset input is false. A skipped
+assignment leaves an unset target available for its database default. If a first conditional
+increment is skipped, the insert candidate uses zero unless the schema declares a default.
+Observing an omitted result adds no absence check. Observing a value that differs between
+creation and update protects the branch that supplied it.
+
+For an upsert, PostgreSQL evaluates the conflict branch against the current stored row in the
+same statement. For reconciliation, a supplied value supersedes a conditional assignment
 to that column. Deletion or exclusion from reconciliation discards pending conditional assignments,
 and preserves earlier optimistic expectations.
 
@@ -561,6 +628,9 @@ Multi-writer row sets sort these plans by key. Each membership entry carries
 its owner key (or `null` for the whole table), the expected and ignored keys, and the final retained keys
 when reconciliation was requested. An empty retained set removes all rows covered by the entry.
 Row plans carry relative deltas in `increments` and absolute assignments in `setColumns`.
+`MODE_INSERT_IF_ABSENT` applies these only on creation. Upserts with computed assignments
+carry their insert-side results in `initialValues` and their conflict-side calculations in
+`expressions`. Such upserts execute individually.
 `allowMissing` permits zero matches when updating or deleting the stored row.
 
 `flush()` consumes applied row plans, checked expectations and membership reconciliation after success, following

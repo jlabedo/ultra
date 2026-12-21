@@ -81,7 +81,7 @@ final class ScopeTest extends RowSetTestCase
     public static function writes(): iterable
     {
         foreach (self::backends() as [$backend]) {
-            foreach (['update', 'delete', 'insert', 'upsert', 'batch', 'keyOnly'] as $mode) {
+            foreach (['update', 'delete', 'insert', 'insertIfAbsent', 'upsert', 'batch', 'keyOnly'] as $mode) {
                 yield "$backend $mode" => [$backend, $mode];
             }
         }
@@ -100,6 +100,7 @@ final class ScopeTest extends RowSetTestCase
         match ($mode) {
             'delete' => $handle->delete(),
             'insert' => $handle->insert(),
+            'insertIfAbsent' => $handle->insertIfAbsent()->setColumn('status', 'bad'),
             'update' => $handle->setColumn('status', 'bad'),
             'keyOnly' => $handle->upsert(),
             default => $handle->upsert()->setColumn('status', 'bad'),

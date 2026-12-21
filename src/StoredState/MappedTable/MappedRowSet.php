@@ -14,7 +14,7 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 /**
  * Logical row set that buffers conditional row changes for MappedTableUnitOfWork.
  *
- * @phpstan-type RowView array{values: array<string, mixed>, storedValues: array<string, mixed>, initializedColumns: array<string, true>}
+ * @phpstan-type RowView array{values: array<string, mixed>, storedValues: array<string, mixed>, observedPresence: ?bool}
  */
 final class MappedRowSet
 {
@@ -204,7 +204,7 @@ final class MappedRowSet
         foreach ($requested as $fingerprint => $key) {
             $pending = $this->updates[$fingerprint] ?? null;
             $visible[$fingerprint] = $this->isVisible($key, $pending);
-            if ($visible[$fingerprint] && true !== $pending?->replacesStoredRow()) {
+            if ($visible[$fingerprint] && true !== $pending?->covers($projection)) {
                 $toRead[$fingerprint] = $key;
                 $dependencies += $pending?->dependenciesFor($projection) ?? [];
             }
@@ -246,7 +246,7 @@ final class MappedRowSet
     private function observedUpdate(MappedKey $key, ?BufferedRowUpdate $pending, ?array $view): BufferedRowUpdate
     {
         $candidate = null === $pending ? $this->newUpdate($key) : clone $pending;
-        $candidate->applyObservation($view['storedValues'] ?? null, $view['initializedColumns'] ?? []);
+        $candidate->applyObservation($view['storedValues'] ?? null, $view['observedPresence'] ?? null);
 
         return $candidate;
     }
@@ -359,7 +359,7 @@ final class MappedRowSet
         $update = $this->updates[$fingerprint] ?? null;
         $row = null;
         if ($this->isVisible($key, $update)) {
-            $stored = true === $update?->replacesStoredRow()
+            $stored = true === $update?->covers($projection)
                 ? false
                 : $this->adapter->row(
                     $this->mapping->table,
@@ -510,17 +510,8 @@ final class MappedRowSet
             if (!$this->belongsTo($update->key, $owner) || !$this->isVisible($update->key, $update)) {
                 continue;
             }
-            if (!$update->writes() || $update->updatesIfPresent()) {
+            if (!$update->covers($projection)) {
                 return false;
-            }
-            if ($update->replacesStoredRow()) {
-                continue;
-            }
-            $written = $update->writtenColumns();
-            foreach ($projection as $column) {
-                if (!$update->key->contains($column) && !array_key_exists($column, $written)) {
-                    return false;
-                }
             }
         }
 
@@ -580,16 +571,20 @@ final class MappedRowSet
             return null;
         }
 
+        $insertIfAbsent = true === $update?->insertsIfAbsent();
+        if (!$writes || $insertIfAbsent && false !== $stored) {
+            $update = null;
+        }
         $replacesStored = true === $update?->replacesStoredRow();
-        $initializesIncrements = true === $update?->initializesIncrements() && (false === $stored || $replacesStored);
+        $creating = true === $update?->canCreate() && (false === $stored || $replacesStored);
         $stored = false === $stored || $replacesStored ? [] : $stored;
-        $written = $writes ? $update->writtenColumns() : [];
+        $written = $update?->writtenColumns() ?? [];
         $increments = $update?->increments() ?? [];
         $expressions = $update?->expressions() ?? [];
         $expressionInput = [] === $expressions ? [] : $key->values + $stored;
         $values = [];
         $storedValues = [];
-        $initializedColumns = [];
+        $observedPresence = null;
         foreach ($projection as $column) {
             $observe = $trackStorage && (null === $observedColumns || isset($observedColumns[$column]));
             if (isset($key->values[$column])) {
@@ -598,13 +593,25 @@ final class MappedRowSet
             }
             if (array_key_exists($column, $written)) {
                 $values[$column] = $written[$column];
+                if ($observe && $insertIfAbsent) {
+                    $observedPresence = false;
+                }
             } elseif (isset($expressions[$column])) {
                 $used = [];
-                $result = $expressions[$column]->value($expressionInput, $used);
-                if ([] !== $result) {
-                    $values[$column] = $result[0];
-                    if ($observe) {
-                        $storedValues += array_diff_key($used, $key->values);
+                $result = $expressions[$column]->value($expressionInput, $used, creating: $creating);
+                if ([] === $result) {
+                    continue;
+                }
+                $values[$column] = $result[0];
+                if ($observe) {
+                    $storedValues += array_diff_key($used, $key->values);
+                    // Both branches can supply literals. The selected value then depends on presence alone.
+                    if (
+                        $update?->canCreate()
+                        && [] === $storedValues
+                        && [] === $expressions[$column]->value($key->values)
+                    ) {
+                        $observedPresence = !$creating;
                     }
                 }
             } elseif (array_key_exists($column, $stored)) {
@@ -614,15 +621,15 @@ final class MappedRowSet
                 if ($observe) {
                     $storedValues[$column] = $stored[$column];
                 }
-            } elseif ($initializesIncrements && isset($increments[$column])) {
+            } elseif ($creating && isset($increments[$column])) {
                 $values[$column] = $this->mapping->column($column)->increment(0, $increments[$column]);
                 if ($observe && !$replacesStored) {
-                    $initializedColumns[$column] = true;
+                    $observedPresence = false;
                 }
             }
         }
 
-        return ['values' => $values, 'storedValues' => $storedValues, 'initializedColumns' => $initializedColumns];
+        return ['values' => $values, 'storedValues' => $storedValues, 'observedPresence' => $observedPresence];
     }
 
     /** @param list<mixed> $keys */

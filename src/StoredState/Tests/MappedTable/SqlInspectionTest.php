@@ -323,6 +323,44 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('plain-updates-increments-and-deletes');
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_list_writes_and_creation_conditions_flush_without_reading_rows(bool $singleWriter): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE lists (id TEXT PRIMARY KEY, payload JSONB, status TEXT)',
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'lists',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('payload', type: 'jsonb', nullable: true),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+                attributes: [new RowMapping(singleWriter: $singleWriter)],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['lists' => $rows], $adapter);
+        $this->trace->clear();
+        foreach (['a', 'b'] as $id) {
+            $rows->withKey($id)->appendJsonValue('payload', $id)->insertIfAbsent();
+        }
+        $rows
+            ->withKey('c')
+            ->addJsonValueIfAbsent('payload', 'c')
+            ->upsert()
+            ->setColumn('status', 'ready', when: RowCondition::equals('payload', ['c']));
+        $this->connection->transactional($unit->flush(...));
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(2, $sql);
+        static::assertStringContainsString('ON CONFLICT ("id") DO NOTHING', $sql[0]);
+        static::assertStringContainsString('ON CONFLICT ("id") DO UPDATE', $sql[1]);
+        static::assertSame(['status' => 'ready'], $rows->withKey('c')->get(['status']));
+    }
+
     #[TestWith([null, 2, 'json-key-increment'], 'stored counter')]
     #[TestWith([4, 5, 'json-object-merge-and-key-increment'], 'counter supplied by merge')]
     public function test_json_key_increment_flushes_as_one_update(

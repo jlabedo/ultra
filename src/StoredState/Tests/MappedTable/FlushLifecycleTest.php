@@ -22,6 +22,23 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class FlushLifecycleTest extends RowSetTestCase
 {
+    public function test_known_projections_skip_storage_but_optional_updates_need_presence(): void
+    {
+        $storage = new RecordingRowSetStorage();
+        [$rows] = $storage->assemble();
+        $row = $rows->withKey('a')->setColumn('status', null);
+        $rows->withKey('b')->upsert()->setColumn('status', 'ready');
+        static::assertSame(['status' => null], $row->get(['status']));
+        static::assertSame(
+            [['status' => 'ready'], ['status' => null], ['status' => 'ready']],
+            $rows->getMany(['b', 'a', 'b'], ['status']),
+        );
+        static::assertSame(0, $storage->reads);
+        $rows->withKey('c')->updateIfPresent()->setColumn('status', 'maybe');
+        static::assertSame([['status' => null], null], $rows->getMany(['a', 'c'], ['status']));
+        static::assertSame(1, $storage->reads);
+    }
+
     public function test_preparation_performs_no_io_and_flush_uses_a_sorted_immutable_snapshot(): void
     {
         $adapter = new RecordingRowSetStorage();

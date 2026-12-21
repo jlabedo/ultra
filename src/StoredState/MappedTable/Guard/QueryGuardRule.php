@@ -83,7 +83,7 @@ final readonly class QueryGuardRule
 
         $column = $this->valueColumn;
         $before = null;
-        if (RowUpdatePlan::MODE_INSERT !== $row->mode) {
+        if (RowUpdatePlan::MODE_INSERT !== $row->mode && RowUpdatePlan::MODE_INSERT_IF_ABSENT !== $row->mode) {
             $before = $row->expectedColumns[$column] ?? null;
             if (RowUpdatePlan::MODE_UPSERT === $row->mode || null === $before) {
                 throw new \LogicException(sprintf(
