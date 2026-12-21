@@ -360,7 +360,12 @@ final class BatchedRowUpdate
 
     public function delete(bool $requirePresence = true): void
     {
-        $requirePresence = $requirePresence || RowUpdatePlan::MODE_UPDATE === $this->mode && !$this->updatesIfPresent();
+        // An optional edit followed by insertIfAbsent uses an upsert with separate insert defaults.
+        if ($this->insertsIfAbsent() || ColumnWriteMode::INSERT_DEFAULTS === $this->columnMode) {
+            $requirePresence = false;
+        } elseif (RowUpdatePlan::MODE_UPDATE === $this->mode && !$this->updatesIfPresent()) {
+            $requirePresence = true;
+        }
         $this->columnMode = ColumnWriteMode::NORMAL;
         $this->requiredOnInsert = [];
         if ($this->locallyAbsent) {
@@ -378,7 +383,7 @@ final class BatchedRowUpdate
             return;
         }
 
-        if ($requirePresence && !$this->insertsIfAbsent()) {
+        if ($requirePresence) {
             $this->requireStoredRow = true;
         }
         $this->mode = RowUpdatePlan::MODE_DELETE;

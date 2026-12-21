@@ -15,6 +15,46 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 #[CoversNamespace('Ultra\MappedTable')]
 final class MembershipReconciliationTest extends RowSetTestCase
 {
+    /** @return iterable<string, array{string, string}> */
+    public static function observedUpdates(): iterable
+    {
+        foreach (self::backends() as $name => [$backend]) {
+            foreach (['observe', 'presence', 'column', 'membership'] as $check) {
+                yield "$name $check" => [$backend, $check];
+            }
+        }
+    }
+
+    #[DataProvider('observedUpdates')]
+    public function test_reconciliation_preserves_the_presence_required_by_an_observed_update(
+        string $backend,
+        string $check,
+    ): void {
+        $fixture = $this->fixture($backend);
+        $rows = $fixture->rows;
+        $row = $rows->withKey('missing')->setColumn('status', 'local');
+        match ($check) {
+            'observe' => $row->observe([]),
+            'presence' => $row->expectPresent(),
+            'column' => $row->expectColumnValue('status', 'local'),
+            'membership' => $rows->expectSameRowKeys(['missing']),
+        };
+        $rows->reconcileRows([]);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_observing_a_pending_upsert_does_not_require_a_stored_row_after_reconciliation(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $rows = $fixture->rows;
+        $rows->withKey('new')->upsert()->setColumn('status', 'local')->observe([]);
+        $rows->reconcileRows([]);
+        $fixture->flush();
+        static::assertFalse($fixture->stored('new'));
+    }
+
     #[DataProvider('backends')]
     public function test_insert_if_absent_after_whole_table_reconciliation_retains_a_concurrent_insert(string $backend): void
     {

@@ -377,7 +377,8 @@ $documents->withKey($id)
 even if another writer creates it before flush. A read of those columns returns the stored
 values when present and the candidate values otherwise. Use `insert()` to require absence.
 After `insertIfAbsent()`, a direct `delete()` behaves like `deleteIfPresent()`. It removes
-a row that exists at flush and tolerates a missing row.
+a row that exists at flush and tolerates a missing row. This also applies when an optional update
+or an upsert precedes the insert defaults. A prior required update still requires a stored row.
 
 A required update before `insertIfAbsent()` still requires a stored row. Its changes apply
 and the insert defaults are skipped. After a required update or replacement, the buffer validates the
@@ -637,6 +638,10 @@ Row reads expose the unit of work's view with buffered changes applied. Expectat
 - the rest comes from storage and becomes a condition checked by the adapter at flush.
 
 So a caller can read a row, expect what it read and write it, even when an earlier operation in the same unit of work already changed that row. A stale copy read before that change is rejected. Order matters: `expectColumnValue('status', 'pending')->setColumn('status', 'active')` guards the committed value, while expecting `status` after setting it checks the buffered value.
+
+If a strict update supplies the observed values, the observation still relies on the row existing.
+A later reconciliation can discard that update, but the presence check survives. Observing a value
+supplied by an upsert does not require the row to exist beforehand.
 
 Row expectations count as pending changes and are checked at flush. For a row without writes, the row set
 produces a check-only plan (`RowUpdatePlan::MODE_EXPECT`, `writes()` is false). An update that sets each column

@@ -143,14 +143,33 @@ final class WriteSemanticsTest extends RowSetTestCase
     public function test_deletion_after_insert_if_absent_removes_a_concurrent_insert_and_tolerates_absence(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);
-        foreach (['late', 'absent'] as $id) {
-            $row = $fixture->rows->withKey($id)->insertIfAbsent()->setColumn('status', 'new')->delete();
-            static::assertNull($row->get());
+        foreach (['plain', 'optional', 'upsert'] as $prefix) {
+            foreach (['late', 'absent'] as $suffix) {
+                $row = $fixture->rows->withKey("$prefix-$suffix");
+                if ('optional' === $prefix) {
+                    $row->updateIfPresent()->setColumn('note', 'changed');
+                } elseif ('upsert' === $prefix) {
+                    $row->upsert()->setColumn('note', 'changed');
+                }
+                $row->insertIfAbsent()->setColumn('status', 'new')->delete();
+                static::assertNull($row->get());
+            }
+            $fixture->seed(['id' => "$prefix-late", 'status' => 'existing']);
         }
-        $fixture->seed(['id' => 'late', 'status' => 'existing']);
         $fixture->flush();
-        static::assertFalse($fixture->stored('late'));
-        static::assertFalse($fixture->stored('absent'));
+        foreach (['plain', 'optional', 'upsert'] as $prefix) {
+            static::assertFalse($fixture->stored("$prefix-late"));
+            static::assertFalse($fixture->stored("$prefix-absent"));
+        }
+    }
+
+    #[DataProvider('backends')]
+    public function test_deletion_after_skipped_insert_defaults_still_requires_the_updated_row(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->rows->withKey('missing')->setColumn('note', 'required')->insertIfAbsent()->delete();
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush();
     }
 
     #[DataProvider('backends')]

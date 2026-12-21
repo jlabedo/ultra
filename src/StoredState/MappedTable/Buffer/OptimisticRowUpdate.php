@@ -87,6 +87,10 @@ final class OptimisticRowUpdate
     /** Keep a row precondition when a separate expectation relies on it. */
     public function preservePresenceExpectation(): void
     {
+        // A strict update depends on an existing row even when all observed values are local.
+        if (RowUpdatePlan::MODE_UPDATE === $this->mode) {
+            $this->expectedPresence = RowUpdatePlan::EXPECTED_PRESENT;
+        }
         $this->preservePresence = null !== $this->expectedPresence;
     }
 
@@ -248,9 +252,7 @@ final class OptimisticRowUpdate
             ));
         }
         if ($this->writes() && !$this->updatesIfPresent()) {
-            if (RowUpdatePlan::MODE_INSERT === $this->mode) {
-                $this->preservePresenceExpectation();
-            }
+            $this->preservePresenceExpectation();
 
             return;
         }
@@ -347,11 +349,7 @@ final class OptimisticRowUpdate
             if (!$this->mapping->column($column)->equivalent($written, $value)) {
                 $this->rejectBufferedValue($column);
             }
-            if (RowUpdatePlan::MODE_INSERT === $this->mode) {
-                $this->preservePresenceExpectation();
-            } elseif ($this->updatesIfPresent()) {
-                $this->expectPresent();
-            }
+            $this->preservePresenceExpectation();
 
             return;
         }
