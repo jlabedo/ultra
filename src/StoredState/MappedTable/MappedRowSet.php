@@ -101,6 +101,12 @@ final class MappedRowSet
         $this->scopedWriters[$unscoped] = $fingerprint;
     }
 
+    /** @internal Publish a validated optional edit. */
+    public function acceptOptionalUpdate(BufferedRowUpdate $update): void
+    {
+        $this->updates[$update->key->fingerprint()] = $update;
+    }
+
     /** @internal */
     public function trackConditionalUpdate(BufferedRowUpdate $update): void
     {

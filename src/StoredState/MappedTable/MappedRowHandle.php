@@ -112,7 +112,7 @@ final readonly class MappedRowHandle
     {
         $this->update()->insertIfAbsent();
 
-        return $this;
+        return $this->allowMissingOnUpdate ? new self($this->rowSet, $this->key, $this->generation) : $this;
     }
 
     public function upsert(): self
@@ -170,20 +170,30 @@ final readonly class MappedRowHandle
     {
         $update = $this->update();
         if ($this->allowMissingOnUpdate) {
+            // The mode change and optional edit must succeed together.
+            $update = clone $update;
             $update->resumeUpdates();
         }
         return $update;
+    }
+
+    private function finishColumnUpdate(BufferedRowUpdate $update, ?RowCondition $when = null): self
+    {
+        if ($this->allowMissingOnUpdate) {
+            $this->rowSet->acceptOptionalUpdate($update);
+        }
+        if (null !== $when) {
+            $this->rowSet->trackConditionalUpdate($update);
+        }
+
+        return $this;
     }
 
     public function setColumn(string $column, mixed $value, ?RowCondition $when = null): self
     {
         $update = $this->columnUpdate();
         $update->setColumn($column, $value, allowMissing: $this->allowMissingOnUpdate, when: $when);
-        if (null !== $when) {
-            $this->rowSet->trackConditionalUpdate($update);
-        }
-
-        return $this;
+        return $this->finishColumnUpdate($update, $when);
     }
 
     /** Adds a signed delta to a non-null mapped integer column outside the key. */
@@ -191,48 +201,44 @@ final readonly class MappedRowHandle
     {
         $update = $this->columnUpdate();
         $update->incrementColumn($column, $delta, allowMissing: $this->allowMissingOnUpdate, when: $when);
-        if (null !== $when) {
-            $this->rowSet->trackConditionalUpdate($update);
-        }
-
-        return $this;
+        return $this->finishColumnUpdate($update, $when);
     }
 
     public function appendJsonValue(string $column, mixed $value): self
     {
-        $this->columnUpdate()->editJsonList($column, 'append', $value, $this->allowMissingOnUpdate);
-
-        return $this;
+        $update = $this->columnUpdate();
+        $update->editJsonList($column, 'append', $value, $this->allowMissingOnUpdate);
+        return $this->finishColumnUpdate($update);
     }
 
     public function addJsonValueIfAbsent(string $column, mixed $value): self
     {
-        $this->columnUpdate()->editJsonList($column, 'add', $value, $this->allowMissingOnUpdate);
-
-        return $this;
+        $update = $this->columnUpdate();
+        $update->editJsonList($column, 'add', $value, $this->allowMissingOnUpdate);
+        return $this->finishColumnUpdate($update);
     }
 
     public function removeJsonValue(string $column, mixed $value): self
     {
-        $this->columnUpdate()->editJsonList($column, 'remove', $value, $this->allowMissingOnUpdate);
-
-        return $this;
+        $update = $this->columnUpdate();
+        $update->editJsonList($column, 'remove', $value, $this->allowMissingOnUpdate);
+        return $this->finishColumnUpdate($update);
     }
 
     /** Merges top-level properties into an existing JSONB object. */
     public function mergeJsonObject(string $column, array|\stdClass $properties): self
     {
-        $this->columnUpdate()->mergeJsonObject($column, $properties, $this->allowMissingOnUpdate);
-
-        return $this;
+        $update = $this->columnUpdate();
+        $update->mergeJsonObject($column, $properties, $this->allowMissingOnUpdate);
+        return $this->finishColumnUpdate($update);
     }
 
     /** Adds a signed delta to an existing integer property of a JSONB object. */
     public function incrementJsonKey(string $column, string $key, int $delta): self
     {
-        $this->columnUpdate()->incrementJsonKey($column, $key, $delta, $this->allowMissingOnUpdate);
-
-        return $this;
+        $update = $this->columnUpdate();
+        $update->incrementJsonKey($column, $key, $delta, $this->allowMissingOnUpdate);
+        return $this->finishColumnUpdate($update);
     }
 
     /**
@@ -240,10 +246,11 @@ final readonly class MappedRowHandle
      */
     public function setColumns(array $values): self
     {
-        if ([] !== $values) {
-            $this->columnUpdate()->setColumns($values, allowMissing: $this->allowMissingOnUpdate);
+        if ([] === $values) {
+            return $this;
         }
-
-        return $this;
+        $update = $this->columnUpdate();
+        $update->setColumns($values, allowMissing: $this->allowMissingOnUpdate);
+        return $this->finishColumnUpdate($update);
     }
 }

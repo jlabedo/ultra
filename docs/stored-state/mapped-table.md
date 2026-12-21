@@ -360,6 +360,11 @@ even if another writer creates it before flush. A read of those columns returns 
 values when present and the candidate values otherwise. Observing a candidate value protects
 the absence it depends on. Explicit expectations still apply. Use `insert()` to require absence.
 
+When `updateIfPresent()` edits precede `insertIfAbsent()`, the earlier edits apply only to
+an existing row. The handle returned by `insertIfAbsent()` supplies the new row's defaults.
+This also works across handles for the same key. If an optional edit fails validation,
+the buffer keeps its previous values and write mode.
+
 After `upsert()`, use `insertIfAbsent()` to restrict subsequent assignments to the insert
 candidate. Earlier assignments still apply on conflict. With an explicit presence expectation,
 the defaults are skipped and earlier updates remain in effect. A subsequent `upsert()` or
@@ -497,6 +502,12 @@ assignment leaves an unset target available for its database default. If a first
 increment is skipped, the insert candidate uses zero unless the schema declares a default.
 Observing an omitted result adds no absence check. Observing a value that differs between
 creation and update protects the branch that supplied it.
+
+If a conditional assignment or an earlier optional edit targets a non-null column without
+a declared default, supply a value for that column on the insert branch. Both adapters
+reject an incomplete candidate with `LogicException` during plan preparation, even when
+the row already exists. A later assignment in the same batch can supply the missing value
+before the plan is prepared.
 
 For an upsert, PostgreSQL evaluates the conflict branch against the current stored row in the
 same statement. For reconciliation, a supplied value supersedes a conditional assignment

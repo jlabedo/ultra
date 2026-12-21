@@ -18,6 +18,129 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 final class WriteSemanticsTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_separate_handles_keep_optional_updates_out_of_insert_defaults(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'existing', 'status' => 'old', 'note' => 'keep']);
+        foreach (['new', 'existing'] as $id) {
+            $fixture->rows->withKey($id)->updateIfPresent()->setColumn('status', 'changed');
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->insertIfAbsent()
+                ->setColumn('note', 'default')
+                ->mergeJsonObject('payload', ['count' => 1])
+                ->incrementJsonKey('payload', 'count', 1);
+        }
+        $fixture->flush();
+        static::assertSame(
+            [
+                ['status' => 'changed', 'note' => 'keep', 'payload' => null],
+                ['status' => null, 'note' => 'default', 'payload' => ['count' => 2]],
+            ],
+            $fixture->rows->getMany(['existing', 'new'], ['status', 'note', 'payload']),
+        );
+    }
+
+    public function test_a_skipped_conditional_assignment_allows_a_declared_database_default(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: [
+            'note' => new ColumnDefinition('note', type: 'text', defaultExpression: "'initial'"),
+        ]);
+        $fixture
+            ->rows
+            ->withKey('new')
+            ->upsert()
+            ->setColumn('note', 'changed', when: RowCondition::equals('status', 'open'));
+        $fixture->flush();
+        static::assertSame(['note' => 'initial'], $fixture->stored('new', ['note']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_optional_edits_before_insert_if_absent_only_apply_on_conflict(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture
+            ->rows
+            ->withKey('existing')
+            ->insert()
+            ->setColumns(['status' => 'old', 'note' => 'keep', 'payload' => ['a']]);
+        $fixture->flush();
+        foreach (['new', 'existing'] as $id) {
+            $fixture
+                ->rows
+                ->withKey($id)
+                ->updateIfPresent()
+                ->setColumn('status', 'changed')
+                ->appendJsonValue('payload', 'b')
+                ->insertIfAbsent()
+                ->setColumn('note', 'default')
+                ->appendJsonValue('payload', 'c');
+        }
+        $columns = ['status', 'note', 'payload'];
+        $expected = ['status' => 'changed', 'note' => 'keep', 'payload' => ['a', 'b']];
+        static::assertSame(
+            [$expected, ['note' => 'default', 'payload' => ['c']]],
+            $fixture->rows->getMany(['existing', 'new'], $columns),
+        );
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('existing', $columns));
+        static::assertSame(
+            ['status' => null, 'note' => 'default', 'payload' => ['c']],
+            $fixture->stored('new', $columns),
+        );
+    }
+
+    #[DataProvider('backends')]
+    public function test_rejected_optional_edits_leave_insert_defaults_unchanged(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $fixture->seed(['id' => 'existing', 'note' => 'keep']);
+        foreach (['new', 'existing'] as $id) {
+            $row = $fixture->rows->withKey($id)->insertIfAbsent()->setColumn('status', 'initial');
+            $before = $fixture->rows->updatePlan();
+            $optional = $row->updateIfPresent();
+            foreach ([
+                fn() => $optional->appendJsonValue('status', 1),
+                fn() => $optional->setColumns(['status' => 'partial', 'unknown' => 'invalid']),
+                fn() => $optional->setColumn('note', 'invalid', when: RowCondition::atLeast('status', 1)),
+            ] as $invalid) {
+                try {
+                    $invalid();
+                    static::fail('Expected invalid optional edit to be rejected.');
+                } catch (\InvalidArgumentException) {
+                    static::assertEquals($before, $fixture->rows->updatePlan());
+                }
+            }
+            $row->setColumn('note', 'default');
+        }
+        $fixture->flush();
+        static::assertSame(['note' => 'keep'], $fixture->stored('existing', ['note']));
+        static::assertSame(['status' => 'initial', 'note' => 'default'], $fixture->stored('new', ['status', 'note']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_missing_required_conditional_assignment_is_rejected_before_flush(string $backend): void
+    {
+        $fixture = $this->fixture($backend, columnTypes: ['note' => new ColumnDefinition('note', type: 'text')]);
+        $fixture->seed(['id' => 'existing', 'status' => 'open', 'note' => 'old']);
+        $row = $fixture
+            ->rows
+            ->withKey('existing')
+            ->upsert()
+            ->setColumn('note', 'changed', when: RowCondition::equals('status', 'open'));
+        try {
+            $fixture->rows->updatePlan();
+            static::fail('A conflicting row cannot supply the required insert value.');
+        } catch (\LogicException $exception) {
+            static::assertStringContainsString('note', $exception->getMessage());
+        }
+        $row->insertIfAbsent()->setColumn('note', 'initial');
+        $fixture->flush();
+        static::assertSame(['note' => 'changed'], $fixture->stored('existing', ['note']));
+    }
+
+    #[DataProvider('backends')]
     public function test_insert_defaults_preserve_preceding_updates_and_only_apply_on_creation(string $backend): void
     {
         $fixture = $this->fixture($backend);

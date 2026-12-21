@@ -11,7 +11,7 @@ use Ultra\Schema\Codec\IntegerCodec;
  * @internal An immutable expression over the stored row.
  *
  * @phpstan-type Operation array{kind: 'stored'}|array{kind: 'literal', value: mixed}
- *     |array{kind: 'initial', base: self, initial: mixed}
+ *     |array{kind: 'initial', base: self, initial: array{}|array{mixed}}
  *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
  *     |array{kind: 'jsonList', base: self, action: 'append'|'add'|'remove', item: mixed}
  *     |array{kind: 'jsonMerge', base: self, properties: array<array-key, mixed>}
@@ -37,14 +37,17 @@ final readonly class ColumnExpression
         return new self($column, $type, [$column => true], ['kind' => 'stored']);
     }
 
-    /** Override creation while retaining the preceding expression on conflict. */
-    public function withInitialValue(mixed $value): self
+    /**
+     * Retain the preceding expression on conflict. An empty result omits the column on insert.
+     * @param array{}|array{mixed} $result
+     */
+    public function withInitialResult(array $result): self
     {
         $base = 'initial' === $this->operation['kind'] ? $this->operation['base'] : $this;
         return new self($this->column, $this->type, $this->dependencies + [$this->column => true], [
             'kind' => 'initial',
             'base' => $base,
-            'initial' => $value,
+            'initial' => $result,
         ]);
     }
 
@@ -195,7 +198,8 @@ final readonly class ColumnExpression
         switch ($operation['kind']) {
             case 'initial':
                 if ($creating) {
-                    return [$this->type->copy($operation['initial'])];
+                    $initial = $operation['initial'];
+                    return [] === $initial ? [] : [$this->type->copy($initial[0])];
                 }
                 // A key-only evaluation cannot decide which branch applies.
                 if (!array_key_exists($this->column, $row)) {
