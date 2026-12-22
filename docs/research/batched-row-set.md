@@ -123,3 +123,49 @@ Memory grows with the remaining plan and per-key index. The index stores a singl
 directly and allocates a history only for additional unmerged writes to the same key. Benchmarks
 should distinguish repeated keys from distinct keys and report SQL counts as well as timings.
 Follow the [direct PostgreSQL benchmark setup](../development.md#direct-postgresql-benchmarks).
+
+## PostgreSQL comparison at 8367d2e9
+
+These historical measurements compare `d4a14454` (main) with `8367d2e9` (journal).
+Both used [single-writer mode](../stored-state/mapped-table.md#single-writer-mode).
+Main grouped writes by SQL shape across keys. The journal grouped consecutive compatible
+entries after merging. To isolate the effect of order, the three status and counter cases
+changed the status of the same 50 keys and incremented the same 50 other keys.
+
+| Work per transaction | SQL main / journal | Direct ms main / journal | Delayed ms main / journal |
+| --- | ---: | ---: | ---: |
+| 100 two-column upserts, half the keys present | 1 / 1 | 1.67 / 1.44 | 11.10 / 10.58 |
+| 10 increments each on 10 keys, round-robin | 1 / 1 | 0.58 / 0.59 | 9.89 / 10.30 |
+| 50 status updates then 50 counter updates | 2 / 2 | 1.46 / 1.23 | 15.32 / 15.01 |
+| Same updates shuffled into 56 runs | 2 / 56 | 1.44 / 4.13 | 14.65 / 174.49 |
+| Same updates alternating | 2 / 100 | 1.45 / 5.06 | 15.77 / 297.41 |
+| Reconcile 20 owners with five rows each | 2 / 40 | 2.92 / 4.10 | 19.26 / 131.11 |
+| 100 keys, each with `insertIfAbsent` then +3 | 100 / 1 | 5.50 / 1.85 | 305.16 / 14.69 |
+| Same pairs with increments cycling from +1 to +5 | 100 / 100 | 5.42 / 5.52 | 294.75 / 298.96 |
+
+The last two cases had 50 existing keys. The journal shared one conflict calculation
+only when its bound increment matched. Each reconciliation replaced one member and updated four.
+
+PHP 8.5.13 and DBAL 4.6.0 used `pdo_pgsql` against PostgreSQL 18.6 on the Docker bridge.
+The table had a composite text primary key, no secondary index and no concurrent writers.
+A 2 ms outbound client delay raised median `SELECT 1` time from 0.023 to 2.74 ms.
+Times include buffering, flush and transaction boundaries. SQL counts come from separate
+traces excluding `BEGIN` and `COMMIT`. After warmup, revisions alternated for 20 direct
+and 10 delayed samples each. The table reports medians. Each sample checked all final rows.
+
+The [projection worker](../../src/Projection/Tests/Benchmark/queue-comparison.php) showed
+a smaller difference on a backlog of 512 source events with 128-event pages. Only ItemStock
+used BatchedRowSet, in default mode. It accounted for one of 138 SQL statements on both
+revisions. Across seven runs, median drain time excluding ingestion was 55.03 / 54.94 ms
+direct and 631.05 / 643.52 ms with delay. All three read models were checked after each run.
+
+### What singleWriter changed at 8367d2e9
+
+A separate check updated 100 distinct existing rows in key order. Both modes issued one
+statement when every map supplied `units` then `copy`. Reversing the field order on alternate
+rows produced 100 statements in default mode and one in single-writer mode. Alternating
+between updating only `units` and only `copy` produced 100 statements in both modes.
+The [PostgreSQL adapter](../../src/StoredState/MappedTable/Storage/PostgresRowSetStorage.php)
+could sort column names when comparing adjacent writes. It did not move either update
+past a different shape. The [input semantics of maps and ordered edits](../stored-state/mapped-table.md#field-maps-and-ordered-changes)
+were identical in both modes.
