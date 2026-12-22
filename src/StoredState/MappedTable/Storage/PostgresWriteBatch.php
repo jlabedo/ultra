@@ -11,7 +11,7 @@ use Ultra\MappedTable\RowWriteMode;
 final class PostgresWriteBatch
 {
     public const int MAX_PARAMETERS = 65_535;
-    private const int MAX_COMPLEX_ROWS = 256;
+    public const int MAX_COMPLEX_ROWS = 256;
 
     /** @var list<RowUpdatePlan> */
     public private(set) array $rows = [];

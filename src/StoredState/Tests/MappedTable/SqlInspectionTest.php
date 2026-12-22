@@ -315,6 +315,32 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
+    public function test_shared_conflict_operands_keep_one_upsert_ahead_of_multiple_json_update_batches(): void
+    {
+        [$rows, $unit] = $this->stock();
+        for ($i = 0; $i < 512; ++$i) {
+            $rows->withKey((string) $i)->upsert([
+                'units' => new Increment(1),
+                'event_count' => $i,
+            ], onInsert: ['units' => 10]);
+        }
+        for ($i = 0; $i < 512; ++$i) {
+            $rows->withKey((string) $i)->update(['payload' => new AppendJsonValue($i)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertCount(1, array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => str_starts_with($entry->sql ?? '', 'INSERT'),
+        ));
+        static::assertSame(
+            512,
+            $this->connection->fetchOne(
+                'SELECT count(*) FROM stock WHERE units = 11 AND event_count::text = id AND payload->>0 = id',
+            ),
+        );
+    }
+
     public function test_a_change_of_mapped_key_can_reuse_a_primary_key_after_deletion(): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE editions (id INT PRIMARY KEY, version INT NOT NULL)');

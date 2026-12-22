@@ -374,9 +374,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function writeBatches(array $updates): iterable
     {
         if (!$this->mapping->canReorderWrites) {
-            return $this->consecutiveBatches($updates);
+            yield from $this->consecutiveBatches($updates);
+            return;
         }
 
+        $retained = 0;
         $batches = [];
         $byShape = [];
         $lastForKey = [];
@@ -395,14 +397,30 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             // A key must go strictly after its previous statement, even when an older
             // statement has the right shape and does not contain this key yet.
             $identity = $update->key->fingerprint();
-            if ($position <= ($lastForKey[$identity] ?? -1) || !$batches[$position]->tryAppend($update, $expressions)) {
+            $startsBatch =
+                $position <= ($lastForKey[$identity] ?? -1) || !$batches[$position]->tryAppend($update, $expressions);
+            if ($startsBatch) {
                 $position = count($batches);
                 $batches[] = new PostgresWriteBatch($this->mapping->writeMode, $update, $expressions);
                 $byShape[$shapeId] = $position;
             }
             $lastForKey[$identity] = $position;
+
+            // Hold at most one complex statement's worth of encoded expressions.
+            // UPDATE binds each row's operands. ON CONFLICT shares the first row's.
+            if (null !== $expressions && ($startsBatch || RowUpdatePlan::MODE_UPDATE === $update->mode)) {
+                ++$retained;
+            }
+            if (PostgresWriteBatch::MAX_COMPLEX_ROWS === $retained) {
+                yield from $batches;
+                $retained = 0;
+                $batches = [];
+                $byShape = [];
+                $lastForKey = [];
+                $previousShape = null;
+            }
         }
-        return $batches;
+        yield from $batches;
     }
 
     /**
