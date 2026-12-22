@@ -112,11 +112,10 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $connection->executeStatement('CREATE SCHEMA ' . $schema);
             $connection->executeStatement('SET LOCAL search_path TO ' . $schema . ', public');
             $connection->executeStatement($sql);
-            if (null === $variant || 'array' === $variant) {
-                self::assertSame(1000, $connection->fetchOne("SELECT attstattarget FROM pg_attribute WHERE attrelid = ?::regclass AND attname = 'domain_ids'", [
-                    $prefix . 'events',
-                ]));
-            }
+            self::assertSame(1000, $connection->fetchOne(
+                "SELECT attstattarget FROM pg_attribute WHERE attrelid = ?::regclass AND attname = 'domain_ids' AND atttypid = 'text[]'::regtype",
+                [$prefix . 'events'],
+            ));
             $container->set('test.connection', $connection);
             $store = $container->get('test.event_store');
             self::assertInstanceOf(EventStore::class, $store);

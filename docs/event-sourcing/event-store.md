@@ -41,9 +41,9 @@ receive metadata from the propagated message context. See
 
 ## Domain identifier values
 
-`StreamQuery::forDimension('customerId')->ofTypes('placed')` matches every
-placed event carrying that identifier, including an empty string. The filter
-applies inside its own branch before pagination. Dimension queries are read-only. Append conditions require
+Identifier filters require exact values, including the empty string. To read across partitions,
+use `StreamQuery::all()->ofTypes('placed')` and handle missing identifiers in the consumer.
+The store paginates by event type before that application-level check. Append conditions require
 exact domain identifiers so the lock namespace is known.
 
 `DomainIdentifier` accepts a `string|\Stringable` value, including UUID objects. It immediately

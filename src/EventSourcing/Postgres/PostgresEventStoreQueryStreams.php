@@ -19,17 +19,20 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
 {
     protected const string IDENTIFIER_SEQUENCE = 'd.sequence';
 
-    protected function identifierSource(): string
+    protected function identifierSource(string $name): array
     {
         // Keep the ordered identifier scan driving the page. A merge join can
         // otherwise walk the journal from each cursor to the next matching row.
-        return sprintf(
-            '
+        return [
+            sprintf(
+                '
             %s d CROSS JOIN LATERAL (SELECT * FROM %s WHERE sequence = d.sequence LIMIT 1) e
             WHERE d.identifier_name = ? AND d.identifier_value = r.identifier',
-            $this->eventDomainIdsTable(),
-            $this->eventsTable(),
-        );
+                $this->eventDomainIdsTable(),
+                $this->eventsTable(),
+            ),
+            $name,
+        ];
     }
 
     protected function identifierFilters(IdentifierPartition $partition): array
@@ -58,24 +61,22 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
                 WHERE s.sequence = {$sequence} AND s.identifier_name = ? AND s.identifier_value {$comparison})";
     }
 
-    protected function domainIdsExpression(array $values): array
-    {
-        // Numeric dimension names must still encode as object keys.
-        return ['?::jsonb', [json_encode((object) $values, JSON_THROW_ON_ERROR)]];
-    }
-
     protected function insertSql(string $insert): string
     {
-        return sprintf(<<<'SQL'
+        $table = $this->eventDomainIdsTable();
+        // Keep the index names unescaped. Only the first '=' separates the key and value.
+        return <<<SQL
             WITH inserted_events AS (
-                %s
+                {$insert}
                 RETURNING sequence, domain_ids
             )
-            INSERT INTO %s (sequence, identifier_name, identifier_value)
-            SELECT e.sequence, id.key, id.value
+            INSERT INTO {$table} (sequence, identifier_name, identifier_value)
+            SELECT e.sequence,
+                   replace(replace(split_part(pair, '=', 1), '%3D', '='), '%25', '%'),
+                   substr(pair, strpos(pair, '=') + 1)
             FROM inserted_events e
-            CROSS JOIN LATERAL jsonb_each_text(e.domain_ids) AS id
-            SQL, $insert, $this->eventDomainIdsTable());
+            CROSS JOIN LATERAL unnest(e.domain_ids) AS ids(pair)
+            SQL;
     }
 
     private function eventDomainIdsTable(): string
@@ -102,17 +103,6 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
             $identifierClauses = [];
             $branchParams = [];
             $branchTypes = [];
-
-            if (null !== $branch->requiredDimension) {
-                $branchParams[] = $branch->requiredDimension;
-                $branchTypes[] = ParameterType::STRING;
-                $identifierClauses[] = sprintf('EXISTS (
-                        SELECT 1
-                        FROM %s d
-                        WHERE d.sequence = e.sequence
-                          AND d.identifier_name = ?
-                    )', $this->eventDomainIdsTable());
-            }
 
             foreach ($branch->domainIdentifiers as $name => $value) {
                 $identifierClauses[] = $this->identifierPredicate('e.sequence');

@@ -33,11 +33,7 @@ final readonly class IdentifierPartition
         $width = count($ids);
         $name = 1 === $width ? array_key_first($ids) : null;
         foreach ($branches as $branch) {
-            if (
-                null !== $branch->requiredDimension
-                || $first->eventTypes !== $branch->eventTypes
-                || $width !== count($branch->domainIdentifiers)
-            ) {
+            if ($first->eventTypes !== $branch->eventTypes || $width !== count($branch->domainIdentifiers)) {
                 return null;
             }
 

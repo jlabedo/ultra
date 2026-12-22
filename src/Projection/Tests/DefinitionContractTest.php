@@ -62,6 +62,7 @@ final class DefinitionContractTest extends ProjectionTestCase
     {
         $definition = new ProjectionDefinition('empty', 'courseId', null, []);
         static::assertTrue($definition->streamQuery()->isEmpty());
+        static::assertTrue($definition->streamQueryForPartition('course-1')->isEmpty());
     }
 
     public function test_event_routing_uses_the_declared_type_and_partition_dimension(): void

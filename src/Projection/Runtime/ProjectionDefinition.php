@@ -67,16 +67,18 @@ final readonly class ProjectionDefinition
 
     public function streamQuery(): StreamQuery
     {
-        return [] === $this->handlers
-            ? StreamQuery::none()
-            : StreamQuery::all()->ofTypes(...$this->handledEventTypes());
+        return $this->filterTypes(StreamQuery::all());
     }
 
     public function streamQueryForPartition(string $id): StreamQuery
     {
-        return StreamQuery::forStream(new DomainIdentifier($this->partitionDimension, $id))->ofTypes(
-            ...$this->handledEventTypes(),
-        );
+        return $this->filterTypes(StreamQuery::forStream(new DomainIdentifier($this->partitionDimension, $id)));
+    }
+
+    private function filterTypes(StreamQuery $query): StreamQuery
+    {
+        // An empty ofTypes() list matches every type.
+        return [] === $this->handlers ? StreamQuery::none() : $query->ofTypes(...$this->handledEventTypes());
     }
 
     public function handles(Event $event): bool

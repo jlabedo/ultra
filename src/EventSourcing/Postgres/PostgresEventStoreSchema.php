@@ -99,11 +99,7 @@ final readonly class PostgresEventStoreSchema
                 new ColumnDefinition('correlation_id', type: ColumnType::Uuid, nullable: true),
                 new ColumnDefinition('causation_id', type: ColumnType::Uuid, nullable: true),
                 new ColumnDefinition('metadata', type: ColumnType::Jsonb, nullable: true),
-                new ColumnDefinition(
-                    'domain_ids',
-                    type: $this->queryStreams ? ColumnType::Jsonb : ColumnType::TextArray,
-                    statisticsTarget: $this->queryStreams ? null : 1000,
-                ),
+                new ColumnDefinition('domain_ids', type: ColumnType::TextArray, statisticsTarget: 1000),
                 new ColumnDefinition('occurred_at', type: ColumnType::TimestampWithTimeZone),
             ],
             indexes: $indexes,

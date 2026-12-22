@@ -273,6 +273,7 @@ For worker execution, the partition dimension declares which events require orde
 sharing the same value of that dimension are processed in event-store order;
 there is no processing-order guarantee across different partition values.
 Projection authors must choose a dimension that covers their ordering dependencies.
+Without handlers, both traversal and targeted reads return an empty query and skip journal SQL.
 Traversal queries the journal by handled event types alone. Each page can include historical
 events missing the partition identifier. The worker skips them before locking partitions and
 advances the traversal checkpoint even when the entire page is skipped. Targeted refreshes

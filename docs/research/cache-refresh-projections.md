@@ -136,8 +136,8 @@ Keep materialization buffers separate from pending application writes.
 Keep `partitionBy` for ordering, targeted replay and write isolation. Drop hash
 routing, range ownership, split, merge and multi-range cursor rotation. A projection
 has one internal work with a single EventStore checkpoint including gaps.
-The traversal must still exclude events missing the partition identifier, using a
-[dimension query](../event-sourcing/event-store.md#domain-identifier-values).
+The [traversal worker](../projections/README.md#partition-ordering) reads by event type and skips
+events missing the partition identifier before locking partitions.
 
 ```text
     Projection orders

@@ -36,7 +36,7 @@ final class CheckpointReplayTest extends StorageTestCase
         $b = PostgresConnectionSupport::sharedConnection($dsn, 'late');
         $early = PostgresTestSupport::storeForImplementation($a, $fixture->prefix, $backend);
         $late = PostgresTestSupport::storeForImplementation($b, $fixture->prefix, $backend);
-        $query = StreamQuery::forDimension('task');
+        $query = StreamQuery::all()->ofTypes('created', 'updated');
         $manual = StreamQuery::forStream(new DomainIdentifier('task', 'manual'));
         try {
             $a->beginTransaction();
@@ -353,24 +353,20 @@ final class CheckpointReplayTest extends StorageTestCase
     #[DataProvider('replayQueries')]
     public function test_catch_up_and_bounded_replay_paginate_without_repeating_or_leaking_events(
         string $backend,
-        bool $dimensionQuery,
+        bool $byType,
     ): void {
         $store = $this->fixture($backend)->store;
-        $query = $dimensionQuery
-            ? StreamQuery::forDimension('course')
+        $query = $byType
+            ? StreamQuery::all()->ofTypes('created', 'renamed', 'archived', 'restored')
             : StreamQuery::forStream(new DomainIdentifier('course', 'c1'));
         $empty = $store->load($query)->checkpoint;
         $store->append([
             self::event('created', ['course' => 'c1'], ['name' => 'first']),
-            self::event('renamed', [$dimensionQuery ? 'student' : 'course' => 'other'], ['name' => 'other']),
+            self::event($byType ? 'unrelated' : 'renamed', ['course' => 'other'], ['name' => 'other']),
             self::event('renamed', ['course' => 'c1'], ['name' => 'second']),
             self::event('archived', ['course' => 'c1'], ['name' => 'third']),
             self::event('renamed', ['course' => 'c1'], ['name' => 'fourth']),
-            self::event(
-                'created',
-                [$dimensionQuery ? 'student' : 'course' => 'other'],
-                ['name' => 'outside bound stream'],
-            ),
+            self::event($byType ? 'unrelated' : 'created', ['course' => 'other'], ['name' => 'outside bound stream']),
         ]);
         $history = $store->load(StreamQuery::all());
         $start = $history->sequences[0];
@@ -430,7 +426,7 @@ final class CheckpointReplayTest extends StorageTestCase
     {
         foreach (self::backends() as $backend => [$implementation]) {
             yield $backend . ' exact stream' => [$implementation, false];
-            yield $backend . ' dimension' => [$implementation, true];
+            yield $backend . ' event types' => [$implementation, true];
         }
     }
 

@@ -19,6 +19,7 @@ use Ultra\EventStore\TransactionSnapshot;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\InlineLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
+use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Time\Instant;
 
 /** @internal Shared journal reads, checkpointing and transactional appends. */
@@ -27,15 +28,8 @@ abstract class PostgresEventStore implements EventStore
     // Planning a separate query pays off only across large gaps in the journal.
     private const int IDENTIFIER_SPLIT_DISTANCE = 5_000;
 
-    protected const string IDENTIFIER_MATCH = 'e.domain_ids ->> CAST(? AS text) = r.identifier';
     protected const string IDENTIFIER_SEQUENCE = 'e.sequence';
-    protected const string DOMAIN_COLUMNS = 'e.domain_ids';
-
-    /**
-     * @param array<string, string> $values
-     * @return array{string, list<string>}
-     */
-    abstract protected function domainIdsExpression(array $values): array;
+    private const string DOMAIN_COLUMNS = 'array_to_json(e.domain_ids) AS domain_ids';
 
     protected function insertSql(string $insert): string
     {
@@ -47,21 +41,38 @@ abstract class PostgresEventStore implements EventStore
 
     protected function identifierKey(string $name): string
     {
-        return $name;
+        // Escape only the key. Everything after the first separator belongs to the value.
+        return strtr($name, ['%' => '%25', '=' => '%3D']) . '=';
+    }
+
+    /** @param array<array-key, string> $values PHP converts numeric dimension names to integer keys. */
+    protected function encodeDomainIds(array $values): string
+    {
+        $pairs = [];
+        foreach ($values as $key => $value) {
+            $pairs[] = $this->identifierKey((string) $key) . $value;
+        }
+
+        return new ArrayCodec()->encode($pairs);
     }
 
     /**
-     * @param array<string, string>|list<string> $stored
+     * @param list<string> $stored
      * @return array<string, string>
      */
-    protected function decodeDomainIds(array $stored): array
+    private function decodeDomainIds(array $stored): array
     {
-        /** @var array<string, string> $stored */
-        return $stored;
+        $ids = [];
+        foreach ($stored as $pair) {
+            [$key, $value] = explode('=', $pair, 2);
+            $ids[strtr($key, ['%25' => '%', '%3D' => '='])] = $value;
+        }
+
+        return $ids;
     }
 
-    /** SQL selecting journal rows for one exact identifier from the current input row. */
-    abstract protected function identifierSource(): string;
+    /** @return array{string, string} Journal source SQL and its identifier name parameter. */
+    abstract protected function identifierSource(string $name): array;
 
     /** @return array{string, string, list<string>}|null Late scan and ordered tail filters, or null for separate queries. */
     abstract protected function identifierFilters(IdentifierPartition $partition): ?array;
@@ -244,11 +255,10 @@ abstract class PostgresEventStore implements EventStore
                 'identifier' => $branch->domainIdentifiers[$name],
             ];
         }
-        $source = $this->identifierSource();
+        [$source, $sourceKey] = $this->identifierSource($name);
         $sequence = static::IDENTIFIER_SEQUENCE;
-        $domain = static::DOMAIN_COLUMNS;
+        $domain = self::DOMAIN_COLUMNS;
         $table = $this->eventsTable();
-        $identifier = static::IDENTIFIER_MATCH;
         // A constant bound lets the planner cost the xid index. Per-slot bounds alone
         // can produce a primary-key scan of the entire journal for each identifier.
         // OFFSET 0 keeps that index scan independent of the join. Materialize only
@@ -265,7 +275,7 @@ abstract class PostgresEventStore implements EventStore
                     WHERE e.sequence <= ? AND (e.xid >= ?::xid8 OR e.xid = ANY(?::xid8[])) {$late}
                     OFFSET 0
                 ) e
-                JOIN inputs r ON {$identifier}
+                JOIN inputs r ON (CAST(? AS text) || r.identifier) = ANY(e.domain_ids)
                 WHERE r.xmax IS NOT NULL AND e.sequence <= r.through
                   AND (e.xid >= r.xmax OR e.xid = ANY(r.active)) AND e.xid IS DISTINCT FROM r.own
             )
@@ -293,7 +303,7 @@ abstract class PostgresEventStore implements EventStore
             $this->transactionArrayLiteral(array_values($active)),
             ...$filterParams,
             $this->identifierKey($name),
-            $this->identifierKey($name),
+            $sourceKey,
             $minAfter,
             ...$filterParams,
             $limit + 1,
@@ -381,7 +391,7 @@ abstract class PostgresEventStore implements EventStore
                     %s, e.occurred_at
              FROM %s e',
             null === $slot ? '' : $slot . ' AS slot, ',
-            static::DOMAIN_COLUMNS,
+            self::DOMAIN_COLUMNS,
             $this->eventsTable(),
         );
         $end = 0;
@@ -473,12 +483,12 @@ abstract class PostgresEventStore implements EventStore
         $rows = [];
         $params = [];
         foreach ($events as $event) {
-            [$ids, $values] = $this->domainIdsExpression($event->domainIds);
-            $rows[] = '?::text, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ' . $ids;
+            $rows[] = '?::text, ?::timestamptz, ?::jsonb, ?::uuid, ?::uuid, ?::uuid, ?::jsonb, ?::text[]';
             $params[] = $event->eventType;
             $params[] = (string) $event->occurredAt;
             $params[] = json_encode($event->payload, JSON_THROW_ON_ERROR);
-            array_push($params, ...EventMetadataColumns::encode($event->metadata), ...$values);
+            array_push($params, ...EventMetadataColumns::encode($event->metadata));
+            $params[] = $this->encodeDomainIds($event->domainIds);
         }
 
         if (null === $lock) {
@@ -517,7 +527,7 @@ abstract class PostgresEventStore implements EventStore
         foreach ($rows as $row) {
             /** @var array<array-key, mixed> $payload */
             $payload = json_decode((string) $row['payload'], true, 512, JSON_THROW_ON_ERROR);
-            /** @var array<string, string>|list<string> $stored */
+            /** @var list<string> $stored */
             $stored = json_decode((string) $row['domain_ids'], true, 512, JSON_THROW_ON_ERROR);
             $events[] = new Event(
                 eventType: (string) $row['event_type'],
@@ -553,7 +563,7 @@ abstract class PostgresEventStore implements EventStore
                  FROM %s e
                  WHERE %s
                  ORDER BY e.sequence ASC
-                 LIMIT ?', static::DOMAIN_COLUMNS, $this->eventsTable(), $whereClause),
+                 LIMIT ?', self::DOMAIN_COLUMNS, $this->eventsTable(), $whereClause),
                 $params,
                 $types,
             )

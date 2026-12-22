@@ -9,8 +9,6 @@ namespace Ultra\EventStore;
  *
  * Domain identifiers are matched with AND semantics. An empty domain identifier list means all streams.
  * Event types are matched with OR semantics, where an empty event type list means all event types.
- *
- * A required dimension matches any value of that identifier.
  */
 readonly class StreamQueryBranch
 {
@@ -24,11 +22,8 @@ readonly class StreamQueryBranch
      * @param array<string, string> $domainIdentifiers
      * @param list<string> $eventTypes
      */
-    public function __construct(
-        array $domainIdentifiers,
-        array $eventTypes = [],
-        public ?string $requiredDimension = null,
-    ) {
+    public function __construct(array $domainIdentifiers, array $eventTypes = [])
+    {
         ksort($domainIdentifiers);
 
         $this->domainIdentifiers = $domainIdentifiers;
@@ -37,12 +32,12 @@ readonly class StreamQueryBranch
 
     public function isGlobal(): bool
     {
-        return [] === $this->domainIdentifiers && null === $this->requiredDimension;
+        return [] === $this->domainIdentifiers;
     }
 
     public function withEventTypes(string ...$eventTypes): self
     {
-        return new self($this->domainIdentifiers, array_values($eventTypes), $this->requiredDimension);
+        return new self($this->domainIdentifiers, array_values($eventTypes));
     }
 
     public function matches(Event $event): bool
@@ -57,6 +52,6 @@ readonly class StreamQueryBranch
             }
         }
 
-        return null === $this->requiredDimension || isset($event->domainIds[$this->requiredDimension]);
+        return true;
     }
 }

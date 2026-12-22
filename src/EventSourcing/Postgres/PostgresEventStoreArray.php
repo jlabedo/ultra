@@ -16,10 +16,7 @@ use Ultra\Schema\Codec\ArrayCodec;
 /** Store each identifier as a single GIN entry in a text array. */
 final class PostgresEventStoreArray extends PostgresEventStore
 {
-    protected const string DOMAIN_COLUMNS = 'array_to_json(e.domain_ids) AS domain_ids';
-    protected const string IDENTIFIER_MATCH = '(CAST(? AS text) || r.identifier) = ANY(e.domain_ids)';
     private const string SCOPE = '(CAST(? AS text) || CAST(? AS text)) = ANY(e.domain_ids)';
-    private const string PRESENCE = 'EXISTS (SELECT FROM unnest(e.domain_ids) AS id WHERE starts_with(id, ?))';
 
     private const string EVENT_TYPES = 'e.event_type = ANY(?::text[])';
 
@@ -84,13 +81,8 @@ final class PostgresEventStoreArray extends PostgresEventStore
                 unset($identifiers[$key]);
             }
             if ([] !== $identifiers) {
-                [$sql, $values] = $this->domainIdsExpression($identifiers);
-                $filters[] = 'e.domain_ids @> ' . $sql;
-                array_push($params, ...$values);
-            }
-            if (null !== $branch->requiredDimension) {
-                $filters[] = self::PRESENCE;
-                $params[] = $this->identifierKey($branch->requiredDimension);
+                $filters[] = 'e.domain_ids @> ?::text[]';
+                $params[] = $this->encodeDomainIds($identifiers);
             }
             $clauses[] = [] === $filters ? 'TRUE' : '(' . implode(' AND ', $filters) . ')';
         }
@@ -98,36 +90,11 @@ final class PostgresEventStoreArray extends PostgresEventStore
         return [implode(' OR ', $clauses), $params, array_fill(0, count($params), ParameterType::STRING)];
     }
 
-    protected function identifierSource(): string
+    protected function identifierSource(string $name): array
     {
-        return $this->eventsTable() . ' e WHERE e.domain_ids @> ARRAY[CAST(? AS text) || r.identifier]';
-    }
-
-    protected function identifierKey(string $name): string
-    {
-        // Escape only the key. Everything after the first separator belongs to the value.
-        return strtr($name, ['%' => '%25', '=' => '%3D']) . '=';
-    }
-
-    /** @param array<array-key, string> $values PHP converts numeric dimension names to integer keys. */
-    protected function domainIdsExpression(array $values): array
-    {
-        $pairs = [];
-        foreach ($values as $key => $value) {
-            $pairs[] = $this->identifierKey((string) $key) . $value;
-        }
-
-        return ['?::text[]', [new ArrayCodec()->encode($pairs)]];
-    }
-
-    protected function decodeDomainIds(array $stored): array
-    {
-        $ids = [];
-        foreach ($stored as $pair) {
-            [$key, $value] = explode('=', $pair, 2);
-            $ids[strtr($key, ['%25' => '%', '%3D' => '='])] = $value;
-        }
-
-        return $ids;
+        return [
+            $this->eventsTable() . ' e WHERE e.domain_ids @> ARRAY[CAST(? AS text) || r.identifier]',
+            $this->identifierKey($name),
+        ];
     }
 }

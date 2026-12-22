@@ -65,12 +65,6 @@ readonly class StreamQuery
         return new self($branches);
     }
 
-    /** Match events carrying this domain identifier, regardless of its value. */
-    public static function forDimension(string $dimension): self
-    {
-        return new self([new StreamQueryBranch([], requiredDimension: $dimension)]);
-    }
-
     /**
      * Combine multiple query branches with OR: an event matches if it matches any branch.
      * Each branch keeps its own event type filter (per-branch); an event must match clause and types of the same branch.
@@ -125,7 +119,6 @@ readonly class StreamQuery
             'branches' => array_map(static fn(StreamQueryBranch $branch): array => [
                 'domainIdentifiers' => $branch->domainIdentifiers,
                 'eventTypes' => $branch->eventTypes,
-                ...(null === $branch->requiredDimension ? [] : ['requiredDimension' => $branch->requiredDimension]),
             ], $this->branches),
         ]);
 

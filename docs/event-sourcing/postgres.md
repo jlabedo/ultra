@@ -85,9 +85,8 @@ ultra:
 The bundle configures `EventStore` and its schema provider from this block. Both services receive the
 same prefix and strategy. Storage uses DoctrineBundle's `database_connection` alias by default.
 Set `connection` to the Symfony service ID of a different DBAL connection.
-With the `postgres` block present, `variant` defaults to `array`. **Existing QueryStreams installations
-that omitted the variant must set `variant: query-streams` before upgrading** to keep their current
-storage layout. The prefix defaults to `event_store_` and the strategy
+With the `postgres` block present, `variant` defaults to `array`. Set `variant: query-streams`
+to use the separate identifier table. The prefix defaults to `event_store_` and the strategy
 defaults to `bucket` for both Symfony and standalone stores and schemas.
 Use an unqualified prefix and select the target PostgreSQL schema through `search_path` when applying the migration.
 
@@ -96,7 +95,7 @@ the connection. For an Event Store wired manually, register its schema method as
 [Schema contribution](../schema/README.md#symfony-discovery).
 
 For standalone setup use `PostgresEventStoreArraySchema` and `PostgresEventStoreArray`.
-Array stores one `key=value` element per identifier in `domain_ids text[]`. Escape `%` as `%25`
+Both stores write one `key=value` element per identifier in `domain_ids text[]`. Escape `%` as `%25`
 and `=` as `%3D` in the key only. Keep the entire value after the first `=`, including an empty
 value. Each event still has one value per dimension. The former HStore adapter has been removed.
 Migrate existing `hstore` values to the escaped pairs and rebuild the GIN index on `domain_ids`
@@ -108,7 +107,7 @@ Run `ANALYZE` on the events table after a bulk load or a change to the target on
 The higher target increases sampling work for the table. Both stores order journal reads by
 sequence, including the late-commit branch.
 
-QueryStreams adds `event_domain_ids` and stores the original identifiers as `jsonb`.
+QueryStreams also indexes the original unescaped names and values in `event_domain_ids`.
 Both variants use built-in PostgreSQL types and install the configured lock function.
 
 For frequent identifiers on Array, set `scope_keys: [organizationId]` or pass
@@ -124,7 +123,7 @@ If an existing installation uses shared-exclusive locks, set
 `lock_strategy: shared-exclusive` to keep them. To switch to `bucket`, pause all writers, let pending
 transactions finish, apply the schema migration that installs the prefixed `acquire_multi_xact`
 function, then restart all writers with the same strategy. The two strategies use different lock keys.
-Plan a data migration when changing storage variants. The integration is exercised by
+The integration is exercised by
 [PostgresEventStoreSchemaTest](../../src/EventSourcing/Tests/PostgresEventStoreSchemaTest.php).
 
 ## Concurrency Model
@@ -188,10 +187,6 @@ QueryStreams maintains a separate identifier table. Its primary key on
 `(identifier_name, identifier_value, sequence)` supports ordered reads from independent cursors
 without per-dimension indexes. The extra rows and indexes increase storage and write costs.
 
-Both implementations filter by identifier presence before pagination for
-`StreamQuery::forDimension()`. Array scans each candidate row for the encoded key prefix.
-QueryStreams checks for an identifier row with the requested name and sequence.
-
 The `bucket` lock strategy for optimistic writes is independent of projection routing.
 QueryStreams indexes domain identifiers directly.
 
@@ -206,8 +201,7 @@ and optimistic append checks. Locks still protect the original branches.
 
 When multiple dimensions vary, the store keeps the original combinations.
 For example, asking for `(A, 1)` or `(B, 2)` must never include `(A, 2)`.
-Branches with different type filters or identifier presence tests also keep
-their own predicates. These optimizations require no schema change and apply
+Branches with different type filters also keep their own predicates. These optimizations require no schema change and apply
 equally to [scoped states](states.md#scope-tags) and direct event-store queries.
 
 ## Benchmarks

@@ -23,30 +23,25 @@ use Ultra\Testing\SqlTraceMiddleware;
 #[CoversNamespace('Ultra\EventStore_Postgres')]
 final class EventSelectionTest extends StorageTestCase
 {
-    #[DataProvider('backends')]
-    public function test_dimension_filters_compose_with_identifiers_and_branch_local_types(string $backend): void
+    #[DataProvider('postgresBackends')]
+    public function test_empty_reads_do_not_query_the_journal(string $backend): void
     {
-        $store = $this->fixture($backend)->store;
-        $store->append([
-            self::event('created', ['course' => 'course-54', 'tenant' => 'one'], ['slot' => 1]),
-            self::event('created', ['course' => 'course-54', 'tenant' => 'two'], ['slot' => 2]),
-            self::event('created', ['tenant' => 'one'], ['slot' => 3]),
-            self::event('renamed', ['tenant' => 'one'], ['slot' => 4]),
-            self::event('renamed', ['course' => 'course-252', 'tenant' => 'two'], ['slot' => 5]),
-        ]);
-        $query = StreamQuery::anyOf(new StreamQuery([
-            new StreamQueryBranch(['tenant' => 'one'], ['created'], 'course'),
-        ]), StreamQuery::forDimension('course')->ofTypes('renamed'));
+        $trace = new SqlTrace();
+        $config = new Configuration();
+        $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $store = $this->fixture($backend, $config)->store;
+        $trace->clear();
 
-        static::assertSame([1, 5], array_column(array_column($store->load($query)->events, 'payload'), 'slot'));
-        static::assertSame(
-            [1, 2, 5],
-            array_column(array_column($store->load(StreamQuery::forDimension('course'))->events, 'payload'), 'slot'),
-        );
+        $empty = StreamQuery::none();
+        $page = $store->load($empty);
+        static::assertSame([], $page->events);
+        $read = new StreamRead($empty, $page->checkpoint);
+        static::assertSame([[], []], array_column($store->loadMany([$read, $read]), 'events'));
+        static::assertSame([], $trace->entries());
     }
 
     #[DataProvider('identifierDimensions')]
-    public function test_dimension_queries_preserve_empty_and_escaped_utf8_identifiers(
+    public function test_exact_queries_preserve_empty_and_escaped_utf8_identifiers(
         string $backend,
         string $dimension,
     ): void {
@@ -66,16 +61,8 @@ final class EventSelectionTest extends StorageTestCase
             array_column(array_column($store->load($selected)->events, 'payload'), 'id'),
         );
 
-        $query = StreamQuery::forDimension($dimension);
-        static::assertSame(
-            $dimension,
-            json_decode($query->describe(), true, flags: JSON_THROW_ON_ERROR)['branches'][0]['requiredDimension'],
-        );
-        $result = $store->load($query);
-        static::assertSame($values, array_column(array_column($result->events, 'payload'), 'id'));
-
-        $this->expectException(\InvalidArgumentException::class);
-        $result->appendCondition();
+        $empty = StreamQuery::forStream(new DomainIdentifier($dimension, ''));
+        static::assertSame([''], array_column(array_column($store->load($empty)->events, 'payload'), 'id'));
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -237,15 +224,28 @@ final class EventSelectionTest extends StorageTestCase
         static::assertEquals([$events[0]], $pages[1]->events);
     }
 
-    public function test_array_keys_and_values_cannot_collide_at_the_separator(): void
+    #[DataProvider('postgresBackends')]
+    public function test_journal_and_index_preserve_escaped_keys_and_values(string $backend): void
     {
-        $store = $this->fixture('array')->store;
+        $fixture = $this->fixture($backend);
+        $store = $fixture->store;
         $ids = ['a=b' => 'c=d', 'a%3Db' => '%3D'];
         $store->append([self::event(domainIds: ['a' => 'b=c=d']), self::event(domainIds: $ids)]);
         $result = $store->load(StreamQuery::forStream(new DomainIdentifier('a=b', 'c=d')));
         static::assertSame([2], $result->sequences);
         static::assertSame($ids, $result->events[0]->domainIds);
-        static::assertSame([2], $store->load(StreamQuery::forDimension('a=b'))->sequences);
+        $pages = $store->loadMany([
+            new StreamRead(StreamQuery::forStream(new DomainIdentifier('a=b', 'c=d'))),
+            new StreamRead(StreamQuery::forStream(new DomainIdentifier('a=b', 'other'))),
+        ]);
+        static::assertSame([[2], []], array_column($pages, 'sequences'));
+        static::assertNotNull($fixture->connection);
+        static::assertSame(
+            ['a%3Db=c=d', 'a%253Db=%3D'],
+            $fixture->connection->fetchFirstColumn(
+                "SELECT unnest(domain_ids) FROM {$fixture->prefix}events WHERE sequence = 2",
+            ),
+        );
     }
 
     public function test_gin_filters_scopes_outside_containment_for_single_and_grouped_reads(): void
