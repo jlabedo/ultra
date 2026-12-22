@@ -6,15 +6,19 @@ namespace Ultra\MappedTable\Buffer;
 
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSetMetadata;
+use Ultra\MappedTable\Plan\BatchedWriteMerger;
+use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 
-/**
- * @internal Per-key index for reads. Discarding obsolete history here never affects the flush journal.
- */
+/** @internal Compaction and read-your-writes state for one key. */
 final class BatchedRowUpdate
 {
-    /** A cancellation or a reconciliation can establish absence without a row instruction. */
-    public private(set) ?int $position = null;
+    /** Only writes since the last deletion or relevant reconciliation can be replaced or cancelled. */
+    private ?int $position = null;
+    /** @var list<int> */
+    private array $earlierPositions = [];
+    /** A row may remain in storage after discarding all replaceable writes. */
+    private bool $needsDelete;
 
     // Most keys have only one instruction. Allocate a history only for an unmerged predecessor.
     private ?RowUpdatePlan $last = null;
@@ -22,7 +26,8 @@ final class BatchedRowUpdate
     private array $previous = [];
     /** null means presence still depends on storage. */
     private ?bool $present;
-    public private(set) bool $startsAbsent;
+    /** Reads may still use the full history of a creation retained by a reconciliation. */
+    private bool $startsAbsent;
 
     public function __construct(
         public readonly MappedKey $key,
@@ -31,10 +36,11 @@ final class BatchedRowUpdate
     ) {
         $this->present = $locallyAbsent ? false : null;
         $this->startsAbsent = $locallyAbsent;
+        $this->needsDelete = !$locallyAbsent;
     }
 
     /** Presence alone can determine whether an instruction changes the row. */
-    public function skips(string $mode): bool
+    private function skips(string $mode): bool
     {
         return match ($this->present) {
             true => RowUpdatePlan::MODE_INSERT_IF_ABSENT === $mode,
@@ -43,20 +49,53 @@ final class BatchedRowUpdate
         };
     }
 
-    public function append(RowUpdatePlan $step, int $position): void
+    /** @param array<int, RowUpdatePlan|RowMembershipPlan> $journal */
+    public function append(RowUpdatePlan $step, array &$journal): void
     {
-        if (RowUpdatePlan::MODE_DELETE === $step->mode) {
-            $this->markAbsent($position);
-            return;
+        $merge = $this->mapping->mergeWrites;
+        if (!$merge) {
+            // Ordered writes reach storage even when they have no effect on the preview.
+            $journal[] = $step;
         }
-        $this->position = $position;
         if ($this->skips($step->mode)) {
             return;
         }
+        if (RowUpdatePlan::MODE_DELETE === $step->mode) {
+            if ($merge) {
+                foreach ($this->earlierPositions as $position) {
+                    unset($journal[$position]);
+                }
+                if (null !== $this->position) {
+                    unset($journal[$this->position]);
+                }
+                if ($this->needsDelete) {
+                    $journal[] = $step;
+                }
+            }
+            $this->endSequence(retained: false);
+            return;
+        }
+
+        if ($merge) {
+            if (null !== $this->position) {
+                assert(null !== $this->last, 'A replaceable write is also the latest read step.');
+                $merged = BatchedWriteMerger::merge($this->last, $step, $this->mapping);
+                if (null !== $merged) {
+                    $journal[$this->position] = $merged;
+                    $this->last = $merged;
+                    return;
+                }
+                $this->earlierPositions[] = $this->position;
+            }
+            $journal[] = $step;
+            $this->position = array_key_last($journal);
+        }
+
         if (RowUpdatePlan::MODE_INSERT === $step->mode) {
-            // A preview assumes that the strict insertion will succeed.
+            // A successful strict insertion proves absence.
             $this->previous = [];
             $this->startsAbsent = true;
+            $this->needsDelete = false;
         } elseif (null !== $this->last) {
             $this->previous[] = $this->last;
         }
@@ -66,21 +105,19 @@ final class BatchedRowUpdate
         $this->last = $step;
     }
 
-    /** Merging preserves presence. An update of a known missing row has no read-side step. */
-    public function replaceLast(RowUpdatePlan $step): void
+    /** A deletion or membership cleanup freezes earlier journal positions. */
+    public function endSequence(bool $retained): void
     {
-        if (null !== $this->last) {
-            $this->last = $step;
+        $this->position = null;
+        $this->earlierPositions = [];
+        if (!$retained) {
+            $this->last = null;
+            $this->previous = [];
+            $this->startsAbsent = true;
+            $this->present = false;
         }
-    }
-
-    public function markAbsent(?int $position = null): void
-    {
-        $this->position = $position;
-        $this->last = null;
-        $this->previous = [];
-        $this->startsAbsent = true;
-        $this->present = false;
+        // A retained creation still contributes to reads and needs a physical DELETE.
+        $this->needsDelete = false !== $this->present;
     }
 
     public function isDeleted(): bool

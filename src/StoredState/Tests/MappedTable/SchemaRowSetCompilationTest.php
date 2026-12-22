@@ -24,6 +24,7 @@ use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMappings;
+use Ultra\MappedTable\StatementGrouping;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Attribute\DefineSchema;
@@ -127,7 +128,7 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
 
     /** @param array<string, mixed> $options */
     #[DataProvider('mergeEligibility')]
-    public function test_only_merging_projections_assume_independence(array $options, bool $independent): void
+    public function test_only_merging_projections_assume_independence(array $options, bool $schemaAllowsGrouping): void
     {
         /** @var BatchedRowMapping $mapping */
         $mapping = $options['attributes'][0] ?? new BatchedRowMapping();
@@ -139,16 +140,18 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
             ],
             'primaryKey' => ['id'],
         ];
+        $merged = [] === $mapping->scope ? StatementGrouping::Independent : StatementGrouping::Consecutive;
+        $ordered = $schemaAllowsGrouping ? StatementGrouping::Consecutive : StatementGrouping::Individual;
         foreach ([
-            $mapping,
-            new BatchedRowMapping(scope: $mapping->scope, key: $mapping->key, mergeWrites: false),
-            new OptimisticRowMapping(scope: $mapping->scope, key: $mapping->key),
-        ] as $model) {
+            [$mapping, $merged],
+            [new BatchedRowMapping(scope: $mapping->scope, key: $mapping->key, mergeWrites: false), $ordered],
+            [new OptimisticRowMapping(scope: $mapping->scope, key: $mapping->key), $ordered],
+        ] as [$model, $grouping]) {
             $table = new TableDefinition('stock', ...['attributes' => [$model]] + $options);
             $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
             $metadata = $adapter->compileRowSet($table)()->mappingForCoordination();
             self::assertSame($mapping === $model, $metadata->mergeWrites);
-            self::assertSame($mapping === $model || $independent, $metadata->independentKeys);
+            self::assertSame($grouping, $metadata->statementGrouping);
         }
     }
 
@@ -439,6 +442,7 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
     {
         [$container] = self::compiledCollections();
         $counters = $container->get('public.test.counters');
+        self::assertSame(StatementGrouping::Independent, $counters->mappingForCoordination()->statementGrouping);
         $row = $counters->withKey(['root_id' => 1, 'id' => 2]);
         $row->update(['units' => new Increment(1)]);
         $row->update(['units' => new Increment(1)]);

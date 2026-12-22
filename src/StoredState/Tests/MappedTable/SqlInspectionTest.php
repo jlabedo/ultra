@@ -276,7 +276,7 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_an_update_cannot_join_a_batch_before_its_own_insert(): void
+    public function test_an_insert_absorbs_an_increment_across_other_keys(): void
     {
         [$rows, $unit] = $this->stock();
         $rows->withKey('a')->update(['units' => new Increment(1)]);
@@ -285,9 +285,26 @@ final class SqlInspectionTest extends TestCase
         $rows->withKey('b')->update(['units' => new Increment(3)]);
         $this->connection->transactional($unit->flush(...));
 
+        static::assertCount(2, array_filter(array_column($this->trace->entries(), 'sql')));
         static::assertSame(
             ['a' => 21, 'b' => 13, 'c' => 32, 'd' => 40],
             $this->connection->fetchAllKeyValue('SELECT id, units FROM stock ORDER BY id'),
+        );
+    }
+
+    public function test_a_json_update_cannot_join_a_batch_before_its_own_upsert(): void
+    {
+        [$rows, $unit] = $this->stock();
+        $rows->withKey('a')->update(['payload' => new AppendJsonValue(1)]);
+        $rows->withKey('b')->upsert(['units' => 10, 'event_count' => 1]);
+        $rows->withKey('b')->update(['payload' => new AppendJsonValue(2)]);
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertSame(
+            ['a' => '[1]', 'b' => '[2]'],
+            $this->connection->fetchAllKeyValue(
+                "SELECT id, payload::text FROM stock WHERE id IN ('a', 'b') ORDER BY id",
+            ),
         );
     }
 

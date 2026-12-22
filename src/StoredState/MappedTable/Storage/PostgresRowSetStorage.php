@@ -14,6 +14,7 @@ use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\RowWriteMode;
+use Ultra\MappedTable\StatementGrouping;
 use Ultra\Schema\Codec\ArrayCodec;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\TextCodec;
@@ -264,8 +265,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             return;
         }
 
+        $grouping = $this->mapping->statementGrouping;
         // Even a single UPDATE FROM can visit rows in a different order than its input.
-        if (!$this->mapping->independentKeys) {
+        if (StatementGrouping::Individual === $grouping) {
             $statement = new PostgresWriteStatement($this->connection);
             foreach ($writes as $write) {
                 $this->flushOne($write, $statement);
@@ -274,7 +276,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
 
         $statement = null;
-        foreach ($this->writeBatches($writes) as $statementBatch) {
+        $batches = StatementGrouping::Independent === $grouping
+            ? $this->independentBatches($writes)
+            : $this->consecutiveBatches($writes);
+        foreach ($batches as $statementBatch) {
             $batch = $statementBatch->rows;
             $expressions = $statementBatch->expressions;
             if (1 === count($batch)) {
@@ -301,7 +306,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     {
         $branches = [];
         $params = [];
-        $limit = $this->mapping->independentKeys ? self::MAX_RECONCILIATION_OWNERS : 1;
+        $limit = StatementGrouping::Individual === $this->mapping->statementGrouping
+            ? 1
+            : self::MAX_RECONCILIATION_OWNERS;
         foreach ($plan->memberships as $membership) {
             if (null === $membership->retainedRowKeys) {
                 continue;
@@ -378,13 +385,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      * @param list<RowUpdatePlan> $updates
      * @return iterable<PostgresWriteBatch>
      */
-    private function writeBatches(array $updates): iterable
+    private function independentBatches(array $updates): iterable
     {
-        if (!$this->mapping->canReorderWrites) {
-            yield from $this->consecutiveBatches($updates);
-            return;
-        }
-
         $retained = 0;
         $batches = [];
         $byShape = [];

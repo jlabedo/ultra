@@ -10,9 +10,9 @@ its own defaults. The reverse sequence can be cancelled because the strict inser
 only have succeeded on an absent key. An upsert followed by a delete still needs a delete
 because the key may have existed before the upsert.
 
-A [BatchedRowSet](../../src/StoredState/MappedTable/BatchedRowSet.php) stores an ordered plan.
-A separate [per-key index](../../src/StoredState/MappedTable/Buffer/BatchedRowUpdate.php) can drop
-obsolete values when a deletion determines the result of a read. Reads trace dependencies back
+A [BatchedRowSet](../../src/StoredState/MappedTable/BatchedRowSet.php) addresses rows and keeps
+the journal in flush order. Each [buffered key](../../src/StoredState/MappedTable/Buffer/BatchedRowUpdate.php)
+tracks presence, merges or cancels writes and resolves reads. Reads trace dependencies back
 from the requested columns. A write never fetches a row to choose an execution path.
 
 The [sequential PostgreSQL comparison](../../src/StoredState/Tests/MappedTable/Sequential/README.md)
@@ -46,14 +46,20 @@ Replacing an immutable plan entry in both the journal and the per-key index leav
 earlier snapshots intact. Each key remembers its latest journal position.
 The default [Batched contract](../stored-state/mapped-table.md#batched-writes) lets
 compatible instructions reuse that position regardless of intervening writes to other
-keys. A membership cleanup ends merging for the table. The choice to preserve intermediate
-writes belongs to the caller. Ordered and optimistic plans retain schema-based checks
-for SQL grouping.
+keys. A key with multiple unmerged writes also tracks their earlier positions so a delete
+can remove those entries without scanning the journal. Positions stay stable until the row
+set builds a dense snapshot. After cancellation the buffer records absence until the next
+creation, flush or clear.
 
-When a key has multiple unmerged instructions, each position records its predecessor for
-that key. A delete walks those positions backwards, removing obsolete entries without
-scanning other keys. It stops at a previous delete or a membership cleanup. Positions stay stable until the row set builds a
-dense snapshot. After a cancellation the read index still records absence until flush or clear.
+An owner index points to the same buffered keys as direct lookups. Owner reads and
+reconciliation visit only that collection. A cleanup freezes its keys' journal positions.
+Retained rows still need the earlier values for reads and a later delete must remove any
+retained creation. A whole-table cleanup freezes every key.
+
+The compiler chooses a [statement grouping policy](../../src/StoredState/MappedTable/StatementGrouping.php)
+separately from in-memory merging. Independent writes can share SQL across intervening keys.
+Scoped batched writes with merging enabled can group consecutive writes. For ordered and
+optimistic plans, schema checks decide between consecutive grouping and individual statements.
 
 ### What carries over from RocksDB
 

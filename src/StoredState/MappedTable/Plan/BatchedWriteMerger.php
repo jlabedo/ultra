@@ -9,7 +9,7 @@ use Ultra\MappedTable\MappedRowSetMetadata;
 /** @internal Decide whether two complete instructions can share one physical write. */
 final class BatchedWriteMerger
 {
-    /** The caller supplies plans for the same key with no intervening dependency. */
+    /** The caller supplies non-delete plans for the same key with no intervening dependency. */
     public static function merge(
         RowUpdatePlan $previous,
         RowUpdatePlan $next,
@@ -40,8 +40,6 @@ final class BatchedWriteMerger
                 return null;
             }
             $previous = $previous->withConflictUpdate();
-        } elseif (RowUpdatePlan::MODE_DELETE === $previous->mode) {
-            return null;
         }
 
         return new BatchedAssignments($previous, $mapping)->merge($next);

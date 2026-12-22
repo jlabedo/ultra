@@ -514,8 +514,10 @@ a number decoded as a PHP float. This protects the original precision in storage
   For example, inserting ten items and incrementing a shared total after each insert can
   produce ten inserts and one counter update. A calculation on a stored column can stay
   in an update after an upsert so each row can bind its own operands in a shared statement.
-- A [deletion](#deleting-a-batched-row) can discard earlier writes to its key. Reconciliation
-  cleanup ends a run of compatible writes.
+- A [deletion](#deleting-a-batched-row) can discard earlier writes to its key.
+  `reconcileForOwner()` ends merging only for that owner's keys. Two increments on an item
+  of order A can still combine across a reconciliation of order B. `reconcileRows()` ends
+  merging for the entire table.
 
 For example, adding one and then subtracting one from the maximum `integer` can succeed
 as a single addition of zero. Two separate writes would fail on the first addition. Every
@@ -554,8 +556,10 @@ to run for that key. If the key was actually occupied, the stored row survives a
 duplicate goes undetected. The buffer shows the key as absent until another creation,
 flush or clear. Use `mergeWrites: false` to detect the conflict.
 
-A reconciliation cleanup stops cancellation across the cleanup. An omitted SQL default
-on another key does not. A cancelled insert consumes no sequence number. If sequence
+A cleanup stops cancellation for every key in its collection, including retained keys.
+For example, inserting an item, retaining it in a reconciliation and then deleting it
+requires a physical delete. Cleanups and SQL defaults on unrelated keys leave cancellation
+available. A cancelled insert consumes no sequence number. If sequence
 allocation order matters, or a default reads earlier writes, use `mergeWrites: false`
 or supply the generated values explicitly.
 

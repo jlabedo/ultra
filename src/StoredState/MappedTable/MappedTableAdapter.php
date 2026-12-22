@@ -223,7 +223,7 @@ abstract class MappedTableAdapter
             ));
         }
         $this->tables[$table] ??= $storage;
-        if ($mapping->canReorderWrites && [] !== $mapping->ownerColumns) {
+        if (StatementGrouping::Independent === $mapping->statementGrouping && [] !== $mapping->ownerColumns) {
             $this->independentOwners[$table] = $mapping;
         }
 

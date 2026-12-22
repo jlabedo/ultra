@@ -6,7 +6,6 @@ namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Buffer\BatchedRowUpdate;
 use Ultra\MappedTable\Plan\BatchedWrite;
-use Ultra\MappedTable\Plan\BatchedWriteMerger;
 use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -23,20 +22,15 @@ final class BatchedRowSet
     /** @var array<int, RowUpdatePlan|RowMembershipPlan> Stable positions until the snapshot is built. */
     private array $journal = [];
 
-    /** @var array<int, int> Preceding positions for unmerged writes to the same key. */
-    private array $predecessors = [];
-    private int $cursor = 0;
-    /** Reconciliation separates two independent sequences of per-key writes. */
-    private int $mergeStart = 0;
+    /** @var array<string, array<string, BatchedRowUpdate>> Owner fingerprint to buffered rows by key. */
+    private array $byOwner = [];
 
     public function clear(): void
     {
         $this->clearRows();
         $this->compiler = null;
         $this->journal = [];
-        $this->predecessors = [];
-        $this->cursor = 0;
-        $this->mergeStart = 0;
+        $this->byOwner = [];
     }
 
     public function hasPendingChanges(): bool
@@ -79,68 +73,26 @@ final class BatchedRowSet
         $this->append($step);
     }
 
-    private function append(RowUpdatePlan $step): void
+    private function append(RowUpdatePlan $step, ?string $ownerId = null): void
     {
         $id = $step->key->fingerprint();
-        $this->updates[$id] ??= $this->newUpdate($step->key);
-        $update = $this->updates[$id];
-        $cursor = $this->cursor;
-        if ($this->mapping->mergeWrites) {
-            if ($update->skips($step->mode)) {
-                return;
-            }
-            if (RowUpdatePlan::MODE_DELETE === $step->mode) {
-                $this->appendDelete($update, $step);
-                return;
-            }
-            $position = $update->position;
-            if (null !== $position && $position >= $this->mergeStart) {
-                $previous = $this->journal[$position];
-                assert($previous instanceof RowUpdatePlan, 'A per-key position always points to a row write.');
-                $merged = BatchedWriteMerger::merge($previous, $step, $this->mapping);
-                if (null !== $merged) {
-                    $this->journal[$position] = $merged;
-                    $update->replaceLast($merged);
-                    return;
-                }
-            }
-            if (null !== $position) {
-                $this->predecessors[$cursor] = $position;
+        $update = $this->updates[$id] ?? null;
+        if (null === $update) {
+            $ownerId ??= $this->membershipIdForRow($step->key);
+            $keys = $this->memberships[$ownerId]->reconciled ?? null;
+            $update = new BatchedRowUpdate($step->key, $this->mapping, null !== $keys && !isset($keys[$id]));
+            $this->updates[$id] = $update;
+            if ('' !== $ownerId) {
+                $this->byOwner[$ownerId][$id] = $update;
             }
         }
-        $update->append($step, $cursor);
-        $this->journal[$this->cursor++] = $step;
+        $update->append($step, $this->journal);
     }
 
-    /** Walk only this key's writes since the last reconciliation. */
-    private function appendDelete(BatchedRowUpdate $update, RowUpdatePlan $delete): void
+    /** @return array<string, BatchedRowUpdate> */
+    private function updatesForOwner(?MappedKey $owner): array
     {
-        $position = $update->position;
-        while (null !== $position && $position >= $this->mergeStart) {
-            $step = $this->journal[$position];
-            assert($step instanceof RowUpdatePlan, 'A predecessor always belongs to the same key.');
-            if (RowUpdatePlan::MODE_DELETE === $step->mode) {
-                $update->markAbsent($position);
-                return;
-            }
-            $previous = $this->predecessors[$position] ?? null;
-            unset($this->journal[$position], $this->predecessors[$position]);
-            $position = $previous;
-        }
-
-        // A successful strict insertion proves absence. A retained creation still needs a DELETE.
-        if (null === $position && $update->startsAbsent) {
-            $update->markAbsent();
-            return;
-        }
-        $update->markAbsent($this->cursor);
-        $this->journal[$this->cursor++] = $delete;
-    }
-
-    private function newUpdate(MappedKey $key): BatchedRowUpdate
-    {
-        $keys = [] === $this->memberships ? null : $this->membershipFor($key)?->reconciled;
-        return new BatchedRowUpdate($key, $this->mapping, null !== $keys && !isset($keys[$key->fingerprint()]));
+        return null === $owner ? $this->updates : $this->byOwner[$owner->fingerprint()] ?? [];
     }
 
     /** @param iterable<MappedRow> $rows */
@@ -162,19 +114,14 @@ final class BatchedRowSet
                 $this->claimWrite($key, $fingerprint);
             }
         }
-        $this->journal[$this->cursor++] = new RowMembershipPlan($owner, null, [], array_values($keys));
-        $this->mergeStart = $this->cursor;
-        $this->predecessors = [];
-        foreach ($this->updates as $id => $update) {
-            if (isset($keys[$id]) || !$this->belongsTo($update->key, $owner)) {
-                continue;
-            }
-
-            $update->markAbsent();
+        $this->journal[] = new RowMembershipPlan($owner, null, [], array_values($keys));
+        foreach ($this->updatesForOwner($owner) as $id => $update) {
+            $update->endSequence(retained: isset($keys[$id]));
         }
         // A newly mentioned key may have been excluded by a previous reconciliation.
+        $ownerId = $owner?->fingerprint() ?? '';
         foreach ($steps as $step) {
-            $this->append($step);
+            $this->append($step, $ownerId);
         }
         $this->membership($owner)->reconciled = $keys;
     }
@@ -225,8 +172,8 @@ final class BatchedRowSet
             return [];
         }
         $sources = [];
-        foreach ($this->updates as $update) {
-            if ($update->isDeleted() || !$this->belongsTo($update->key, $owner)) {
+        foreach ($this->updatesForOwner($owner) as $update) {
+            if ($update->isDeleted()) {
                 continue;
             }
 

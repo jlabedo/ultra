@@ -122,6 +122,19 @@ final class Scenarios
                 ['reconcile', 'one', [self::ROW + ['note' => 'last']]],
             ],
         ];
+        yield 'increments and cancellations span only unrelated owner cleanups' => [
+            [self::EXISTING, $other],
+            [
+                ['increment', $key, 2],
+                ['insert', ['one', 'b'], ['units' => 1]],
+                ['reconcile', 'two', []],
+                ['increment', $key, 3],
+                ['delete', ['one', 'b']],
+                ['insert', ['two', 'a'], ['units' => 7]],
+                ['reconcile', 'two', [$other]],
+                ['delete', ['two', 'a']],
+            ],
+        ];
         yield 'an update sharing an earlier shape still follows the insert of its key' => [
             [self::EXISTING],
             [

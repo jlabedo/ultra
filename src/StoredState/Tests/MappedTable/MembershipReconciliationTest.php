@@ -95,6 +95,55 @@ final class MembershipReconciliationTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_batched_writes_compact_across_reconciliation_of_another_owner(string $backend): void
+    {
+        [$fixture, $rows] = $this->ownedRows($backend, batched: true);
+        $one = ['tenant' => 'one', 'owner' => 'order'];
+        $two = ['tenant' => 'two', 'owner' => 'order'];
+        $line = [...$one, 'id' => 'line'];
+        $draft = [...$one, 'id' => 'draft'];
+        $fixture->seed([...$line, 'status' => 'old']);
+        $fixture->seed([...$two, 'id' => 'line']);
+
+        $rows->reconcileForOwner($one, [new MappedRow([...$one, 'id' => 'discarded'], [])]);
+        $rows->clear();
+
+        $rows->withKey($line)->update(['status' => 'new']);
+        $rows->withKey($draft)->update(['note' => 'absent']);
+        $rows->withKey($draft)->insert(['status' => 'temporary']);
+        $rows->reconcileForOwner($two, []);
+        $rows->withKey($line)->update(['note' => 'done']);
+        $rows->withKey($draft)->delete();
+
+        $expected = [new MappedRow($line, ['status' => 'new', 'note' => 'done'])];
+        static::assertCount(1, $rows->updatePlan()->rowUpdates);
+        static::assertEquals($expected, $rows->rowsForOwner($one));
+        static::assertSame([], $rows->rowsForOwner($two));
+        $fixture->flush($rows);
+        static::assertEquals($expected, $rows->rowsForOwner($one));
+        static::assertSame([], $rows->rowsForOwner($two));
+    }
+
+    #[DataProvider('backends')]
+    public function test_batched_delete_preserves_an_insert_before_reconciliation_of_the_same_owner(string $backend): void
+    {
+        [$fixture, $rows] = $this->ownedRows($backend, batched: true);
+        $owner = ['tenant' => 'one', 'owner' => 'order'];
+        $line = [...$owner, 'id' => 'line'];
+        $rows->withKey($line)->insert(['note' => 'kept']);
+        $rows->reconcileForOwner($owner, [new MappedRow($line, ['status' => 'new'])]);
+        static::assertSame(['note' => 'kept'], $rows->withKey($line)->get(['note']));
+        $rows->withKey($line)->delete();
+
+        $plan = $rows->updatePlan();
+        static::assertSame(['insert', 'delete'], array_column($plan->rowUpdates, 'mode'));
+        static::assertSame($plan->memberships[0], $plan->ordered[1]);
+        static::assertSame([], $rows->rowsForOwner($owner));
+        $fixture->flush($rows);
+        static::assertSame([], $rows->rowsForOwner($owner));
+    }
+
+    #[DataProvider('backends')]
     public function test_reconciliation_discards_only_the_preconditions_of_superseded_writes(string $backend): void
     {
         $fixture = $this->fixture($backend);

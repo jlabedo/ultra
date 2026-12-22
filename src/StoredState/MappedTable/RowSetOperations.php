@@ -279,12 +279,8 @@ trait RowSetOperations
             $rows[$fingerprint] = new MappedRow($key, $view);
         }
 
-        foreach ($this->updates as $fingerprint => $update) {
-            if (
-                isset($rows[$fingerprint])
-                || !$this->belongsTo($update->key, $owner)
-                || !$this->isVisible($update->key, $update)
-            ) {
+        foreach ($this->updatesForOwner($owner) as $fingerprint => $update) {
+            if (isset($rows[$fingerprint]) || !$this->isVisible($update->key, $update)) {
                 continue;
             }
 
@@ -296,6 +292,18 @@ trait RowSetOperations
         ksort($rows, SORT_STRING);
 
         return array_values($rows);
+    }
+
+    /** @return iterable<string, T> */
+    private function updatesForOwner(MappedKey $owner): iterable
+    {
+        foreach ($this->updates as $id => $update) {
+            if (!$this->belongsTo($update->key, $owner)) {
+                continue;
+            }
+
+            yield $id => $update;
+        }
     }
 
     /**
@@ -320,8 +328,8 @@ trait RowSetOperations
         }
 
         // Reconciliation buffers every retained key. Later writes can change both membership and values.
-        foreach ($this->updates as $update) {
-            if (!$this->belongsTo($update->key, $owner) || !$this->isVisible($update->key, $update)) {
+        foreach ($this->updatesForOwner($owner) as $update) {
+            if (!$this->isVisible($update->key, $update)) {
                 continue;
             }
             if (!$update->covers($projection)) {

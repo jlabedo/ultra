@@ -25,8 +25,6 @@ readonly class MappedRowSetMetadata
     public array $insertChecks;
     /** @var list<string> Defaults whose evaluation can observe earlier writes or advance a sequence. */
     private array $sqlDefaults;
-    /** Scoped conflicts still require submission order in the PostgreSQL adapter. */
-    public bool $canReorderWrites;
 
     /**
      * @param array<string, MappedColumn> $columns
@@ -59,7 +57,7 @@ readonly class MappedRowSetMetadata
         public array $unscopedKey,
         public array $incrementableColumnSet,
         public bool $mergeWrites,
-        public bool $independentKeys,
+        public StatementGrouping $statementGrouping,
     ) {
         $stored = [];
         if (!$this->writeMode->isOptimistic()) {
@@ -101,7 +99,6 @@ readonly class MappedRowSetMetadata
             $this->insertChecks,
             static fn(string $name): bool => $columns[$name]->hasDefault,
         ));
-        $this->canReorderWrites = $mergeWrites && [] === $scopeColumns;
     }
 
     /** Even a conflict can evaluate defaults on the proposed insert. */

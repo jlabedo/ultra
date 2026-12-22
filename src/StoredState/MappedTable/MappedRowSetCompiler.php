@@ -94,8 +94,13 @@ final class MappedRowSetCompiler
         }
         ksort($targets, SORT_STRING);
 
-        // A merging projection guarantees independence. Ordered plans rely on schema checks.
         $merge = $mapping instanceof BatchedRowMapping && $mapping->mergeWrites;
+        // Scoped keys can conflict on the same primary key, so keep their submission order.
+        $grouping = match (true) {
+            $merge && [] === $mapping->scope => StatementGrouping::Independent,
+            $merge || self::schemaAllowsGrouping($table, $mapping) => StatementGrouping::Consecutive,
+            default => StatementGrouping::Individual,
+        };
         return new MappedRowSetMapping(
             $table->name,
             $columns,
@@ -106,12 +111,12 @@ final class MappedRowSetCompiler
             $mapping->scope,
             array_keys($targets),
             $merge,
-            $merge || self::independentKeys($table, $mapping),
+            $grouping,
         );
     }
 
     /** A write may affect another key through a constraint or change which rows a policy makes visible. */
-    private static function independentKeys(
+    private static function schemaAllowsGrouping(
         TableDefinition $table,
         BatchedRowMapping|OptimisticRowMapping $mapping,
     ): bool {
