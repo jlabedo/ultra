@@ -332,6 +332,44 @@ final class PostgresCacheRefreshTest extends TestCase
         );
     }
 
+    public function test_a_write_racing_the_first_page_is_corrected_after_the_initial_retry_and_continuation(): void
+    {
+        $instance = new RefreshInstance('counts', 'all', 'daily');
+        $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+        $cover = fn() => $this->producer->coverByInitialTraversal([$instance]);
+        $tracking = $this->producer->tracking();
+        $receipt = $tracking->capture(fn() => $this->peer->transactional($cover), expect: ['counts'])->receipt;
+        self::assertNotNull($receipt);
+        $this->peer->transactional(function () use ($cover): void {
+            self::assertSame(['daily' => true], $cover());
+            self::assertFalse($this->worker->processOne());
+        });
+        $this->counts->afterRead = function () use ($cover): void {
+            $this->counts->afterRead = null;
+            $this->peer->transactional(function () use ($cover): void {
+                $this->peer->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03')");
+                if ([] === $cover()) {
+                    $this->producer->invalidateInTransaction([$this->alice()]);
+                }
+            });
+        };
+        self::assertTrue($this->worker->processOne());
+        self::assertSame(1, $this->aliceCount());
+        $this->counts->afterRead = static function (): void {
+            throw new \RuntimeException('Retry continuation');
+        };
+        self::assertTrue($this->worker->processOne());
+        $this->counts->afterRead = null;
+        self::assertFalse($this->worker->processOne());
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        $this->db->executeStatement('UPDATE cache_refresh_request SET retry_at = now() WHERE continuation');
+        self::assertTrue($this->worker->processOne());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+        self::assertSame(1, $this->aliceCount());
+        self::assertSame(1, $this->worker->drain());
+        self::assertSame(2, $this->aliceCount());
+    }
+
     public function test_targeted_refresh_interleaves_with_initial_fill_without_moving_its_binary_cursor(): void
     {
         $this->db->executeStatement("INSERT INTO action VALUES ('Alice','2026-12-03'), ('Bob','2026-12-04')");

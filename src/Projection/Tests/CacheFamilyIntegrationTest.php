@@ -8,13 +8,18 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Ultra\CacheRefresh\Attribute\CacheFamily;
 use Ultra\CacheRefresh\Attribute\RefreshOn;
+use Ultra\CacheRefresh\Attribute\Route;
 use Ultra\CacheRefresh\Invalidations;
+use Ultra\CacheRefresh\RefreshTarget;
 use Ultra\CacheRefresh\RefreshTracking;
 use Ultra\CacheRefresh\RefreshWaitResult;
 use Ultra\CacheRefresh\ScopeBatch;
 use Ultra\CacheRefresh\ScopeResult;
 use Ultra\CacheRefresh\Symfony\CacheFamilyCompilerPass;
 use Ultra\CacheRefresh\TargetedRefresh;
+use Ultra\CacheRefresh\Traversal;
+use Ultra\CacheRefresh\TraversalContext;
+use Ultra\CacheRefresh\TraversalResult;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Container\ContainerExtension;
 use Ultra\Projection\Attribute\Projection;
@@ -67,6 +72,61 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
         $worker->drain();
         self::assertSame([['01']], $summary->batches);
         self::assertSame([['01']], $search->batches);
+    }
+
+    #[DataProvider('backends')]
+    public function test_initial_traversal_covers_early_receipts_and_defers_later_corrections(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(CourseTotals::class)
+            ->withAlias('totals', CourseTotals::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('work', UnitOfWork::class)
+            ->withAlias('tracking', RefreshTracking::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $totals = $container->get('totals');
+        $tracking = $container->get('tracking');
+        $invalidate = static fn(string $id) => $tracking->capture(static fn() => $container->get(
+            'work',
+        )->run(static fn() => $container->get('tags')->invalidate(
+            new CourseChanged($id),
+        )), expect: ['totals'])->receipt;
+
+        $first = $invalidate('first');
+        $second = $invalidate('second');
+        self::assertSame(0, $totals->lookups);
+        self::assertTrue($worker->processOne());
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($second, 0));
+        $during = $invalidate('during');
+        self::assertSame(1, $totals->lookups);
+        self::assertTrue($worker->processOne());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($first, 0));
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($second, 0));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($during, 0));
+        self::assertSame(1, $worker->drain());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($during, 0));
+        $invalidate('after');
+        self::assertSame(1, $worker->drain());
+        self::assertSame([['during'], ['after']], $totals->batches);
+
+        // A dynamic route fans out to both the ready instance and a new one.
+        $container->get('work')->run(static fn() => $container->get('tags')->invalidate(new RegionChanged('west')));
+        self::assertSame(3, $worker->drain());
+        self::assertSame([['during'], ['after'], ['west']], $totals->batches);
+        self::assertSame(['[]', '[]', '["west"]', '["west"]'], $totals->pages);
+    }
+
+    public function test_an_initial_traversal_requires_a_traversal_handler(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('asynchronous Traversal handler');
+        $this->projectionUltraLight()->withClass(TargetedOnlyTotals::class)->boot();
     }
 
     public function test_tag_only_flush_captures_identifiers_and_a_new_worker_needs_no_original_tag_route(): void
@@ -244,5 +304,53 @@ final readonly class UndeclaredProducer implements TargetedRefresh
     {
         $this->tags->invalidate(new CourseChanged('id'));
         return new ScopeResult();
+    }
+}
+
+#[CacheFamily('targeted_only', initialTraversal: true)]
+final class TargetedOnlyTotals extends CourseSearch {}
+
+final readonly class RegionChanged
+{
+    public function __construct(
+        public string $region,
+    ) {}
+}
+
+#[CacheFamily('totals', initialTraversal: true)]
+final class CourseTotals extends CourseSearch implements Traversal
+{
+    public int $lookups = 0;
+    /** @var list<string> */
+    public array $pages = [];
+
+    /** @param list<RegionChanged> $tags
+     * @return iterable<RefreshTarget>
+     */
+    #[Route(RegionChanged::class)]
+    public function regions(array $tags): iterable
+    {
+        foreach ($tags as $tag) {
+            yield RefreshTarget::scope([], $tag->region);
+            yield RefreshTarget::scope([$tag->region], $tag->region);
+        }
+    }
+
+    /** @param list<CourseChanged> $tags
+     * @return iterable<RefreshTarget>
+     */
+    #[Route(CourseChanged::class, key: [])]
+    public function route(array $tags): iterable
+    {
+        ++$this->lookups;
+        foreach ($tags as $tag) {
+            yield RefreshTarget::scope([], $tag->id);
+        }
+    }
+
+    public function traverse(TraversalContext $pass): TraversalResult
+    {
+        $this->pages[] = $pass->key;
+        return null === $pass->cursor ? new TraversalResult('page', true) : new TraversalResult(null, false);
     }
 }

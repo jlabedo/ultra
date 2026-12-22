@@ -7,6 +7,8 @@ namespace Ultra\CacheRefresh;
 /** @internal A compiled subscription. Only dynamic routes retain the immutable tag. */
 final readonly class RefreshRoute
 {
+    public ?RefreshInstance $fixedInstance;
+
     /** @param \Closure(): (TargetedRefresh|Traversal) $handler */
     public function __construct(
         public string $family,
@@ -14,7 +16,11 @@ final readonly class RefreshRoute
         public \Closure $handler,
         public ?string $by,
         private ?string $method,
-    ) {}
+        public bool $initialTraversal = false,
+        ?string $fixedKey = null,
+    ) {
+        $this->fixedInstance = null === $fixedKey ? null : new RefreshInstance($family, $fixedKey);
+    }
 
     /** @param non-empty-list<string|object> $inputs
      * @return iterable<RefreshTarget>

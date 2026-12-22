@@ -15,6 +15,7 @@ use Ultra\CacheRefresh\Attribute\Route;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\Invalidations;
 use Ultra\CacheRefresh\RefreshRoute;
+use Ultra\CacheRefresh\RefreshTarget;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 
@@ -81,6 +82,9 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                 };
                 unset($modes[$name]);
             }
+            if ($family->initialTraversal && ($synchronous || !$type->implementsInterface(Traversal::class))) {
+                throw new \LogicException('An initial traversal requires an asynchronous Traversal handler.');
+            }
             $emits[$name] = $family->emits;
             $subscriptions = [];
             foreach ($type->getAttributes(RefreshOn::class) as $selector) {
@@ -100,16 +104,18 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                         'RefreshOn requires a targeted handler and a public string or Stringable identifier.',
                     );
                 }
-                $subscriptions[] = [$on->tag, $on->by, null];
+                $subscriptions[] = [$on->tag, $on->by, null, '[]'];
             }
             foreach ($type->getMethods() as $method) {
                 foreach ($method->getAttributes(Route::class) as $route) {
-                    $tag = $route->newInstance()->tag;
+                    $subscription = $route->newInstance();
+                    $tag = $subscription->tag;
                     self::validateRoute($method, new \ReflectionClass($tag));
-                    $subscriptions[] = [$tag, null, $method->name];
+                    $key = null === $subscription->key ? null : RefreshTarget::traversal($subscription->key)->key;
+                    $subscriptions[] = [$tag, null, $method->name, $key];
                 }
             }
-            foreach ($subscriptions as [$tag, $by, $method]) {
+            foreach ($subscriptions as [$tag, $by, $method, $key]) {
                 $consumers[$tag][] = $family->name;
                 $routes[$tag][] = new Definition(RefreshRoute::class, [
                     $family->name,
@@ -117,6 +123,8 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                     new ServiceClosureArgument($service),
                     $by,
                     $method,
+                    $family->initialTraversal,
+                    $key,
                 ]);
             }
         }

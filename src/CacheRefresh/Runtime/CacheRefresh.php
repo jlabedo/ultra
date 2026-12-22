@@ -55,6 +55,12 @@ interface CacheRefresh
      */
     public function ensureWorks(array $instances, array $locks = []): array;
 
+    /** Register instances and attach current receipts to their first pass if it still covers these writes.
+     * @param non-empty-list<RefreshInstance> $instances
+     * @return array<array-key, true> Covered work IDs
+     */
+    public function coverByInitialTraversal(array $instances): array;
+
     /** @param list<array{work: string, tag?: ?string}> $targets */
     public function invalidate(array $targets): void;
 

@@ -124,7 +124,8 @@ final readonly class RefreshWorker
             FROM cache_refresh_work w
             JOIN LATERAL (
                 SELECT r.id FROM cache_refresh_request r
-                WHERE r.work = w.id AND r.retry_at <= statement_timestamp() AND "
+                WHERE r.work = w.id AND (r.tag IS NULL OR w.initial_traversal NOT IN ('pending', 'running'))
+                  AND r.retry_at <= statement_timestamp() AND "
             . self::ELIGIBLE_SCOPE
             . '
                 ORDER BY r.id LIMIT 1
@@ -197,7 +198,9 @@ final readonly class RefreshWorker
 
         // Oldest eligible request chooses the batch kind. A failing input retries alone.
         $sql = 'WITH ready AS NOT MATERIALIZED (
-            SELECT r.* FROM cache_refresh_request r WHERE r.work = ? AND r.retry_at <= statement_timestamp()
+            SELECT r.* FROM cache_refresh_request r JOIN cache_refresh_work w ON w.id = r.work
+            WHERE r.work = ? AND (r.tag IS NULL OR w.initial_traversal NOT IN (\'pending\', \'running\'))
+              AND r.retry_at <= statement_timestamp()
               AND ' . self::ELIGIBLE_SCOPE . $receiptCondition . '
         ), first AS (SELECT * FROM ready ORDER BY id LIMIT 1)
         SELECT r.id, r.tag FROM ready r CROSS JOIN first
@@ -250,7 +253,8 @@ final readonly class RefreshWorker
                 WITH consumed AS (
                     DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING receipts
                 ), advanced AS (
-                    UPDATE cache_refresh_work SET cursor = decode(?, 'hex')
+                    UPDATE cache_refresh_work SET cursor = decode(?, 'hex'),
+                        initial_traversal = CASE WHEN initial_traversal IN ('pending', 'running') THEN 'running' ELSE 'done' END
                     WHERE id = ? RETURNING id
                 )
                 INSERT INTO cache_refresh_request (work, continuation, receipts)
@@ -261,7 +265,7 @@ final readonly class RefreshWorker
                 WHERE EXISTS (SELECT 1 FROM consumed)
                 SQL : <<<'SQL'
                 WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
-                UPDATE cache_refresh_work SET cursor = decode(?, 'hex') WHERE id = ?
+                UPDATE cache_refresh_work SET cursor = decode(?, 'hex'), initial_traversal = 'done' WHERE id = ?
                 SQL;
         $this->connection->executeStatement(
             $sql,

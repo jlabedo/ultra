@@ -22,10 +22,24 @@ final class PendingTags
 
     public function resolve(CacheRefresh $cache): void
     {
+        $fixed = [];
+        foreach ($this->inputs as ['route' => $route]) {
+            if (!$route->initialTraversal || null === $route->fixedInstance) {
+                continue;
+            }
+            $fixed[$route->fixedInstance->id] = $route->fixedInstance;
+        }
+        $covered = [] === $fixed ? [] : $cache->coverByInitialTraversal(array_values($fixed));
         $targets = [];
         foreach ($this->inputs as ['route' => $route, 'values' => $values]) {
+            if (null !== $route->fixedInstance && isset($covered[$route->fixedInstance->id])) {
+                continue;
+            }
             $cache->pending()->producing($route->family, static function () use ($route, $values, &$targets): void {
                 foreach ($route->targets($values) as $target) {
+                    if (null !== $route->fixedInstance && $route->fixedInstance->key !== $target->key) {
+                        throw new \LogicException('Route returned a different instance than its declared key.');
+                    }
                     $targets[$route->family][$target->key] ??= ['route' => $route, 'scopes' => [], 'traverse' => false];
                     if (null === $target->scope) {
                         $targets[$route->family][$target->key]['traverse'] = true;
@@ -37,34 +51,51 @@ final class PendingTags
         }
         ksort($targets, SORT_STRING);
         $registrations = [];
-        $traversals = [];
+        $requests = [];
+        $dynamic = [];
         foreach ($targets as $instances) {
             ksort($instances, SORT_STRING);
             foreach ($instances as $key => $request) {
                 $route = $request['route'];
-                $handler = ($route->handler)();
-                $work = new RefreshInstance($route->family, $key);
-                $registrations[] = $work;
-                if ($request['traverse']) {
-                    if (!$handler instanceof Traversal) {
-                        throw new \LogicException('Traversal unsupported for ' . $work->family);
+                $work = $route->fixedInstance ?? new RefreshInstance($route->family, $key);
+                $requests[] = [$work, $request];
+                if ($route->initialTraversal) {
+                    if (!isset($fixed[$work->id])) {
+                        $dynamic[] = $work;
                     }
-                    $traversals[] = ['work' => $work->id];
+                } else {
+                    $registrations[] = $work;
                 }
-                if ([] === $request['scopes']) {
-                    continue;
-                }
-                if (!$handler instanceof TargetedRefresh) {
-                    throw new \LogicException('Targeted refresh unsupported for ' . $work->family);
-                }
-                $executor = $route->synchronous ? new RefreshExecutor($cache, $work, $handler) : null;
-                $cache->pending()->enqueue($work->id, array_values($request['scopes']), $executor);
             }
         }
-        if ([] === $registrations) {
-            return;
+        if ([] !== $dynamic) {
+            $covered += $cache->coverByInitialTraversal($dynamic);
         }
-        $cache->ensureWorks($registrations);
+        if ([] !== $registrations) {
+            $cache->ensureWorks($registrations);
+        }
+        $traversals = [];
+        foreach ($requests as [$work, $request]) {
+            $route = $request['route'];
+            if (isset($covered[$work->id])) {
+                continue;
+            }
+            $handler = ($route->handler)();
+            if ($request['traverse']) {
+                if (!$handler instanceof Traversal) {
+                    throw new \LogicException('Traversal unsupported for ' . $work->family);
+                }
+                $traversals[] = ['work' => $work->id];
+            }
+            if ([] === $request['scopes']) {
+                continue;
+            }
+            if (!$handler instanceof TargetedRefresh) {
+                throw new \LogicException('Targeted refresh unsupported for ' . $work->family);
+            }
+            $executor = $route->synchronous ? new RefreshExecutor($cache, $work, $handler) : null;
+            $cache->pending()->enqueue($work->id, array_values($request['scopes']), $executor);
+        }
         $cache->invalidateInTransaction($traversals);
     }
 }

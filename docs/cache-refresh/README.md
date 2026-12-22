@@ -29,6 +29,11 @@ for tagged requests, [Traversal](../../src/CacheRefresh/Runtime/Traversal.php) f
 For targeted-only families, activate with `schedule: false` and send only tagged requests.
 A request for an unsupported operation fails the batch.
 
+Apply the schema change adding `cache_refresh_work.initial_traversal` before upgrading
+workers and producers. If retaining existing works, mark instances that have already
+started a traversal as `done` before enabling the option. A nullable cursor alone
+cannot identify them. Use a fresh instance for a new build.
+
 ```php
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
 
@@ -118,6 +123,55 @@ Declare outgoing tag classes on a consuming cache with `emits: [OtherTag::class]
 Compilation rejects cycles across typed families, including asynchronous ones.
 An undeclared emission from such a family fails its batch. Low-level calls to the
 request store remain the caller's responsibility.
+
+### Build aggregates after a backfill
+
+Set `initialTraversal: true` on an asynchronous family that implements `Traversal`.
+Its first pass must read all relevant facts for the instance. For a two-pass import,
+run only the source projection while loading facts, then run the aggregate worker.
+The first invalidation makes the traversal runnable immediately. Ultra does not
+wait for an upstream checkpoint.
+
+```php
+#[CacheFamily('course_totals', initialTraversal: true)]
+final readonly class CourseTotals implements RefreshWork
+{
+    public function __construct(private CourseFacts $facts) {}
+
+    #[Route(CourseChanged::class, key: [])]
+    public function affectedCourses(array $tags): iterable
+    {
+        foreach ($tags as $tag) {
+            yield RefreshTarget::scope([], $tag->courseId);
+        }
+    }
+
+    public function traverse(TraversalContext $pass): TraversalResult
+    {
+        $this->facts->recalculateAll();
+        return new TraversalResult(null, false);
+    }
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        $this->facts->recalculate($batch->identifiers());
+        return new ScopeResult();
+    }
+}
+```
+
+Declare `key: []` when every batch targets the single instance, or supply another
+fixed list of strings. Ultra can then skip the route lookup while the first pass
+is pending. `RefreshOn` already implies `[]`. Omit `key` for conditional routes or
+dynamic keys. Ultra runs those lookups and applies the policy per returned instance.
+
+The first typed invalidation registers the instance and schedules one traversal.
+Before the worker reserves it, further invalidations share that request and their
+receipts follow it through retries and continuations. PostgreSQL holds a shared
+work lock until source commit. If the worker already holds the work or has advanced
+past the first page, Ultra queues corrections with their own receipts. They run
+after the initial pass completes, even when it clears its cursor. Subsequent
+traversals use normal scheduling. Direct requests bypass typed routing.
 
 ## Transaction lifetime
 

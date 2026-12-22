@@ -12,5 +12,6 @@ final readonly class CacheFamily
         public string $name,
         public bool $synchronous = false,
         public array $emits = [],
+        public bool $initialTraversal = false,
     ) {}
 }

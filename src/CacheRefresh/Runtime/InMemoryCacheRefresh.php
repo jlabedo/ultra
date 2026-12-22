@@ -15,7 +15,7 @@ use Ultra\Transaction\TransactionMode;
  */
 final readonly class InMemoryCacheRefresh implements CacheRefresh
 {
-    /** @var InMemoryArray<array<array-key,array{family:string, work_key:string, cursor:?string}>> */
+    /** @var InMemoryArray<array<array-key,array{family:string, work_key:string, cursor:?string, initial:string}>> */
     private InMemoryArray $works;
     /** @var InMemoryArray<array<array-key,list<Request>>> */
     private InMemoryArray $requests;
@@ -30,7 +30,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         InMemoryStorage $storage,
         private TransactionManager $transactions,
     ) {
-        /** @var array<array-key,array{family:string, work_key:string, cursor:?string}> $works */
+        /** @var array<array-key,array{family:string, work_key:string, cursor:?string, initial:string}> $works */
         $works = [];
         /** @var array<array-key,list<Request>> $requests */
         $requests = [];
@@ -96,6 +96,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
             'family' => $family,
             'work_key' => $key,
             'cursor' => null,
+            'initial' => 'new',
         ];
         if ($schedule) {
             $this->invalidate([['work' => $id]]);
@@ -190,6 +191,50 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         return $created;
     }
 
+    public function coverByInitialTraversal(array $instances): array
+    {
+        $this->ensureWorks($instances);
+        $covered = [];
+        foreach ($instances as $instance) {
+            $id = $instance->id;
+            if (!in_array($this->works->values[$id]['initial'], ['new', 'pending'], true)) {
+                continue;
+            }
+            $this->works->values[$id]['initial'] = 'pending';
+            $covered[$id] = true;
+            $index = array_search(null, array_column($this->requests->values[$id] ?? [], 'tag'), true);
+            if (false === $index) {
+                $this->invalidate([['work' => $id]]);
+                continue;
+            }
+            $captured = $this->captureReceipts($id);
+            if ([] === $captured) {
+                continue;
+            }
+            $receipts = $this->requests->values[$id][$index]['receipts'];
+            $this->requests->values[$id][$index]['receipts'] = array_values(array_unique([
+                ...$receipts,
+                ...$captured,
+            ]));
+        }
+        return $covered;
+    }
+
+    /** @return list<string> */
+    private function captureReceipts(string $id): array
+    {
+        $receipts = [];
+        foreach ($this->tracking->activeCaptures() as $receipt => $families) {
+            if (!in_array($this->works->values[$id]['family'], $families, true)) {
+                continue;
+            }
+            $receipts[] = $receipt;
+            $this->receipts->values[$receipt] = $families;
+            $this->tracking->record($receipt);
+        }
+        return $receipts;
+    }
+
     public function invalidate(array $targets): void
     {
         foreach ($targets as $target) {
@@ -198,19 +243,9 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 throw new \LogicException('Unknown work.');
             }
         }
-        $captures = $this->tracking->activeCaptures();
         foreach ($targets as $target) {
             $id = $target['work'];
-            $receipts = [];
-            foreach ($captures as $receipt => $families) {
-                if (!in_array($this->works->values[$id]['family'], $families, true)) {
-                    continue;
-                }
-
-                $receipts[] = $receipt;
-                $this->receipts->values[$receipt] = $families;
-                $this->tracking->record($receipt);
-            }
+            $receipts = $this->captureReceipts($id);
             $this->requests->values[$id][] = [
                 'tag' => $target['tag'] ?? null,
                 'receipts' => $receipts,
@@ -254,10 +289,10 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 );
                 $pending = $this->requests->values[$id];
                 $continuing = $this->hasContinuation((string) $id);
-                $first = array_find(
-                    $pending,
-                    static fn(array $r): bool => !$continuing || $r['continuation'] || null !== $r['tag'],
-                );
+                $initial = in_array($work['initial'], ['pending', 'running'], true);
+                $first = array_find($pending, static fn(array $r): bool => $initial
+                    ? null === $r['tag'] && $continuing === $r['continuation']
+                    : !$continuing || $r['continuation'] || null !== $r['tag']);
                 assert(null !== $first, 'A nonempty queue always has an eligible request.');
                 $requests = [];
                 $remaining = [];
@@ -275,8 +310,12 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 unset($this->requests->values[$id]);
                 $this->requests->values[$id] = $remaining;
                 if (null === $first['tag']) {
+                    $this->works->values[$id]['initial'] = $initial ? 'running' : 'done';
                     $progress = $this->pending->isolated(static fn() => $executor->traverse($work['cursor']));
                     $this->works->values[$id]['cursor'] = $progress->cursor;
+                    if (!$progress->more) {
+                        $this->works->values[$id]['initial'] = 'done';
+                    }
                     if ($progress->more) {
                         $receipts = [];
                         foreach ($requests as $request) {

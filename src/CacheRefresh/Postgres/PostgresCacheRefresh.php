@@ -315,6 +315,73 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         return $result;
     }
 
+    public function coverByInitialTraversal(array $instances): array
+    {
+        $this->joinWork();
+        if (!$this->connection->isTransactionActive()) {
+            throw new \LogicException('An initial traversal requires the source transaction.');
+        }
+        $ids = array_column($instances, 'id');
+        $rows = $this->initialTraversals($ids);
+        // Only a new or missing identity needs registration and a state transition.
+        if (count($rows) !== count($instances) || in_array('new', array_column($rows, 'initial_traversal'), true)) {
+            $this->ensureWorks($instances);
+            $this->connection->executeStatement(<<<'SQL'
+                UPDATE cache_refresh_work SET initial_traversal = 'pending'
+                WHERE id IN (
+                    SELECT id FROM cache_refresh_work WHERE id IN (?) AND initial_traversal = 'new'
+                    ORDER BY id FOR NO KEY UPDATE
+                )
+                SQL, [$ids], [ArrayParameterType::STRING]);
+            $rows = $this->initialTraversals($ids);
+        }
+        $byId = array_column($instances, null, 'id');
+        $covered = [];
+        $schedule = [];
+        $attach = [];
+        foreach ($rows as $row) {
+            $id = (string) $row['id'];
+            $instance = $byId[$id];
+            if ($instance->family !== $row['family'] || $instance->key !== $row['work_key']) {
+                throw new \LogicException('The work ID already belongs to a different family or key.');
+            }
+            if (null === $row['locked']) {
+                continue;
+            }
+            $covered[$id] = true;
+            if (null === $row['request']) {
+                $schedule[] = ['work' => $id];
+            } else {
+                $attach[] = ['work' => $id, 'request' => (string) $row['request']];
+            }
+        }
+        $this->invalidateInTransaction($schedule);
+        $captures = $this->tracking->activeCaptures();
+        if ([] !== $attach && [] !== $captures) {
+            $this->invalidateTracked($attach, $captures);
+        }
+        return $covered;
+    }
+
+    /** @param list<string> $ids
+     * @return list<array<string, mixed>>
+     */
+    private function initialTraversals(array $ids): array
+    {
+        // Only pending works need a shared lock to keep the worker out until source commit.
+        // Skip a reserved work so writes racing the first page become durable corrections.
+        return $this->connection->fetchAllAssociative(<<<'SQL'
+            WITH pending AS (
+                SELECT id FROM cache_refresh_work WHERE id IN (?) AND initial_traversal = 'pending'
+                ORDER BY id FOR SHARE SKIP LOCKED
+            )
+            SELECT w.id, w.family, w.work_key, w.initial_traversal, p.id AS locked, (
+                SELECT min(r.id) FROM cache_refresh_request r WHERE r.work = p.id AND r.tag IS NULL
+            ) AS request
+            FROM cache_refresh_work w LEFT JOIN pending p ON p.id = w.id WHERE w.id IN (?)
+            SQL, [$ids, $ids], [ArrayParameterType::STRING, ArrayParameterType::STRING]);
+    }
+
     /** @param list<array{work: string, tag?: ?string}> $targets */
     public function invalidate(array $targets): void
     {
@@ -352,7 +419,7 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
     }
 
     /**
-     * @param list<array{work: string, tag?: ?string}> $targets
+     * @param list<array{work: string, tag?: ?string, request?: string}> $targets
      * @param array<string, non-empty-list<string>> $captures
      */
     private function invalidateTracked(array $targets, array $captures): void
@@ -360,8 +427,8 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         $recorded = $this->connection->fetchFirstColumn(
             <<<'SQL'
                 WITH targets AS (
-                    SELECT DISTINCT work, tag
-                    FROM jsonb_to_recordset(CAST(? AS jsonb)) AS target(work text, tag text)
+                    SELECT DISTINCT work, tag, request
+                    FROM jsonb_to_recordset(CAST(? AS jsonb)) AS target(work text, tag text, request bigint)
                 ), captures AS (
                     SELECT key AS id, value AS families FROM jsonb_each(CAST(? AS jsonb))
                 ), matched AS (
@@ -372,13 +439,17 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
                     INSERT INTO cache_refresh_receipt (id, families)
                     SELECT DISTINCT id, families FROM matched ORDER BY id
                     ON CONFLICT (id) DO NOTHING
+                ), grouped AS (
+                    SELECT work, jsonb_agg(id) AS receipts FROM matched GROUP BY work
+                ), attached AS (
+                    UPDATE cache_refresh_request r
+                    SET receipts = coalesce(r.receipts, '[]'::jsonb) || grouped.receipts
+                    FROM targets t JOIN grouped USING (work) WHERE r.id = t.request
                 ), inserted AS (
                     INSERT INTO cache_refresh_request (work, tag, receipts)
                     SELECT t.work, t.tag, grouped.receipts
-                    FROM targets t LEFT JOIN (
-                        SELECT work, jsonb_agg(id) AS receipts FROM matched GROUP BY work
-                    ) grouped USING (work)
-                    ORDER BY t.work, t.tag
+                    FROM targets t LEFT JOIN grouped USING (work)
+                    WHERE t.request IS NULL ORDER BY t.work, t.tag
                 )
                 SELECT DISTINCT id FROM matched
                 SQL,
