@@ -13,9 +13,17 @@ single-writer path. It also checks ordered edits on existing rows and rollback o
 The first two commands above print one JSON record per difference and exit with status 1 when
 differences remain. The flag selects the PostgreSQL single-writer path.
 
-The export contains one independent scenario per line with a name, seed rows, ordered steps and
-expected result. Only the reference runs during export. The step shapes are defined in
+The export contains one independent scenario per line with a name, seed rows, ordered steps,
+the candidate's `mergeWrites` setting and the expected result. Only the reference runs during
+export. The step shapes are defined in
 [SequentialPostgres](SequentialPostgres.php). Add deterministic cases to [Scenarios](Scenarios.php).
+
+The reference always runs each step separately. Candidates use [write merging](../../../../../docs/stored-state/mapped-table.md#merging-repeated-writes)
+by default. Scenarios that require an intermediate integer overflow to abort an otherwise valid
+sum explicitly disable merging. Those cases still compare the exact SQLSTATE and rolled-back rows.
+Final overflows and overflows before a condition reads the counter run with merging enabled.
+[BatchedCompositionTest](../BatchedCompositionTest.php) checks how merging handles a zero net
+change that would overflow if written in separate steps.
 
 Each step is a separate instruction. An insert or upsert includes its fields. A subsequent update
 acts on the row visible at that point. A zero-row update or delete succeeds. Reconciliation deletes

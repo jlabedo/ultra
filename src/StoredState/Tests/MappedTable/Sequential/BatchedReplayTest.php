@@ -29,10 +29,11 @@ final class BatchedReplayTest extends TestCase
             if (!$singleWriter) {
                 $backends['memory'] = new BatchedReplay(new InMemoryRowDatabase());
             }
-            foreach (Scenarios::all() as $name => [$seed, $steps]) {
+            foreach (Scenarios::all() as $name => $scenario) {
+                [$seed, $steps] = $scenario;
                 $expected = $reference->run($seed, $steps);
                 foreach ($backends as $backend => $candidate) {
-                    $actual = $candidate->run($seed, $steps);
+                    $actual = $candidate->run(...$scenario);
                     self::assertTrue(
                         $reference->matches($expected, $actual),
                         json_encode(compact('name', 'backend', 'steps', 'expected', 'actual'), JSON_THROW_ON_ERROR),

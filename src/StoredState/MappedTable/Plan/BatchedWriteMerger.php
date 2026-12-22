@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Plan;
 
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedRowSetMetadata;
 
@@ -44,91 +45,106 @@ final class BatchedWriteMerger
         RowUpdatePlan $next,
         MappedRowSetMetadata $mapping,
     ): ?RowUpdatePlan {
-        $upsert = RowUpdatePlan::MODE_UPSERT === $previous->mode;
-        if (
-            !$upsert && RowUpdatePlan::MODE_UPDATE !== $previous->mode
-            || $previous->mode !== $next->mode
-            || count($previous->setColumns) !== count($next->setColumns)
-            || (count($previous->increments) + count($previous->expressions))
-                !== (count($next->increments) + count($next->expressions))
-            || $upsert
-            && (
-                !self::completeCandidate($next, $mapping)
-                || [] !== array_diff_key($previous->initialValues, $previous->expressions)
+        $upsert = RowUpdatePlan::MODE_UPSERT === $next->mode;
+        if ($upsert) {
+            if (
+                RowUpdatePlan::MODE_UPSERT !== $previous->mode
+                || !self::completeCandidate($next, $mapping)
                 || [] !== array_diff_key($next->initialValues, $next->expressions)
+            ) {
+                return null;
+            }
+        } elseif (
+            RowUpdatePlan::MODE_UPDATE !== $next->mode
+            || !in_array(
+                $previous->mode,
+                [RowUpdatePlan::MODE_INSERT, RowUpdatePlan::MODE_UPSERT, RowUpdatePlan::MODE_UPDATE],
+                true,
             )
         ) {
             return null;
         }
 
-        // Replacing an assignment is safe only when the earlier value has already
-        // passed the same validation PostgreSQL would perform on the column.
-        foreach ($previous->setColumns as $name => $_) {
-            if (!array_key_exists($name, $next->setColumns) || !$mapping->columns[$name]->canMerge) {
+        // Each assignment in the second instruction sees the same preceding row.
+        // Never feed another assignment from this instruction back into a calculation.
+        $known = $previous->setColumns;
+        foreach ($next->setColumns as $name => $_) {
+            if (!array_key_exists($name, $known) || !$mapping->columns[$name]->canMerge) {
                 return null;
             }
         }
-
+        $sets = $next->setColumns + $known;
+        $expressions = $previous->expressions;
+        $increments = $previous->increments;
+        $initial = $previous->initialValues;
         $deltas = $next->increments;
-        $expressions = [];
         foreach ($next->expressions as $name => $expression) {
-            $delta = $expression->relativeIncrements()?->singleDelta();
+            if (!$mapping->columns[$name]->canMerge) {
+                return null;
+            }
+            if (array_key_exists($name, $known)) {
+                $value = $expression->knownValue($known);
+                if ([] === $value) {
+                    return null;
+                }
+                $sets[$name] = $value[0];
+                continue;
+            }
+            $delta = $expression->relativeIncrement();
             if (null !== $delta) {
                 $deltas[$name] = $delta;
                 continue;
             }
-            if ($upsert || !isset($previous->expressions[$name]) || !$mapping->columns[$name]->canMerge) {
+            if ($upsert || RowUpdatePlan::MODE_UPDATE !== $previous->mode || !isset($expressions[$name])) {
                 return null;
             }
-            $combined = $expression->mergeAfter($previous->expressions[$name]);
+            $combined = $expression->mergeAfter($expressions[$name]);
             if (null === $combined) {
                 return null;
             }
             $expressions[$name] = $combined;
         }
 
-        $increments = [];
-        $initial = [];
         foreach ($deltas as $name => $delta) {
             $type = $mapping->columns[$name];
-            $prior = $previous->increments[$name] ?? ($previous->expressions[$name] ?? null)?->relativeIncrements();
-            if (null === $prior || !$type->canMerge) {
+            if (!$type->canMerge || $upsert && isset($next->increments[$name]) && !self::fits($type, $delta)) {
                 return null;
             }
-            $combined = IncrementRange::combine($prior, $delta);
-            if (null === $combined) {
+            if (isset($known[$name])) {
+                $value = self::incrementValue($type, $known[$name], $delta);
+                if (null === $value) {
+                    return null;
+                }
+                $sets[$name] = $value;
+                continue;
+            }
+
+            $prior = $increments[$name] ?? ($expressions[$name] ?? null)?->relativeIncrement();
+            if ($previous->mode !== $next->mode || null === $prior) {
+                return null;
+            }
+            $sum = Increment::combine($prior, $delta);
+            if (null === $sum) {
                 return null;
             }
 
-            // Only the first onInsert base is used, but both insert candidates must pass validation.
             if ($upsert) {
-                $first = $previous->initialValues[$name] ?? $previous->increments[$name];
-                $second = $next->initialValues[$name] ?? $delta;
-                if (!is_int($first) || !is_int($second) || !self::fits($type, $first) || !self::fits($type, $second)) {
+                // A stored row can accept both deltas even when the combined insert candidate would overflow.
+                $created = self::incrementValue($type, $initial[$name] ?? $prior, $delta);
+                if (null === $created) {
                     return null;
                 }
-                try {
-                    $created = $type->increment($first, $delta);
-                } catch (\InvalidArgumentException|\OverflowException) {
-                    // A stored row with another starting value may still accept both increments.
-                    return null;
-                }
-                if ($created !== $combined) {
+                if ($created !== $sum) {
                     $initial[$name] = $created;
+                    $expressions[$name] = ColumnExpression::stored($name, $type)->incrementedBy($sum);
+                    continue;
                 }
+                unset($initial[$name], $expressions[$name]);
             }
-
-            if (is_int($combined) && !isset($initial[$name])) {
-                $increments[$name] = $combined;
-            } else {
-                $range = is_int($combined) ? IncrementRange::of($combined) : $combined;
-                $expressions[$name] = ColumnExpression::stored($name, $type)->withIncrements($range);
-            }
+            $increments[$name] = $sum;
         }
 
-        return [] === $deltas && [] === $expressions
-            ? $next
-            : $next->withOperations($increments, $expressions, $initial);
+        return $previous->withOperations($sets, $increments, $expressions, $initial);
     }
 
     /** Keep unknown defaults and missing required values visible to PostgreSQL. */
@@ -146,8 +162,20 @@ final class BatchedWriteMerger
         return true;
     }
 
-    private static function fits(MappedColumn $column, int $delta): bool
+    private static function incrementValue(MappedColumn $column, mixed $base, int $delta): ?int
     {
-        return 'bigint' === $column->sqlType || $delta >= -2_147_483_648 && $delta <= 2_147_483_647;
+        if (!is_int($base) || !self::fits($column, $base)) {
+            return null;
+        }
+        try {
+            return $column->increment($base, $delta);
+        } catch (\InvalidArgumentException|\OverflowException) {
+            return null;
+        }
+    }
+
+    private static function fits(MappedColumn $column, int $value): bool
+    {
+        return 'bigint' === $column->sqlType || $value >= -2_147_483_648 && $value <= 2_147_483_647;
     }
 }

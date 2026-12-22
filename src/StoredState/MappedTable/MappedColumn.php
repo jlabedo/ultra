@@ -6,6 +6,7 @@ namespace Ultra\MappedTable;
 
 use Ultra\Schema\Codec\BooleanCodec;
 use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\JsonbCodec;
 use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\JsonNull;
@@ -14,7 +15,7 @@ use Ultra\Schema\JsonNull;
 final readonly class MappedColumn
 {
     public bool $hasDefault;
-    /** True when a normalized scalar assignment has no further column-level checks at flush. */
+    /** True when a normalized assignment has no further column-level checks at flush. */
     public bool $canMerge;
     public ?string $type;
     public ?string $keyType;
@@ -35,6 +36,7 @@ final readonly class MappedColumn
             'boolean' => $codec instanceof BooleanCodec,
             // Even a non-unique B-tree index can reject an oversized intermediate value.
             'text' => !$indexed && $codec instanceof TextCodec,
+            'jsonb' => !$indexed && $codec instanceof JsonbCodec,
             default => false,
         };
         $this->type = $codec::representation();

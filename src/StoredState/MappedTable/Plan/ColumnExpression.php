@@ -6,6 +6,7 @@ namespace Ultra\MappedTable\Plan;
 
 use Ultra\MappedTable\Column;
 use Ultra\MappedTable\ColumnOperation;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\PostgresExpression;
@@ -16,7 +17,7 @@ use Ultra\Schema\Codec\TextCodec;
  * @internal An immutable expression over the stored row.
  *
  * @phpstan-type Operation array{kind: 'stored'}|array{kind: 'literal', value: mixed}
- *     |array{kind: 'increment', base: self, range: IncrementRange, sqlType: 'integer'|'bigint'}
+ *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
  *     |array{kind: 'jsonList', base: self, action: 'append'|'add'|'remove', item: mixed}
  *     |array{kind: 'jsonMerge', base: self, properties: array<array-key, mixed>}
  *     |array{kind: 'jsonIncrement', base: self, key: string, delta: int}
@@ -49,10 +50,10 @@ final readonly class ColumnExpression
     }
 
     /** Relative updates can use the adapter's batched increment path. */
-    public function relativeIncrements(): ?IncrementRange
+    public function relativeIncrement(): ?int
     {
         return 'increment' === $this->operation['kind'] && $this->operation['base']->isStored()
-            ? $this->operation['range']
+            ? $this->operation['delta']
             : null;
     }
 
@@ -61,8 +62,58 @@ final readonly class ColumnExpression
         return new self($column, $type, [], ['kind' => 'literal', 'value' => $value]);
     }
 
-    /** @return array{}|array{mixed} An empty list distinguishes an expression from a literal null. */
-    public function literalValue(): array
+    /**
+     * Fold a complete assignment only when all its inputs are known. A failed
+     * evaluation must stay lazy because the update may match no row.
+     * @param array<string, mixed> $known
+     * @return array{}|array{mixed} An empty list distinguishes an unknown result from SQL null.
+     */
+    public function knownValue(array $known = []): array
+    {
+        if ('literal' === $this->operation['kind']) {
+            return $this->literalValue();
+        }
+        foreach ($this->dependencies as $name => $_) {
+            if (!array_key_exists($name, $known)) {
+                return [];
+            }
+        }
+        $seen = [];
+        if (!$this->canFold($seen)) {
+            return [];
+        }
+        try {
+            return $this->value($known);
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * PostgreSQL can transform an input before use, for example by rounding a timestamp.
+     * Check shared operands once, including literals from earlier edits in RowChanges.
+     * @param array<int, true> $seen
+     */
+    private function canFold(array &$seen): bool
+    {
+        $id = spl_object_id($this);
+        if (isset($seen[$id])) {
+            return true;
+        }
+        if (!$this->type->canMerge || $this->type->hasExplicitCollation) {
+            return false;
+        }
+        $seen[$id] = true;
+        foreach ($this->inputs() as $input) {
+            if (!$input->canFold($seen)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return array{}|array{mixed} */
+    private function literalValue(): array
     {
         if ('literal' !== $this->operation['kind']) {
             return [];
@@ -237,17 +288,14 @@ final readonly class ColumnExpression
 
     public function incrementedBy(int $delta): self
     {
+        $base = $this;
         if ('increment' === $this->operation['kind']) {
-            $range = $this->operation['range']->then($delta);
-            if (null !== $range) {
-                return $this->operation['base']->withIncrements($range);
+            $sum = Increment::combine($this->operation['delta'], $delta);
+            if (null !== $sum) {
+                $base = $this->operation['base'];
+                $delta = $sum;
             }
         }
-        return $this->withIncrements(IncrementRange::of($delta));
-    }
-
-    public function withIncrements(IncrementRange $range): self
-    {
         $codec = $this->type->codec;
         if (!$codec instanceof IntegerCodec) {
             throw new \LogicException('An increment expression requires the built-in integer codec.');
@@ -255,8 +303,8 @@ final readonly class ColumnExpression
 
         return new self($this->column, $this->type, $this->dependencies, [
             'kind' => 'increment',
-            'base' => $this,
-            'range' => $range,
+            'base' => $base,
+            'delta' => $delta,
             'sqlType' => $codec->int32 ? 'integer' : 'bigint',
         ]);
     }
@@ -413,11 +461,7 @@ final readonly class ColumnExpression
                 if ([null] === $base) {
                     return [null];
                 }
-                $value = [] === $base ? 0 : $base[0];
-                foreach ($operation['range']->deltas() as $delta) {
-                    $value = $this->type->increment($value, $delta);
-                }
-                return [$value];
+                return [$this->type->increment([] === $base ? 0 : $base[0], $operation['delta'])];
             case 'jsonList':
                 $base = $operation['base']->cachedValue($row, $creating, $cache);
                 if ([] === $base && !$creating) {
@@ -717,11 +761,8 @@ final readonly class ColumnExpression
 
         if ('increment' === $operation['kind']) {
             $result = $operation['base']->renderSql($context, $references, computedInput: true);
-            foreach ($operation['range']->deltas() as $delta) {
-                $parameter = ($context->bindParameter)('?::bigint', $delta);
-                $result = "({$result} + {$parameter})::{$operation['sqlType']}";
-            }
-            return $result;
+            $parameter = ($context->bindParameter)('?::bigint', $operation['delta']);
+            return "({$result} + {$parameter})::{$operation['sqlType']}";
         }
 
         return match ($operation['kind']) {

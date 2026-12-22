@@ -935,7 +935,66 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_mixed_increments_keep_update_and_upsert_parameter_counts_bounded(): void
+    #[TestWith([true], 'ordered edits')]
+    #[TestWith([false], 'successive updates')]
+    public function test_increments_after_an_assignment_bind_only_the_final_value(bool $ordered): void
+    {
+        [$rows, $unit] = $this->stock();
+        $row = $rows->withKey('c');
+        if ($ordered) {
+            $changes = new RowChanges()->set('units', 10);
+            for ($i = 0; $i < 10; ++$i) {
+                $changes = $changes->increment('units', 1);
+            }
+            $row->update($changes);
+        } else {
+            $row->update(['units' => 10]);
+            for ($i = 0; $i < 10; ++$i) {
+                $row->update(['units' => new Increment(1)]);
+            }
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(1, $queries);
+        static::assertSame('UPDATE "stock" SET "units" = ? WHERE "id" = ?', $queries[0]->sql);
+        static::assertSame([20, 'c'], array_values($queries[0]->parameters));
+        static::assertSame(20, $this->connection->fetchOne("SELECT units FROM stock WHERE id = 'c'"));
+    }
+
+    #[TestWith(['insert', 'b'], 'strict insert')]
+    #[TestWith(['upsert', 'b'], 'upsert creates')]
+    #[TestWith(['upsert', 'c'], 'upsert conflicts')]
+    public function test_increments_after_a_literal_insert_or_upsert_only_bind_the_final_row(
+        string $mode,
+        string $id,
+    ): void {
+        [$rows, $unit] = $this->stock();
+        $row = $rows->withKey($id);
+        $row->{$mode}(['units' => 10, 'event_count' => 7]);
+        for ($i = 0; $i < 10; ++$i) {
+            $row->update(['units' => new Increment(1)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(1, $queries);
+        static::assertStringStartsWith('INSERT INTO "stock"', $queries[0]->sql);
+        static::assertSame('upsert' === $mode, str_contains($queries[0]->sql, 'ON CONFLICT'));
+        static::assertSame([$id, 20, 7], array_values($queries[0]->parameters));
+        static::assertSame(
+            [20, 7],
+            $this->connection->fetchNumeric('SELECT units, event_count FROM stock WHERE id = ?', [$id]),
+        );
+    }
+
+    public function test_mixed_increments_bind_only_the_net_delta_for_updates_and_upserts(): void
     {
         [$rows, $unit] = $this->stock();
         $deltas = array_merge(...array_fill(0, 25, [2, -5, 4, -1]));
@@ -954,9 +1013,9 @@ final class SqlInspectionTest extends TestCase
         ));
         static::assertCount(2, $queries);
         static::assertStringStartsWith('UPDATE', $queries[0]->sql);
-        static::assertLessThanOrEqual(5, count($queries[0]->parameters));
+        static::assertSame([1, 'a'], array_values($queries[0]->parameters));
         static::assertStringStartsWith('INSERT', $queries[1]->sql);
-        static::assertLessThanOrEqual(6, count($queries[1]->parameters));
+        static::assertSame(['b', 1, 101], array_values($queries[1]->parameters));
         static::assertSame(
             [['a', 21, 1], ['b', 1, 101]],
             $this->connection->fetchAllNumeric(
@@ -1052,29 +1111,35 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_plan_preserves_instructions_and_trace_exposes_adjacent_batches_and_cleanup(): void
+    public function test_plan_folds_the_update_into_the_first_insert_and_the_trace_shows_one_batch_and_cleanup(): void
     {
         $inspection = $this->inspect('batch-writes');
         static::assertTrue($inspection->succeeded());
         static::assertSame(
-            ['draft', 'active', 'active'],
-            array_column(array_column($inspection->plan->rowUpdates, 'setColumns'), 'status'),
+            [RowUpdatePlan::MODE_INSERT, RowUpdatePlan::MODE_INSERT, RowUpdatePlan::MODE_INSERT],
+            array_column($inspection->plan->rowUpdates, 'mode'),
+        );
+        static::assertSame(
+            [['status' => 'active'], ['status' => 'active'], ['note' => 'note only']],
+            array_column($inspection->plan->rowUpdates, 'setColumns'),
         );
         $inserts = array_values(array_filter(
             $this->scenarioEntries($inspection),
             static fn(SqlTraceEntry $entry): bool => str_starts_with($entry->sql ?? '', 'INSERT'),
         ));
-        static::assertCount(2, $inserts);
-        static::assertSame(['a', 'draft'], array_values($inserts[0]->parameters));
-        static::assertSame(['b', 'active', 'c', 'note only'], array_values($inserts[1]->parameters));
-        static::assertStringContainsString('VALUES (?, ?, DEFAULT), (?, DEFAULT, ?)', $inserts[1]->sql);
+        static::assertCount(1, $inserts);
+        static::assertSame(['a', 'active', 'b', 'active', 'c', 'note only'], array_values($inserts[0]->parameters));
+        static::assertStringContainsString(
+            'VALUES (?, ?, DEFAULT), (?, ?, DEFAULT), (?, DEFAULT, ?)',
+            $inserts[0]->sql,
+        );
         static::assertSame('commit', array_last($this->scenarioEntries($inspection))->operation);
         $this->assertCleanedUp($inspection);
         $report = TextReport::render($inspection);
         static::assertStringContainsString('Pending plan', $report);
         static::assertStringContainsString('[setup]', $report);
         static::assertStringContainsString('[cleanup]', $report);
-        static::assertStringContainsString('Scenario: 3 SQL execution call(s)', $report);
+        static::assertStringContainsString('Scenario: 1 SQL execution call(s)', $report);
         static::assertStringContainsString('Result: OK', $report);
     }
 

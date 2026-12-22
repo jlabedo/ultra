@@ -433,10 +433,10 @@ These rules assume a matching [scope](#row-scope) and valid inputs. Empty insert
 rows. An empty update submits no work. Omitted columns keep their values on update and take their
 defaults on insertion. Supplying `null` explicitly writes SQL `NULL` to a nullable column.
 
-The result follows sequential PostgreSQL instructions on the mapped table. An update before an
+When the sequence succeeds on PostgreSQL, merging must produce the same final rows. An update before an
 insert affects only a row already present at the update. A delete followed by an insert creates
 a fresh row. An insert followed by a delete still fails if the key was occupied at the insert.
-A later assignment, deletion or reconciliation cannot suppress a failure in a preceding instruction.
+An integer overflow confined to an intermediate value can disappear when increments merge.
 Flush uses the [same transaction](#coordinated-flush) for the entire sequence. Compatible instructions
 on distinct keys can [share a statement](#statement-batching).
 
@@ -454,27 +454,39 @@ for ($i = 0; $i < 10; ++$i) {
 }
 ```
 
-- Consecutive updates on the same key can combine matching sets of integer increments,
-  validated scalar assignments and [opt-in operations](#custom-column-operations). The last
-  assignment wins for a column assigned a literal each time. Indexed text keeps separate
-  writes because even a non-unique index can reject a large value.
+If the same loop follows `$stock->withKey($itemId)->update(['units' => 10])`, the row set
+already knows the base. It can send one `UPDATE` with `20` as the bound value for `units`.
+This needs no preliminary read and still leaves a missing row absent.
+
+- An update can fold into a preceding update, strict insert or upsert when the earlier
+  assignments supply the target values and all inputs. This includes JSONB edits, conditions
+  and [custom operations](#custom-column-operations). The original write keeps its presence
+  rules. An input that PostgreSQL can transform, such as a timestamp subject to rounding,
+  keeps the calculation in SQL. Indexed text and JSONB keep separate writes because an index
+  can reject a large value.
+- Without a known base, compatible increments combine into a single signed delta. Custom
+  operations can supply a [merge rule](#custom-column-operations). A condition or reference
+  that needs an intermediate value continues to see it.
 - Simple upserts can combine when both insert candidates fit the columns. Omitted
   [constant defaults](#included-in-memory-adapter) are supported. An unknown default keeps
   the instructions separate. For consecutive increments with `onInsert`, only the first base
   contributes to creation. A conflict applies the combined increments to the stored value.
   If creation would overflow, the row set keeps separate upserts so a valid conflict path can succeed.
-- Runs of independent scalar assignments and increments in the same mode can combine per key
+- Runs of independent assignments and increments in the same mode can combine per key
   even when keys alternate. Scope checks on upsert and insert-only assignments can prevent merging across keys.
-  Mixed signs retain the smallest and largest cumulative deltas so an intermediate overflow
-  still fails. When the range fits, the expression needs at most three additions per column.
-- Conditions, JSONB edits, strict inserts, deletes, reconciliation cleanup and changes of mode
-  keep their instruction boundaries. Any pair the row set cannot safely combine stays separate.
+- `insertIfAbsent()`, deletes and reconciliation cleanup keep their instruction boundaries.
+
+For example, adding one and then subtracting one from the maximum `integer` can succeed
+as a single addition of zero. Two separate writes would fail on the first addition. Every
+value actually written must still fit its column. If the combined delta cannot fit a PHP
+integer, the row set keeps separate additions to preserve precision.
 
 The compiler disables merging across instructions for declared checks, column constraints,
 unique, partial or raw indexes, row policies, row-level security and mutable primary or foreign
 keys. Set `attributes: [new BatchedRowMapping(mergeWrites: false)]` when triggers, constraints
-outside the definition or concurrent writers must observe each intermediate write. This keeps
-separate calls distinct. Edits inside one `RowChanges` still describe a single write.
+outside the definition or concurrent writers must observe each intermediate write, or when
+each increment must pass its own range check. Submit each step as a separate call.
+Edits inside one `RowChanges` still describe a single write.
 [Statement batching](#statement-batching) across different keys remains available.
 
 ### Inserting only absent rows
@@ -545,9 +557,9 @@ $stock->withKey($itemId)->upsert(['units' => new Increment($delta), 'event_count
 
 `Increment` and `RowChanges::increment()` accept signed integer deltas for non-null,
 non-key columns mapped with the built-in `IntegerCodec`. On creation an unset count starts
-at zero. An assignment or `onInsert` value can supply another starting value. On update,
-PostgreSQL adds the delta atomically to the current value at flush. Buffered reads show the
-result when the base is known.
+at zero. An assignment or `onInsert` value can supply another starting value. When the base
+comes from storage, PostgreSQL adds the delta atomically to the current value at flush.
+Buffered reads show the result when the base is known.
 
 ### Updating JSONB objects
 
@@ -573,8 +585,8 @@ supplied nested object in full. A property supplied as PHP `null` becomes JSON n
 The existing property and result must both be signed 64-bit integers. A missing property, JSON
 null, a numeric string, a decimal or an overflow raises an error. Initialize the counter on creation
 with an assignment, merge or `onInsert` value. The field-map equivalents are `MergeJsonObject`
-and `IncrementJsonKey`. PostgreSQL applies the expressions to the current document at flush,
-preserving independent edits to other properties.
+and `IncrementJsonKey`. When the base comes from storage, PostgreSQL applies the expressions
+to the current document at flush, preserving independent edits to other properties.
 
 ### Editing JSONB lists
 
@@ -675,7 +687,9 @@ target codec. References use their own codecs. Submission captures the operands 
 the operation instance cannot change the pending write.
 
 `evaluate()` receives evaluated values in declaration order. It runs for insert candidates,
-buffered reads and in-memory writes. `postgres()` receives the corresponding SQL expressions.
+buffered reads and in-memory writes. When all inputs are known, the row set can also call it
+at submission and bind its result directly, even without a merge rule. If that calculation
+fails, an update can still skip a missing row. `postgres()` receives the corresponding SQL expressions.
 Build the result with `PostgresExpression::call()` or `binary()`. Use every operand at least
 once. Repeating or reordering operands preserves parameter binding. Keep function names and
 operators fixed in trusted application code and pass external data through operands.
@@ -1158,7 +1172,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Batched statements match sequential PostgreSQL results and roll back on failure | [BatchedReplayTest](../../src/StoredState/Tests/MappedTable/Sequential/BatchedReplayTest.php) | Compare final rows and errors with the [independent SQL reference](../../src/StoredState/Tests/MappedTable/Sequential/README.md). |
 | Insert candidates satisfy required columns before conflict handling | [BatchedInsertCandidateTest](../../src/StoredState/Tests/MappedTable/BatchedInsertCandidateTest.php) | Inserts, upserts and insert-if-absent on present and missing keys, defaults and creation-only fields. |
 | Column operations use declared inputs and bind expressions on both adapters | [ColumnOperationTest](../../src/StoredState/Tests/MappedTable/ColumnOperationTest.php) | References, detached operands, nested inputs, invalid operations and optional merging. |
-| Batched updates affect only rows present at their step and preserve condition inputs | [BatchedCompositionTest](../../src/StoredState/Tests/MappedTable/BatchedCompositionTest.php) | Mixed updates, intermediate overflow, snapshots, lists and nested conditions in the buffer and after flush. |
+| Batched updates affect only rows present at their step and preserve condition inputs | [BatchedCompositionTest](../../src/StoredState/Tests/MappedTable/BatchedCompositionTest.php) | Mixed updates, merged and separate range checks, snapshots, lists and nested conditions in the buffer and after flush. |
 | Writes have distinct insert, update, upsert, replacement and deletion semantics | [WriteSemanticsTest](../../src/StoredState/Tests/MappedTable/WriteSemanticsTest.php) | Preservation of unspecified values, conflicts, multiple deletions, replacement expectations, cancellation and merging. |
 | Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions and first-expectation retention. |
 | Reconciliation sets membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |

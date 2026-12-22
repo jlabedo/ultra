@@ -7,17 +7,50 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\Column;
 use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\TableDefinition;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
 final class BatchedCompositionTest extends RowSetTestCase
 {
+    #[DataProvider('backends')]
+    public function test_a_merged_map_reads_all_columns_before_any_of_its_assignments(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $row = $fixture->rows->withKey('a');
+        $row->insert(['status' => 'draft', 'note' => null]);
+        $row->update(['status' => 'ready', 'note' => Column::ref('status')]);
+
+        $expected = ['status' => 'ready', 'note' => 'draft'];
+        static::assertCount(1, $fixture->rows->updatePlan()->ordered);
+        static::assertSame($expected, $row->get(array_keys($expected)));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('a', array_keys($expected)));
+    }
+
+    public function test_a_condition_on_a_timestamp_reads_the_value_rounded_by_postgres(): void
+    {
+        $fixture = $this->fixture('postgres', columnTypes: ['recorded' => 'timestamp(0)'], batched: true);
+        $row = $fixture->rows->withKey('a');
+        $row->insert(['recorded' => '2026-01-01 10:00:00.123', 'active' => false]);
+        $row->update(new RowChanges()->set(
+            'active',
+            true,
+            when: RowCondition::equals('recorded', '2026-01-01 10:00:00'),
+        ));
+
+        $fixture->flush();
+        static::assertSame(['active' => true], $fixture->stored('a', ['active']));
+    }
+
     #[DataProvider('backends')]
     public function test_interleaved_upserts_combine_assignments_and_increments_with_constant_defaults(string $backend): void
     {
@@ -114,7 +147,7 @@ final class BatchedCompositionTest extends RowSetTestCase
     }
 
     #[DataProvider('integerBounds')]
-    public function test_a_zero_net_change_still_checks_intermediate_integer_bounds(
+    public function test_merged_increments_apply_the_net_change_without_writing_an_overflowing_prefix(
         string $backend,
         string $method,
         string $column,
@@ -129,6 +162,51 @@ final class BatchedCompositionTest extends RowSetTestCase
             $row->{$method}(self::increments($column, $delta));
         }
 
+        static::assertCount(1, $fixture->rows->updatePlan()->ordered);
+        static::assertSame($initial, $row->get(array_keys($initial)));
+        $fixture->flush();
+        static::assertSame($initial, $fixture->stored('row', array_keys($initial)));
+    }
+
+    /** @return iterable<string, array{string, string, string, int, bool}> */
+    public static function overflows(): iterable
+    {
+        foreach (self::integerBounds() as $name => $case) {
+            yield "$name merged final overflow" => [...$case, true];
+            yield "$name separate intermediate overflow" => [...$case, false];
+        }
+    }
+
+    #[DataProvider('overflows')]
+    public function test_every_written_counter_must_fit_the_column(
+        string $backend,
+        string $method,
+        string $column,
+        int $limit,
+        bool $mergeWrites,
+    ): void {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->adapter->compileRowSet(
+            new TableDefinition(
+                $fixture->tableName,
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('units', type: 'integer'),
+                    new ColumnDefinition('event_count', type: 'bigint'),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping(mergeWrites: $mergeWrites)],
+            ),
+        )();
+        $sign = $limit <=> 0;
+        $initial = [$column => $limit - $sign] + ['units' => 0, 'event_count' => 0];
+        $fixture->seed(['id' => 'row'] + $initial);
+        $row = $rows->withKey('row');
+        $deltas = $mergeWrites ? [-$sign, 3 * $sign] : [-$sign, 3 * $sign, -3 * $sign, $sign];
+        foreach ($deltas as $delta) {
+            $row->{$method}(self::increments($column, $delta));
+        }
+
         $error = 'units' === $column ? \InvalidArgumentException::class : \OverflowException::class;
         try {
             $row->get([$column]);
@@ -137,8 +215,8 @@ final class BatchedCompositionTest extends RowSetTestCase
             static::assertInstanceOf($error, $e);
         }
         try {
-            $fixture->flush();
-            static::fail('The net change must not hide an overflowing intermediate value.');
+            $fixture->flush($rows);
+            static::fail('The value written to storage exceeds the column range.');
         } catch (DriverException $e) {
             static::assertSame('postgres', $backend);
             static::assertSame('22003', $e->getSQLState());

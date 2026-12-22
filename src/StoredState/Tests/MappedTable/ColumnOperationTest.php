@@ -6,6 +6,7 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\AppendJsonValue;
 use Ultra\MappedTable\Column;
 use Ultra\MappedTable\ColumnOperation;
 use Ultra\MappedTable\Increment;
@@ -77,7 +78,7 @@ final class ColumnOperationTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_a_non_mergeable_operation_keeps_each_execution(string $backend): void
+    public function test_an_operation_without_a_merge_rule_keeps_each_execution_on_unknown_inputs(string $backend): void
     {
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'a', 'units' => 2, 'event_count' => 0]);
@@ -87,6 +88,74 @@ final class ColumnOperationTest extends RowSetTestCase
         static::assertCount(2, $fixture->rows->updatePlan()->rowUpdates);
         $fixture->flush();
         static::assertSame(['units' => 16], $fixture->stored('a', ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_known_inputs_reduce_custom_and_json_operations_to_final_assignments(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->rows;
+        foreach (['ordered', 'separate'] as $id) {
+            $fixture->seed(['id' => $id, 'units' => 3, 'event_count' => 0]);
+        }
+        $rows->withKey('ordered')->update(
+            new RowChanges()
+                ->set('units', 10)
+                ->apply('units', new Square())
+                ->set('payload', [1])
+                ->appendJsonValue('payload', 2),
+        );
+        $row = $rows->withKey('separate');
+        $row->update(['units' => 10, 'payload' => [1]]);
+        $row->update(['units' => new Square(), 'payload' => new AppendJsonValue(2)]);
+
+        $expected = ['units' => 100, 'payload' => [1, 2]];
+        $writes = $rows->updatePlan()->rowUpdates;
+        static::assertCount(2, $writes);
+        foreach ($writes as $write) {
+            static::assertEquals($expected, $write->setColumns);
+        }
+        $fixture->flush();
+        foreach (['ordered', 'separate'] as $id) {
+            static::assertSame($expected, $fixture->stored($id, array_keys($expected)));
+        }
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_known_target_does_not_freeze_a_stored_condition_or_operand(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a', 'units' => 3, 'event_count' => 11, 'status' => 'pending']);
+        $row = $fixture->rows->withKey('a');
+        $row->update(['units' => 10]);
+        $row->update(
+            new RowChanges()
+                ->apply('units', new Maximum(Column::ref('event_count')), when: RowCondition::equals('status', 'ready'))
+                ->set('event_count', Column::ref('units'))
+                ->apply('units', new Square()),
+        );
+        $columns = ['units', 'event_count'];
+        static::assertSame(['units' => 100, 'event_count' => 10], $row->get($columns));
+
+        $fixture->seed(['id' => 'a', 'units' => 3, 'event_count' => 12, 'status' => 'ready']);
+        $fixture->flush();
+        static::assertSame(['units' => 144, 'event_count' => 12], $fixture->stored('a', $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_missing_row_skips_even_a_known_computation_that_would_overflow(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $rows = $fixture->rows;
+        $rows->withKey('ordered')->update(new RowChanges()->set('units', 65_536)->apply('units', new Square()));
+        $row = $rows->withKey('separate');
+        $row->update(['units' => 65_536]);
+        $row->update(['units' => new Square()]);
+
+        static::assertSame([null, null], $rows->getMany(['ordered', 'separate'], ['units']));
+        $fixture->flush();
+        static::assertFalse($fixture->stored('ordered', ['units']));
+        static::assertFalse($fixture->stored('separate', ['units']));
     }
 
     #[DataProvider('backends')]

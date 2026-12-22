@@ -6,9 +6,8 @@ This note records why the design separates a sequence of instructions from calcu
 ## Why keep the journal
 
 Consider a row that was present before the batch. A strict insert followed by a delete fails at
-the insert. Collapsing the pair into a deletion loses the unique violation. Similarly, two
-opposite increments can overflow the column on the first update even when the final sum fits.
-Executing the writes in order keeps the failure and lets the surrounding transaction roll back.
+the insert. Collapsing the pair into a deletion loses the unique violation. Keeping the insert
+in the journal preserves the failure and lets the surrounding transaction roll back.
 
 A [BatchedRowSet](../../src/StoredState/MappedTable/BatchedRowSet.php) stores an ordered plan.
 A separate [per-key index](../../src/StoredState/MappedTable/Buffer/BatchedRowUpdate.php) can drop
@@ -37,17 +36,22 @@ or the rest of the row through the operation interface.
 The [write merger](../../src/StoredState/MappedTable/Plan/BatchedWriteMerger.php) combines
 compatible instructions before the adapter sees them. Replacing an immutable plan entry in
 both the journal and the per-key index leaves earlier snapshots intact. Each key remembers its
-latest journal position. Independent scalar assignments and increments can reuse a position
+latest journal position. Independent assignments and increments can reuse a position
 until the mode changes or an intervening operation needs to see each step. Membership cleanup
 always ends a run. Constraints that can inspect intermediate values disable this optimization.
 
-For relative increments the [range](../../src/StoredState/MappedTable/Plan/IncrementRange.php)
-stores the total and the two extreme partial sums, including zero. For any starting counter,
-every sum fits the column exactly when both extremes fit. For example, `+2, -5, +4, -1`
-visits offsets `2, -3, 1, 0`. Visiting `-3, 2, 0` checks the same bounds and yields the
-same result. A monotone run needs only its total. An upsert must also keep a valid insert
-candidate at each step, even on conflict. If a necessary delta cannot be represented, the
-journal keeps separate instructions.
+When all inputs are known, a [column expression](../../src/StoredState/MappedTable/Plan/ColumnExpression.php)
+can produce a literal. Setting a counter to ten and incrementing it ten times then binds twenty.
+Across instructions, the merger evaluates all assignments against the same snapshot of the
+preceding literals. If evaluation fails, the expression stays in the plan. The update may
+match no row. A strict insert still checks absence even when it absorbs a later update.
+
+With an unknown base, [Increment](../../src/StoredState/MappedTable/Increment.php) combines
+deltas when their sum fits a PHP integer. For example, `+2, -5, +4, -1` becomes `+0`.
+The result matches every successful sequential execution. An intermediate integer overflow
+can disappear because the database checks only the retained sums. An upsert must also keep
+a valid insert candidate, even on conflict. Callers that need every individual range check
+can [disable merging across calls](../stored-state/mapped-table.md#merging-repeated-writes).
 
 Applications can supply a [merge rule](../stored-state/mapped-table.md#custom-column-operations)
 for calculations on one column. They own the equivalence of the two evaluations, including

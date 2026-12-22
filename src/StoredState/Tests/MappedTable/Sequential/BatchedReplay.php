@@ -45,7 +45,7 @@ final readonly class BatchedReplay
      * @param list<Step> $steps
      * @return Result
      */
-    public function run(array $initial, array $steps): array
+    public function run(array $initial, array $steps, bool $mergeWrites = true): array
     {
         $owned = array_any($steps, static fn(array $s): bool => 'reconcile' === $s[0] && null !== $s[1]);
         $table = new TableDefinition(
@@ -62,6 +62,7 @@ final readonly class BatchedReplay
             attributes: [new BatchedRowMapping(
                 ownerColumns: $owned ? ['owner'] : [],
                 singleWriter: $this->singleWriter,
+                mergeWrites: $mergeWrites,
             )],
         );
 

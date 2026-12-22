@@ -46,13 +46,15 @@ final readonly class RowUpdatePlan
 
     /**
      * @internal
+     * @param array<string, mixed> $setColumns
      * @param array<string, int> $increments
      * @param array<string, ColumnExpression> $expressions
-     * @param array<string, int> $initialValues
+     * @param array<string, mixed> $initialValues
      */
-    public function withOperations(array $increments, array $expressions, array $initialValues): self
+    public function withOperations(array $setColumns, array $increments, array $expressions, array $initialValues): self
     {
         return clone($this, [
+            'setColumns' => $setColumns,
             'increments' => $increments,
             'expressions' => $expressions,
             'initialValues' => $initialValues,

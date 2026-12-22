@@ -65,12 +65,12 @@ final class BatchedWrite
         $updates = [];
         $candidate = [] === $initial ? $key->values : $key->values + $initial;
         foreach ($this->expressions as $column => $expression) {
-            $literal = $expression->literalValue();
+            $literal = $expression->knownValue();
             if ([] !== $literal) {
                 $sets[$column] = $literal[0];
                 continue;
             }
-            $delta = $expression->relativeIncrements()?->singleDelta();
+            $delta = $expression->relativeIncrement();
             if (null !== $delta) {
                 if (!isset($initial[$column])) {
                     $increments[$column] = $delta;

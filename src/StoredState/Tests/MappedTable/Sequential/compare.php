@@ -21,17 +21,21 @@ $candidates = $export
     ];
 $differences = array_fill_keys(array_keys($candidates), 0);
 $count = 0;
-foreach (Scenarios::all() as $name => [$seed, $steps]) {
+foreach (Scenarios::all() as $name => $scenario) {
     ++$count;
+    [$seed, $steps] = $scenario;
     $expected = $reference->run($seed, $steps);
     if ($export) {
+        $mergeWrites = $scenario['mergeWrites'] ?? true;
         echo
-            json_encode(compact('name', 'seed', 'steps', 'expected'), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)
-                . "\n";
+            json_encode(
+                compact('name', 'seed', 'steps', 'mergeWrites', 'expected'),
+                JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION,
+            ) . "\n";
         continue;
     }
     foreach ($candidates as $backend => $candidate) {
-        $actual = $candidate->run($seed, $steps);
+        $actual = $candidate->run(...$scenario);
         if ($reference->matches($expected, $actual)) {
             continue;
         }

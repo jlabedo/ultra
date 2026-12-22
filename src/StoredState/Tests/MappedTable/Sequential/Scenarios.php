@@ -7,7 +7,7 @@ namespace Ultra\MappedTable\Tests\Sequential;
 /**
  * @phpstan-import-type Step from SequentialPostgres
  * @phpstan-import-type Row from SequentialPostgres
- * @phpstan-type Scenario array{list<Row>, list<Step>}
+ * @phpstan-type Scenario array{list<Row>, list<Step>, mergeWrites?: false}
  */
 final class Scenarios
 {
@@ -173,8 +173,24 @@ final class Scenarios
                     ['increment', $key, 2 * $sign],
                     ['increment', $key, -4 * $sign],
                 ],
+                'mergeWrites' => false,
+            ];
+            yield "final overflow after mixed increments ($sign)" => [
+                [self::ROW + ['units' => 2_147_483_646 * $sign]],
+                [
+                    ['increment', $key, -$sign],
+                    ['increment', $key, 4 * $sign],
+                ],
             ];
         }
+        yield 'a condition needs the overflowing intermediate value' => [
+            [self::ROW + ['units' => 2_147_483_647]],
+            [
+                ['increment', $key, 1],
+                ['update', $key, ['note' => 'seen'], ['units', 'atLeast', 0]],
+                ['increment', $key, -1],
+            ],
+        ];
     }
 
     /** @return iterable<string, Scenario> */
@@ -187,6 +203,7 @@ final class Scenarios
                 ['increment', $key, 1],
                 ['increment', $key, -1],
             ],
+            'mergeWrites' => false,
         ];
         yield 'large delta with valid result' => [
             [self::ROW + ['units' => -1]],
