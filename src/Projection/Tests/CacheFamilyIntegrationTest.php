@@ -24,6 +24,7 @@ use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\Container\ContainerExtension;
 use Ultra\Projection\Attribute\Projection;
 use Ultra\Projection\Attribute\ProjectionHandler;
+use Ultra\Projection\ProjectionRefresh;
 use Ultra\Projection\Tests\Support\BufferedProjectionRows;
 use Ultra\Projection\Tests\Support\ProjectionTestCase;
 use Ultra\Projection\Tests\Support\RunnerCourseCreated;
@@ -36,6 +37,44 @@ require_once __DIR__ . '/Support/ProjectionFixtures.php';
 
 final class CacheFamilyIntegrationTest extends ProjectionTestCase
 {
+    #[DataProvider('backends')]
+    public function test_a_two_pass_backfill_loads_all_facts_before_refreshing_aggregates(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(CourseSource::class, CourseTotals::class, BufferedProjectionRows::class)
+            ->withAlias('projection', BufferedProjectionRows::class)
+            ->withAlias('totals', CourseTotals::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $rows = $container->get('projection');
+        $totals = $container->get('totals');
+        $count = (2 * ProjectionRefresh::DEFAULT_TRAVERSAL_BATCH_SIZE) + 2;
+        $fixture->store->append(array_map(
+            static fn(int $i) => self::courseCreatedEvent("C$i", "Course $i"),
+            range(1, $count),
+        ));
+        $container->projectionRefresh()->activate('course_source');
+
+        self::assertFalse($worker->processOne('totals'));
+        self::assertTrue($worker->processOne('course_source'));
+        self::assertSame(2, $worker->drain('course_source'));
+        self::assertCount($count, $rows->stored);
+        self::assertSame([], $totals->pages);
+        self::assertSame(2, $worker->drain('totals'));
+        self::assertSame(['[]', '[]'], $totals->pages);
+        self::assertSame([], $totals->batches);
+        self::assertFalse($worker->processOne());
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Unknown refresh family: missing');
+        $worker->drain('missing');
+    }
+
     #[DataProvider('backends')]
     public function test_a_projection_worker_refreshes_synchronous_children_and_records_the_others(string $backend): void
     {
@@ -100,11 +139,11 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
 
         $first = $invalidate('first');
         $second = $invalidate('second');
-        self::assertSame(0, $totals->lookups);
+        self::assertSame([], $totals->batches);
         self::assertTrue($worker->processOne());
         self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($second, 0));
         $during = $invalidate('during');
-        self::assertSame(1, $totals->lookups);
+        self::assertSame([], $totals->batches);
         self::assertTrue($worker->processOne());
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($first, 0));
         self::assertSame(RefreshWaitResult::Reached, $tracking->await($second, 0));
@@ -318,9 +357,9 @@ final readonly class RegionChanged
 }
 
 #[CacheFamily('totals', initialTraversal: true)]
+#[RefreshOn(CourseChanged::class, by: 'id')]
 final class CourseTotals extends CourseSearch implements Traversal
 {
-    public int $lookups = 0;
     /** @var list<string> */
     public array $pages = [];
 
@@ -333,18 +372,6 @@ final class CourseTotals extends CourseSearch implements Traversal
         foreach ($tags as $tag) {
             yield RefreshTarget::scope([], $tag->region);
             yield RefreshTarget::scope([$tag->region], $tag->region);
-        }
-    }
-
-    /** @param list<CourseChanged> $tags
-     * @return iterable<RefreshTarget>
-     */
-    #[Route(CourseChanged::class, key: [])]
-    public function route(array $tags): iterable
-    {
-        ++$this->lookups;
-        foreach ($tags as $tag) {
-            yield RefreshTarget::scope([], $tag->id);
         }
     }
 

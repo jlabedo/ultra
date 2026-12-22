@@ -25,17 +25,22 @@ final readonly class InMemoryProjectionRefresh extends ProjectionRefresh
         parent::__construct($memory, $transactions, $events, $catalog);
     }
 
-    public function processOne(): bool
+    public function processOne(?string $family = null): bool
     {
-        return $this->memory->processOne(
-            $this->handlers($this->catalog->definitions(enabledOnly: true)) + $this->families,
-        );
+        $handlers = $this->handlers($this->catalog->definitions(enabledOnly: true)) + $this->families;
+        if (null === $family) {
+            return $this->memory->processOne($handlers);
+        }
+        if (!isset($handlers[$family])) {
+            throw new \LogicException("Unknown refresh family: {$family}");
+        }
+        return $this->memory->processOne([$family => $handlers[$family]]);
     }
 
-    public function drain(): int
+    public function drain(?string $family = null): int
     {
         $count = 0;
-        while ($this->processOne()) {
+        while ($this->processOne($family)) {
             ++$count;
         }
         return $count;

@@ -265,7 +265,7 @@ for a new read model over existing history.
 
 ## In-memory execution
 
-`InMemoryProjectionImplementation` uses the session’s in-memory work store. With a SQL event store, the application unit of work starts the shared in-memory transaction before SQL writes so a rollback also discards pending refresh requests. Call `ultra.projection.refresh.consumer`’s `processOne()` or `drain()` to run scheduled batches. Sharing an `InMemoryStorage` preserves cursors and pending work across container reboots in the same process. See the [test profile](../testing/in-memory.md#running-projection-workers).
+`InMemoryProjectionImplementation` uses the session’s in-memory work store. With a SQL event store, the application unit of work starts the shared in-memory transaction before SQL writes so a rollback also discards pending refresh requests. Call `ultra.projection.refresh.consumer`’s `processOne()` or `drain()` to run scheduled batches. Pass a projection name or cache family to either method to restrict execution, for example during a [two-pass backfill](../cache-refresh/README.md#build-aggregates-after-a-backfill). Sharing an `InMemoryStorage` preserves cursors and pending work across container reboots in the same process. See the [test profile](../testing/in-memory.md#running-projection-workers).
 
 ## Partition ordering
 

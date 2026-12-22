@@ -37,9 +37,6 @@ final class PendingTags
             }
             $cache->pending()->producing($route->family, static function () use ($route, $values, &$targets): void {
                 foreach ($route->targets($values) as $target) {
-                    if (null !== $route->fixedInstance && $route->fixedInstance->key !== $target->key) {
-                        throw new \LogicException('Route returned a different instance than its declared key.');
-                    }
                     $targets[$route->family][$target->key] ??= ['route' => $route, 'scopes' => [], 'traverse' => false];
                     if (null === $target->scope) {
                         $targets[$route->family][$target->key]['traverse'] = true;

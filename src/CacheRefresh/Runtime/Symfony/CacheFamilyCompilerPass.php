@@ -15,7 +15,6 @@ use Ultra\CacheRefresh\Attribute\Route;
 use Ultra\CacheRefresh\CacheRefresh;
 use Ultra\CacheRefresh\Invalidations;
 use Ultra\CacheRefresh\RefreshRoute;
-use Ultra\CacheRefresh\RefreshTarget;
 use Ultra\CacheRefresh\TargetedRefresh;
 use Ultra\CacheRefresh\Traversal;
 
@@ -104,18 +103,16 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                         'RefreshOn requires a targeted handler and a public string or Stringable identifier.',
                     );
                 }
-                $subscriptions[] = [$on->tag, $on->by, null, '[]'];
+                $subscriptions[] = [$on->tag, $on->by, null];
             }
             foreach ($type->getMethods() as $method) {
                 foreach ($method->getAttributes(Route::class) as $route) {
-                    $subscription = $route->newInstance();
-                    $tag = $subscription->tag;
+                    $tag = $route->newInstance()->tag;
                     self::validateRoute($method, new \ReflectionClass($tag));
-                    $key = null === $subscription->key ? null : RefreshTarget::traversal($subscription->key)->key;
-                    $subscriptions[] = [$tag, null, $method->name, $key];
+                    $subscriptions[] = [$tag, null, $method->name];
                 }
             }
-            foreach ($subscriptions as [$tag, $by, $method, $key]) {
+            foreach ($subscriptions as [$tag, $by, $method]) {
                 $consumers[$tag][] = $family->name;
                 $routes[$tag][] = new Definition(RefreshRoute::class, [
                     $family->name,
@@ -124,7 +121,6 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                     $by,
                     $method,
                     $family->initialTraversal,
-                    $key,
                 ]);
             }
         }

@@ -134,17 +134,10 @@ wait for an upstream checkpoint.
 
 ```php
 #[CacheFamily('course_totals', initialTraversal: true)]
+#[RefreshOn(CourseChanged::class, by: 'courseId')]
 final readonly class CourseTotals implements RefreshWork
 {
     public function __construct(private CourseFacts $facts) {}
-
-    #[Route(CourseChanged::class, key: [])]
-    public function affectedCourses(array $tags): iterable
-    {
-        foreach ($tags as $tag) {
-            yield RefreshTarget::scope([], $tag->courseId);
-        }
-    }
 
     public function traverse(TraversalContext $pass): TraversalResult
     {
@@ -160,10 +153,23 @@ final readonly class CourseTotals implements RefreshWork
 }
 ```
 
-Declare `key: []` when every batch targets the single instance, or supply another
-fixed list of strings. Ultra can then skip the route lookup while the first pass
-is pending. `RefreshOn` already implies `[]`. Omit `key` for conditional routes or
-dynamic keys. Ultra runs those lookups and applies the policy per returned instance.
+Use `RefreshOn` when the tag contains the scope identifier. Ultra can skip building
+scope requests while the initial pass is pending. For conditional lookups or
+multiple instances, use `Route`. Ultra calls the method to discover the affected
+instances and applies the policy to each one.
+
+With PostgreSQL's `RefreshWorker` or the in-memory `ultra.projection.refresh.consumer`,
+restrict the first pass to the source projection. Keep other workers from processing
+the aggregate family during the import.
+
+```php
+$worker->drain('course_source');
+$worker->drain('course_totals');
+```
+
+This example assumes a single worker and a successful source replay. On PostgreSQL,
+check for deferred retries and locked work before starting the second pass.
+`drain()` stops when no eligible batch is available.
 
 The first typed invalidation registers the instance and schedules one traversal.
 Before the worker reserves it, further invalidations share that request and their

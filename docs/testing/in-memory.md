@@ -123,7 +123,9 @@ container. Inject `Ultra\CacheRefresh\CacheRefresh` to schedule application refr
 [receipts](../cache-refresh/README.md#waiting-for-your-own-writes). Producers and projections use
 the same backend, which supplies the tracker. A test worker can inject `InMemoryCacheRefresh` and call
 `processOne($families)` with its application refresh handlers. The projection consumer processes
-its own configured families.
+its own configured families. Pass an enabled projection name or cache family to
+`processOne($family)` or `drain($family)` to leave other work queued. An unknown
+or disabled name raises `LogicException`.
 
 ## Projection isolation
 

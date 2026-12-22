@@ -17,9 +17,8 @@ final readonly class RefreshRoute
         public ?string $by,
         private ?string $method,
         public bool $initialTraversal = false,
-        ?string $fixedKey = null,
     ) {
-        $this->fixedInstance = null === $fixedKey ? null : new RefreshInstance($family, $fixedKey);
+        $this->fixedInstance = null === $by ? null : new RefreshInstance($family);
     }
 
     /** @param non-empty-list<string|object> $inputs
