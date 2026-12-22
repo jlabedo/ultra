@@ -184,9 +184,10 @@ Use the EventStore history as the source for replay. A projection can read its o
 model while applying events. Reserve writes to that model for the projection and use a
 separate read interface for application queries.
 
-A projection can opt into [single-writer mapped row sets](../stored-state/mapped-table.md#single-writer-mode)
-when its deployment serializes writes to the table, including replay and worker takeover.
-Different partitions can be written concurrently by synchronous appends.
+Batched row sets group independent writes automatically. Different partitions can be written
+concurrently by synchronous appends. If partitions share totals or owner collections, coordinate
+[concurrent projection writes](../stored-state/mapped-table.md#concurrent-projection-writes)
+across workers, replay and worker takeover.
 
 PostgreSQL participants must use the worker's connection. Symfony checks direct connection
 references on the built-in PostgreSQL adapters. Custom factories and supplied instances must

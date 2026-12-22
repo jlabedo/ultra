@@ -5,7 +5,7 @@ flushes them through one adapter on one storage resource.
 
 | Schema attribute | Shared service | Handle returned by `withKey()` | Use for |
 | --- | --- | --- | --- |
-| `BatchedRowMapping` | `BatchedRowSet` | `BatchedRowHandle` | Projections that compose writes without first reading a row. Only this model accepts `singleWriter`. |
+| `BatchedRowMapping` | `BatchedRowSet` | `BatchedRowHandle` | Projections that compose writes without first reading a row. See [concurrent projection writes](#concurrent-projection-writes). |
 | `OptimisticRowMapping` | `OptimisticRowSet` | `OptimisticRowHandle` | Decisions based on observed data, StateStore and query guards. Only this model accepts `protectAbsentKeys`. |
 
 Both models support `get()`, `getMany()`, owner reads, reconciliation, inserts, upserts, updates
@@ -48,7 +48,7 @@ $visible = $lines->rowsForOwner($owner, ['sku', 'quantity']);
 ```
 
 Preparation validates the rows without reading storage. At this point in the sequence, reconciliation
-deletes unlisted keys of that owner, then upserts the supplied rows in input order. Repeated keys
+deletes unlisted keys of that owner, then applies the supplied upserts. Repeated keys
 receive successive upserts. Retained rows keep unspecified columns. An empty list clears the
 collection. Reintroducing an excluded key with `insertIfAbsent()` creates a fresh row, including when
 the excluded row was committed just before flush. Other owners are unaffected.
@@ -310,8 +310,10 @@ update and delete predicates in the writes. The adapter then uses two phases.
    cleanup. For batched rows, run the leading sequence of deletes and cleanups, stopping at the first
    insert, upsert or update.
 2. Visit parents before children. Apply remaining optimistic writes and replay each remaining batched
-   sequence in [plan order](#merging-repeated-writes), including later deletes and cleanups.
+   sequence, including later deletes and cleanups. Within a phase, independent batched entries
+   can [share a statement](#statement-batching) across intervening writes to other rows.
 
+With only one pending batched table, the adapter can process the entire journal in one phase.
 An empty reconciliation requests cleanup even when no child row is buffered. When a parent must be
 deleted after its children, submit the child deletions first in the child row set or use separate
 flushes in the same transaction. The coordinator preserves the order of dependent instructions within each batched
@@ -512,8 +514,10 @@ integer, the row set keeps separate additions to preserve precision.
 
 The compiler disables merging across instructions for declared checks, column constraints,
 unique, partial or raw indexes, row policies, row-level security and mutable primary or foreign
-keys. A foreign key referencing the same table also disables merging if it cascades deletes
-or the table declares a column default. Set
+keys. A foreign key referencing the same table also disables merging because one row can
+require a parent created earlier in the batch. When a table has a primary key, extending it
+with extra mapped key columns also disables merging. Two such keys could otherwise compete
+for the same primary key value. Set
 `attributes: [new BatchedRowMapping(mergeWrites: false)]` when triggers, constraints outside
 the definition or concurrent writers must observe each intermediate write, or when every
 instruction must run its own checks. Submit each step as a separate call.
@@ -888,7 +892,7 @@ The immutable types under `Ultra\MappedTable\Plan` describe the row operations a
 Optimistic row sets sort their plans by key. Each membership entry carries its owner key (or
 `null` for the whole table), expected and ignored keys, and final retained keys when reconciled.
 A batched `RowSetUpdatePlan` carries a [compacted journal](#merging-repeated-writes) in `ordered`.
-Replay those row and membership entries in the order given. A membership entry removes unlisted keys at that point. Each supplied row
+The journal describes the logical order of changes. A membership entry removes unlisted keys at that point. Each supplied row
 follows as an upsert. The `rowUpdates` and `memberships` lists alone lose this interleaving.
 
 Row plans carry relative deltas in `increments` and absolute assignments in `setColumns`.
@@ -990,16 +994,26 @@ For `date` keys, keep the connection's `DateStyle` set to `ISO`, the PostgreSQL 
 ### Concurrent membership checks
 
 The Postgres adapter checks expected column values with `IS NOT DISTINCT FROM`, so `null` expectations are handled correctly.
-In the default multi-writer mode, row-set key expectations acquire transaction-scoped advisory locks.
+Optimistic row-set key expectations acquire transaction-scoped advisory locks.
 For owner-scoped expectations, PostgreSQL handles up to 256 owners per batch, subject to the bind parameter
 limit. It first acquires the owner locks in plan order, then reads the complete row keys for those owners
 in a separate statement. Under `READ COMMITTED` the read takes its snapshot after any wait for those locks.
 
 ### Statement batching
 
-After [in-memory merging](#merging-repeated-writes), both PostgreSQL writer modes group consecutive,
-compatible plan entries addressing distinct physical keys. A repeated key in the plan starts another statement.
-A cleanup separates the surrounding writes. Compatible literal or simple increment upserts
+After [in-memory merging](#merging-repeated-writes), PostgreSQL can group independent batched
+writes by SQL shape within a flush phase. For example, an update of the status on A, an increment
+on B and an update of the status on C can run as two statements. A later write to B must run
+after B's increment, even if an earlier statement would accept its columns. Supplying the same
+columns in a different order does not by itself split a batched statement.
+
+Optimistic writes group only consecutive entries in the sorted plan. Batched writes also use
+consecutive grouping when merging is disabled, the mapping has a scope, or the table has
+a [default that the mapping cannot resolve](#merging-repeated-writes). This preserves the order
+of scope checks and generated values such as sequence numbers. Each statement targets a physical
+key at most once.
+
+Compatible literal or simple increment upserts
 can share a statement. Computed upserts on distinct keys can share one `ON CONFLICT` when
 the SQL and all bound operands of the conflict calculation are identical. Each row still has
 its own insert candidate. Scoped computed upserts execute individually so a scope conflict
@@ -1018,9 +1032,8 @@ Shared calculations can be reused within one assignment. Expressions that may fa
 raises `LengthException` after 65,535 expanded nodes per assignment to bound that cost.
 PostgreSQL also imposes its own limits on statement depth and bound parameters.
 
-Consecutive updates with the same ordered lists of written and expected columns and the same SQL
-expression shapes can share a statement. A change of shape starts a separate batch.
-Consecutive inserts can share a statement across different column lists. PostgreSQL uses `DEFAULT` for
+Updates must agree on written columns, expectations and SQL expression shapes.
+Inserts can share a statement across different column lists. PostgreSQL uses `DEFAULT` for
 columns omitted by a row, and binds an explicit `null` as SQL `NULL`. Batches with different column lists
 contain up to 256 inserts, subject to the bind parameter limit.
 Explicit deletes share a statement even when their expectations compare different columns. Each row
@@ -1036,6 +1049,9 @@ Column precision and length still apply when PostgreSQL assigns the result to th
 
 Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
 complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
+When the mapping permits reordering, cleanups for distinct owners can precede their combined upserts.
+If a cleanup depends on an earlier write to that owner, the adapter keeps the cleanup in place.
+A whole-table cleanup always separates the surrounding writes.
 
 A mismatch on a write that requires a particular row count raises `ConcurrencyException`.
 Zero affected rows are valid for batched updates and deletes. Roll back the transaction on
@@ -1064,20 +1080,23 @@ for inspection. Optimistic row sets in a coordinated unit of work can participat
 replays the recorded queries before checking and applying the writes. The persistence locks described above
 are managed by the adapter.
 
-### Single-writer mode
+### Concurrent projection writes
 
-When the application serializes all writes to the PostgreSQL table, declare
-`attributes: [new BatchedRowMapping(singleWriter: true)]` on its `TableDefinition`.
-Manual assembly and Symfony use the same setting.
+`BatchedRowMapping` has no `singleWriter` option. Remove that argument when migrating.
+Batched writes preserve dependencies within the journal and use [statement batching](#statement-batching)
+without sorting the table's writes to coordinate lock acquisition with other transactions.
+The same transaction requirement and strict insert checks apply to retained instructions.
 
-PostgreSQL can group consecutive compatible writes even when callers supply their columns in a
-different order. It retains the [same batching limits](#statement-batching), instruction order,
-transaction requirement and strict insert checks for retained instructions. Repeated keys remaining after merging start another statement.
-Optimistic tables in the same unit of work keep their usual checks and locks. In-memory row sets
-accept the same definition and use their usual execution path.
+The application owns coordination between writers, including replay, cleanup and direct SQL.
+Parallel workers can write disjoint keys. If two partitions can update the same totals or
+reconcile the same collection, serialize the conflicting work or handle deadlocks by retrying
+the entire transaction from fresh state. Disabling merging preserves individual instructions
+but does not impose a common lock order. When triggers or undeclared constraints depend on
+separate SQL statements, use separate flushes in one transaction.
 
-The caller owns writer exclusivity for the full read and write operation, including direct SQL, other
-coordinators and maintenance operations. Use the default mode when writes to the table can overlap.
+Optimistic tables keep their sorted plans, expectations and locks in the same unit of work.
+[Ordered flush](../adr/0003-defer-transactions-to-ordered-flush.md) reduces deadlock risk,
+but concurrent transactions can still deadlock.
 
 ### Column types
 
@@ -1190,9 +1209,8 @@ and transaction calls in order, with each bound value and its driver type. The s
 line breaks to the parameterized SQL for readability. Fixture setup, verification queries and elapsed times
 are outside the snapshot. The tests also check the rows persisted or restored by the transaction.
 The cases cover ordinary inserts, upserts, assignments, increments, deletes, JSONB edits and rollback
-after an optimistic conflict. Compare the [default](../../src/StoredState/Tests/MappedTable/Snapshots/conditional-updates.default.sql.txt)
-and [single-writer](../../src/StoredState/Tests/MappedTable/Snapshots/conditional-updates.single-writer.sql.txt)
-conditional updates. Each preserves the intervening batch of increments.
+after an optimistic conflict. The [conditional updates](../../src/StoredState/Tests/MappedTable/Snapshots/conditional-updates.sql.txt)
+show how compatible updates share a statement across increments on independent keys.
 
 After an intentional change to the flush SQL, regenerate the snapshots against the development database
 and review the diff.
@@ -1238,7 +1256,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, canonical integer and date addresses, distinct UTF-8 spellings and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
 | Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
-| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Compacted increments, shared calculations, array parameters, single-writer batching, optimistic observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
+| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Compacted increments, shared calculations, array parameters, grouping across independent keys, optimistic observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
 
 Add or change a case in the suite owning its guarantee. A new file needs a distinct guarantee, rather than a
 new implementation class. Use another dataset for a different input or failure mode of the same guarantee;

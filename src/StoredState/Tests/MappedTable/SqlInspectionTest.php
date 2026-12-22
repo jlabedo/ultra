@@ -34,6 +34,7 @@ use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyAction;
 use Ultra\Schema\ForeignKeyDefinition;
+use Ultra\Schema\IndexDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SqlType;
 use Ultra\Schema\TableDefinition;
@@ -129,25 +130,23 @@ final class SqlInspectionTest extends TestCase
         static::assertCount(12, $this->trace->entries()[0]->parameters);
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_batched_flush_preserves_write_order_without_observation_locks(bool $singleWriter): void
+    public function test_batched_upserts_share_a_statement_without_sorting_keys_or_taking_observation_locks(): void
     {
-        $this->connection->executeStatement('CREATE TEMP TABLE single_writer_rows (id TEXT PRIMARY KEY, status TEXT)');
-        $this->connection->insert('single_writer_rows', ['id' => 'present', 'status' => 'ready']);
+        $this->connection->executeStatement('CREATE TEMP TABLE batched_rows (id TEXT PRIMARY KEY, status TEXT)');
+        $this->connection->insert('batched_rows', ['id' => 'present', 'status' => 'ready']);
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $rows = $adapter->compileRowSet(
             new TableDefinition(
-                'single_writer_rows',
+                'batched_rows',
                 columns: [
                     new ColumnDefinition('id', type: 'text'),
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
-        $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);
+        $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
 
         $rows->withKey('b')->upsert(['status' => 'second']);
         $rows->withKey('a')->upsert(['status' => 'first']);
@@ -167,15 +166,17 @@ final class SqlInspectionTest extends TestCase
         static::assertSame(['b', 'second', 'a', 'first'], array_values($upsert->parameters));
         static::assertSame(
             ['a' => 'first', 'b' => 'second', 'present' => 'ready'],
-            $this->connection->fetchAllKeyValue('SELECT id, status FROM single_writer_rows ORDER BY id'),
+            $this->connection->fetchAllKeyValue('SELECT id, status FROM batched_rows ORDER BY id'),
         );
         static::assertFalse($unit->hasPendingChanges());
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_interleaved_writes_never_move_to_an_earlier_batch(bool $singleWriter): void
-    {
+    #[TestWith([true, 4], 'combine independent keys by shape regardless of column order')]
+    #[TestWith([false, 8], 'retain the submission order when merging is disabled')]
+    public function test_interleaved_inserts_upserts_and_updates_respect_the_merge_policy(
+        bool $mergeWrites,
+        int $statements,
+    ): void {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE batched_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT, units INT NOT NULL DEFAULT 0)',
         );
@@ -191,10 +192,10 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('id', type: 'text'),
                     new ColumnDefinition('status', type: 'text', nullable: true),
                     new ColumnDefinition('note', type: 'text', nullable: true),
-                    new ColumnDefinition('units', type: 'integer'),
+                    new ColumnDefinition('units', type: 'integer', defaultExpression: '0'),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping(mergeWrites: $mergeWrites)],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
@@ -218,7 +219,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_filter(array_column($this->trace->entries(), 'sql'));
-        static::assertCount(8, $sql);
+        static::assertCount($statements, $sql);
         static::assertSame(
             [
                 ['a', 'updated-a',  'note-a', 0],
@@ -234,9 +235,7 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_upsert_batches_stop_at_repeated_keys_and_different_insert_only_columns(bool $singleWriter): void
+    public function test_upsert_batches_stop_at_repeated_keys_and_different_insert_only_columns(): void
     {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE counts (id TEXT PRIMARY KEY, label TEXT, note TEXT, units INT NOT NULL)',
@@ -252,7 +251,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['counts' => $rows], $adapter);
@@ -274,6 +273,102 @@ final class SqlInspectionTest extends TestCase
                 ['d', null,     'note', 5],
             ],
             $this->connection->fetchAllNumeric('SELECT id, label, note, units FROM counts ORDER BY id'),
+        );
+    }
+
+    public function test_an_update_cannot_join_a_batch_before_its_own_insert(): void
+    {
+        [$rows, $unit] = $this->stock();
+        $rows->withKey('a')->update(['units' => new Increment(1)]);
+        $rows->withKey('b')->insert(['units' => 10, 'event_count' => 1]);
+        $rows->withKey('c')->update(['units' => new Increment(2)]);
+        $rows->withKey('b')->update(['units' => new Increment(3)]);
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertSame(
+            ['a' => 21, 'b' => 13, 'c' => 32, 'd' => 40],
+            $this->connection->fetchAllKeyValue('SELECT id, units FROM stock ORDER BY id'),
+        );
+    }
+
+    public function test_splitting_an_absolute_update_batch_keeps_interleaved_increments_together(): void
+    {
+        [$rows, $unit] = $this->stock();
+        $this->connection->executeStatement('TRUNCATE stock');
+        $this->connection->executeStatement('INSERT INTO stock SELECT id::text, 0, 0 FROM generate_series(1, 514) id');
+        $this->trace->clear();
+
+        $expected = [];
+        for ($i = 1; $i <= 257; ++$i) {
+            $fields = ['units' => $i, 'event_count' => $i + 1];
+            $rows->withKey((string) ((2 * $i) - 1))->update($i % 2 ? $fields : array_reverse($fields));
+            $rows->withKey((string) (2 * $i))->update(['units' => new Increment(-$i)]);
+            $expected[] = [$i, $i + 1];
+            $expected[] = [-$i, 0];
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertCount(3, array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertSame(
+            $expected,
+            $this->connection->fetchAllNumeric('SELECT units, event_count FROM stock ORDER BY id::integer'),
+        );
+    }
+
+    public function test_a_change_of_mapped_key_can_reuse_a_primary_key_after_deletion(): void
+    {
+        $this->connection->executeStatement('CREATE TEMP TABLE editions (id INT PRIMARY KEY, version INT NOT NULL)');
+        $this->connection->executeStatement('INSERT INTO editions VALUES (1, 1)');
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'editions',
+                columns: [
+                    new ColumnDefinition('id', type: 'integer'),
+                    new ColumnDefinition('version', type: 'integer'),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping(key: ['id', 'version'])],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['editions' => $rows], $adapter);
+        $rows->withKey(['id' => 2, 'version' => 1])->insert();
+        $rows->withKey(['id' => 1, 'version' => 1])->delete();
+        $rows->withKey(['id' => 1, 'version' => 2])->insert();
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertSame(
+            [[1, 2], [2, 1]],
+            $this->connection->fetchAllNumeric('SELECT id, version FROM editions ORDER BY id'),
+        );
+    }
+
+    public function test_an_insert_waits_for_another_key_to_release_a_unique_value(): void
+    {
+        $this->connection->executeStatement('CREATE TEMP TABLE seats (id TEXT PRIMARY KEY, seat INT UNIQUE NOT NULL)');
+        $this->connection->executeStatement("INSERT INTO seats VALUES ('b', 1)");
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'seats',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('seat', type: 'integer'),
+                ],
+                primaryKey: ['id'],
+                indexes: [new IndexDefinition('seat_idx', columns: ['seat'], unique: true)],
+                attributes: [new BatchedRowMapping()],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['seats' => $rows], $adapter);
+        $rows->withKey('a')->insert(['seat' => 3]);
+        $rows->withKey('b')->update(['seat' => 2]);
+        $rows->withKey('c')->insert(['seat' => 1]);
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertSame(
+            ['a' => 3, 'b' => 2, 'c' => 1],
+            $this->connection->fetchAllKeyValue('SELECT id, seat FROM seats ORDER BY id'),
         );
     }
 
@@ -428,9 +523,7 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('plain-updates-increments-and-deletes');
     }
 
-    #[TestWith([false])]
-    #[TestWith([true])]
-    public function test_list_writes_and_creation_conditions_flush_without_reading_rows(bool $singleWriter): void
+    public function test_list_writes_and_creation_conditions_flush_without_reading_rows(): void
     {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE lists (id TEXT PRIMARY KEY, payload JSONB, status TEXT)',
@@ -445,7 +538,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('status', type: 'text', nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['lists' => $rows], $adapter);
@@ -559,12 +652,8 @@ final class SqlInspectionTest extends TestCase
         }
     }
 
-    #[TestWith([false, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'default')]
-    #[TestWith([true, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'single writer')]
-    public function test_conditional_updates_batch_by_expression_shape_and_keep_the_mode_order(
-        bool $singleWriter,
-        array $expectedBatches,
-    ): void {
+    public function test_conditional_updates_share_an_expression_shape_across_unrelated_increments(): void
+    {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE conditional_rows (id TEXT PRIMARY KEY, status TEXT, units INT NOT NULL)',
         );
@@ -583,7 +672,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('units', type: 'integer'),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['conditional_rows' => $rows], $adapter);
@@ -612,10 +701,13 @@ final class SqlInspectionTest extends TestCase
             $this->trace->entries(),
             static fn(SqlTraceEntry $entry): bool => 'flush' === $entry->phase && null !== $entry->sql,
         ));
-        static::assertSame($expectedBatches, array_map(
-            static fn(SqlTraceEntry $entry): array => array_values(array_intersect($entry->parameters, $keys)),
-            $statements,
-        ));
+        static::assertSame(
+            [['a', 'b', 'e', 'f'], ['c', 'd'], ['g']],
+            array_map(static fn(SqlTraceEntry $entry): array => array_values(array_intersect(
+                $entry->parameters,
+                $keys,
+            )), $statements),
+        );
         static::assertSame(
             [
                 ['a', 'done', 5],
@@ -628,7 +720,7 @@ final class SqlInspectionTest extends TestCase
             ],
             $this->connection->fetchAllNumeric('SELECT id, status, units FROM conditional_rows ORDER BY id'),
         );
-        $this->assertFlushSnapshot($singleWriter ? 'conditional-updates.single-writer' : 'conditional-updates.default');
+        $this->assertFlushSnapshot('conditional-updates');
     }
 
     public function test_optimistic_conflict_rolls_back_an_earlier_statement_and_stops_the_flush(): void
@@ -674,7 +766,7 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('optimistic-conflict.rollback');
     }
 
-    public function test_single_writer_rolls_back_ordered_deletes_and_inserts_after_a_conflict(): void
+    public function test_replacements_batch_deletes_before_inserts_and_roll_back_on_conflict(): void
     {
         $this->connection->executeStatement(
             "CREATE TEMP TABLE replaced_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT DEFAULT 'default')",
@@ -693,7 +785,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('note', type: 'text', nullable: true, defaultExpression: "'default'"),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: true)],
+                attributes: [new BatchedRowMapping()],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['replaced_rows' => $rows], $adapter);
@@ -722,11 +814,9 @@ final class SqlInspectionTest extends TestCase
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(4, $sql);
+        static::assertCount(2, $sql);
         static::assertStringStartsWith('DELETE', $sql[0]);
         static::assertStringStartsWith('INSERT', $sql[1]);
-        static::assertStringStartsWith('DELETE', $sql[2]);
-        static::assertStringStartsWith('INSERT', $sql[3]);
         static::assertSame(
             [
                 ['c', 'new-c', 'default'],
@@ -736,7 +826,7 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_single_writer_runs_each_owner_reconciliation_at_its_submission_point(): void
+    public function test_reconciliations_share_statements_only_across_distinct_owners(): void
     {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE reconciled_rows (owner TEXT, id TEXT, PRIMARY KEY (owner, id))',
@@ -754,22 +844,31 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('id', type: 'text'),
                 ],
                 primaryKey: ['owner', 'id'],
-                attributes: [new BatchedRowMapping(ownerColumns: ['owner'], singleWriter: true)],
+                attributes: [new BatchedRowMapping(ownerColumns: ['owner'])],
             ),
         )();
         $unit = new MappedTableUnitOfWork(['reconciled_rows' => $rows], $adapter);
         $rows->reconcileForOwner(['owner' => 'a'], [new MappedRow(['owner' => 'a', 'id' => 'keep'], [])]);
         $rows->reconcileForOwner(['owner' => 'b'], []);
+        $rows->reconcileForOwner(['owner' => 'd'], [new MappedRow(['owner' => 'd', 'id' => 'new'], [])]);
         $this->trace->clear();
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(3, $sql);
+        static::assertCount(2, $sql);
         static::assertStringStartsWith('DELETE', $sql[0]);
         static::assertStringStartsWith('INSERT', $sql[1]);
-        static::assertStringStartsWith('DELETE', $sql[2]);
         static::assertSame(
-            [['a', 'keep'], ['c', 'keep']],
+            [['a', 'keep'], ['c', 'keep'], ['d', 'new']],
+            $this->connection->fetchAllNumeric('SELECT owner, id FROM reconciled_rows ORDER BY owner, id'),
+        );
+
+        $rows->reconcileForOwner(['owner' => 'a'], [new MappedRow(['owner' => 'a', 'id' => 'temporary'], [])]);
+        $rows->reconcileForOwner(['owner' => 'c'], []);
+        $rows->reconcileForOwner(['owner' => 'a'], [new MappedRow(['owner' => 'a', 'id' => 'final'], [])]);
+        $this->connection->transactional($unit->flush(...));
+        static::assertSame(
+            [['a', 'final'], ['d', 'new']],
             $this->connection->fetchAllNumeric('SELECT owner, id FROM reconciled_rows ORDER BY owner, id'),
         );
     }
@@ -813,7 +912,7 @@ final class SqlInspectionTest extends TestCase
     }
 
     /** @return array{BatchedRowSet, MappedTableUnitOfWork} */
-    private function stock(bool $singleWriter = false): array
+    private function stock(): array
     {
         $this->connection->executeStatement('CREATE TEMP TABLE stock (id TEXT PRIMARY KEY, units INTEGER NOT NULL,
                 event_count BIGINT NOT NULL, tags TEXT[], payload JSONB)');
@@ -830,7 +929,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('payload', type: ColumnType::Jsonb, nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+                attributes: [new BatchedRowMapping()],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('stock'))();
@@ -841,11 +940,9 @@ final class SqlInspectionTest extends TestCase
         return [$rows, $unit];
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_upserts_share_a_conflict_calculation_until_a_key_repeats_or_an_operand_changes(bool $singleWriter): void
+    public function test_upserts_share_a_conflict_calculation_until_a_key_repeats_or_an_operand_changes(): void
     {
-        [$rows, $unit] = $this->stock($singleWriter);
+        [$rows, $unit] = $this->stock();
         foreach (['a', 'b', 'a', 'c', 'd', 'e'] as $index => $id) {
             $rows->withKey($id)->upsert([
                 'units' => new Increment($index < 4 ? 1 : 2),
@@ -870,11 +967,9 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_a_delete_cancels_the_insert_without_sql_and_absorbs_updates_to_other_deleted_rows(bool $singleWriter): void
+    public function test_a_delete_cancels_the_insert_without_sql_and_absorbs_updates_to_other_deleted_rows(): void
     {
-        [$rows, $unit] = $this->stock($singleWriter);
+        [$rows, $unit] = $this->stock();
         $new = $rows->withKey('b');
         $new->insert(['units' => 10, 'event_count' => 1]);
         $new->update(['units' => new Increment(1)]);
@@ -898,11 +993,9 @@ final class SqlInspectionTest extends TestCase
         static::assertSame([], $this->connection->fetchFirstColumn('SELECT id FROM stock'));
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_repeated_conditional_inserts_and_increments_share_one_upsert(bool $singleWriter): void
+    public function test_repeated_conditional_inserts_and_increments_share_one_upsert(): void
     {
-        [$rows, $unit] = $this->stock($singleWriter);
+        [$rows, $unit] = $this->stock();
         foreach (['a', 'b', 'c'] as $id) {
             $row = $rows->withKey($id);
             $row->insertIfAbsent(['units' => 10, 'event_count' => 20]);
@@ -920,11 +1013,9 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    #[TestWith([false], 'default')]
-    #[TestWith([true], 'single writer')]
-    public function test_implicit_and_explicit_null_lists_share_one_upsert_after_an_append(bool $singleWriter): void
+    public function test_implicit_and_explicit_null_lists_share_one_upsert_after_an_append(): void
     {
-        [$rows, $unit] = $this->stock($singleWriter);
+        [$rows, $unit] = $this->stock();
         $this->connection->executeStatement("UPDATE stock SET payload = '[0]' WHERE id IN ('a', 'c')");
         $this->trace->clear();
         $explicit = ['payload' => null];
@@ -1031,19 +1122,17 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    #[TestWith([ForeignKeyAction::Cascade], 'the parent delete removes the child')]
-    #[TestWith([ForeignKeyAction::NoAction], 'the child consumes a sequence value before its delete')]
-    public function test_a_child_can_depend_on_a_temporary_parent_in_the_same_table(ForeignKeyAction $onDelete): void
+    /** @return array{BatchedRowSet, MappedTableUnitOfWork} */
+    private function nodes(ForeignKeyAction $onDelete, bool $withSequence): array
     {
-        $explicitDelete = ForeignKeyAction::NoAction === $onDelete;
-        $number = $explicitDelete ? ', number BIGSERIAL' : '';
+        $number = $withSequence ? ', number BIGSERIAL' : '';
         $this->connection->executeStatement(
             "CREATE TEMP TABLE nodes (id TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES nodes(id) ON DELETE {$onDelete->value}{$number})",
         );
         $this->connection->executeStatement("INSERT INTO nodes (id, parent) VALUES ('root', 'root')");
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $columns = [new ColumnDefinition('id', type: 'text'), new ColumnDefinition('parent', type: 'text')];
-        if ($explicitDelete) {
+        if ($withSequence) {
             $columns[] = new ColumnDefinition(
                 'number',
                 type: 'bigint',
@@ -1059,7 +1148,29 @@ final class SqlInspectionTest extends TestCase
                 attributes: [new BatchedRowMapping(scope: ['parent'])],
             ),
         )();
-        $unit = new MappedTableUnitOfWork(['nodes' => $rows], $adapter);
+        static::assertInstanceOf(BatchedRowSet::class, $rows);
+        return [$rows, new MappedTableUnitOfWork(['nodes' => $rows], $adapter)];
+    }
+
+    public function test_a_child_insert_cannot_move_ahead_of_its_parent_upsert(): void
+    {
+        [$rows, $unit] = $this->nodes(ForeignKeyAction::NoAction, false);
+        $rows->withKey('sibling', ['parent' => 'root'])->insert();
+        $rows->withKey('p', ['parent' => 'root'])->upsert();
+        $rows->withKey('c', ['parent' => 'p'])->insert();
+        $this->connection->transactional($unit->flush(...));
+        static::assertSame(
+            ['c' => 'p', 'p' => 'root', 'root' => 'root', 'sibling' => 'root'],
+            $this->connection->fetchAllKeyValue('SELECT id, parent FROM nodes ORDER BY id'),
+        );
+    }
+
+    #[TestWith([ForeignKeyAction::Cascade], 'the parent delete removes the child')]
+    #[TestWith([ForeignKeyAction::NoAction], 'the child consumes a sequence value before its delete')]
+    public function test_a_child_can_depend_on_a_temporary_parent_in_the_same_table(ForeignKeyAction $onDelete): void
+    {
+        $explicitDelete = ForeignKeyAction::NoAction === $onDelete;
+        [$rows, $unit] = $this->nodes($onDelete, $explicitDelete);
         $parent = $rows->withKey('p', ['parent' => 'root']);
         $parent->insert($explicitDelete ? ['number' => 10] : []);
         $child = $rows->withKey('c', ['parent' => 'p']);

@@ -33,7 +33,6 @@ final readonly class BatchedReplay
 
     public function __construct(
         private Connection|InMemoryRowDatabase $storage,
-        private bool $singleWriter = false,
     ) {
         if ($storage instanceof Connection) {
             $storage->executeStatement('CREATE TEMP TABLE batched_rows (LIKE pg_temp.sequential_rows INCLUDING ALL)');
@@ -59,11 +58,7 @@ final readonly class BatchedReplay
                 new ColumnDefinition('payload', type: 'jsonb', nullable: true),
             ],
             primaryKey: self::KEY,
-            attributes: [new BatchedRowMapping(
-                ownerColumns: $owned ? ['owner'] : [],
-                singleWriter: $this->singleWriter,
-                mergeWrites: $mergeWrites,
-            )],
+            attributes: [new BatchedRowMapping(ownerColumns: $owned ? ['owner'] : [], mergeWrites: $mergeWrites)],
         );
 
         $adapter = $this->storage instanceof Connection

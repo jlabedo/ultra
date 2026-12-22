@@ -88,7 +88,6 @@ final class PostgresMappedTableAdapter extends MappedTableAdapter
         return $this->bind(
             $mapping,
             new PostgresRowSetStorage($this->connection, $mapping->table, $mapping->keyColumns, $sql, $mapping),
-            sortPlans: RowWriteMode::SingleWriter !== $mapping->writeMode,
         );
     }
 }

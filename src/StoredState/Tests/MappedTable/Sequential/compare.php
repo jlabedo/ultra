@@ -16,7 +16,7 @@ $export = in_array('--export', $argv, true);
 $candidates = $export
     ? []
     : [
-        'postgres' => new BatchedReplay($db, singleWriter: in_array('--single-writer', $argv, true)),
+        'postgres' => new BatchedReplay($db),
         'memory' => new BatchedReplay(new InMemoryRowDatabase()),
     ];
 $differences = array_fill_keys(array_keys($candidates), 0);

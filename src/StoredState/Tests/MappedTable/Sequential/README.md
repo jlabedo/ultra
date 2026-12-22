@@ -4,14 +4,13 @@ Run from the root with the usual [PostgreSQL test setup](../../../../../docs/dev
 
 ```sh
 php src/StoredState/Tests/MappedTable/Sequential/compare.php
-php src/StoredState/Tests/MappedTable/Sequential/compare.php --single-writer
 php src/StoredState/Tests/MappedTable/Sequential/compare.php --export > var/sequential.jsonl
 ```
 
-The default PHPUnit suite compares all scenarios on both backends and on the PostgreSQL
-single-writer path. It also checks ordered edits on existing rows and rollback on a failed insert.
-The first two commands above print one JSON record per difference and exit with status 1 when
-differences remain. The flag selects the PostgreSQL single-writer path.
+The default PHPUnit suite compares all scenarios on PostgreSQL and in memory.
+It also checks ordered edits on existing rows and rollback on a failed insert.
+The first command prints one JSON record per difference and exits with status 1 when
+differences remain.
 
 The export contains one independent scenario per line with a name, seed rows, ordered steps,
 the candidate's `mergeWrites` setting and the expected result. Only the reference runs during

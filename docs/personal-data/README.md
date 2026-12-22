@@ -369,7 +369,8 @@ Every write path, including a rebuild, must use the copy reads for every contrib
 value. Write immediately, before any subsequent erasure in the same transaction.
 Discard derived values after the transaction. On a null result clear or omit the copy,
 including any previous version left by an upsert. A later refresh must not restore a
-cached value. Avoid single-writer optimizations on tables also modified by cleanup.
+cached value. Include cleanup in the [coordination of projection writes](../stored-state/mapped-table.md#concurrent-projection-writes)
+when it modifies the same rows.
 The [parcel example](../../examples/personal-data/README.md#erase-copies-in-a-search-projection)
 checks both cleanup modes and replay.
 

@@ -89,7 +89,6 @@ final class RowSetFixture
     /** @param list<string> $scope */
     public function newRows(
         ?MappedTableAdapter $adapter = null,
-        bool $singleWriter = false,
         array $scope = [],
         bool $mergeWrites = true,
     ): OptimisticRowSet|BatchedRowSet {
@@ -98,8 +97,8 @@ final class RowSetFixture
             columns: $this->definition->columns,
             primaryKey: $this->keyColumns,
             attributes: [
-                $singleWriter || $this->batched
-                    ? new BatchedRowMapping(scope: $scope, singleWriter: $singleWriter, mergeWrites: $mergeWrites)
+                $this->batched
+                    ? new BatchedRowMapping(scope: $scope, mergeWrites: $mergeWrites)
                     : new OptimisticRowMapping(scope: $scope, protectAbsentKeys: $this->protectAbsentKeys),
             ],
         );

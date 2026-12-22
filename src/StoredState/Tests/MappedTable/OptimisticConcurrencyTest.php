@@ -547,27 +547,13 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         static::assertFalse($fixture->stored('row'));
     }
 
-    /** @return iterable<string, array{string, string, bool}> */
-    public static function writesOnPresentAndAbsentKeys(): iterable
+    #[DataProvider('conditionalWrites')]
+    public function test_a_missing_row_does_not_cancel_changes_to_other_rows(string $backend, string $operation): void
     {
-        foreach (self::conditionalWrites() as $name => [$backend, $operation]) {
-            yield $name => [$backend, $operation, false];
-        }
-        yield 'single-writer update' => ['postgres', 'update', true];
-        yield 'single-writer delete' => ['postgres', 'delete', true];
-    }
-
-    #[DataProvider('writesOnPresentAndAbsentKeys')]
-    public function test_a_missing_row_does_not_cancel_changes_to_other_rows(
-        string $backend,
-        string $operation,
-        bool $singleWriter,
-    ): void {
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'a-optional', 'units' => 3, 'event_count' => 1]);
-        $rows = $fixture->newRows(singleWriter: $singleWriter);
-        $present = $rows->withKey('a-optional');
-        $absent = $rows->withKey('b-missing');
+        $present = $fixture->rows->withKey('a-optional');
+        $absent = $fixture->rows->withKey('b-missing');
         foreach ([$present, $absent] as $target) {
             if ('delete' === $operation) {
                 $target->delete();
@@ -575,7 +561,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
                 $target->update(['units' => new Increment(1)]);
             }
         }
-        $fixture->flush($rows);
+        $fixture->flush();
         static::assertFalse($fixture->stored('b-missing'));
         static::assertSame('delete' === $operation ? false : ['units' => 4], $fixture->stored('a-optional', ['units']));
     }

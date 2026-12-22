@@ -114,6 +114,23 @@ final class Scenarios
                 ['reconcile', 'one', [self::ROW + ['note' => 'created']]],
             ],
         ];
+        yield 'revisiting an owner removes rows added before another owner was reconciled' => [
+            [self::EXISTING, $other],
+            [
+                ['reconcile', 'one', [self::ROW + ['status' => 'first'], ['owner' => 'one', 'id' => 'temporary']]],
+                ['reconcile', 'two', [['owner' => 'two', 'id' => 'a', 'note' => 'second']]],
+                ['reconcile', 'one', [self::ROW + ['note' => 'last']]],
+            ],
+        ];
+        yield 'an update sharing an earlier shape still follows the insert of its key' => [
+            [self::EXISTING],
+            [
+                ['update', $key, ['status' => 'seen']],
+                ['insert', ['one', 'b'], ['status' => 'created']],
+                ['upsert', ['two', 'a'], ['units' => 7]],
+                ['update', ['one', 'b'], ['status' => 'published']],
+            ],
+        ];
         yield 'cancel a temporary row and reuse its key while another owner changes' => [
             [$other],
             [

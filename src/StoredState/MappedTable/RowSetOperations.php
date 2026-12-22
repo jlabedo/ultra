@@ -35,7 +35,6 @@ trait RowSetOperations
     public function __construct(
         private readonly MappedTableAdapter $adapter,
         private readonly MappedRowSetMetadata $mapping,
-        private readonly bool $sortPlans = true,
     ) {
         $this->scopedWriters = [] === $mapping->scopeColumns ? null : [];
     }

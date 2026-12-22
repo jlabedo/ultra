@@ -12,13 +12,12 @@ final readonly class BatchedRowMapping
      * @param ?string $owner Foreign key name defining a collection and its persistence dependency.
      * @param list<string> $ownerColumns Column IDs for a collection without a persistence dependency.
      * @param list<string>|null $key Stable column IDs whose uniqueness the caller guarantees. Defaults to the primary key.
-     * @param bool $mergeWrites Disable when every call must execute, including checks on discarded writes.
+     * @param bool $mergeWrites Disable to retain each call in order. Adjacent writes may still share SQL.
      */
     public function __construct(
         public array $scope = [],
         public ?string $owner = null,
         public array $ownerColumns = [],
-        public bool $singleWriter = false,
         public ?array $key = null,
         public bool $mergeWrites = true,
     ) {

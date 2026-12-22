@@ -24,9 +24,6 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 {
     // With small batches the overhead of encoding arrays outweighs the saved placeholders.
     private const int MIN_ARRAY_UPSERT_ROWS = 64;
-    private const int MAX_PARAMETERS = 65_535;
-    private const int MAX_CONDITIONAL_BATCH_ROWS = 256;
-    private const int MAX_MIXED_INSERT_BATCH_ROWS = 256;
     private const int MAX_RECONCILIATION_OWNERS = 256;
     private const int MAX_MEMBERSHIP_OWNERS = 256;
 
@@ -77,7 +74,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $projection,
                 $this->sql->table,
                 null === $owner ? '' : $this->sql->ownerWhere,
-                RowWriteMode::SingleWriter === $this->mapping->writeMode ? '' : ' ORDER BY ' . $this->sql->keyList,
+                $this->mapping->writeMode->isOptimistic() ? ' ORDER BY ' . $this->sql->keyList : '',
             ),
             $this->ownerParams($owner),
         );
@@ -268,7 +265,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
 
         $statement = null;
-        foreach ($this->writeBatches($writes) as [$batch, $expressions]) {
+        foreach ($this->writeBatches($writes) as $statementBatch) {
+            $batch = $statementBatch->rows;
+            $expressions = $statementBatch->expressions;
             if (1 === count($batch)) {
                 $statement ??= new PostgresWriteStatement($this->connection);
                 $this->flushOne($batch[0], $statement, $expressions[0] ?? null);
@@ -300,7 +299,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             [$predicate, $values] = $this->excludedRowPredicate($membership->retainedRowKeys, $membership->owner);
             if (
                 count($branches) === self::MAX_RECONCILIATION_OWNERS
-                || (count($params) + count($values)) > self::MAX_PARAMETERS
+                || (count($params) + count($values)) > PostgresWriteBatch::MAX_PARAMETERS
             ) {
                 $this->deleteExcludedBatch($branches, $params);
                 $branches = [];
@@ -370,109 +369,90 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
     /**
      * @param list<RowUpdatePlan> $updates
-     * @return iterable<array{list<RowUpdatePlan>, list<PostgresUpdateExpressions>}>
+     * @return iterable<PostgresWriteBatch>
      */
     private function writeBatches(array $updates): iterable
     {
-        // A VALUES join must not supply two candidates for the same physical row.
-        // Keep different scopes of a key separate and never sort past a prior command.
-        $seen = [];
-        $keyCount = count($this->keyColumns);
-        $currentKey = null;
-        $current = [];
-        $currentExpressions = [];
-        $limit = PHP_INT_MAX;
-        $boundParams = 0;
-        $firstInsertColumns = null;
-        $mixedInsert = false;
-        foreach ($updates as $index => $update) {
-            $updateBatch = RowUpdatePlan::MODE_UPDATE === $update->mode;
-            $hasExpressions = [] !== $update->expressions;
-            if (
-                $hasExpressions
-                && !$this->canBatchExpressions($update, [] !== $currentExpressions, $updates[$index + 1] ?? null)
-            ) {
-                if ([] !== $current) {
-                    yield [$current, $currentExpressions];
-                }
-                yield [[$update], []];
-                $current = [];
-                $currentExpressions = [];
-                $currentKey = null;
-                continue;
+        if (!$this->mapping->canReorderWrites) {
+            return $this->consecutiveBatches($updates);
+        }
+
+        $batches = [];
+        $byShape = [];
+        $lastForKey = [];
+        $previousShape = null;
+        $position = -1;
+        $shapeId = '';
+        foreach ($updates as $update) {
+            $expressions = [] === $update->expressions ? null : $this->compileExpressions($update);
+            $shape = $this->batchKey($update, $expressions);
+            if ($shape !== $previousShape) {
+                $previousShape = $shape;
+                $shapeId = serialize($shape);
+                $position = $byShape[$shapeId] ?? -1;
             }
 
-            $expressions = $hasExpressions ? $this->compileExpressions($update) : null;
-            $increments = [] !== $update->increments;
-            $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
-            $replace = RowUpdatePlan::MODE_REPLACE === $update->mode;
-            $conditionalDelete = ($delete || $replace) && [] !== $update->expectedColumns;
-            $insertColumns = RowUpdatePlan::MODE_INSERT === $update->mode
-                ? array_keys($update->setColumns + $update->increments + $update->initialValues)
-                : null;
-            if (RowWriteMode::SingleWriter === $this->mapping->writeMode && null !== $insertColumns) {
-                sort($insertColumns, SORT_STRING);
+            // A key must go strictly after its previous statement, even when an older
+            // statement has the right shape and does not contain this key yet.
+            $identity = $update->key->fingerprint();
+            if ($position <= ($lastForKey[$identity] ?? -1) || !$batches[$position]->tryAppend($update, $expressions)) {
+                $position = count($batches);
+                $batches[] = new PostgresWriteBatch($this->mapping->writeMode, $update, $expressions);
+                $byShape[$shapeId] = $position;
             }
-            $columnsWritten = count($update->setColumns) + count($update->increments) + count($update->initialValues);
-            $paramsForRow = match (true) {
-                null !== $insertColumns,
-                RowUpdatePlan::MODE_INSERT_IF_ABSENT === $update->mode,
-                RowUpdatePlan::MODE_UPSERT === $update->mode,
-                    => $keyCount + $columnsWritten,
-                $delete => $keyCount + count($update->expectedColumns),
-                $replace => $keyCount + max($columnsWritten, count($update->expectedColumns)),
-                default => 0,
-            };
-            $key = $this->batchKey($update, $expressions);
+            $lastForKey[$identity] = $position;
+        }
+        return $batches;
+    }
+
+    /**
+     * Stream the ordered plan, keeping only the current statement open.
+     *
+     * @param list<RowUpdatePlan> $updates
+     * @return iterable<PostgresWriteBatch>
+     */
+    private function consecutiveBatches(array $updates): iterable
+    {
+        $batch = null;
+        $previousShape = null;
+        $seen = [];
+        foreach ($updates as $index => $update) {
+            $expressions = null;
+            if ([] !== $update->expressions) {
+                if (!$this->canBatchExpressions(
+                    $update,
+                    null !== $batch && [] !== $batch->expressions,
+                    $updates[$index + 1] ?? null,
+                )) {
+                    if (null !== $batch) {
+                        yield $batch;
+                        $batch = null;
+                    }
+                    yield new PostgresWriteBatch($this->mapping->writeMode, $update, null);
+                    continue;
+                }
+                $expressions = $this->compileExpressions($update);
+            }
+
+            $shape = $this->batchKey($update, $expressions);
             $identity = $this->mapping->withoutScope($update->key)->fingerprint();
             if (
-                $key !== $currentKey
+                $shape !== $previousShape
+                || null === $batch
                 || isset($seen[$identity])
-                || count($current) >= $limit
-                || $conditionalDelete && count($current) >= self::MAX_CONDITIONAL_BATCH_ROWS
-                || ($boundParams + $paramsForRow) > self::MAX_PARAMETERS
-                || ($mixedInsert || $firstInsertColumns !== $insertColumns)
-                && null !== $insertColumns
-                && count($current) >= self::MAX_MIXED_INSERT_BATCH_ROWS
+                || !$batch->tryAppend($update, $expressions)
             ) {
-                if ([] !== $current) {
-                    yield [$current, $currentExpressions];
+                if (null !== $batch) {
+                    yield $batch;
                 }
-                $currentKey = $key;
+                $batch = new PostgresWriteBatch($this->mapping->writeMode, $update, $expressions);
+                $previousShape = $shape;
                 $seen = [];
-                $current = [];
-                $currentExpressions = [];
-                $limit = PHP_INT_MAX;
-                // ON CONFLICT binds one shared expression after all the insert candidates.
-                $boundParams = $updateBatch ? 0 : count($expressions->values ?? []);
-                $firstInsertColumns = $insertColumns;
-                $mixedInsert = false;
-                if ($updateBatch) {
-                    $limit = intdiv(
-                        self::MAX_PARAMETERS,
-                        $keyCount
-                        + $columnsWritten
-                        + count($update->expectedColumns)
-                        + count($expressions->values ?? []),
-                    );
-                    if (!$increments || null !== $expressions) {
-                        $limit = min($limit, self::MAX_CONDITIONAL_BATCH_ROWS);
-                    }
-                }
             }
             $seen[$identity] = true;
-            $current[] = $update;
-            if (null !== $expressions && ($updateBatch || [] === $currentExpressions)) {
-                $currentExpressions[] = $expressions;
-            }
-            $boundParams += $paramsForRow;
-            $mixedInsert = $mixedInsert || $firstInsertColumns !== $insertColumns;
-            if ($conditionalDelete) {
-                $limit = self::MAX_CONDITIONAL_BATCH_ROWS;
-            }
         }
-        if ([] !== $current) {
-            yield [$current, $currentExpressions];
+        if (null !== $batch) {
+            yield $batch;
         }
     }
 
@@ -485,7 +465,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         return $started || null !== $next && $next->mode === $update->mode && [] !== $next->expressions;
     }
 
-    /** @return list<mixed> Compared only with the current batch. */
+    /** @return list<mixed> SQL shape, including operands that a conflict clause must share. */
     private function batchKey(RowUpdatePlan $update, ?PostgresUpdateExpressions $expressions): array
     {
         if (RowUpdatePlan::MODE_INSERT === $update->mode || RowUpdatePlan::MODE_DELETE === $update->mode) {
@@ -500,7 +480,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $initial = array_keys($update->initialValues);
         // The delete half of a replacement uses its own predicates for each row.
         $expected = RowUpdatePlan::MODE_UPDATE === $update->mode ? array_keys($update->expectedColumns) : [];
-        if (RowWriteMode::SingleWriter === $this->mapping->writeMode) {
+        if (RowWriteMode::Batched === $this->mapping->writeMode) {
             sort($assigned, SORT_STRING);
             sort($incremented, SORT_STRING);
             sort($initial, SORT_STRING);
@@ -550,7 +530,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         );
         $render = static fn(ColumnExpression $expression): string => $expression->sql($quote, $bindColumn, $bind);
         $assignments = $update->expressions;
-        if (RowWriteMode::SingleWriter === $this->mapping->writeMode) {
+        if (RowWriteMode::Batched === $this->mapping->writeMode) {
             ksort($assignments, SORT_STRING);
         }
 
@@ -1039,7 +1019,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
 
         $batchSize = max(1, min(self::MAX_MEMBERSHIP_OWNERS, intdiv(
-            self::MAX_PARAMETERS,
+            PostgresWriteBatch::MAX_PARAMETERS,
             count($this->sql->ownerColumns),
         )));
         foreach (array_chunk($expected, $batchSize) as $batch) {

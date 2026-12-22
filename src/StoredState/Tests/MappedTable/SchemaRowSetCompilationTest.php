@@ -94,7 +94,7 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
     /** @return iterable<string, array{array<string, mixed>, bool}> */
     public static function mergeEligibility(): iterable
     {
-        $reference = ['source' => new ForeignKeyDefinition('stock', ['units' => 'id'])];
+        $reference = ['source' => new ForeignKeyDefinition('sources', ['units' => 'id'])];
         $constraint = new ColumnDefinition('units', type: 'integer', constraints: ['CHECK (units <> 1)']);
         $partial = new IndexDefinition('qty', columns: ['units'], predicate: 'quantity > 0');
         $raw = new IndexDefinition('qty', rawSql: 'CREATE INDEX qty ON stock ((1 / quantity))');
@@ -108,6 +108,13 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
             true,
         ];
         yield 'mutable reference' => [['foreignKeys' => $reference], false];
+        yield 'immutable scope reference to the same table' => [
+            [
+                'attributes' => [new BatchedRowMapping(scope: ['quantity'])],
+                'foreignKeys' => ['source' => new ForeignKeyDefinition('stock', ['units' => 'id'])],
+            ],
+            false,
+        ];
         yield 'writable primary key' => [['attributes' => [new BatchedRowMapping(key: ['units'])]], false];
         yield 'column constraint' => [['columns' => [new ColumnDefinition('id', type: 'integer'), $constraint]], false];
         yield 'table constraint' => [['checks' => ['qty' => 'quantity <> 1']], false];
@@ -187,7 +194,7 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
             columns: [new ColumnDefinition('id', type: 'text'), $units],
             primaryKey: ['id'],
             checks: $declared ? ['forbidden' => 'units <> 1'] : [],
-            attributes: [new BatchedRowMapping(singleWriter: true, mergeWrites: $declared)],
+            attributes: [new BatchedRowMapping(mergeWrites: $declared)],
         ))();
         $row = $rows->withKey('a');
         $row->update(['units' => new Increment(1)]);
@@ -611,11 +618,7 @@ final class MappedCollectionsSchema
                         'parent' => 'id',
                     ]),
                 ],
-                attributes: [new BatchedRowMapping(
-                    owner: 'parent_reference',
-                    singleWriter: true,
-                    key: ['root', 'parent', 'id'],
-                )],
+                attributes: [new BatchedRowMapping(owner: 'parent_reference', key: ['root', 'parent', 'id'])],
             ),
             new TableDefinition(
                 'test.counters',

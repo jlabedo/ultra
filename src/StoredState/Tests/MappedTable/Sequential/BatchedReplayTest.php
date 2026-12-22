@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests\Sequential;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
-use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\Testing\PostgresConnectionSupport;
@@ -14,9 +13,7 @@ use Ultra\Testing\PostgresConnectionSupport;
 #[CoversNamespace('Ultra\MappedTable')]
 final class BatchedReplayTest extends TestCase
 {
-    #[TestWith([false])]
-    #[TestWith([true])]
-    public function test_one_flush_matches_the_ordered_sql_instructions(bool $singleWriter): void
+    public function test_one_flush_matches_the_ordered_sql_instructions(): void
     {
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
         if (false === $dsn || '' === $dsn) {
@@ -25,10 +22,10 @@ final class BatchedReplayTest extends TestCase
         $db = PostgresConnectionSupport::connection($dsn);
         try {
             $reference = new SequentialPostgres($db);
-            $backends = ['postgres' => new BatchedReplay($db, $singleWriter)];
-            if (!$singleWriter) {
-                $backends['memory'] = new BatchedReplay(new InMemoryRowDatabase());
-            }
+            $backends = [
+                'postgres' => new BatchedReplay($db),
+                'memory' => new BatchedReplay(new InMemoryRowDatabase()),
+            ];
             foreach (Scenarios::all() as $name => $scenario) {
                 [$seed, $steps] = $scenario;
                 $expected = $reference->run($seed, $steps);

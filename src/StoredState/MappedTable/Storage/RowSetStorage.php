@@ -45,7 +45,7 @@ interface RowSetStorage
     public function check(RowSetUpdatePlan $plan): void;
 
     /**
-     * Apply writes with their own predicates, in the supplied order. Called after check().
+     * Apply the supplied writes after check(). Only independent batched keys may change order.
      *
      * @param list<RowUpdatePlan> $writes
      */

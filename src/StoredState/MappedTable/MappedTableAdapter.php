@@ -18,6 +18,9 @@ abstract class MappedTableAdapter
     /** @var array<string, RowSetStorage> */
     private array $tables = [];
 
+    /** @var array<string, MappedRowSetMetadata> Tables whose owner collections are independent. */
+    private array $independentOwners = [];
+
     /**
      * Compile a definition once and return a factory for fresh row buffers.
      *
@@ -28,7 +31,7 @@ abstract class MappedTableAdapter
         // PHP accepts extra positional arguments. Never drop a caller's scope silently.
         if (func_num_args() > 2) {
             throw new \ArgumentCountError(
-                'Declare singleWriter and scope on the table with BatchedRowMapping or OptimisticRowMapping.',
+                'Declare the scope on the table with BatchedRowMapping or OptimisticRowMapping.',
             );
         }
         $mapping = MappedRowSetCompiler::compile($table, $schema);
@@ -108,6 +111,11 @@ abstract class MappedTableAdapter
         foreach (array_reverse($plans, preserve_keys: true) as $table => $plan) {
             $storage = $this->tables[$table];
             if (null !== $plan->ordered) {
+                if (1 === count($plans)) {
+                    // No other table needs child deletions to run before its own writes.
+                    $starts[$table] = 0;
+                    continue;
+                }
                 // Only a prefix of removals can run child-first without reordering this table.
                 $end = 0;
                 foreach ($plan->ordered as $step) {
@@ -129,10 +137,15 @@ abstract class MappedTableAdapter
 
         foreach ($plans as $table => $plan) {
             if (null !== $plan->ordered) {
-                if (0 === $starts[$table] && [] === $plan->memberships) {
-                    $this->tables[$table]->writeRows($plan->rowUpdates);
+                $storage = $this->tables[$table];
+                $start = $starts[$table];
+                if (0 === $start && [] === $plan->memberships) {
+                    $storage->writeRows($plan->rowUpdates);
+                } elseif (null !== ($grouped = $this->groupCleanups($table, $plan, $start))) {
+                    $storage->deleteExcludedRows($grouped);
+                    $storage->writeRows($grouped->rowUpdates);
                 } else {
-                    $this->replay($this->tables[$table], $plan->ordered, $starts[$table], count($plan->ordered));
+                    $this->replay($storage, $plan->ordered, $start, count($plan->ordered));
                 }
                 continue;
             }
@@ -141,6 +154,36 @@ abstract class MappedTableAdapter
                 static fn(RowUpdatePlan $row): bool => $row->writes() && RowUpdatePlan::MODE_DELETE !== $row->mode,
             )));
         }
+    }
+
+    /**
+     * A cleanup may pass writes to other owners within this phase. Keep the original
+     * sequence if a cleanup needs to see a previous write to its own collection.
+     */
+    private function groupCleanups(string $table, RowSetUpdatePlan $plan, int $start): ?RowSetUpdatePlan
+    {
+        $mapping = $this->independentOwners[$table] ?? null;
+        if (null === $mapping || count($plan->memberships) < 2 || null === $plan->ordered) {
+            return null;
+        }
+
+        $steps = $plan->ordered;
+        $cleanups = [];
+        $writes = [];
+        $owners = [];
+        for ($i = $start, $end = count($steps); $i < $end; ++$i) {
+            $step = $steps[$i];
+            if ($step instanceof RowUpdatePlan) {
+                $owners[$mapping->ownerKey($step->key)->fingerprint()] = true;
+                $writes[] = $step;
+            } elseif (null === $step->owner || isset($owners[$step->owner->fingerprint()])) {
+                return null;
+            } else {
+                $cleanups[] = $step;
+            }
+        }
+
+        return new RowSetUpdatePlan($writes, $cleanups);
     }
 
     /** @param list<RowUpdatePlan|RowMembershipPlan> $steps */
@@ -165,11 +208,8 @@ abstract class MappedTableAdapter
         }
     }
 
-    final protected function bind(
-        MappedRowSetMetadata $mapping,
-        RowSetStorage $storage,
-        bool $sortPlans = true,
-    ): BatchedRowSet|OptimisticRowSet {
+    final protected function bind(MappedRowSetMetadata $mapping, RowSetStorage $storage): BatchedRowSet|OptimisticRowSet
+    {
         if ($mapping->keyColumns !== $storage->keyColumns()) {
             throw new \InvalidArgumentException('A defined row set must use its declared key.');
         }
@@ -183,9 +223,12 @@ abstract class MappedTableAdapter
             ));
         }
         $this->tables[$table] ??= $storage;
+        if ($mapping->canReorderWrites && [] !== $mapping->ownerColumns) {
+            $this->independentOwners[$table] = $mapping;
+        }
 
         return $mapping->writeMode->isOptimistic()
-            ? new OptimisticRowSet($this, $mapping, $sortPlans)
-            : new BatchedRowSet($this, $mapping, $sortPlans);
+            ? new OptimisticRowSet($this, $mapping)
+            : new BatchedRowSet($this, $mapping);
     }
 }

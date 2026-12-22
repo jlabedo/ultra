@@ -267,9 +267,7 @@ final class OptimisticRowSet
     public function updatePlan(): RowSetUpdatePlan
     {
         $memberships = $this->memberships;
-        if ($this->sortPlans) {
-            ksort($memberships, SORT_STRING);
-        }
+        ksort($memberships, SORT_STRING);
         $membershipPlans = [];
         $updatesByMembership = [];
         if ([] !== $memberships) {
@@ -316,9 +314,7 @@ final class OptimisticRowSet
             }
         }
 
-        if ($this->sortPlans) {
-            ksort($plans, SORT_STRING);
-        }
+        ksort($plans, SORT_STRING);
 
         return array_values($plans);
     }

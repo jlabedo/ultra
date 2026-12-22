@@ -115,7 +115,9 @@ receive ordinary column values and SQL operands.
 ### Grouping SQL statements
 
 [Statement batching](../stored-state/mapped-table.md#statement-batching) then groups compatible
-entries for distinct keys. A shared `ON CONFLICT` calculation requires matching SQL and
+entries for distinct keys. The PostgreSQL adapter tracks the latest statement for each shape and
+the last statement assigned to each key. A row can join a compatible statement only when that
+statement comes strictly after the previous one for its key. A shared `ON CONFLICT` calculation requires matching SQL and
 operand values. The candidates may still differ. Binding typed arrays per column saves
 placeholders on large batches, while small upserts use `VALUES` to avoid array encoding costs.
 
@@ -127,7 +129,7 @@ Follow the [direct PostgreSQL benchmark setup](../development.md#direct-postgres
 ## PostgreSQL comparison at 8367d2e9
 
 These historical measurements compare `d4a14454` (main) with `8367d2e9` (journal).
-Both used [single-writer mode](../stored-state/mapped-table.md#single-writer-mode).
+Both used the former `singleWriter` option. See [current concurrency responsibilities](../stored-state/mapped-table.md#concurrent-projection-writes).
 Main grouped writes by SQL shape across keys. The journal grouped consecutive compatible
 entries after merging. To isolate the effect of order, the three status and counter cases
 changed the status of the same 50 keys and incremented the same 50 other keys.
@@ -169,3 +171,22 @@ The [PostgreSQL adapter](../../src/StoredState/MappedTable/Storage/PostgresRowSe
 could sort column names when comparing adjacent writes. It did not move either update
 past a different shape. The [input semantics of maps and ordered edits](../stored-state/mapped-table.md#field-maps-and-ordered-changes)
 were identical in both modes.
+
+### Regrouping independent writes
+
+A follow-up run compared `8367d2e9` with its single-writer option enabled against the
+automatic grouping introduced when that option was removed. It repeated the 100-key cases
+above with the same database, network profiles and transaction boundaries. Each revision
+had 16 direct and eight delayed samples after warmup. These are medians from that run.
+
+| Work per transaction | SQL before / after | Direct ms before / after | Delayed ms before / after |
+| --- | ---: | ---: | ---: |
+| Two-column upserts | 1 / 1 | 1.44 / 1.37 | 11.52 / 11.06 |
+| Status and counter updates in 56 runs | 56 / 2 | 4.16 / 1.18 | 174.94 / 15.48 |
+| Alternating status and counter updates | 100 / 2 | 5.19 / 1.28 | 302.60 / 15.35 |
+| Reconcile 20 owners with five rows each | 40 / 2 | 4.04 / 2.56 | 129.05 / 18.93 |
+| Insert if absent then increment by +1 to +5 | 100 / 5 | 5.51 / 2.06 | 313.38 / 24.11 |
+
+The five different increments still require five conflict calculations. With 1,000
+alternating updates the absolute assignments split at 256 rows, so the two shapes
+needed three statements. These measurements used one client without write contention.

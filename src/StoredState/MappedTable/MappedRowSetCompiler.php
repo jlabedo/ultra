@@ -6,7 +6,6 @@ namespace Ultra\MappedTable;
 
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
-use Ultra\Schema\ForeignKeyAction;
 use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\RowLevelSecurity;
 use Ultra\Schema\SchemaDefinition;
@@ -109,17 +108,12 @@ final class MappedRowSetCompiler
             $owner,
             $mapping->scope,
             array_keys($targets),
-            $mapping instanceof BatchedRowMapping
-            && $mapping->mergeWrites
-            && self::canMergeWrites($table, [...$key, ...$mapping->scope]),
+            $mapping instanceof BatchedRowMapping && $mapping->mergeWrites && self::canMergeWrites($table, $mapping),
         );
     }
 
-    /**
-     * Intermediate rows may fail a constraint or change which rows a policy makes visible.
-     * @param list<string> $identity Immutable physical columns, including the scope.
-     */
-    private static function canMergeWrites(TableDefinition $table, array $identity): bool
+    /** Intermediate rows may fail a constraint or change which rows a policy makes visible. */
+    private static function canMergeWrites(TableDefinition $table, BatchedRowMapping $mapping): bool
     {
         if (
             [] !== $table->checks
@@ -134,30 +128,23 @@ final class MappedRowSetCompiler
             }
         }
 
-        $immutable = [];
+        $key = $mapping->key ?? $table->primaryKey;
+        // Two distinct mapped keys must not compete for the same primary key.
+        if ([] !== $table->primaryKey && [] !== array_diff($key, $table->primaryKey)) {
+            return false;
+        }
+        $immutable = array_fill_keys($key, true);
         foreach ($table->columns as $column) {
             if ([] !== $column->constraints) {
                 return false;
             }
-            if (in_array($column->name, $identity, true)) {
+            if (in_array($column->name, $mapping->scope, true)) {
                 $immutable[$column->id] = true;
             }
         }
         foreach ($table->foreignKeys as $foreignKey) {
-            if ([] !== array_diff_key($foreignKey->columns, $immutable)) {
-                return false;
-            }
-            // A cascade can remove other keys. A child kept for its SQL default can still need its parent.
-            if (
-                $foreignKey->table === $table->id
-                && (
-                    ForeignKeyAction::Cascade === $foreignKey->onDelete
-                    || array_any(
-                        $table->columns,
-                        static fn(ColumnDefinition $column): bool => null !== $column->defaultExpression,
-                    )
-                )
-            ) {
+            // Even immutable keys can depend on an earlier write to a parent in this table.
+            if ($foreignKey->table === $table->id || [] !== array_diff_key($foreignKey->columns, $immutable)) {
                 return false;
             }
         }

@@ -23,6 +23,8 @@ readonly class MappedRowSetMetadata
     private array $encodedDefaults;
     /** @var list<string> Columns whose omission requires checking the insert candidate. */
     public array $insertChecks;
+    /** Distinct keys can be scheduled independently without changing which defaults run first. */
+    public bool $canReorderWrites;
 
     /**
      * @param array<string, MappedColumn> $columns
@@ -92,6 +94,11 @@ readonly class MappedRowSetMetadata
         $this->defaults = $defaults;
         $this->encodedDefaults = $encoded;
         $this->insertChecks = array_keys(array_diff_key(array_fill_keys($nonKeyColumns, true), $defaults));
+        $this->canReorderWrites =
+            RowWriteMode::Batched === $writeMode
+            && $mergeWrites
+            && [] === $scopeColumns
+            && !array_any($this->insertChecks, static fn(string $name): bool => $columns[$name]->hasDefault);
     }
 
     /**
