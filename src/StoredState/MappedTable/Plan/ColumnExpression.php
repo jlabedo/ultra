@@ -16,11 +16,11 @@ use Ultra\Schema\Codec\TextCodec;
 /**
  * @internal An immutable expression over the stored row.
  *
- * @phpstan-type Operation array{kind: 'stored'}|array{kind: 'literal', value: mixed}
- *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
- *     |array{kind: 'jsonList', base: self, action: 'append'|'add'|'remove', item: mixed}
- *     |array{kind: 'jsonMerge', base: self, properties: array<array-key, mixed>}
+ * @phpstan-type JsonEdit array{kind: 'jsonList', base: self, action: 'append'|'add'|'remove', item: mixed}
+ *     |array{kind: 'jsonMerge', base: self, properties: JsonProperties}
  *     |array{kind: 'jsonIncrement', base: self, key: string, delta: int}
+ * @phpstan-type Operation array{kind: 'stored'}|array{kind: 'literal', value: mixed}|JsonEdit
+ *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
  *     |array{kind: 'copy', source: self}
  *     |array{kind: 'application', methods: ColumnOperationMethods, operands: list<self>, sql: PostgresExpression}
  *     |array{kind: 'comparison', operand: self, expected: self, atLeast: bool}
@@ -82,11 +82,56 @@ final readonly class ColumnExpression
         if (!$this->canFold($seen)) {
             return [];
         }
+        // A known JSON document may keep growing. Share its prefix until an operation needs its contents.
+        $op = $this->operation;
+        if ('jsonList' === $op['kind']) {
+            if ('append' === $op['action'] && $op['base']->isStored()) {
+                return self::append($known[$this->column], $op['item']);
+            }
+        } elseif ('jsonMerge' === $op['kind'] || 'jsonIncrement' === $op['kind']) {
+            if ($op['base']->isStored()) {
+                $base = $known[$this->column];
+                if (null === $base && 'jsonMerge' === $op['kind']) {
+                    return [null];
+                }
+                $properties = JsonProperties::fromValue($base);
+                $result = 'jsonMerge' === $op['kind']
+                    ? $properties?->merge($op['properties'])
+                    : $properties?->increment($op['key'], $op['delta']);
+                if (null === $result) {
+                    return [];
+                }
+                return [$result];
+            }
+        }
         try {
             return $this->value($known);
         } catch (\Throwable) {
             return [];
         }
+    }
+
+    /** @return array{}|array{mixed} */
+    private static function append(mixed $base, mixed $item): array
+    {
+        $base ??= [];
+        if (is_array($base) && array_is_list($base)) {
+            $base = AppendSequence::fromList($base);
+        }
+        if (!$base instanceof AppendSequence) {
+            return [];
+        }
+        return [AppendSequence::join($base, $item)];
+    }
+
+    /** Resolve a deferred journal value before evaluation or copying it out of the buffer. */
+    public static function materialize(mixed $value): mixed
+    {
+        return match (true) {
+            $value instanceof AppendSequence => $value->appendTo(),
+            $value instanceof JsonProperties => (object) $value->values(),
+            default => $value,
+        };
     }
 
     /**
@@ -203,15 +248,20 @@ final readonly class ColumnExpression
         ]);
     }
 
-    /** @internal Only a direct operation on this target with literal arguments can opt in. */
+    /** @internal Only direct operations on the same target can combine across instructions. */
     public function mergeAfter(self $previous): ?self
     {
+        if ($previous->column !== $this->column) {
+            return null;
+        }
         $first = $previous->operation;
         $next = $this->operation;
+        if ('jsonList' === $next['kind'] || 'jsonMerge' === $next['kind'] || 'jsonIncrement' === $next['kind']) {
+            return $next['base']->isStored() ? $previous->mergeJson($next) : null;
+        }
         if (
             'application' !== $next['kind']
             || 'application' !== $first['kind']
-            || $previous->column !== $this->column
             || $first['methods']->class !== $next['methods']->class
             || null === $first['methods']->merge
             || null === $next['methods']->merge
@@ -316,7 +366,7 @@ final readonly class ColumnExpression
         /** @var array{mixed} $list */
         $list = $this->type->normalize([$value]);
 
-        return new self($this->column, $this->type, $this->dependencies, [
+        return $this->withJsonEdit([
             'kind' => 'jsonList',
             'base' => $this,
             'action' => $action,
@@ -331,17 +381,10 @@ final readonly class ColumnExpression
         }
         /** @var array<array-key, mixed>|\stdClass $object The JSONB codec preserves object shape. */
         $object = $this->type->normalize($properties);
-        $entries = (array) $object;
-        $base = $this;
-        if ('jsonMerge' === $this->operation['kind']) {
-            $entries = array_replace($this->operation['properties'], $entries);
-            $base = $this->operation['base'];
-        }
-
-        return new self($this->column, $this->type, $this->dependencies, [
+        return $this->withJsonEdit([
             'kind' => 'jsonMerge',
-            'base' => $base,
-            'properties' => $entries,
+            'base' => $this,
+            'properties' => new JsonProperties((array) $object),
         ]);
     }
 
@@ -350,24 +393,46 @@ final readonly class ColumnExpression
         // JSON object keys follow the same UTF-8 and NUL rules as JSON strings.
         $this->type->normalize($key);
 
-        $operation = $this->operation;
-        if ('jsonMerge' === $operation['kind']) {
-            $value = $operation['properties'][$key] ?? null;
-            // PHP promotes overflow to float. Leave invalid increments for the row that evaluates them.
-            $sum = is_int($value) ? $value + $delta : null;
-            if (is_int($sum)) {
-                $operation['properties'][$key] = $sum;
+        return $this->withJsonEdit(['kind' => 'jsonIncrement', 'base' => $this, 'key' => $key, 'delta' => $delta]);
+    }
 
-                return new self($this->column, $this->type, $this->dependencies, $operation);
+    /** @param JsonEdit $edit */
+    private function withJsonEdit(array $edit): self
+    {
+        return $this->mergeJson($edit) ?? new self($this->column, $this->type, $this->dependencies, $edit);
+    }
+
+    /** @param JsonEdit $next */
+    private function mergeJson(array $next): ?self
+    {
+        $op = $this->operation;
+        if ('jsonList' === $next['kind']) {
+            if ('append' !== $next['action'] || 'jsonList' !== $op['kind'] || 'append' !== $op['action']) {
+                return null;
             }
+            $op['item'] = AppendSequence::join($op['item'], $next['item']);
+        } elseif ('jsonMerge' === $next['kind']) {
+            if ('jsonMerge' !== $op['kind']) {
+                return null;
+            }
+            $op['properties'] = $op['properties']->merge($next['properties']);
+        } elseif ('jsonIncrement' === $op['kind'] && $op['key'] === $next['key']) {
+            $sum = Increment::combine($op['delta'], $next['delta']);
+            if (null === $sum) {
+                return null;
+            }
+            $op['delta'] = $sum;
+        } elseif ('jsonMerge' === $op['kind']) {
+            $properties = $op['properties']->increment($next['key'], $next['delta']);
+            if (null === $properties) {
+                return null;
+            }
+            $op['properties'] = $properties;
+        } else {
+            return null;
         }
 
-        return new self($this->column, $this->type, $this->dependencies, [
-            'kind' => 'jsonIncrement',
-            'base' => $this,
-            'key' => $key,
-            'delta' => $delta,
-        ]);
+        return new self($this->column, $this->type, $this->dependencies, $op);
     }
 
     public function comparedTo(mixed $value, bool $atLeast = false): self
@@ -449,7 +514,7 @@ final readonly class ColumnExpression
                     return [];
                 }
 
-                return [$row[$this->column]];
+                return [self::materialize($row[$this->column])];
             case 'literal':
                 return [$this->type->copy($operation['value'])];
             case 'increment':
@@ -472,6 +537,9 @@ final readonly class ColumnExpression
                     throw new \InvalidArgumentException('JSON list edits require an array.');
                 }
                 $item = $operation['item'];
+                if ($item instanceof AppendSequence) {
+                    return [$this->type->copy($item->appendTo($list))];
+                }
                 $matches = fn(mixed $entry): bool => $this->type->equivalent($entry, $item);
                 if ('remove' === $operation['action']) {
                     $list = array_values(array_filter($list, static fn(mixed $entry): bool => !$matches($entry)));
@@ -497,7 +565,7 @@ final readonly class ColumnExpression
                 $object = $base[0] ?? [];
                 $entries = (array) $object;
                 if ('jsonMerge' === $operation['kind']) {
-                    $entries = array_replace($entries, $operation['properties']);
+                    $entries = array_replace($entries, $operation['properties']->values());
                 } else {
                     $key = $operation['key'];
                     $entries[$key] = IntegerCodec::add($entries[$key] ?? null, $operation['delta']);
@@ -722,7 +790,8 @@ final readonly class ColumnExpression
 
         if ('jsonList' === $operation['kind']) {
             $input = $operation['base']->renderSql($context, $references);
-            $item = ($context->bind)($this->column, [$operation['item']]);
+            $value = $operation['item'];
+            $item = ($context->bind)($this->column, $value instanceof AppendSequence ? $value->appendTo() : [$value]);
             // Compare complete elements. JSONB containment would also match partial objects.
             $edit = match ($operation['action']) {
                 'append' => 'CASE WHEN jsonb_array_length(doc) >= 0 THEN doc || item END',
@@ -770,7 +839,7 @@ final readonly class ColumnExpression
             'jsonMerge' => sprintf(
                 '(%s || %s)',
                 $operation['base']->renderSql($context, $references),
-                ($context->bind)($this->column, (object) $operation['properties']),
+                ($context->bind)($this->column, (object) $operation['properties']->values()),
             ),
             'copy' => $this->typedResult($operation['source']->renderSql($context, $references, computedInput: true)),
             'application'

@@ -19,8 +19,9 @@ export. The step shapes are defined in
 [SequentialPostgres](SequentialPostgres.php). Add deterministic cases to [Scenarios](Scenarios.php).
 
 The reference always runs each step separately. Candidates use [write merging](../../../../../docs/stored-state/mapped-table.md#merging-repeated-writes)
-by default. Scenarios that require a transient integer overflow or a duplicate insert followed
-by a delete to abort the transaction explicitly disable merging. These cases still compare the
+by default. Some scenarios require an intermediate failure to abort the transaction. They
+explicitly disable merging for transient overflows, a duplicate insert followed by a delete
+and an invalid JSONB increment followed by an assignment. These cases still compare the
 exact SQLSTATE and rolled-back rows. Valid insert and delete pairs, final overflows and overflows
 before a condition reads the counter run with merging enabled.
 [BatchedCompositionTest](../BatchedCompositionTest.php) covers merged increments and

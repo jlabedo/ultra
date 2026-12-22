@@ -15,39 +15,41 @@ use Ultra\MappedTable\RowCondition;
 /** @internal Bind expressions once per instruction. No dependency can cross an instruction boundary. */
 final class BatchedWrite
 {
-    /** @var array<string, ColumnExpression> */
-    private array $expressions = [];
-
-    public function __construct(
-        private readonly MappedRowSetMetadata $mapping,
-    ) {}
-
     /**
      * @param array<string, mixed>|RowChanges $values
      * @param array<string, mixed> $onInsert
      */
-    public function compile(MappedKey $key, string $mode, array|RowChanges $values, array $onInsert = []): RowUpdatePlan
-    {
-        $this->expressions = [];
+    public static function compile(
+        MappedRowSetMetadata $mapping,
+        MappedKey $key,
+        string $mode,
+        array|RowChanges $values,
+        array $onInsert = [],
+    ): RowUpdatePlan {
+        /** @var array<string, ColumnExpression> $expressions */
+        $expressions = [];
         $insert = RowUpdatePlan::MODE_INSERT === $mode;
         $create = $insert || RowUpdatePlan::MODE_INSERT_IF_ABSENT === $mode || RowUpdatePlan::MODE_UPSERT === $mode;
         $update = RowUpdatePlan::MODE_UPDATE === $mode || RowUpdatePlan::MODE_UPSERT === $mode;
         $initial = [];
         foreach ($onInsert as $column => $value) {
-            $initial[$column] = $this->mapping->normalizeWritableValue($column, $value);
+            $initial[$column] = $mapping->normalizeWritableValue($column, $value);
         }
 
         $increments = [];
         $sets = [];
         if ($values instanceof RowChanges) {
+            $read = static function (string $name) use (&$expressions, $mapping): ColumnExpression {
+                return $expressions[$name] ?? $mapping->storedColumn($name);
+            };
             foreach ($values->edits() as [$column, $operand, $when]) {
-                $this->expressions[$column] = $this->bind($column, $operand, $when, $this->current(...));
+                $expressions[$column] = self::bind($mapping, $column, $operand, $when, $read);
             }
         } else {
             // Map assignments all see the same input row, as in a PostgreSQL SET list.
             foreach ($values as $column => $value) {
                 if ($value instanceof Increment && !array_key_exists($column, $initial)) {
-                    $increments[$column] = $value->deltaFor($this->mapping, $column);
+                    $increments[$column] = $value->deltaFor($mapping, $column);
                     continue;
                 }
                 if (
@@ -55,16 +57,16 @@ final class BatchedWrite
                     || $value instanceof ColumnOperation
                     || $value instanceof BuiltinOperation
                 ) {
-                    $this->expressions[$column] = $this->bind($column, $value, null, $this->original(...));
+                    $expressions[$column] = self::bind($mapping, $column, $value, null, $mapping->storedColumn(...));
                 } else {
-                    $sets[$column] = $this->mapping->normalizeWritableValue($column, $value);
+                    $sets[$column] = $mapping->normalizeWritableValue($column, $value);
                 }
             }
         }
 
         $updates = [];
         $candidate = [] === $initial ? $key->values : $key->values + $initial;
-        foreach ($this->expressions as $column => $expression) {
+        foreach ($expressions as $column => $expression) {
             $literal = $expression->knownValue();
             if ([] !== $literal) {
                 $sets[$column] = $literal[0];
@@ -76,7 +78,7 @@ final class BatchedWrite
                     $increments[$column] = $delta;
                 } else {
                     // The initial value changes the candidate only. References still see the original inputs.
-                    $initial[$column] = $this->mapping->columns[$column]->increment($initial[$column], $delta);
+                    $initial[$column] = $mapping->columns[$column]->increment($initial[$column], $delta);
                     $updates[$column] = $expression;
                 }
                 continue;
@@ -96,11 +98,11 @@ final class BatchedWrite
                 }
                 continue;
             }
-            $type = $this->mapping->column($column);
+            $type = $mapping->column($column);
             if (!$type->nullable && !$type->hasDefault) {
                 throw new \LogicException(sprintf(
                     'Insert into "%s" requires a value for non-null column "%s" without a default.',
-                    $this->mapping->table,
+                    $mapping->table,
                     $column,
                 ));
             }
@@ -118,30 +120,25 @@ final class BatchedWrite
         );
     }
 
-    private function original(string $column): ColumnExpression
-    {
-        return ColumnExpression::stored($column, $this->mapping->column($column));
-    }
-
-    private function current(string $column): ColumnExpression
-    {
-        return $this->expressions[$column] ?? $this->original($column);
-    }
-
     /** @param \Closure(string): ColumnExpression $read */
-    private function bind(string $column, mixed $value, ?RowCondition $when, \Closure $read): ColumnExpression
-    {
-        $type = $this->mapping->column($column);
-        if (isset($this->mapping->keyColumnSet[$column])) {
+    private static function bind(
+        MappedRowSetMetadata $mapping,
+        string $column,
+        mixed $value,
+        ?RowCondition $when,
+        \Closure $read,
+    ): ColumnExpression {
+        $type = $mapping->column($column);
+        if (isset($mapping->keyColumnSet[$column])) {
             throw new \InvalidArgumentException(sprintf('Mapped key column "%s" cannot be written.', $column));
         }
         $next =
             $value instanceof Column || $value instanceof ColumnOperation || $value instanceof BuiltinOperation
-                ? ColumnExpression::bindOperation($column, $this->mapping, $value, $read)
-                : ColumnExpression::literal($column, $type, $this->mapping->normalizeValue($column, $value));
+                ? ColumnExpression::bindOperation($column, $mapping, $value, $read)
+                : ColumnExpression::literal($column, $type, $mapping->normalizeValue($column, $value));
 
         return null === $when
             ? $next
-            : $read($column)->withConditionalValue($when->bind($this->mapping, $read($when->column), $read), $next);
+            : $read($column)->withConditionalValue($when->bind($mapping, $read($when->column), $read), $next);
     }
 }

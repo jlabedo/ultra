@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\Schema\Codec\BooleanCodec;
@@ -14,6 +15,8 @@ use Ultra\Schema\Codec\TextCodec;
 /** @internal Immutable metadata validated by the row set definition. */
 readonly class MappedRowSetMetadata
 {
+    /** @var array<string, ColumnExpression> Immutable references shared by batched instructions. */
+    private array $storedColumns;
     /** @var array<string, mixed> */
     private array $defaults;
     /** @var list<string> */
@@ -53,6 +56,14 @@ readonly class MappedRowSetMetadata
         public array $incrementableColumnSet,
         public bool $mergeWrites,
     ) {
+        $stored = [];
+        if (!$this->writeMode->isOptimistic()) {
+            foreach ($this->columns as $name => $type) {
+                $stored[$name] = ColumnExpression::stored($name, $type);
+            }
+        }
+        $this->storedColumns = $stored;
+
         // Recognize SQL constants once. Keep encoded values until a row actually needs them.
         $defaults = [];
         $encoded = [];
@@ -71,7 +82,8 @@ readonly class MappedRowSetMetadata
                 $defaults[$name] = 'true' === strtolower($sql);
             } elseif (
                 ($column->codec instanceof TextCodec || $column->codec instanceof JsonbCodec)
-                && preg_match("/^'((?:[^']|'')*)'(?:::jsonb)?$/Di", $sql, $parts)
+                && preg_match("/^'((?:[^']|'')*)'(::jsonb)?$/Di", $sql, $parts)
+                && (!isset($parts[2]) || $column->codec instanceof JsonbCodec)
             ) {
                 $defaults[$name] = str_replace("''", "'", $parts[1]);
                 $encoded[] = $name;
@@ -82,17 +94,55 @@ readonly class MappedRowSetMetadata
         $this->insertChecks = array_keys(array_diff_key(array_fill_keys($nonKeyColumns, true), $defaults));
     }
 
+    /**
+     * Resolve only a missing input of the creation branch. SQL NULL is a known value.
+     * @return array{}|array{mixed}
+     */
+    public function knownDefault(string $name): array
+    {
+        if (!array_key_exists($name, $this->defaults)) {
+            return [];
+        }
+        try {
+            $value = $this->decodeDefault($name);
+            // A rounded number could change a JSONB comparison or overwrite the original decimal.
+            if ($this->columns[$name]->codec instanceof JsonbCodec && self::containsFloat($value)) {
+                return [];
+            }
+            return [$value];
+        } catch (\InvalidArgumentException) {
+            // Leave an unrepresentable default to the statement that would evaluate it.
+            return [];
+        }
+    }
+
+    private static function containsFloat(mixed $value): bool
+    {
+        return (
+            is_float($value)
+            || (is_array($value) || $value instanceof \stdClass)
+            && array_any((array) $value, self::containsFloat(...))
+        );
+    }
+
     /** @return array<string, mixed> Each row receives its own mutable defaults. */
     public function creationDefaults(): array
     {
         $values = $this->defaults;
         foreach ($this->encodedDefaults as $name) {
-            $column = $this->columns[$name];
-            $values[$name] = $column->codec instanceof IntegerCodec
-                ? $column->key($values[$name])
-                : $column->decode($values[$name]);
+            $values[$name] = $this->decodeDefault($name);
         }
         return $values;
+    }
+
+    private function decodeDefault(string $name): mixed
+    {
+        $value = $this->defaults[$name];
+        if (!is_string($value)) {
+            return $value;
+        }
+        $column = $this->columns[$name];
+        return $column->codec instanceof IntegerCodec ? $column->key($value) : $column->decode($value);
     }
 
     /** @return class-string<BatchedRowSet|OptimisticRowSet> */
@@ -225,10 +275,21 @@ readonly class MappedRowSetMetadata
         foreach ($values as $column => $value) {
             $copy[$column] = is_scalar($value) && isset($this->columns[$column])
                 ? $value
-                : $this->column($column)->copy($value);
+                : $this->copyValue($column, $value);
         }
 
         return $copy;
+    }
+
+    /** Materialize and detach a journal value before it leaves the buffer. */
+    public function copyValue(string $name, mixed $value): mixed
+    {
+        return $this->column($name)->copy(ColumnExpression::materialize($value));
+    }
+
+    public function storedColumn(string $name): ColumnExpression
+    {
+        return $this->storedColumns[$name] ?? ColumnExpression::stored($name, $this->column($name));
     }
 
     public function column(string $name): MappedColumn

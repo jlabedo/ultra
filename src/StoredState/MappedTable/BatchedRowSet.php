@@ -71,7 +71,7 @@ final class BatchedRowSet
         ) {
             return;
         }
-        $step = new BatchedWrite($this->mapping)->compile($key, $mode, $values, $onInsert);
+        $step = BatchedWrite::compile($this->mapping, $key, $mode, $values, $onInsert);
         if (null !== $this->scopedWriters) {
             $this->claimWrite($key, $key->fingerprint());
         }
@@ -85,11 +85,11 @@ final class BatchedRowSet
         $update = $this->updates[$id];
         $cursor = $this->cursor;
         if ($this->mapping->mergeWrites) {
-            if (RowUpdatePlan::MODE_DELETE === $step->mode) {
-                $this->appendDelete($update, $step);
+            if ($update->skips($step->mode) && BatchedWriteMerger::canDiscard($step, $this->mapping)) {
                 return;
             }
-            if (RowUpdatePlan::MODE_UPDATE === $step->mode && $update->isDeleted()) {
+            if (RowUpdatePlan::MODE_DELETE === $step->mode) {
+                $this->appendDelete($update, $step);
                 return;
             }
             $last = $this->journal[$cursor - 1] ?? null;
@@ -123,9 +123,6 @@ final class BatchedRowSet
     /** Walk only this key's writes since the last membership cleanup. */
     private function appendDelete(BatchedRowUpdate $update, RowUpdatePlan $delete): void
     {
-        if ($update->isDeleted()) {
-            return;
-        }
         $position = $update->position;
         while (null !== $position && $position >= $this->afterCleanup) {
             $step = $this->journal[$position];
@@ -134,7 +131,7 @@ final class BatchedRowSet
                 $update->markAbsent($position);
                 return;
             }
-            if (!BatchedWriteMerger::canDiscardBeforeDelete($step, $this->mapping)) {
+            if (!BatchedWriteMerger::canDiscard($step, $this->mapping)) {
                 break;
             }
             $previous = $this->predecessors[$position] ?? null;
@@ -168,7 +165,7 @@ final class BatchedRowSet
                 throw new \InvalidArgumentException('Mapped row key does not belong to the declared owner.');
             }
             $keys[$key->fingerprint()] = $key;
-            $steps[] = new BatchedWrite($this->mapping)->compile($key, RowUpdatePlan::MODE_UPSERT, $row->columns);
+            $steps[] = BatchedWrite::compile($this->mapping, $key, RowUpdatePlan::MODE_UPSERT, $row->columns);
         }
         if (null !== $this->scopedWriters) {
             foreach ($keys as $fingerprint => $key) {

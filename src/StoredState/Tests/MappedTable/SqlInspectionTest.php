@@ -16,9 +16,11 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
+use Ultra\MappedTable\AppendJsonValue;
 use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\Increment;
+use Ultra\MappedTable\IncrementJsonKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\OptimisticRowMapping;
@@ -896,7 +898,106 @@ final class SqlInspectionTest extends TestCase
         static::assertSame([], $this->connection->fetchFirstColumn('SELECT id FROM stock'));
     }
 
-    public function test_a_delete_preserves_the_sequence_default_observed_by_the_next_insert(): void
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_repeated_conditional_inserts_and_increments_share_one_upsert(bool $singleWriter): void
+    {
+        [$rows, $unit] = $this->stock($singleWriter);
+        foreach (['a', 'b', 'c'] as $id) {
+            $row = $rows->withKey($id);
+            $row->insertIfAbsent(['units' => 10, 'event_count' => 20]);
+            $row->insertIfAbsent(['units' => 90, 'event_count' => 80]);
+            $row->update(['units' => new Increment(2)]);
+            $row->update(['units' => new Increment(3)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringContainsString('ON CONFLICT ("id") DO UPDATE', $sql[0]);
+        static::assertSame(
+            [['a', 25, 1], ['b', 15, 20], ['c', 35, 2]],
+            $this->connection->fetchAllNumeric("SELECT id, units, event_count FROM stock WHERE id <> 'd' ORDER BY id"),
+        );
+    }
+
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_implicit_and_explicit_null_lists_share_one_upsert_after_an_append(bool $singleWriter): void
+    {
+        [$rows, $unit] = $this->stock($singleWriter);
+        $this->connection->executeStatement("UPDATE stock SET payload = '[0]' WHERE id IN ('a', 'c')");
+        $this->trace->clear();
+        $explicit = ['payload' => null];
+        foreach (['a' => [], 'b' => [], 'c' => $explicit, 'e' => $explicit] as $id => $list) {
+            $row = $rows->withKey($id);
+            $row->insertIfAbsent(['units' => 10, 'event_count' => 1] + $list);
+            $row->update(['payload' => new AppendJsonValue(1)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringContainsString('ON CONFLICT ("id") DO UPDATE', $sql[0]);
+        static::assertJsonStringEqualsJsonString(
+            '{"a":[0,1],"b":[1],"c":[0,1],"e":[1]}',
+            $this->connection->fetchOne("SELECT jsonb_object_agg(id, payload) FROM stock WHERE id <> 'd'"),
+        );
+    }
+
+    public function test_a_final_assignment_replaces_both_sides_of_an_upsert_increment(): void
+    {
+        [$rows, $unit] = $this->stock();
+        foreach (['a', 'b'] as $id) {
+            $row = $rows->withKey($id);
+            $row->upsert(['units' => new Increment(1), 'event_count' => 8], onInsert: ['units' => 40]);
+            $row->update(['units' => 7]);
+        }
+        $this->connection->transactional($unit->flush(...));
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringNotContainsString(' + ', $sql[0]);
+        static::assertSame(
+            [7, 7],
+            $this->connection->fetchFirstColumn("SELECT units FROM stock WHERE id IN ('a', 'b')"),
+        );
+    }
+
+    public function test_json_runs_bind_a_single_list_or_delta_without_loading_the_base(): void
+    {
+        [$rows, $unit] = $this->stock();
+        $this->connection->executeStatement(<<<'SQL'
+            UPDATE stock SET payload = '{"count":9}' WHERE id = 'c'
+            SQL);
+        $this->trace->clear();
+        $list = $rows->withKey('a');
+        $other = $rows->withKey('d');
+        $counter = $rows->withKey('c');
+        for ($i = 0; $i < 25; ++$i) {
+            $list->update(['payload' => new AppendJsonValue($i)]);
+            $other->update(['payload' => new AppendJsonValue(24 - $i)]);
+        }
+        for ($i = 0; $i < 25; ++$i) {
+            $counter->update(['payload' => new IncrementJsonKey('count', 1)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(2, $sql);
+        static::assertSame(1, substr_count($sql[0], '||'));
+        static::assertSame(1, substr_count($sql[1], 'jsonb_set'));
+        static::assertJsonStringEqualsJsonString(
+            json_encode(range(0, 24), JSON_THROW_ON_ERROR),
+            $this->connection->fetchOne("SELECT payload FROM stock WHERE id = 'a'"),
+        );
+        static::assertJsonStringEqualsJsonString(
+            json_encode(range(24, 0), JSON_THROW_ON_ERROR),
+            $this->connection->fetchOne("SELECT payload FROM stock WHERE id = 'd'"),
+        );
+        static::assertJsonStringEqualsJsonString(
+            '{"count":34}',
+            $this->connection->fetchOne("SELECT payload FROM stock WHERE id = 'c'"),
+        );
+    }
+
+    public function test_discarded_writes_preserve_sequence_defaults_observed_by_later_inserts(): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE tickets (id TEXT PRIMARY KEY, number BIGSERIAL)');
         $adapter = new PostgresMappedTableAdapter($this->connection);
@@ -915,8 +1016,19 @@ final class SqlInspectionTest extends TestCase
         $rows->withKey('a')->insert();
         $rows->withKey('a')->delete();
         $rows->withKey('b')->insert();
+        $rows->withKey('b')->insertIfAbsent();
+        $rows->withKey('b')->update(['number' => 40]);
+        $rows->withKey('c')->insert();
+        $rows->withKey('c')->update(['number' => 50]);
+        $rows->withKey('d')->insert();
+        $rows->withKey('e')->insertIfAbsent();
+        $rows->withKey('e')->update(new RowChanges()->set('number', 60, when: RowCondition::equals('number', 6)));
+        $rows->withKey('f')->insert();
         $this->connection->transactional($unit->flush(...));
-        static::assertSame([['b', 2]], $this->connection->fetchAllNumeric('SELECT id, number FROM tickets'));
+        static::assertSame(
+            [['b', 40], ['c', 50], ['d', 5], ['e', 60], ['f', 7]],
+            $this->connection->fetchAllNumeric('SELECT id, number FROM tickets ORDER BY id'),
+        );
     }
 
     #[TestWith([ForeignKeyAction::Cascade], 'the parent delete removes the child')]

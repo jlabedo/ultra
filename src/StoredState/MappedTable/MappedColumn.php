@@ -79,6 +79,12 @@ final readonly class MappedColumn
         return null === $left || null === $right ? $left === $right : $this->boundCodec()->equivalent($left, $right);
     }
 
+    /** @internal An insert candidate must fit even when a conflict will apply a relative increment. */
+    public function fitsInteger(int $value): bool
+    {
+        return 'bigint' === $this->sqlType || $value >= -2_147_483_648 && $value <= 2_147_483_647;
+    }
+
     public function increment(mixed $value, int $delta): int
     {
         $codec = $this->codec;

@@ -33,37 +33,35 @@ final class BatchedRowUpdate
         $this->startsAbsent = $locallyAbsent;
     }
 
+    /** Presence alone can determine whether an instruction changes the row. */
+    public function skips(string $mode): bool
+    {
+        return match ($this->present) {
+            true => RowUpdatePlan::MODE_INSERT_IF_ABSENT === $mode,
+            false => RowUpdatePlan::MODE_UPDATE === $mode || RowUpdatePlan::MODE_DELETE === $mode,
+            null => false,
+        };
+    }
+
     public function append(RowUpdatePlan $step, int $position): void
     {
-        $this->position = $position;
-        switch ($step->mode) {
-            case RowUpdatePlan::MODE_DELETE:
-                $this->markAbsent($position);
-                return;
-            case RowUpdatePlan::MODE_INSERT:
-                // A preview assumes that the strict insertion will succeed.
-                $this->last = null;
-                $this->previous = [];
-                $this->startsAbsent = true;
-                $this->present = true;
-                break;
-            case RowUpdatePlan::MODE_INSERT_IF_ABSENT:
-                if (true === $this->present) {
-                    return;
-                }
-                $this->present = true;
-                break;
-            case RowUpdatePlan::MODE_UPSERT:
-                $this->present = true;
-                break;
-            case RowUpdatePlan::MODE_UPDATE:
-                if (false === $this->present) {
-                    return;
-                }
-                break;
+        if (RowUpdatePlan::MODE_DELETE === $step->mode) {
+            $this->markAbsent($position);
+            return;
         }
-        if (null !== $this->last) {
+        $this->position = $position;
+        if ($this->skips($step->mode)) {
+            return;
+        }
+        if (RowUpdatePlan::MODE_INSERT === $step->mode) {
+            // A preview assumes that the strict insertion will succeed.
+            $this->previous = [];
+            $this->startsAbsent = true;
+        } elseif (null !== $this->last) {
             $this->previous[] = $this->last;
+        }
+        if (RowUpdatePlan::MODE_UPDATE !== $step->mode) {
+            $this->present = true;
         }
         $this->last = $step;
     }
@@ -287,7 +285,7 @@ final class BatchedRowUpdate
         foreach ($projection as $name) {
             if (array_key_exists($name, $row)) {
                 $value = $row[$name];
-                $result[$name] = is_scalar($value) ? $value : $this->mapping->column($name)->copy($value);
+                $result[$name] = is_scalar($value) ? $value : $this->mapping->copyValue($name, $value);
             } elseif (isset($this->key->values[$name])) {
                 $result[$name] = $this->key->values[$name];
             }

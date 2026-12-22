@@ -7,7 +7,7 @@ namespace Ultra\MappedTable\Tests;
 use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\AppendJsonValue;
 use Ultra\MappedTable\Column;
 use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedRow;
@@ -15,7 +15,6 @@ use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
-use Ultra\Schema\TableDefinition;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
@@ -34,6 +33,75 @@ final class BatchedCompositionTest extends RowSetTestCase
         static::assertSame($expected, $row->get(array_keys($expected)));
         $fixture->flush();
         static::assertSame($expected, $fixture->stored('a', array_keys($expected)));
+    }
+
+    #[DataProvider('backends')]
+    public function test_one_update_combines_disjoint_targets_and_copies_a_known_value(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a', 'units' => 3, 'event_count' => 10, 'status' => 'old']);
+        $row = $fixture->rows->withKey('a');
+        $row->update(['status' => 'draft', 'units' => new Increment(2)]);
+        $row->update(['note' => Column::ref('status'), 'active' => true, 'event_count' => new Increment(1)]);
+
+        $expected = ['status' => 'draft', 'note' => 'draft', 'active' => true, 'units' => 5, 'event_count' => 11];
+        static::assertCount(1, $fixture->rows->updatePlan()->ordered);
+        static::assertSame($expected, $row->get(array_keys($expected)));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('a', array_keys($expected)));
+    }
+
+    #[DataProvider('backends')]
+    public function test_assignments_replace_a_delta_and_an_expression_but_keep_their_earlier_uses(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a', 'units' => 3, 'event_count' => 0, 'status' => 'old', 'note' => 'before']);
+        $row = $fixture->rows->withKey('a');
+        $row->update(
+            new RowChanges()
+                ->increment('units', 2)
+                ->set('event_count', Column::ref('units'))
+                ->set('note', Column::ref('status')),
+        );
+        $row->update(['units' => 7, 'note' => null]);
+
+        $expected = ['units' => 7, 'event_count' => 5, 'note' => null];
+        static::assertCount(1, $fixture->rows->updatePlan()->ordered);
+        static::assertSame($expected, $row->get(array_keys($expected)));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('a', array_keys($expected)));
+    }
+
+    #[DataProvider('backends')]
+    public function test_copies_from_untouched_columns_replace_both_a_delta_and_a_literal(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a', 'units' => 3, 'event_count' => 10, 'status' => 'old', 'note' => 'saved']);
+        $row = $fixture->rows->withKey('a');
+        $row->update(['units' => new Increment(2), 'status' => 'draft']);
+        $row->update(['units' => Column::ref('event_count'), 'status' => Column::ref('note')]);
+
+        $expected = ['units' => 10, 'status' => 'saved'];
+        static::assertSame(['status' => 'saved'], $row->get(['status']));
+        static::assertSame($expected, $row->get(array_keys($expected)));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('a', array_keys($expected)));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_map_copies_the_incremented_value_before_resetting_the_counter(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a', 'units' => 4, 'event_count' => 0]);
+        $row = $fixture->rows->withKey('a');
+        $row->update(['units' => new Increment(3)]);
+        $row->update(['units' => 100, 'event_count' => Column::ref('units')]);
+
+        $columns = ['units', 'event_count'];
+        static::assertSame(['units' => 100, 'event_count' => 7], $row->get($columns));
+        $fixture->seed(['id' => 'a', 'units' => 9, 'event_count' => 0]);
+        $fixture->flush();
+        static::assertSame(['units' => 100, 'event_count' => 12], $fixture->stored('a', $columns));
     }
 
     public function test_a_condition_on_a_timestamp_reads_the_value_rounded_by_postgres(): void
@@ -96,6 +164,30 @@ final class BatchedCompositionTest extends RowSetTestCase
         $fixture->flush();
         static::assertSame(['units' => 13], $fixture->stored('new', ['units']));
         static::assertSame(['units' => 20], $fixture->stored('stored', ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_following_increment_keeps_the_insert_base_and_the_relative_conflict_update(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'stored', 'units' => 17, 'event_count' => 3]);
+        $expected = ['insert' => 5, 'new' => 15, 'stored' => 22];
+        foreach ($expected as $id => $units) {
+            $row = $fixture->rows->withKey($id);
+            if ('insert' === $id) {
+                $row->insert(self::increments('units', 2));
+            } else {
+                $row->upsert(self::increments('units', 2), onInsert: ['units' => 10]);
+            }
+            $row->update(['units' => new Increment(3)]);
+            static::assertSame(['units' => $units], $row->get(['units']));
+        }
+
+        static::assertCount(3, $fixture->rows->updatePlan()->ordered);
+        $fixture->flush();
+        foreach ($expected as $id => $units) {
+            static::assertSame(['units' => $units], $fixture->stored($id, ['units']));
+        }
     }
 
     #[DataProvider('backends')]
@@ -186,18 +278,7 @@ final class BatchedCompositionTest extends RowSetTestCase
         bool $mergeWrites,
     ): void {
         $fixture = $this->stock($backend);
-        $rows = $fixture->adapter->compileRowSet(
-            new TableDefinition(
-                $fixture->tableName,
-                columns: [
-                    new ColumnDefinition('id', type: 'text'),
-                    new ColumnDefinition('units', type: 'integer'),
-                    new ColumnDefinition('event_count', type: 'bigint'),
-                ],
-                primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(mergeWrites: $mergeWrites)],
-            ),
-        )();
+        $rows = $fixture->newRows(mergeWrites: $mergeWrites);
         $sign = $limit <=> 0;
         $initial = [$column => $limit - $sign] + ['units' => 0, 'event_count' => 0];
         $fixture->seed(['id' => 'row'] + $initial);
@@ -346,6 +427,61 @@ final class BatchedCompositionTest extends RowSetTestCase
         $fixture->flush();
         $expected[0] = ['status' => null, 'note' => null] + $expected[0];
         static::assertSame($expected, $rows->getMany($ids, $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_copy_and_condition_see_the_appended_list_before_removal(string $backend): void
+    {
+        $fixture = $this->fixture($backend, columnTypes: ['archive' => 'jsonb'], batched: true);
+        $row = $fixture->rows->withKey('a');
+        $row->insert(['payload' => [0], 'status' => 'draft']);
+        for ($i = 1; $i <= 65; ++$i) {
+            $row->update(['payload' => new AppendJsonValue($i)]);
+        }
+        static::assertSame(['payload' => range(0, 65)], $row->get(['payload']));
+        $snapshot = $fixture->rows->updatePlan();
+        $row->update(
+            new RowChanges()
+                ->set('archive', Column::ref('payload'))
+                ->set('status', 'complete', when: RowCondition::equals('payload', range(0, 65)))
+                ->removeJsonValue('payload', 0),
+        );
+
+        $expected = ['archive' => range(0, 65), 'payload' => range(1, 65), 'status' => 'complete'];
+        static::assertCount(1, $fixture->rows->updatePlan()->ordered);
+        static::assertSame($expected, $row->get(array_keys($expected)));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('a', array_keys($expected)));
+        static::assertSame(range(0, 65), $snapshot->rowUpdates[0]->setColumns['payload']);
+    }
+
+    #[DataProvider('backends')]
+    public function test_appends_preserve_the_creation_list_and_use_the_conflicting_list_at_flush(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->rows;
+        foreach (['new', 'taken'] as $id) {
+            $row = $rows->withKey($id);
+            $row->insertIfAbsent(['payload' => ['initial']]);
+            $row->update(['payload' => new AppendJsonValue(new \stdClass())]);
+            for ($i = 1; $i <= 65; ++$i) {
+                $row->update(['payload' => new AppendJsonValue($i)]);
+            }
+        }
+        $plan = $rows->updatePlan();
+        static::assertCount(2, $plan->ordered);
+        $candidate = $plan->rowUpdates[0]->initialValues;
+        $candidate['payload'][1]->changed = true;
+        $suffix = [new \stdClass(), ...range(1, 65)];
+        $created = ['payload' => ['initial', ...$suffix]];
+        $preview = $rows->getMany(['new', 'taken'], ['payload']);
+        static::assertEquals([$created, $created], $preview);
+        $preview[0]['payload'][1]->changed = true;
+
+        $fixture->seed(['id' => 'taken', 'payload' => 'memory' === $backend ? ['stored'] : '["stored"]']);
+        $fixture->flush();
+        static::assertEquals($created, $fixture->stored('new', ['payload']));
+        static::assertEquals(['payload' => ['stored', ...$suffix]], $fixture->stored('taken', ['payload']));
     }
 
     #[DataProvider('backends')]

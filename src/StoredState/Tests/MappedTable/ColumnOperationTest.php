@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Tests;
 
+use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\AppendJsonValue;
@@ -11,6 +12,7 @@ use Ultra\MappedTable\Column;
 use Ultra\MappedTable\ColumnOperation;
 use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MergeableColumnOperation;
+use Ultra\MappedTable\MergeJsonObject;
 use Ultra\MappedTable\PostgresExpression;
 use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
@@ -119,6 +121,133 @@ final class ColumnOperationTest extends RowSetTestCase
         foreach (['ordered', 'separate'] as $id) {
             static::assertSame($expected, $fixture->stored($id, array_keys($expected)));
         }
+    }
+
+    #[DataProvider('backends')]
+    public function test_combined_appends_keep_detached_elements_in_order_and_use_the_list_at_flush(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'a', 'payload' => null]);
+        $row = $fixture->rows->withKey('a');
+        $object = new \stdClass();
+        $row->update(
+            new RowChanges()
+                ->appendJsonValue('payload', 1)
+                ->appendJsonValue('payload', $object),
+        );
+        $object->late = true;
+        $row->update(
+            new RowChanges()
+                ->appendJsonValue('payload', null)
+                ->appendJsonValue('payload', [1, 2]),
+        );
+        $row->update(['payload' => new AppendJsonValue(1)]);
+
+        static::assertCount(1, $fixture->rows->updatePlan()->ordered);
+        $items = [1, new \stdClass(), null, [1, 2], 1];
+        $preview = $row->get(['payload']);
+        static::assertEquals(['payload' => $items], $preview);
+        $preview['payload'][1]->changed = true;
+
+        $fixture->seed(['id' => 'a', 'payload' => 'memory' === $backend ? [0] : '[0]']);
+        $fixture->flush();
+        static::assertEquals(['payload' => [0, ...$items]], $fixture->stored('a', ['payload']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_combined_appends_respect_intervening_list_edits_and_conditions(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'a', 'payload' => null]);
+        $row = $fixture->rows->withKey('a');
+        $row->update(['payload' => new AppendJsonValue('a')]);
+        $row->update(
+            new RowChanges()
+                ->removeJsonValue('payload', 'a')
+                ->appendJsonValue('payload', 'b')
+                ->appendJsonValue('payload', 'b'),
+        );
+        $row->update(
+            new RowChanges()
+                ->addJsonValueIfAbsent('payload', 'b')
+                ->addJsonValueIfAbsent('payload', 'c')
+                ->appendJsonValue('payload', 'd', when: RowCondition::equals('payload', ['b', 'b', 'c']))
+                ->appendJsonValue('payload', 'e'),
+        );
+        $expected = ['payload' => ['b', 'b', 'c', 'd', 'e']];
+        static::assertSame($expected, $row->get(['payload']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->stored('a', ['payload']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_combined_appends_require_a_json_array_at_flush(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'a', 'payload' => 'memory' === $backend ? new \stdClass() : '{}']);
+        $row = $fixture->rows->withKey('a');
+        $row->update(['payload' => new AppendJsonValue(1)]);
+        $row->update(['payload' => new AppendJsonValue(2)]);
+
+        $this->expectException('postgres' === $backend ? DriverException::class : \InvalidArgumentException::class);
+        $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_combined_object_merges_replace_top_level_keys_and_preserve_sql_null(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->rows;
+        $rows->withKey('object')->insert(['payload' => ['kept' => true]]);
+        $rows->withKey('null')->insert(['payload' => null]);
+        $fixture->flush();
+
+        foreach (['object', 'null'] as $id) {
+            $row = $rows->withKey($id);
+            $row->update(['payload' => new MergeJsonObject(['outer' => ['old' => 1]])]);
+            $row->update(new RowChanges()->mergeJsonObject('payload', ['outer' => ['new' => 2]]));
+            $row->update(['payload' => new MergeJsonObject((object) ['0' => null])]);
+        }
+        static::assertCount(2, $rows->updatePlan()->ordered);
+        $expected = [['payload' => ['kept' => true, 'outer' => ['new' => 2], 0 => null]], ['payload' => null]];
+        static::assertEquals($expected, $rows->getMany(['object', 'null'], ['payload']));
+        $fixture->flush();
+        static::assertEquals($expected, $rows->getMany(['object', 'null'], ['payload']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_large_object_merges_keep_the_first_base_and_last_property_on_both_branches(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->rows;
+        $rows->withKey('stored')->insert(['payload' => ['base' => 'stored']]);
+        $fixture->flush();
+
+        $changes = new RowChanges()->mergeJsonObject('payload', ['count' => 3]);
+        $properties = [];
+        for ($i = 0; $i < 150; ++$i) {
+            $properties['k' . $i] = $i;
+            $changes = $changes->mergeJsonObject('payload', ['k' . $i => $i, 'last' => $i]);
+        }
+        foreach (['new', 'stored'] as $id) {
+            $row = $rows->withKey($id);
+            $row->insertIfAbsent(['payload' => ['base' => 'new']]);
+            $row->update(['payload' => new MergeJsonObject(['first' => true])]);
+            $row->update($changes);
+            $row->update(new RowChanges()->incrementJsonKey('payload', 'count', 2));
+            $row->update(['payload' => new MergeJsonObject(['k0' => null])]);
+        }
+
+        static::assertCount(2, $rows->updatePlan()->ordered);
+        $expected = [];
+        foreach (['new', 'stored'] as $id) {
+            $expected[] = [
+                'payload' => ['base' => $id, 'first' => true, 'count' => 5, 'last' => 149, 'k0' => null] + $properties,
+            ];
+        }
+        static::assertEquals($expected, $rows->getMany(['new', 'stored'], ['payload']));
+        $fixture->flush();
+        static::assertEquals($expected, $rows->getMany(['new', 'stored'], ['payload']));
     }
 
     #[DataProvider('backends')]

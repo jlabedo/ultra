@@ -276,6 +276,46 @@ final class Scenarios
                 ['incrementJsonKey', $key, 'count', 1],
                 ['update', $key, ['payload' => null]],
             ],
+            'mergeWrites' => false,
+        ];
+        yield 'insert defaults then increment the new or existing row' => [
+            [self::EXISTING],
+            [
+                ['insertIfAbsent', $key, ['units' => 100]],
+                ['increment', $key, 3],
+                ['insertIfAbsent', ['one', 'b'], ['units' => 100]],
+                ['increment', ['one', 'b'], 3],
+            ],
+        ];
+        yield 'an append after insertIfAbsent sees the stored list or implicit SQL null' => [
+            [self::EXISTING + ['payload' => ['stored']]],
+            [
+                ['insertIfAbsent', $key, []],
+                ['append', $key, 'new'],
+                ['insertIfAbsent', ['one', 'b'], []],
+                ['append', ['one', 'b'], 'new'],
+                ['append', ['one', 'b'], null],
+                ['update', ['one', 'b'], ['note' => 'matched'], ['payload', 'equals', ['new', null]]],
+            ],
+        ];
+        yield 'a condition reads the merged JSON document before its replacement' => [
+            [],
+            [
+                ['insertIfAbsent', $key, ['payload' => ['count' => 1]]],
+                ['merge', $key, ['last' => 'a']],
+                ['incrementJsonKey', $key, 'count', 2],
+                ['merge', $key, ['last' => 'b']],
+                ['increment', $key, 1, ['payload', 'equals', ['last' => 'b', 'count' => 3]]],
+                ['update', $key, ['payload' => null]],
+            ],
+        ];
+        yield 'JSON counter reduced before an assignment to another column' => [
+            [self::EXISTING + ['payload' => ['count' => 1]]],
+            [
+                ['incrementJsonKey', $key, 'count', 2],
+                ['incrementJsonKey', $key, 'count', 3],
+                ['update', $key, ['status' => 'ready']],
+            ],
         ];
         yield 'JSON object and list differ' => [
             [self::EXISTING + ['payload' => [[], (object) []]]],

@@ -35,10 +35,16 @@ or the rest of the row through the operation interface.
 
 ## Reducing SQL work
 
-The [write merger](../../src/StoredState/MappedTable/Plan/BatchedWriteMerger.php) combines
-compatible instructions before the adapter sees them. Replacing an immutable plan entry in
-both the journal and the per-key index leaves earlier snapshots intact. Each key remembers its
-latest journal position. Independent assignments and increments can reuse a position
+The [write merger](../../src/StoredState/MappedTable/Plan/BatchedWriteMerger.php) checks
+presence rules and decides which kind of statement could represent two instructions.
+[BatchedAssignments](../../src/StoredState/MappedTable/Plan/BatchedAssignments.php) then
+combines their column operations. It reads all inputs from the earlier instruction and
+builds the new assignments separately. If a column needs an intermediate value that
+cannot be reproduced, both instructions stay in the journal.
+
+Replacing an immutable plan entry in both the journal and the per-key index leaves
+earlier snapshots intact. Each key remembers its latest journal position.
+Independent updates and simple upserts can reuse a position
 until the mode changes or an intervening operation needs to see each step. Membership cleanup
 always ends a run. Constraints that can inspect intermediate values disable this optimization.
 
@@ -47,6 +53,33 @@ that key. A delete walks those positions backwards, removing obsolete entries wi
 scanning other keys. It stops at a previous delete, a membership cleanup or a creation
 that can consume an unknown SQL default. Positions stay stable until the row set builds a
 dense snapshot. After a cancellation the read index still records absence until flush or clear.
+
+### What carries over from RocksDB
+
+The [RocksDB merge contract](https://github.com/facebook/rocksdb/blob/main/include/rocksdb/merge_operator.h#L139-L260)
+distinguishes two decisions. A partial merge can combine operands in order without seeing
+the original value. It can decline when the combination would depend on that value.
+A full merge applies the remaining operands to a known value or a known absence.
+[RocksDB resolves these operands](https://github.com/facebook/rocksdb/wiki/Merge-Operator-Implementation)
+during reads and compaction. Here the journal lasts only for the current batch, and SQL
+can apply a remaining expression directly to a stored column.
+
+For example, `mergeAfter()` combines adjacent JSONB appends in order. An intervening
+removal can depend on the contents of the list and stays in order.
+
+An `insertIfAbsent()` followed by an increment illustrates why Ultra also tracks presence.
+On creation the counter starts at the supplied value or its constant integer default.
+On conflict the same increment still needs the stored counter. One upsert can carry both
+results. An omitted default such as `nextval()` must still run even if a later assignment
+replaces its result.
+
+### Evaluating known inputs and combining deltas
+
+The creation branch resolves omitted inputs from the mapping as needed. A nullable
+column with no explicit default supplies SQL `NULL`. An unknown SQL expression cannot
+supply a value in memory. JSONB defaults containing a PHP float also stay in SQL because
+rounding can change whether a list already contains a value. The conflict branch keeps
+its references to the stored row.
 
 When all inputs are known, a [column expression](../../src/StoredState/MappedTable/Plan/ColumnExpression.php)
 can produce a literal. Setting a counter to ten and incrementing it ten times then binds twenty.
@@ -64,6 +97,22 @@ can [disable merging across calls](../stored-state/mapped-table.md#merging-repea
 Applications can supply a [merge rule](../stored-state/mapped-table.md#custom-column-operations)
 for calculations on one column. They must preserve the result wherever the original sequence
 succeeds. The row set owns presence, ordering and the decision to combine writes.
+
+### Growing JSON documents
+
+Even a known value can be expensive to compute repeatedly. Appending one element at
+a time to an insert candidate would copy every prefix of the list. The journal avoids
+those copies with immutable blocks in a [balanced tree](../../src/StoredState/MappedTable/Plan/AppendSequence.php).
+Joining two sequences copies only the blocks along one edge. The logarithmic depth also
+bounds the call stack when PHP releases a long sequence. `RowChanges` uses the same
+structure for long descriptions and keeps short ones in a single array.
+
+[JSON object edits](../../src/StoredState/MappedTable/Plan/JsonProperties.php) combine
+small patches in the newest block and share earlier blocks. A read, a dependent edit
+or a public plan snapshot can materialize the resulting JSON value. The adapters
+receive ordinary column values and SQL operands.
+
+### Grouping SQL statements
 
 [Statement batching](../stored-state/mapped-table.md#statement-batching) then groups compatible
 entries for distinct keys. A shared `ON CONFLICT` calculation requires matching SQL and

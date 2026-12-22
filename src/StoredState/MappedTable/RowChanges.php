@@ -4,41 +4,45 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\MappedTable\Plan\AppendSequence;
 use Ultra\MappedTable\Plan\BuiltinOperation;
 
-/** Ordered expressions within a single insert, upsert or update. */
+/**
+ * Ordered expressions within a single insert, upsert or update.
+ * @phpstan-type Edit array{string, mixed, ?RowCondition}
+ */
 final class RowChanges
 {
-    private ?self $previous = null;
+    /** @var AppendSequence<Edit>|null */
+    private ?AppendSequence $blocks = null;
 
-    /** @var array{string, mixed, ?RowCondition} */
-    private array $edit;
+    /** @var list<Edit> Short descriptions only need this array. */
+    private array $tail = [];
 
     /** @internal */
     public function isEmpty(): bool
     {
-        return null === $this->previous;
+        return [] === $this->tail;
     }
 
     /**
      * @internal
-     * @return list<array{string, mixed, ?RowCondition}>
+     * @return list<Edit>
      */
     public function edits(): array
     {
-        $edits = [];
-        for ($current = $this; null !== $current->previous; $current = $current->previous) {
-            $edits[] = $current->edit;
-        }
-
-        return array_reverse($edits);
+        return null === $this->blocks ? $this->tail : [...$this->blocks->appendTo(), ...$this->tail];
     }
 
     public function set(string $column, mixed $value, ?RowCondition $when = null): self
     {
-        $next = new self();
-        $next->previous = $this;
-        $next->edit = [$column, $value, $when];
+        $next = clone $this;
+        if (AppendSequence::BLOCK_SIZE === count($this->tail)) {
+            $block = AppendSequence::fromList($this->tail);
+            $next->blocks = null === $this->blocks ? $block : AppendSequence::join($this->blocks, $block);
+            $next->tail = [];
+        }
+        $next->tail[] = [$column, $value, $when];
 
         return $next;
     }

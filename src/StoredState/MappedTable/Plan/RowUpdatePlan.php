@@ -44,6 +44,27 @@ final readonly class RowUpdatePlan
         public array $initialValues = [],
     ) {}
 
+    /** @internal The insert candidate supplies this column, including an explicit SQL NULL. */
+    public function supplies(string $name): bool
+    {
+        return (
+            isset($this->increments[$name])
+            || array_key_exists($name, $this->setColumns)
+            || array_key_exists($name, $this->initialValues)
+        );
+    }
+
+    /** @internal Keep an insertIfAbsent candidate when a subsequent write needs a conflict action. */
+    public function withConflictUpdate(): self
+    {
+        return clone($this, [
+            'mode' => self::MODE_UPSERT,
+            'initialValues' => $this->setColumns + $this->increments,
+            'setColumns' => [],
+            'increments' => [],
+        ]);
+    }
+
     /**
      * @internal
      * @param array<string, mixed> $setColumns

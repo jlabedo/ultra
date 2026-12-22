@@ -48,6 +48,7 @@ final class WriteSemanticsTest extends RowSetTestCase
                 ->set('note', 'conditional', when: RowCondition::equals('status', 'active'))
                 ->appendJsonValue('payload', 'default'),
         );
+        static::assertCount(1, $rows->updatePlan()->rowUpdates);
         $row->update(new RowChanges()->increment('units', 1));
         $expected = ['units' => 4, 'event_count' => PHP_INT_MAX, 'status' => 'active', 'payload' => ['a']];
         static::assertSame($expected, $row->get([...array_keys($expected), 'note']));
@@ -239,20 +240,12 @@ final class WriteSemanticsTest extends RowSetTestCase
     #[DataProvider('backends')]
     public function test_disabling_merging_preserves_the_insert_conflict_after_a_delete(string $backend): void
     {
-        $fixture = $this->fixture($backend);
-        $rows = $fixture->adapter->compileRowSet(
-            new TableDefinition(
-                $fixture->tableName,
-                columns: [
-                    new ColumnDefinition('id', type: 'text'),
-                    new ColumnDefinition('status', type: 'text', nullable: true),
-                ],
-                primaryKey: ['id'],
-                attributes: [new BatchedRowMapping(mergeWrites: false)],
-            ),
-        )();
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->newRows(mergeWrites: false);
         $row = $rows->withKey('late');
         $row->insert();
+        $row->insertIfAbsent(['status' => 'default']);
+        static::assertCount(2, $rows->updatePlan()->rowUpdates);
         $row->delete();
         $fixture->seed(['id' => 'late', 'status' => 'concurrent']);
         try {
@@ -660,6 +653,27 @@ final class WriteSemanticsTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_insert_defaults_apply_again_after_a_delete_or_exclusion_from_reconciliation(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->rows;
+        $rows->withKey('excluded')->upsert(['status' => 'old']);
+        $rows->reconcileRows([new MappedRow(['id' => 'kept'], ['status' => 'kept'])]);
+        $rows->withKey('removed')->insertIfAbsent(['status' => 'old']);
+        $rows->withKey('removed')->delete();
+
+        foreach (['kept', 'excluded', 'removed'] as $id) {
+            $rows->withKey($id)->insertIfAbsent(['status' => 'default']);
+        }
+        $writes = array_count_values(array_column($rows->updatePlan()->rowUpdates, 'mode'));
+        static::assertSame(2, $writes['insertIfAbsent'] ?? 0);
+        $fixture->flush();
+        static::assertSame(['status' => 'kept'], $fixture->stored('kept', ['status']));
+        static::assertSame(['status' => 'default'], $fixture->stored('excluded', ['status']));
+        static::assertSame(['status' => 'default'], $fixture->stored('removed', ['status']));
+    }
+
+    #[DataProvider('backends')]
     public function test_insert_if_absent_keeps_a_concurrent_insert_and_composes_initial_values(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);
@@ -673,6 +687,10 @@ final class WriteSemanticsTest extends RowSetTestCase
                     when: RowCondition::equals('payload', ['first']),
                 ));
         }
+        foreach (['new', 'taken'] as $id) {
+            $fixture->rows->withKey($id)->insertIfAbsent(['status' => 'ignored']);
+        }
+        static::assertCount(2, $fixture->rows->updatePlan()->rowUpdates);
         $fixture->seed(['id' => 'taken', 'status' => 'original', 'payload' => 'memory' === $backend ? [] : '[]']);
         $expected = [['status' => 'original', 'payload' => []], ['status' => 'ready', 'payload' => ['first']]];
         $columns = ['status', 'payload'];
@@ -783,6 +801,34 @@ final class WriteSemanticsTest extends RowSetTestCase
         foreach ($expected as $id => $document) {
             static::assertEquals($document, $fixture->stored($id, ['payload']));
         }
+    }
+
+    #[DataProvider('backends')]
+    public function test_json_counters_combine_only_exact_sums_for_the_same_property(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->rows;
+        $rows->withKey('a')->insert(['payload' => ['x' => 4, 'y' => 5]]);
+        $rows->withKey('b')->insert(['payload' => ['x' => -1]]);
+        $fixture->flush();
+
+        $a = $rows->withKey('a');
+        $a->update(
+            new RowChanges()
+                ->incrementJsonKey('payload', 'x', 2)
+                ->incrementJsonKey('payload', 'x', 3),
+        );
+        $a->update(['payload' => new IncrementJsonKey('x', -1)]);
+        $a->update(['payload' => new IncrementJsonKey('y', 3)]);
+        $b = $rows->withKey('b');
+        $b->update(['payload' => new IncrementJsonKey('x', PHP_INT_MAX)]);
+        $b->update(['payload' => new IncrementJsonKey('x', 1)]);
+
+        $expected = [['payload' => ['x' => 8, 'y' => 8]], ['payload' => ['x' => PHP_INT_MAX]]];
+        static::assertCount(4, $rows->updatePlan()->ordered);
+        static::assertSame($expected, $rows->getMany(['a', 'b'], ['payload']));
+        $fixture->flush();
+        static::assertSame($expected, $rows->getMany(['a', 'b'], ['payload']));
     }
 
     /** @return iterable<string, array{string, mixed, int}> */
@@ -1034,17 +1080,26 @@ final class WriteSemanticsTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_a_later_statement_cannot_erase_an_earlier_integer_overflow(string $backend): void
+    public function test_only_a_retained_intermediate_assignment_checks_its_integer_range(string $backend): void
     {
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'row', 'units' => 2_147_483_647, 'event_count' => 0, 'status' => 'reset']);
+        $increment = new RowChanges()->increment('units', 1, when: RowCondition::equals('status', 'reset'));
         $row = $fixture->rows->withKey('row');
-        $row->update(new RowChanges()->increment('units', 1, when: RowCondition::equals('status', 'reset')));
+        $row->update($increment);
         $row->update(['units' => 0]);
+        $fixture->flush();
+        static::assertSame(['units' => 0], $fixture->stored('row', ['units']));
 
+        $fixture = $this->stock($backend);
+        $strict = $fixture->newRows(mergeWrites: false);
+        $fixture->seed(['id' => 'row', 'units' => 2_147_483_647, 'event_count' => 0, 'status' => 'reset']);
+        $row = $strict->withKey('row');
+        $row->update($increment);
+        $row->update(['units' => 0]);
         $this->expectException('postgres' === $backend ? DriverException::class : \InvalidArgumentException::class);
         try {
-            $fixture->flush();
+            $fixture->flush($strict);
         } finally {
             static::assertSame(['units' => 2_147_483_647], $fixture->stored('row', ['units']));
         }
