@@ -380,7 +380,10 @@ Both methods skip storage for keys whose presence and projected values the buffe
 An optimistic required assignment supplies both presence and the assigned value. On batched rows,
 reads assume strict inserts succeed. An upsert can supply a value without reading storage when
 the same value is known on creation and conflict. An update alone still needs to establish
-presence. A relative update or a condition can require fetching additional source columns.
+presence. When only batched writes need a lookup, the row set requests the stored inputs that
+can still affect the projection. For instance, after copying `note` into `payload`, reading
+`payload` needs the old `note` alone. After assigning a literal it needs only a key to check
+presence. A grouped read takes the union of the inputs needed by all unresolved keys.
 If a hypothetical creation or conflict would fail, a read resolves row presence before surfacing
 an error from the applicable path. Only the requested projection is returned.
 A preview registers no expectation and may change if
@@ -455,10 +458,13 @@ for ($i = 0; $i < 10; ++$i) {
   validated scalar assignments and [opt-in operations](#custom-column-operations). The last
   assignment wins for a column assigned a literal each time. Indexed text keeps separate
   writes because even a non-unique index can reject a large value.
-- Simple upserts can combine when the insert candidates are fully determined and fit the
-  columns. A computed insert value, an omitted default or an out-of-range total can require
-  separate instructions.
-- Runs of independent increments in the same mode can combine per key even when keys alternate.
+- Simple upserts can combine when both insert candidates fit the columns. Omitted
+  [constant defaults](#included-in-memory-adapter) are supported. An unknown default keeps
+  the instructions separate. For consecutive increments with `onInsert`, only the first base
+  contributes to creation. A conflict applies the combined increments to the stored value.
+  If creation would overflow, the row set keeps separate upserts so a valid conflict path can succeed.
+- Runs of independent scalar assignments and increments in the same mode can combine per key
+  even when keys alternate. Scope checks on upsert and insert-only assignments can prevent merging across keys.
   Mixed signs retain the smallest and largest cumulative deltas so an intermediate overflow
   still fails. When the range fits, the expression needs at most three additions per column.
 - Conditions, JSONB edits, strict inserts, deletes, reconciliation cleanup and changes of mode
@@ -685,8 +691,8 @@ on the same column, `merge()` receives the two normalized, detached lists of lit
 the target. Return a new list of literal operands, or `null` to decline. Keep this method pure.
 The replacement must preserve both results and failures for **every** starting value. Its output
 can be merged again. The row set can use this rule within ordered edits and across compatible
-updates. It keeps separate computed upserts. Implement only `ColumnOperation` when there is no
-safe combination.
+updates. Custom operations on an upsert retain their own insert candidates. Implement only
+`ColumnOperation` when there is no safe combination.
 
 ## Manual assembly and whole-table membership
 
@@ -821,7 +827,8 @@ follows as an upsert. The `rowUpdates` and `memberships` lists alone lose this i
 Row plans carry relative deltas in `increments` and absolute assignments in `setColumns`.
 `MODE_INSERT_IF_ABSENT` applies these only on creation. Upserts with computed assignments
 carry their insert-side results in `initialValues` and their conflict-side calculations in
-`expressions`. Such upserts execute individually.
+`expressions`. The PostgreSQL adapter can [share a conflict calculation](#statement-batching)
+across distinct keys.
 `allowMissing` permits zero matches when updating or deleting the stored row.
 
 `flush()` consumes applied row plans, checked expectations and membership reconciliation after success, following
@@ -923,8 +930,16 @@ in a separate statement. Under `READ COMMITTED` the read takes its snapshot afte
 
 After [in-memory merging](#merging-repeated-writes), both PostgreSQL writer modes group consecutive,
 compatible plan entries addressing distinct physical keys. A repeated key in the plan starts another statement.
-A cleanup separates the surrounding writes. Upserts with computed conflict expressions run
-individually. Compatible literal or simple increment upserts can share a statement.
+A cleanup separates the surrounding writes. Compatible literal or simple increment upserts
+can share a statement. Computed upserts on distinct keys can share one `ON CONFLICT` when
+the SQL and all bound operands of the conflict calculation are identical. Each row still has
+its own insert candidate. Scoped computed upserts execute individually so a scope conflict
+is detected before another calculation runs.
+
+For batches of at least 64 upserts with keys and built-in integer or text values, the adapter
+can bind one typed array per column and read the candidates with `unnest`. Other shapes use
+`VALUES`. A single `unnest` pairs array elements by position, keeping composite keys and
+their scope columns together.
 
 When multiple instructions remain for the same key, the adapter can reuse the prepared statement
 when the SQL stays the same.
@@ -942,9 +957,11 @@ contain up to 256 inserts, subject to the bind parameter limit.
 Explicit deletes share a statement even when their expectations compare different columns. Each row
 keeps its own predicates. Batches with absolute updates, conditional expressions or conditional deletes
 are capped at 256 rows and at the PostgreSQL bind parameter limit. The limit for batches of unconditional
-[relative increments](#incrementing-integer-columns) is the bind parameter limit. Each batched
-`UPDATE … FROM (VALUES …)` receives one source row per PostgreSQL key from the buffer. The adapter
-casts parameters using the declared built-in types and binds increment deltas as `bigint`. For
+[relative increments](#incrementing-integer-columns) is the bind parameter limit. The adapter
+uses the per-row parameter budget when splitting batches, even when it later shares parameters.
+Each batched update receives one source row per PostgreSQL key. Identical increments share one
+`bigint` delta per column. When only the keys vary, updates and unconditional deletes bind one
+array per key column. Other updates use `UPDATE … FROM (VALUES …)` with typed parameters. For
 custom SQL types and explicit collations, a column expression supplies the type and collation.
 Column precision and length still apply when PostgreSQL assigns the result to the target column.
 
@@ -1137,7 +1154,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Symfony and manual assembly select mapped Schema tables and their owners | [SchemaRowSetCompilationTest](../../src/StoredState/Tests/MappedTable/SchemaRowSetCompilationTest.php) | Static fragments, service aliases, explicit owner mappings, mixed write models, per-table absence checks, duplicate mappings and invalid key declarations. |
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |
-| Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, shared owner and direct overlays, check-only observations. |
+| Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, minimal stored inputs, shared owner and direct overlays, check-only observations. |
 | Batched statements match sequential PostgreSQL results and roll back on failure | [BatchedReplayTest](../../src/StoredState/Tests/MappedTable/Sequential/BatchedReplayTest.php) | Compare final rows and errors with the [independent SQL reference](../../src/StoredState/Tests/MappedTable/Sequential/README.md). |
 | Insert candidates satisfy required columns before conflict handling | [BatchedInsertCandidateTest](../../src/StoredState/Tests/MappedTable/BatchedInsertCandidateTest.php) | Inserts, upserts and insert-if-absent on present and missing keys, defaults and creation-only fields. |
 | Column operations use declared inputs and bind expressions on both adapters | [ColumnOperationTest](../../src/StoredState/Tests/MappedTable/ColumnOperationTest.php) | References, detached operands, nested inputs, invalid operations and optional merging. |
@@ -1151,7 +1168,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, canonical integer and date addresses, distinct UTF-8 spellings and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
 | Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
-| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Compacted increments and parameter counts, single-writer batching, optimistic observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
+| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Compacted increments, shared calculations, array parameters, single-writer batching, optimistic observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
 
 Add or change a case in the suite owning its guarantee. A new file needs a distinct guarantee, rather than a
 new implementation class. Use another dataset for a different input or failure mode of the same guarantee;

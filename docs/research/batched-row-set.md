@@ -36,8 +36,9 @@ or the rest of the row through the operation interface.
 
 The [write merger](../../src/StoredState/MappedTable/Plan/BatchedWriteMerger.php) combines
 compatible instructions before the adapter sees them. Replacing an immutable plan entry in
-both the journal and the per-key index leaves earlier snapshots intact. Independent increments
-can reuse a position per key until another kind of write interrupts the run. Membership cleanup
+both the journal and the per-key index leaves earlier snapshots intact. Each key remembers its
+latest journal position. Independent scalar assignments and increments can reuse a position
+until the mode changes or an intervening operation needs to see each step. Membership cleanup
 always ends a run. Constraints that can inspect intermediate values disable this optimization.
 
 For relative increments the [range](../../src/StoredState/MappedTable/Plan/IncrementRange.php)
@@ -53,6 +54,11 @@ for calculations on one column. They own the equivalence of the two evaluations,
 intermediate failures. The row set owns presence, ordering and the decision to combine writes.
 
 [Statement batching](../stored-state/mapped-table.md#statement-batching) then groups compatible
-entries for distinct keys. Memory grows with the remaining plan and per-key index. Benchmarks
+entries for distinct keys. A shared `ON CONFLICT` calculation requires matching SQL and
+operand values. The candidates may still differ. Binding typed arrays per column saves
+placeholders on large batches, while small upserts use `VALUES` to avoid array encoding costs.
+
+Memory grows with the remaining plan and per-key index. The index stores a single instruction
+directly and allocates a history only for additional unmerged writes to the same key. Benchmarks
 should distinguish repeated keys from distinct keys and report SQL counts as well as timings.
 Follow the [direct PostgreSQL benchmark setup](../development.md#direct-postgresql-benchmarks).

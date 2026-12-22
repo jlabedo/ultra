@@ -136,7 +136,7 @@ trait RowSetOperations
                 : $this->scopedKey($key, $normalizedScope ??= $this->mapping->scope($scope));
             $fingerprint = $key->fingerprint();
             $order[] = $fingerprint;
-            $requested[$fingerprint] ??= $key;
+            $requested[$fingerprint] ??= isset($this->updates[$fingerprint]) ? $this->updates[$fingerprint]->key : $key;
         }
         if ([] === $requested) {
             return [];
@@ -146,12 +146,13 @@ trait RowSetOperations
             ? $this->mapping->keyColumns
             : $this->selectedColumns($columns, includeKeys: true);
         $toRead = [];
-        $visible = [];
+        $hidden = [];
+        $needsProjection = false;
         $dependencies = [];
         foreach ($requested as $fingerprint => $key) {
             $pending = $this->updates[$fingerprint] ?? null;
-            $visible[$fingerprint] = $this->isVisible($key, $pending);
-            if (!$visible[$fingerprint]) {
+            if (!$this->isVisible($key, $pending)) {
+                $hidden[$fingerprint] = true;
                 continue;
             }
             $sources = null === $pending ? [] : $pending->readDependencies($projection);
@@ -159,6 +160,10 @@ trait RowSetOperations
                 continue;
             }
             $toRead[$fingerprint] = $key;
+            // A batched update reports all original inputs. Other rows need the requested columns too.
+            if (!$pending instanceof BatchedRowUpdate) {
+                $needsProjection = true;
+            }
             $dependencies += $sources;
         }
         $stored = [] === $toRead
@@ -166,14 +171,14 @@ trait RowSetOperations
             : $this->adapter->rowsByKeys(
                 $this->mapping->table,
                 $toRead,
-                $this->withDependencies($projection, $dependencies),
+                $this->withDependencies($needsProjection ? $projection : [], $dependencies),
             );
         $results = [];
         foreach ($requested as $fingerprint => $key) {
             $pending = $this->updates[$fingerprint] ?? null;
-            $row = $visible[$fingerprint]
-                ? $this->overlayRow($key, $stored[$fingerprint] ?? false, $pending, $projection)
-                : null;
+            $row = isset($hidden[$fingerprint])
+                ? null
+                : $this->overlayRow($key, $stored[$fingerprint] ?? false, $pending, $projection);
             $results[$fingerprint] = $row;
             if (null !== $onRow) {
                 $onRow($key, $row);
@@ -230,7 +235,11 @@ trait RowSetOperations
             $dependencies = null === $update ? [] : $update->readDependencies($projection);
             $stored = null === $dependencies
                 ? false
-                : $this->adapter->row($this->mapping->table, $key, $this->withDependencies($projection, $dependencies));
+                : $this->adapter->row(
+                    $this->mapping->table,
+                    $key,
+                    $this->withDependencies($update instanceof BatchedRowUpdate ? [] : $projection, $dependencies),
+                );
             $row = $this->overlayRow($key, $stored, $update, $projection);
         }
         return $row;
@@ -331,6 +340,10 @@ trait RowSetOperations
      */
     private function withDependencies(array $projection, array $dependencies): array
     {
+        if ([] === $projection) {
+            // An update may determine every projected value but still need proof the row exists.
+            return [] === $dependencies ? [$this->mapping->unscopedKey[0]] : array_keys($dependencies);
+        }
         return (
             [] === $dependencies ? $projection : [...$projection, ...array_diff(array_keys($dependencies), $projection)]
         );

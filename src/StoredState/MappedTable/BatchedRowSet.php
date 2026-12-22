@@ -21,14 +21,14 @@ final class BatchedRowSet
     /** @var list<RowUpdatePlan|RowMembershipPlan> */
     private array $journal = [];
 
-    /** @var array<string, int> Journal positions in the current run of independent increments. */
-    private array $incrementSlots = [];
+    /** Journal positions from here can be combined across independent keys in the same mode. */
+    private int $runStart = 0;
 
     public function clear(): void
     {
         $this->clearRows();
         $this->journal = [];
-        $this->incrementSlots = [];
+        $this->runStart = 0;
     }
 
     public function hasPendingChanges(): bool
@@ -73,30 +73,34 @@ final class BatchedRowSet
     private function append(RowUpdatePlan $step): void
     {
         $id = $step->key->fingerprint();
+        $update = $this->updates[$id] ?? null;
+        $cursor = count($this->journal);
         if ($this->mapping->mergeWrites) {
-            $last = count($this->journal) - 1;
-            $prior = $this->journal[$last] ?? null;
-            $independent = BatchedWriteMerger::independent($step, $this->mapping);
-            if (!$independent || !$prior instanceof RowUpdatePlan || $prior->mode !== $step->mode) {
-                $this->incrementSlots = [];
+            $last = $this->journal[$cursor - 1] ?? null;
+            if (!$last instanceof RowUpdatePlan || $last->mode !== $step->mode) {
+                $this->runStart = $cursor;
+            }
+            if (!BatchedWriteMerger::independent($step, $this->mapping)) {
+                $this->runStart = $cursor + 1;
             }
 
-            $position = $this->incrementSlots[$id] ?? $last;
-            $previous = $this->journal[$position] ?? null;
-            if ($previous instanceof RowUpdatePlan && $previous->key->values === $step->key->values) {
+            // An adjacent pair can have a local merge rule even when it cannot cross another key.
+            if (null !== $update && ($update->position === ($cursor - 1) || $update->position >= $this->runStart)) {
+                $previous = $this->journal[$update->position];
+                assert($previous instanceof RowUpdatePlan, 'A per-key position always points to a row write.');
                 $merged = BatchedWriteMerger::merge($previous, $step, $this->mapping);
                 if (null !== $merged) {
-                    $this->journal[$position] = $merged;
-                    $this->updates[$id]->replaceLast($merged);
+                    $this->journal[$update->position] = $merged;
+                    $update->replaceLast($merged);
                     return;
                 }
             }
-            if ($independent) {
-                $this->incrementSlots[$id] = $last + 1;
-            }
         }
-        $this->updates[$id] ??= $this->newUpdate($step->key);
-        $this->updates[$id]->append($step);
+        if (null === $update) {
+            $update = $this->newUpdate($step->key);
+            $this->updates[$id] = $update;
+        }
+        $update->append($step, $cursor);
         $this->journal[] = $step;
     }
 
@@ -124,7 +128,6 @@ final class BatchedRowSet
                 $this->claimWrite($key, $fingerprint);
             }
         }
-        $this->incrementSlots = [];
         $this->journal[] = new RowMembershipPlan($owner, null, [], array_values($keys));
         foreach ($this->updates as $id => $update) {
             if (isset($keys[$id]) || !$this->belongsTo($update->key, $owner)) {
@@ -145,16 +148,23 @@ final class BatchedRowSet
         $rows = [];
         $memberships = [];
         $journal = $this->journal;
+        $onlyRows = [] === $this->memberships;
         foreach ($journal as $index => $entry) {
             if ($entry instanceof RowUpdatePlan) {
                 $row = $entry->detached($this->mapping);
                 if ($row !== $entry) {
                     $journal[$index] = $row;
                 }
-                $rows[] = $row;
+                if (!$onlyRows) {
+                    $rows[] = $row;
+                }
             } else {
                 $memberships[] = $entry;
             }
+        }
+        if ($onlyRows) {
+            /** @var list<RowUpdatePlan> $journal */
+            $rows = $journal;
         }
         return new RowSetUpdatePlan($rows, $memberships, ordered: $journal);
     }

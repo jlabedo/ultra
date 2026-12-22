@@ -123,19 +123,11 @@ final class InMemoryRowDatabase implements TransactionManager
      */
     public function rowsForKeys(string $tableName, array $keys, array $columns): array
     {
-        $keyColumns = $keys[array_key_first($keys)]->values;
         $rows = [];
-        foreach ($this->tables[$tableName] ?? [] as $row) {
-            $values = array_intersect_key($row, $keyColumns);
-            if (
-                count($values) !== count($keyColumns)
-                || !array_all($values, static fn(mixed $value): bool => is_int($value) || is_string($value))
-            ) {
-                continue;
-            }
-            $fingerprint = new MappedKey($values)->fingerprint();
-            if (isset($keys[$fingerprint]) && self::rowMatches($row, $keys[$fingerprint]->values)) {
-                $rows[$fingerprint] ??= self::project($row, $columns);
+        foreach ($keys as $fingerprint => $key) {
+            $row = $this->rowByKey($tableName, $key, $columns);
+            if (false !== $row) {
+                $rows[$fingerprint] = $row;
             }
         }
 
@@ -155,11 +147,53 @@ final class InMemoryRowDatabase implements TransactionManager
         ?MappedKey $scope = null,
     ): array {
         $rows = [];
-        foreach ($this->tables[$tableName] ?? [] as $row) {
-            if (null !== $scope && !self::rowMatches($row, $scope->values)) {
+        $keys = [] === $columns ? array_fill_keys($keyColumns, true) : [];
+        foreach ($this->keysInScope($tableName, $keyColumns, $scope) as $position => $key) {
+            $row = $this->tables[$tableName][$position];
+            $projectedColumns = [] === $columns ? array_diff_key($row, $keys) : self::project($row, $columns);
+            $rows[] = new MappedRow($key, $projectedColumns);
+        }
+
+        if (count($rows) < 2) {
+            return $rows;
+        }
+
+        // Compute each sort key once. Partial keys may identify more than one row.
+        $order = array_map(static fn(MappedRow $row): string => $row->key->fingerprint(), $rows);
+        asort($order, SORT_STRING);
+
+        return array_map(static fn(int $position): MappedRow => $rows[$position], array_keys($order));
+    }
+
+    /**
+     * @internal Remove unlisted rows without materializing and sorting their values.
+     * @param list<string> $keyColumns
+     * @param array<string, true> $retained Key fingerprints.
+     */
+    public function deleteRowsOutside(string $tableName, array $keyColumns, ?MappedKey $scope, array $retained): void
+    {
+        $remove = [];
+        foreach ($this->keysInScope($tableName, $keyColumns, $scope) as $position => $key) {
+            if (isset($retained[$key->fingerprint()])) {
                 continue;
             }
+            $remove[] = $position;
+        }
 
+        foreach ($remove as $position) {
+            $this->removeAt($tableName, $position);
+        }
+    }
+
+    /**
+     * @param list<string> $keyColumns
+     * @return \Generator<int, MappedKey>
+     */
+    private function keysInScope(string $tableName, array $keyColumns, ?MappedKey $scope): \Generator
+    {
+        $positions = null === $scope ? $this->tables[$tableName] ?? [] : $this->matching($tableName, $scope->values);
+        foreach ($positions as $position => $_) {
+            $row = $this->tables[$tableName][$position];
             $keyValues = [];
             foreach ($keyColumns as $column) {
                 $value = $row[$column] ?? null;
@@ -173,26 +207,23 @@ final class InMemoryRowDatabase implements TransactionManager
                 $keyValues[$column] = $value;
             }
 
-            $projectedColumns = [] === $columns
-                ? array_diff_key($row, array_flip($keyColumns))
-                : self::project($row, $columns);
-            $rows[] = new MappedRow(new MappedKey($keyValues), $projectedColumns);
+            yield $position => new MappedKey($keyValues);
         }
-
-        usort(
-            $rows,
-            static fn(MappedRow $left, MappedRow $right): int => (
-                $left->key->fingerprint() <=> $right->key->fingerprint()
-            ),
-        );
-
-        return $rows;
     }
 
     /** @param array<string, mixed> $columns */
     public function writeRowByKey(string $tableName, MappedKey $key, array $columns): void
     {
         $this->deleteRowByKey($tableName, $key);
+        $this->insertRowByKey($tableName, $key, $columns);
+    }
+
+    /**
+     * @internal The adapter has already checked that the key is absent.
+     * @param array<string, mixed> $columns
+     */
+    public function insertRowByKey(string $tableName, MappedKey $key, array $columns): void
+    {
         $this->insert($tableName, [...$key->values, ...$columns]);
     }
 

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\Schema\Codec\BooleanCodec;
 use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\TextCodec;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\JsonNull;
 
@@ -12,6 +14,8 @@ use Ultra\Schema\JsonNull;
 final readonly class MappedColumn
 {
     public bool $hasDefault;
+    /** True when a normalized scalar assignment has no further column-level checks at flush. */
+    public bool $canMerge;
     public ?string $type;
     public ?string $keyType;
 
@@ -25,6 +29,14 @@ final readonly class MappedColumn
         public bool $indexed = false,
     ) {
         $this->hasDefault = null !== $defaultExpression;
+        $this->canMerge = match ($sqlType) {
+            'integer' => $codec instanceof IntegerCodec && $codec->int32,
+            'bigint' => $codec instanceof IntegerCodec && !$codec->int32,
+            'boolean' => $codec instanceof BooleanCodec,
+            // Even a non-unique B-tree index can reject an oversized intermediate value.
+            'text' => !$indexed && $codec instanceof TextCodec,
+            default => false,
+        };
         $this->type = $codec::representation();
         $this->keyType = $codec::supportsKeys() ? $this->type : null;
         if (null !== $this->keyType && !in_array($this->keyType, ['int', 'string'], true)) {

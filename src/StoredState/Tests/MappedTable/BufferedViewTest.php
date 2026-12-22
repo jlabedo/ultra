@@ -6,17 +6,61 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\Column;
 use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
+use Ultra\MappedTable\Tests\Support\RecordingRowSetStorage;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
 final class BufferedViewTest extends RowSetTestCase
 {
+    public function test_batched_reads_fetch_only_the_original_inputs_or_a_key_to_resolve_presence(): void
+    {
+        $storage = new RecordingRowSetStorage();
+        [$rows] = $storage->assemble(batched: true);
+        $copy = $rows->withKey('copy');
+        $copy->update(['status' => Column::ref('note')]);
+        $copy->update(['note' => 'later']);
+        $literal = $rows->withKey('literal');
+        $literal->update(['status' => 'done']);
+        $rows->withKey('local')->upsert(['status' => null]);
+
+        static::assertNull($copy->get(['status']));
+        static::assertNull($literal->get(['status']));
+        static::assertSame([['note'], ['id']], $storage->rowProjections);
+        static::assertSame([null, ['status' => null], null], $rows->getMany(['literal', 'local', 'copy'], ['status']));
+        static::assertSame([['note'], ['id'], ['note']], $storage->rowProjections);
+    }
+
+    #[DataProvider('backends')]
+    public function test_grouped_reads_combine_stored_sources_and_requested_values_across_keys(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'copy', 'status' => 'old', 'note' => 'source']);
+        $fixture->seed(['id' => 'literal', 'status' => 'old']);
+        $fixture->seed(['id' => 'stored', 'status' => 'unchanged']);
+        $rows = $fixture->rows;
+        $rows->withKey('copy')->update(['status' => Column::ref('note')]);
+        $rows->withKey('copy')->update(['note' => 'later']);
+        $rows->withKey('literal')->update(['status' => 'done']);
+        $rows->withKey('missing')->update(['status' => 'done']);
+        $rows->withKey('local')->upsert(['status' => null]);
+
+        $keys = ['literal', 'copy', 'missing', 'local'];
+        $expected = [['status' => 'done'], ['status' => 'source'], null, ['status' => null]];
+        static::assertSame($expected, $rows->getMany($keys, ['status']));
+        $keys[] = 'stored';
+        $expected[] = ['status' => 'unchanged'];
+        static::assertSame($expected, $rows->getMany($keys, ['status']));
+        $fixture->flush();
+        static::assertSame($expected, $rows->getMany($keys, ['status']));
+    }
+
     #[DataProvider('backends')]
     public function test_a_failure_on_a_hypothetical_row_requires_resolving_presence_before_evaluation(string $backend): void
     {

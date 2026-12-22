@@ -121,14 +121,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             $this->assertKey($key);
             $retained[$key->fingerprint()] = true;
         }
-        $rows = $this->rows($this->keyColumns(), $owner);
-        foreach ($rows as $row) {
-            if (isset($retained[$row->key->fingerprint()])) {
-                continue;
-            }
-
-            $this->database->deleteRowByKey($this->mapping->table, $row->key);
-        }
+        $this->database->deleteRowsOutside($this->mapping->table, $this->keyColumns(), $owner, $retained);
     }
 
     private function assertExpectedRowKeys(RowMembershipPlan $membership): void
@@ -172,7 +165,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
         if (false !== $this->database->rowByKey($this->mapping->table, $this->mapping->withoutScope($update->key))) {
             throw $this->concurrency('Insert failed because the row already exists', $update);
         }
-        $this->database->writeRowByKey($this->mapping->table, $update->key, $candidate);
+        $this->database->insertRowByKey($this->mapping->table, $update->key, $candidate);
     }
 
     private function applyReplace(RowUpdatePlan $update): void
@@ -189,7 +182,7 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
         $candidate = $this->insertCandidate($update);
         $row = $this->database->rowByKey($this->mapping->table, $this->mapping->withoutScope($update->key));
         if (false === $row) {
-            $this->database->writeRowByKey($this->mapping->table, $update->key, $candidate);
+            $this->database->insertRowByKey($this->mapping->table, $update->key, $candidate);
             return;
         }
         foreach ($this->mapping->scopeColumns as $column) {

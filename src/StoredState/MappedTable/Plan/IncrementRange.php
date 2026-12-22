@@ -23,6 +23,24 @@ final readonly class IncrementRange
         return new self($delta, min(0, $delta), max(0, $delta));
     }
 
+    /** Monotone changes only need the net delta. An unrepresentable total keeps separate writes. */
+    public static function combine(int|self $prior, int $delta): int|self|null
+    {
+        if (is_int($prior)) {
+            if ($prior < 0 === $delta < 0) {
+                try {
+                    return IntegerCodec::add($prior, $delta);
+                } catch (\OverflowException) {
+                    return null;
+                }
+            }
+            $prior = self::of($prior);
+        }
+
+        $range = $prior->then($delta);
+        return $range?->singleDelta() ?? $range;
+    }
+
     /** Return null if a jump between extrema cannot be represented by one bigint. */
     public function then(int $delta): ?self
     {

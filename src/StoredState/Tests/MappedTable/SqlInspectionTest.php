@@ -312,6 +312,80 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('plain-inserts-and-upserts');
     }
 
+    /** @return array{BatchedRowSet, MappedTableUnitOfWork} */
+    private function scopedStock(): array
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE stocks (id TEXT PRIMARY KEY, tenant INT NOT NULL, units INT NOT NULL)',
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'stocks',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('tenant', type: 'integer'),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping(scope: ['tenant'])],
+            ),
+        )();
+        static::assertInstanceOf(BatchedRowSet::class, $rows);
+        return [$rows, new MappedTableUnitOfWork(['stocks' => $rows], $adapter)];
+    }
+
+    public function test_a_scoped_conflict_stops_computed_upserts_before_a_later_overflow(): void
+    {
+        [$rows, $unit] = $this->scopedStock();
+        $this->connection->executeStatement("INSERT INTO stocks VALUES ('a', 1, 0), ('b', 2, 2147483647)");
+        $this->trace->clear();
+
+        foreach (['a', 'b'] as $id) {
+            $rows->withKey($id, ['tenant' => 2])->upsert(['units' => new Increment(1)], onInsert: ['units' => 10]);
+        }
+        try {
+            $this->connection->transactional($unit->flush(...));
+            static::fail('The first row belongs to another tenant.');
+        } catch (ConcurrencyException) {
+            static::assertCount(1, array_filter(array_column($this->trace->entries(), 'sql')));
+            static::assertSame(
+                [['a', 0], ['b', 2_147_483_647]],
+                $this->connection->fetchAllNumeric('SELECT id, units FROM stocks ORDER BY id'),
+            );
+        }
+    }
+
+    public function test_increment_and_delete_batches_keep_key_components_paired_with_their_scope(): void
+    {
+        [$rows, $unit] = $this->scopedStock();
+        $special = 'a,"\\';
+        $this->connection->executeStatement("INSERT INTO stocks VALUES (?, 1, 10), ('b', 2, 20), ('c', 1, 30)", [
+            $special,
+        ]);
+        $this->trace->clear();
+
+        foreach ([$special => 1, 'b' => 2, 'c' => 2] as $id => $tenant) {
+            $rows->withKey($id, ['tenant' => $tenant])->update(['units' => new Increment(3)]);
+        }
+        foreach ([$special => 1, 'missing' => 2, 'c' => 2] as $id => $tenant) {
+            $rows->withKey($id, ['tenant' => $tenant])->delete();
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(2, $queries);
+        static::assertCount(3, $queries[0]->parameters);
+        static::assertCount(2, $queries[1]->parameters);
+        static::assertSame(
+            [['b', 23], ['c', 30]],
+            $this->connection->fetchAllNumeric('SELECT id, units FROM stocks ORDER BY id'),
+        );
+    }
+
     public function test_plain_updates_increments_and_deletes_keep_their_own_batches(): void
     {
         $this->connection->executeStatement(
@@ -696,8 +770,46 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
+    public function test_large_upserts_keep_nullable_values_and_insert_candidates_paired_with_their_keys(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE counters (id integer PRIMARY KEY, label text, units integer NOT NULL)',
+        );
+        $this->connection->executeStatement("INSERT INTO counters VALUES (1, 'old', 10)");
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'counters',
+                columns: [
+                    new ColumnDefinition('id', type: 'integer'),
+                    new ColumnDefinition('label', type: 'text', nullable: true),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping()],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['counters' => $rows], $adapter);
+        $this->trace->clear();
+
+        $expected = [];
+        for ($id = 1; $id <= 100; ++$id) {
+            $label = [null, 'NULL', 'x,"\\', ''][($id - 1) % 4];
+            $rows->withKey($id)->upsert(['label' => $label, 'units' => new Increment(2)], onInsert: ['units' => $id]);
+            $expected[] = [$id, $label, 1 === $id ? 12 : $id + 2];
+        }
+        $this->connection->transactional($unit->flush(...));
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(1, $queries);
+        static::assertCount(4, $queries[0]->parameters);
+        static::assertSame($expected, $this->connection->fetchAllNumeric('SELECT * FROM counters ORDER BY id'));
+    }
+
     /** @return array{BatchedRowSet, MappedTableUnitOfWork} */
-    private function stock(): array
+    private function stock(bool $singleWriter = false): array
     {
         $this->connection->executeStatement('CREATE TEMP TABLE stock (id TEXT PRIMARY KEY, units INTEGER NOT NULL,
                 event_count BIGINT NOT NULL, tags TEXT[], payload JSONB)');
@@ -714,7 +826,7 @@ final class SqlInspectionTest extends TestCase
                     new ColumnDefinition('payload', type: ColumnType::Jsonb, nullable: true),
                 ],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping()],
+                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('stock'))();
@@ -723,6 +835,64 @@ final class SqlInspectionTest extends TestCase
         $this->trace->clear();
 
         return [$rows, $unit];
+    }
+
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_upserts_share_a_conflict_calculation_until_a_key_repeats_or_an_operand_changes(bool $singleWriter): void
+    {
+        [$rows, $unit] = $this->stock($singleWriter);
+        foreach (['a', 'b', 'a', 'c', 'd', 'e'] as $index => $id) {
+            $rows->withKey($id)->upsert([
+                'units' => new Increment($index < 4 ? 1 : 2),
+                'event_count' => new Increment($index + 1),
+            ], onInsert: ['units' => 10 * ($index + 1)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(3, $queries);
+        foreach ($queries as $index => $query) {
+            static::assertStringContainsString('VALUES (?, ?, ?), (?, ?, ?) ON CONFLICT', $query->sql);
+            static::assertCount(7, $query->parameters);
+            static::assertSame($index < 2 ? 1 : 2, array_last($query->parameters));
+        }
+        static::assertSame(
+            [['a', 22, 5], ['b', 21, 2], ['c', 31, 6], ['d', 42, 8], ['e', 62, 6]],
+            $this->connection->fetchAllNumeric('SELECT id, units, event_count FROM stock ORDER BY id'),
+        );
+    }
+
+    public function test_a_batch_binds_identical_deltas_once_before_the_values_for_each_key(): void
+    {
+        [$rows, $unit] = $this->stock();
+        foreach (['a', 'c', 'd'] as $id) {
+            $rows->withKey($id)->update([
+                'tags' => [$id],
+                'units' => new Increment(-2),
+                'event_count' => new Increment(3_000_000_000),
+            ]);
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(1, $queries);
+        static::assertCount(8, $queries[0]->parameters);
+        static::assertSame([-2, 3_000_000_000], array_slice($queries[0]->parameters, 0, 2));
+        static::assertSame(
+            [
+                ['a', 18, 3_000_000_001, '{a}'],
+                ['c', 28, 3_000_000_002, '{c}'],
+                ['d', 38, 3_000_000_003, '{d}'],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, units, event_count, tags FROM stock ORDER BY id'),
+        );
     }
 
     #[TestWith([false], 'one key per operation')]
@@ -833,7 +1003,7 @@ final class SqlInspectionTest extends TestCase
         static::assertCount(2, $sql);
         static::assertStringStartsWith('UPDATE', $sql[0]);
         static::assertStringStartsWith('DELETE', $sql[1]);
-        static::assertStringContainsString('VALUES (?::text, ?::bigint), (?::text, ?::bigint)', $sql[0]);
+        static::assertStringContainsString('mapped_target."units" + ?::bigint FROM unnest(?::text[])', $sql[0]);
     }
 
     public function test_batched_conditions_preserve_domain_and_timestamp_comparisons(): void

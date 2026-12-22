@@ -14,6 +14,13 @@ use Ultra\Schema\Codec\TextCodec;
 /** @internal Immutable metadata validated by the row set definition. */
 readonly class MappedRowSetMetadata
 {
+    /** @var array<string, mixed> */
+    private array $defaults;
+    /** @var list<string> */
+    private array $encodedDefaults;
+    /** @var list<string> Columns whose omission requires checking the insert candidate. */
+    public array $insertChecks;
+
     /**
      * @param array<string, MappedColumn> $columns
      * @param array<string, true> $scopeColumnSet
@@ -45,15 +52,10 @@ readonly class MappedRowSetMetadata
         public array $unscopedKey,
         public array $incrementableColumnSet,
         public bool $mergeWrites,
-    ) {}
-
-    /**
-     * Decode simple SQL constants only. Other defaults require database evaluation.
-     * @return array<string, mixed>
-     */
-    public function creationDefaults(): array
-    {
+    ) {
+        // Recognize SQL constants once. Keep encoded values until a row actually needs them.
         $defaults = [];
+        $encoded = [];
         foreach ($this->nonKeyColumns as $name) {
             $column = $this->columns[$name];
             $parts = [];
@@ -63,17 +65,34 @@ readonly class MappedRowSetMetadata
                     $defaults[$name] = null;
                 }
             } elseif ($column->codec instanceof IntegerCodec && preg_match('/^[+-]?[0-9]+$/D', $sql)) {
-                $defaults[$name] = $column->key($sql);
+                $defaults[$name] = $sql;
+                $encoded[] = $name;
             } elseif ($column->codec instanceof BooleanCodec && in_array(strtolower($sql), ['true', 'false'], true)) {
                 $defaults[$name] = 'true' === strtolower($sql);
             } elseif (
                 ($column->codec instanceof TextCodec || $column->codec instanceof JsonbCodec)
                 && preg_match("/^'((?:[^']|'')*)'(?:::jsonb)?$/Di", $sql, $parts)
             ) {
-                $defaults[$name] = $column->decode(str_replace("''", "'", $parts[1]));
+                $defaults[$name] = str_replace("''", "'", $parts[1]);
+                $encoded[] = $name;
             }
         }
-        return $defaults;
+        $this->defaults = $defaults;
+        $this->encodedDefaults = $encoded;
+        $this->insertChecks = array_keys(array_diff_key(array_fill_keys($nonKeyColumns, true), $defaults));
+    }
+
+    /** @return array<string, mixed> Each row receives its own mutable defaults. */
+    public function creationDefaults(): array
+    {
+        $values = $this->defaults;
+        foreach ($this->encodedDefaults as $name) {
+            $column = $this->columns[$name];
+            $values[$name] = $column->codec instanceof IntegerCodec
+                ? $column->key($values[$name])
+                : $column->decode($values[$name]);
+        }
+        return $values;
     }
 
     /** @return class-string<BatchedRowSet|OptimisticRowSet> */
@@ -127,19 +146,19 @@ readonly class MappedRowSetMetadata
      */
     private function canonicalKey(array|MappedKey $values, array $columns): MappedKey
     {
-        $key = [];
         $input = $values instanceof MappedKey ? $values->values : $values;
-        foreach ($input as $name => $value) {
-            if (!is_string($name) || !in_array($name, $columns, true)) {
+        if (count($input) !== count($columns)) {
+            throw new \InvalidArgumentException('Mapped key columns must match the declared key.');
+        }
+        $key = [];
+        foreach ($columns as $name) {
+            if (!array_key_exists($name, $input)) {
                 throw new \InvalidArgumentException('Mapped key columns must match the declared key.');
             }
-            $key[$name] = $this->keyValue($name, $value);
+            $key[$name] = $this->keyValue($name, $input[$name]);
         }
         // An existing key is already sorted. Reuse it if the codecs preserved every value.
-        $mapped = $values instanceof MappedKey && $input === $key ? $values : new MappedKey($key);
-        $mapped->assertColumns($columns);
-
-        return $mapped;
+        return $values instanceof MappedKey && $input === $key ? $values : new MappedKey($key);
     }
 
     /** @internal Apply the same column identity to row keys, owner keys and key expectations. */

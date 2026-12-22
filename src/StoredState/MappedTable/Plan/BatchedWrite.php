@@ -63,7 +63,7 @@ final class BatchedWrite
         }
 
         $updates = [];
-        $candidate = $key->values + $initial;
+        $candidate = [] === $initial ? $key->values : $key->values + $initial;
         foreach ($this->expressions as $column => $expression) {
             $literal = $expression->literalValue();
             if ([] !== $literal) {
@@ -71,8 +71,14 @@ final class BatchedWrite
                 continue;
             }
             $delta = $expression->relativeIncrements()?->singleDelta();
-            if (null !== $delta && !array_key_exists($column, $initial)) {
-                $increments[$column] = $delta;
+            if (null !== $delta) {
+                if (!isset($initial[$column])) {
+                    $increments[$column] = $delta;
+                } else {
+                    // The initial value changes the candidate only. References still see the original inputs.
+                    $initial[$column] = $this->mapping->columns[$column]->increment($initial[$column], $delta);
+                    $updates[$column] = $expression;
+                }
                 continue;
             }
             if ($update) {
@@ -108,7 +114,7 @@ final class BatchedWrite
             increments: $increments,
             allowMissing: !$create,
             expressions: $updates,
-            initialValues: array_diff_key($initial, $sets),
+            initialValues: [] === $initial || [] === $sets ? $initial : array_diff_key($initial, $sets),
         );
     }
 

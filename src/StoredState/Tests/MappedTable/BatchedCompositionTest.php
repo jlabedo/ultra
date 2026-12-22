@@ -12,11 +12,72 @@ use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\ColumnDefinition;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
 final class BatchedCompositionTest extends RowSetTestCase
 {
+    #[DataProvider('backends')]
+    public function test_interleaved_upserts_combine_assignments_and_increments_with_constant_defaults(string $backend): void
+    {
+        $fixture = $this->fixture(
+            $backend,
+            columnTypes: [
+                'units' => new ColumnDefinition('units', type: 'integer'),
+                'active' => new ColumnDefinition('active', type: 'boolean', defaultExpression: 'TRUE'),
+            ],
+            batched: true,
+        );
+        $fixture->seed(['id' => 'a', 'units' => 5, 'active' => true]);
+        $rows = $fixture->rows;
+        for ($i = 1; $i <= 10; ++$i) {
+            foreach (['a', 'b'] as $id) {
+                $rows->withKey($id)->upsert(['status' => $id . $i, 'units' => new Increment(1)]);
+            }
+        }
+        static::assertCount(2, $rows->updatePlan()->ordered);
+        $columns = ['status', 'units', 'active'];
+        $a = ['status' => 'a10', 'units' => 15, 'active' => true];
+        $b = ['status' => 'b10', 'units' => 10, 'active' => true];
+        static::assertSame($a, $rows->withKey('a')->get($columns));
+        static::assertSame($b, $rows->withKey('b')->get($columns));
+        $fixture->flush();
+        static::assertSame($a, $fixture->stored('a', $columns));
+        static::assertSame($b, $fixture->stored('b', $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_only_the_first_initial_value_is_used_when_combining_upsert_increments(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'stored', 'units' => 17, 'event_count' => 3]);
+        foreach (['new' => 13, 'stored' => 20] as $id => $expected) {
+            $row = $fixture->rows->withKey($id);
+            $row->upsert(self::increments('units', 4), onInsert: ['units' => 10]);
+            $row->upsert(self::increments('units', -2), onInsert: ['units' => 100]);
+            $row->upsert(self::increments('units', 1));
+            static::assertSame(['units' => $expected], $row->get(['units']));
+        }
+        static::assertCount(2, $fixture->rows->updatePlan()->ordered);
+        $fixture->flush();
+        static::assertSame(['units' => 13], $fixture->stored('new', ['units']));
+        static::assertSame(['units' => 20], $fixture->stored('stored', ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_overflow_on_the_creation_path_keeps_valid_conflict_updates_separate(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'a', 'units' => 5, 'event_count' => 0]);
+        $row = $fixture->rows->withKey('a');
+        $row->upsert(self::increments('units', 1), onInsert: ['units' => 2_147_483_646]);
+        $row->upsert(self::increments('units', 1), onInsert: ['units' => 0]);
+        static::assertCount(2, $fixture->rows->updatePlan()->ordered);
+        $fixture->flush();
+        static::assertSame(['units' => 7], $fixture->stored('a', ['units']));
+    }
+
     #[DataProvider('backends')]
     public function test_maps_and_ordered_edits_share_one_upsert_for_the_last_value_and_total_increment(string $backend): void
     {

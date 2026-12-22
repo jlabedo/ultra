@@ -23,9 +23,8 @@ UPDATE "plain_stock" AS mapped_target
 -- Bind 4 [STRING] -3
 
 -- 04 EXECUTE
-DELETE FROM "plain_stock"
-    WHERE ("id" = ?) OR ("id" = ?)
--- Bind 1 [STRING] "e"
--- Bind 2 [STRING] "f"
+DELETE FROM "plain_stock" AS mapped_target USING unnest(?::text[]) AS incoming (key_0)
+    WHERE mapped_target."id" = incoming.key_0
+-- Bind 1 [STRING] "{\"e\",\"f\"}"
 
 -- 05 COMMIT

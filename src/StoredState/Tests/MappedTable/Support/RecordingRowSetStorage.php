@@ -51,6 +51,7 @@ final class RecordingRowSetStorage implements RowSetStorage
     public function rowsByKeys(array $keys, array $columns): array
     {
         ++$this->reads;
+        $this->rowProjections[] = $columns;
 
         return [];
     }

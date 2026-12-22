@@ -13,8 +13,13 @@ use Ultra\MappedTable\Plan\RowUpdatePlan;
  */
 final class BatchedRowUpdate
 {
+    /** Latest journal entry for this key, even when it has no effect on a read. */
+    public private(set) int $position;
+
+    // Most keys have only one instruction. Allocate a history only for an unmerged predecessor.
+    private ?RowUpdatePlan $last = null;
     /** @var list<RowUpdatePlan> */
-    private array $steps = [];
+    private array $previous = [];
     /** null means presence still depends on storage. */
     private ?bool $present;
     private bool $startsAbsent;
@@ -28,15 +33,17 @@ final class BatchedRowUpdate
         $this->startsAbsent = $locallyAbsent;
     }
 
-    public function append(RowUpdatePlan $step): void
+    public function append(RowUpdatePlan $step, int $position): void
     {
+        $this->position = $position;
         switch ($step->mode) {
             case RowUpdatePlan::MODE_DELETE:
                 $this->excludeFromReconciliation();
                 return;
             case RowUpdatePlan::MODE_INSERT:
                 // A preview assumes that the strict insertion will succeed.
-                $this->steps = [];
+                $this->last = null;
+                $this->previous = [];
                 $this->startsAbsent = true;
                 $this->present = true;
                 break;
@@ -55,20 +62,24 @@ final class BatchedRowUpdate
                 }
                 break;
         }
-        $this->steps[] = $step;
+        if (null !== $this->last) {
+            $this->previous[] = $this->last;
+        }
+        $this->last = $step;
     }
 
     /** Merging preserves presence. An update of a known missing row has no read-side step. */
     public function replaceLast(RowUpdatePlan $step): void
     {
-        if ([] !== $this->steps) {
-            $this->steps[count($this->steps) - 1] = $step;
+        if (null !== $this->last) {
+            $this->last = $step;
         }
     }
 
     public function excludeFromReconciliation(): void
     {
-        $this->steps = [];
+        $this->last = null;
+        $this->previous = [];
         $this->startsAbsent = true;
         $this->present = false;
     }
@@ -102,16 +113,12 @@ final class BatchedRowUpdate
         if (null === $this->present) {
             return false;
         }
-        $last = $this->steps[count($this->steps) - 1];
-        if (
-            RowUpdatePlan::MODE_INSERT_IF_ABSENT !== $last->mode
-            && [] === array_diff_key(
-                array_fill_keys($projection, true),
-                $last->setColumns,
-                $this->mapping->keyColumnSet,
-            )
-        ) {
+        if ($this->assignsProjection($projection)) {
             return true;
+        }
+        // A single simple write cannot derive any other column from a stored key alone.
+        if ([] === $this->previous && [] === $this->last?->expressions) {
+            return false;
         }
 
         // A stored row with only its key known is sufficient if no unknown value
@@ -138,6 +145,24 @@ final class BatchedRowUpdate
         return true;
     }
 
+    /** @param list<string> $projection */
+    private function assignsProjection(array $projection): bool
+    {
+        $last = $this->last;
+        if (null === $last) {
+            return false;
+        }
+        foreach ($projection as $name) {
+            if (isset($this->key->values[$name])) {
+                continue;
+            }
+            if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $last->mode || !array_key_exists($name, $last->setColumns)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * @param list<string> $projection
      * @return array<string, true>|null
@@ -156,13 +181,19 @@ final class BatchedRowUpdate
      */
     public function dependenciesFor(array $projection, ?array &$outputs = null): array
     {
+        if (null === $this->last) {
+            return [];
+        }
         $needed = array_fill_keys($projection, true);
-        for ($i = count($this->steps) - 1; $i >= 0; --$i) {
-            $step = $this->steps[$i];
+        for ($i = count($this->previous); $i >= 0; --$i) {
+            $step = $this->previous[$i] ?? $this->last;
             if (null !== $outputs) {
                 $outputs[$i] = $needed;
             }
-            if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $step->mode) {
+            if (
+                RowUpdatePlan::MODE_INSERT_IF_ABSENT === $step->mode
+                || [] === $step->setColumns && [] === $step->expressions
+            ) {
                 continue;
             }
             $inputs = array_diff_key($needed, $step->setColumns, $step->expressions);
@@ -186,11 +217,23 @@ final class BatchedRowUpdate
      */
     public function project(array|false $stored, array $projection): array
     {
+        $last = $this->last;
+        if (null === $last) {
+            return [];
+        }
+        if ($this->assignsProjection($projection)) {
+            return $this->select($last->setColumns, $projection);
+        }
         $row = $this->startsAbsent || false === $stored ? null : $this->key->values + $stored;
         $outputs = [];
-        $this->dependenciesFor($projection, $outputs);
+        if ([] === $this->previous) {
+            $outputs[] = array_fill_keys($projection, true);
+        } else {
+            $this->dependenciesFor($projection, $outputs);
+        }
         $implicit = [];
-        foreach ($this->steps as $i => $step) {
+        for ($i = 0, $end = count($this->previous); $i <= $end; ++$i) {
+            $step = $this->previous[$i] ?? $last;
             if (null === $row) {
                 if (RowUpdatePlan::MODE_UPDATE === $step->mode) {
                     continue;
@@ -229,13 +272,24 @@ final class BatchedRowUpdate
             $row = $next;
         }
 
+        return null === $row ? [] : $this->select($row, $projection);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param list<string> $projection
+     * @return array<string, mixed>
+     */
+    private function select(array $row, array $projection): array
+    {
         $result = [];
         foreach ($projection as $name) {
-            if (null === $row || !array_key_exists($name, $row)) {
-                continue;
+            if (array_key_exists($name, $row)) {
+                $value = $row[$name];
+                $result[$name] = is_scalar($value) ? $value : $this->mapping->column($name)->copy($value);
+            } elseif (isset($this->key->values[$name])) {
+                $result[$name] = $this->key->values[$name];
             }
-
-            $result[$name] = $this->mapping->column($name)->copy($row[$name]);
         }
         return $result;
     }
