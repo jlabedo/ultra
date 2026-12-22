@@ -257,6 +257,7 @@ final class PostgresSqlGenerator
             $this->commentOnTable($table->name),
         ];
 
+        array_push($sql, ...$this->columnStatistics($table->name, $table->columns));
         foreach ($table->indexes as $index) {
             array_push($sql, ...$this->createIndex($table->name, $index));
         }
@@ -284,6 +285,14 @@ final class PostgresSqlGenerator
         }
         if (!$operation->dropDefault && null !== $operation->defaultExpression) {
             $clauses[] = sprintf('ALTER COLUMN %s SET DEFAULT %s', $columnName, $operation->defaultExpression);
+        }
+
+        if (null !== $operation->statisticsTarget) {
+            $clauses[] = sprintf(
+                'ALTER COLUMN %s SET STATISTICS %s',
+                $columnName,
+                -1 === $operation->statisticsTarget ? 'DEFAULT' : (string) $operation->statisticsTarget,
+            );
         }
 
         if ([] === $clauses) {
@@ -377,13 +386,33 @@ final class PostgresSqlGenerator
         return str_ends_with($sql, ';') ? $sql : sprintf('%s;', $sql);
     }
 
-    private function addColumn(AddColumn $operation): string
+    /** @return list<string> */
+    private function addColumn(AddColumn $operation): array
     {
-        return sprintf(
+        $sql = sprintf(
             'ALTER TABLE %s ADD COLUMN %s;',
             $this->quoteIdentifier($operation->tableName),
             $this->renderColumnDefinition($operation->column),
         );
+        return [$sql, ...$this->columnStatistics($operation->tableName, [$operation->column])];
+    }
+
+    /**
+     * @param list<ColumnDefinition> $columns
+     * @return list<string>
+     */
+    private function columnStatistics(string $table, array $columns): array
+    {
+        $sql = [];
+        foreach ($columns as $column) {
+            if (null === $column->statisticsTarget) {
+                continue;
+            }
+            $sql[] = $this->alterColumn(
+                new AlterColumn($table, $column->name, statisticsTarget: $column->statisticsTarget),
+            );
+        }
+        return $sql;
     }
 
     private function commentOnTable(string $tableName): string

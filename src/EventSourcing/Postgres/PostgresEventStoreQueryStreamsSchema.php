@@ -20,13 +20,17 @@ final readonly class PostgresEventStoreQueryStreamsSchema implements PostgresEve
 
     public function definition(): SchemaDefinition
     {
-        return new PostgresEventStoreSchema($this->tablePrefix, $this->lockStrategy, hstore: false)->definition();
+        return new PostgresEventStoreSchema($this->tablePrefix, $this->lockStrategy, queryStreams: true)->definition();
     }
 
     /** @return list<string> */
     public function createStatements(): array
     {
-        return new PostgresEventStoreSchema($this->tablePrefix, $this->lockStrategy, hstore: false)->createStatements();
+        return new PostgresEventStoreSchema(
+            $this->tablePrefix,
+            $this->lockStrategy,
+            queryStreams: true,
+        )->createStatements();
     }
 
     /**

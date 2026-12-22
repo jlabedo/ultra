@@ -33,7 +33,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
     public static function stores(): iterable
     {
         yield 'partition index' => ['postgres'];
-        yield 'hstore' => ['hstore'];
+        yield 'array' => ['array'];
     }
 
     public function test_a_registered_projection_can_be_refreshed_from_the_console_without_a_queue(): void
@@ -230,7 +230,7 @@ final class PostgresProjectionRefreshTest extends ProjectionTestCase
             $events = PostgresTestSupport::storeForImplementation(
                 $peer,
                 $f->prefix . 'event_',
-                'hstore' === $backend ? 'hstore' : 'query-streams',
+                'array' === $backend ? 'array' : 'query-streams',
             );
             $producer = new PostgresProjectionImplementation($peer);
             $refresh = $producer->createRefresh($events, $container->projectionCatalog());

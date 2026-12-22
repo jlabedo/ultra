@@ -58,6 +58,9 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $builder->setAlias('test.event_store', EventStore::class)->setPublic(true);
 
             $postgres = null === $variant ? [] : ['variant' => $variant];
+            if ('array' === $variant) {
+                $postgres['scope_keys'] = ['organizationId'];
+            }
             $prefix = 'event_store_';
             if (null !== $strategy) {
                 $prefix = 'journal_';
@@ -95,10 +98,9 @@ final class PostgresEventStoreSchemaTest extends TestCase
                 sprintf('CREATE INDEX "%1$sevents_xid_sequence_idx" ON "%1$sevents" ("xid", "sequence")', $prefix),
                 $sql,
             );
-            if ('hstore' === $variant) {
-                self::assertStringContainsString('CREATE EXTENSION IF NOT EXISTS "hstore"', $sql);
-                self::assertStringContainsString('CREATE EXTENSION IF NOT EXISTS "btree_gin"', $sql);
-                self::assertStringContainsString('USING "gin"', $sql);
+            if (null === $variant || 'array' === $variant) {
+                self::assertStringContainsString('USING "gin" ("domain_ids")', $sql);
+                self::assertStringNotContainsString('CREATE EXTENSION', $sql);
             } else {
                 self::assertStringContainsString(sprintf('CREATE TABLE "%sevent_domain_ids"', $prefix), $sql);
                 self::assertStringNotContainsString('CREATE EXTENSION', $sql);
@@ -110,6 +112,11 @@ final class PostgresEventStoreSchemaTest extends TestCase
             $connection->executeStatement('CREATE SCHEMA ' . $schema);
             $connection->executeStatement('SET LOCAL search_path TO ' . $schema . ', public');
             $connection->executeStatement($sql);
+            if (null === $variant || 'array' === $variant) {
+                self::assertSame(1000, $connection->fetchOne("SELECT attstattarget FROM pg_attribute WHERE attrelid = ?::regclass AND attname = 'domain_ids'", [
+                    $prefix . 'events',
+                ]));
+            }
             $container->set('test.connection', $connection);
             $store = $container->get('test.event_store');
             self::assertInstanceOf(EventStore::class, $store);
@@ -144,8 +151,8 @@ final class PostgresEventStoreSchemaTest extends TestCase
     public static function implementations(): iterable
     {
         yield 'default store and strategy' => [null, null, 'acquire_multi_xact'];
-        yield 'hstore/default strategy' => ['hstore', null, 'acquire_multi_xact'];
-        yield 'hstore/bucket' => ['hstore', 'bucket', 'acquire_multi_xact'];
+        yield 'array/default strategy' => ['array', null, 'acquire_multi_xact'];
+        yield 'array/bucket' => ['array', 'bucket', 'acquire_multi_xact'];
         yield 'query-streams/default strategy' => ['query-streams', null, 'acquire_multi_xact'];
         yield 'query-streams/shared-exclusive' => ['query-streams', 'shared-exclusive', 'acquire_advisory_locks'];
         yield 'query-streams/strategy service' => ['query-streams', 'test.lock_strategy', 'acquire_advisory_locks'];

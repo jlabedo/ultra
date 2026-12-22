@@ -106,7 +106,7 @@ final class BenchmarkTest extends PostgresStorageTestCase
     /** @return iterable<string, array{string, string}> */
     public static function postgresVariants(): iterable
     {
-        foreach (['hstore', 'query-streams'] as $implementation) {
+        foreach (['array', 'query-streams'] as $implementation) {
             foreach (['shared-exclusive', 'bucket'] as $lockStrategy) {
                 yield $implementation . '/' . $lockStrategy => [$implementation, $lockStrategy];
             }

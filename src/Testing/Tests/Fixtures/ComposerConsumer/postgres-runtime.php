@@ -10,7 +10,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\CacheRefresh_Postgres\RefreshWorker;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\StreamQuery;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
 use Ultra\Mapper\UltraNormalizer;
 use Ultra\Projection\Bundle\ProjectionExtension;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
@@ -30,7 +30,7 @@ $container = new ContainerBuilder();
 new ProjectionExtension()->build($container);
 $container->register(Connection::class)->setSynthetic(true)->setPublic(true);
 $connection = new Reference(Connection::class);
-$container->register(EventStore::class, PostgresEventStoreHStore::class)->setArguments([$connection])->setPublic(true);
+$container->register(EventStore::class, PostgresEventStoreArray::class)->setArguments([$connection])->setPublic(true);
 $container
     ->register(ProjectionImplementationInterface::class, PostgresProjectionImplementation::class)
     ->setArguments([$connection]);

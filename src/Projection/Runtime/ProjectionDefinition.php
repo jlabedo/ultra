@@ -67,7 +67,9 @@ final readonly class ProjectionDefinition
 
     public function streamQuery(): StreamQuery
     {
-        return StreamQuery::forDimension($this->partitionDimension)->ofTypes(...$this->handledEventTypes());
+        return [] === $this->handlers
+            ? StreamQuery::none()
+            : StreamQuery::all()->ofTypes(...$this->handledEventTypes());
     }
 
     public function streamQueryForPartition(string $id): StreamQuery

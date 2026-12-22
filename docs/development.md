@@ -174,7 +174,7 @@ see [asynchronous projection benchmarks](projections/README.md#asynchronous-proj
 ```bash
 docker compose up -d
 bin/phpbench run --report=aggregate
-bin/phpbench run --filter=benchReplay --variant='^hstore/shared-exclusive/' --report=aggregate
+bin/phpbench run --filter=benchReplay --variant='^array/shared-exclusive/' --report=aggregate
 bin/phpbench run --report=aggregate --tag=baseline
 bin/phpbench run --report=aggregate --ref=baseline
 ```

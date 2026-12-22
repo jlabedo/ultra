@@ -40,7 +40,7 @@ if (isset($options['help'])) {
     echo <<<'HELP'
         Usage: php src/Projection/Tests/Benchmark/async.php [options]
           --checkout=PATH          Revision checkout with Composer dependencies installed
-          --event-store=NAME       query-streams (default) or hstore
+          --event-store=NAME       array (default) or query-streams
           --item-stock=MODE        mapped when supported by the checkout (default), or direct
           --phase=PHASE            append, worker, all (default, append and worker), or coordinator
           --coordinator=MODE       projection (default), or read-model for the common coordinator
@@ -69,14 +69,14 @@ if (!is_string($runnerFile) || !str_starts_with(realpath($runnerFile) ?: '', $ch
     throw new \RuntimeException('Composer resolved ProjectionRunner outside the requested checkout.');
 }
 
-$implementation = $options['event-store'] ?? 'query-streams';
+$implementation = $options['event-store'] ?? 'array';
 $phase = $options['phase'] ?? 'all';
 if (
-    !in_array($implementation, ['query-streams', 'hstore'], true)
+    !in_array($implementation, ['query-streams', 'array'], true)
     || !in_array($phase, ['all', 'append', 'worker', 'coordinator'], true)
 ) {
     throw new \InvalidArgumentException(
-        'Choose query-streams or hstore and an all, append, worker or coordinator phase.',
+        'Choose query-streams or array and an all, append, worker or coordinator phase.',
     );
 }
 $coordinatorMode = $options['coordinator'] ?? 'projection';

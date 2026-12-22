@@ -28,7 +28,7 @@ abstract class PostgresStorageTestCase extends TestCase
      */
     protected function withPostgresStore(
         callable $callback,
-        string $implementation = 'hstore',
+        string $implementation = 'array',
         string $lockStrategy = 'bucket',
     ): void {
         $connection = PostgresConnectionSupport::sharedConnection($this->postgresDsn());

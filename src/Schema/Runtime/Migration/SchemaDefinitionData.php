@@ -80,6 +80,7 @@ final class SchemaDefinitionData
                 'nullable' => $column->nullable,
                 'defaultExpression' => $column->defaultExpression,
                 'constraints' => $column->constraints,
+                ...(null === $column->statisticsTarget ? [] : ['statisticsTarget' => $column->statisticsTarget]),
             ], $table->columns),
             'indexes' => array_map(static fn(IndexDefinition $index): array => [
                 'id' => $index->id,
@@ -156,6 +157,10 @@ final class SchemaDefinitionData
     private static function decodeColumn(mixed $value): ColumnDefinition
     {
         $column = self::record($value, 'column');
+        $statisticsTarget = $column['statisticsTarget'] ?? null;
+        if (null !== $statisticsTarget && !is_int($statisticsTarget)) {
+            throw self::invalidField('statisticsTarget');
+        }
         return new ColumnDefinition(
             id: self::string($column, 'id'),
             name: self::string($column, 'name'),
@@ -164,6 +169,7 @@ final class SchemaDefinitionData
             defaultExpression: self::nullableString($column, 'defaultExpression'),
             constraints: self::stringList($column, 'constraints'),
             hasExplicitName: self::bool($column, 'hasExplicitName'),
+            statisticsTarget: $statisticsTarget,
         );
     }
 

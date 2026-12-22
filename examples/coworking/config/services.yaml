@@ -14,7 +14,7 @@ services:
             - '../src/Booking/Classic/Entity/'
 
     Ultra\EventStore\EventStore:
-        class: Ultra\EventStore_Postgres\PostgresEventStoreHStore
+        class: Ultra\EventStore_Postgres\PostgresEventStoreArray
         arguments:
             $connection: '@doctrine.dbal.default_connection'
             $tablePrefix: '%app.event_store_table_prefix%'

@@ -23,9 +23,14 @@ final readonly class ColumnDefinition
         public array $constraints = [],
         ?bool $hasExplicitName = null,
         public ColumnCodec|string|null $codec = null,
+        public ?int $statisticsTarget = null,
     ) {
         if (null === $type) {
             throw new \InvalidArgumentException(sprintf('Column "%s" must define a type.', $this->id));
+        }
+
+        if (null !== $statisticsTarget && ($statisticsTarget < 0 || $statisticsTarget > 10_000)) {
+            throw new \InvalidArgumentException('Column statistics target must be between 0 and 10000.');
         }
 
         $this->type = SqlType::resolve($type);
@@ -45,6 +50,7 @@ final readonly class ColumnDefinition
             && $this->nullable === $other->nullable
             && $this->defaultExpression === $other->defaultExpression
             && $this->constraints === $other->constraints
+            && $this->statisticsTarget === $other->statisticsTarget
         );
     }
 }

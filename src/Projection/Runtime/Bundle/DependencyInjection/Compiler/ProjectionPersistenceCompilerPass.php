@@ -7,7 +7,7 @@ namespace Ultra\Projection\Bundle\DependencyInjection\Compiler;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\Projection\Bundle\ProjectionImplementationInterface;
 use Ultra\Projection\ProjectingEventStore;
@@ -25,7 +25,7 @@ final class ProjectionPersistenceCompilerPass implements CompilerPassInterface
             ProjectionImplementationInterface::class => [PostgresProjectionImplementation::class],
             ProjectingEventStore::class . '.inner' => [
                 PostgresEventStoreQueryStreams::class,
-                PostgresEventStoreHStore::class,
+                PostgresEventStoreArray::class,
             ],
         ];
         foreach (array_keys($container->findTaggedServiceIds('ultra.transaction.connection_provider')) as $provider) {

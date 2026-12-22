@@ -243,6 +243,7 @@ final readonly class SchemaDefinition
                 constraints: $column->constraints,
                 hasExplicitName: $existing->hasExplicitName || $column->hasExplicitName,
                 codec: $existing->codec ?? $column->codec,
+                statisticsTarget: $column->statisticsTarget,
             );
         }
 

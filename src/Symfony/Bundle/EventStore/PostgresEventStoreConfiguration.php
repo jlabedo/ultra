@@ -10,8 +10,8 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
+use Ultra\EventStore_Postgres\PostgresEventStoreArraySchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreSchema;
@@ -25,7 +25,7 @@ final class PostgresEventStoreConfiguration
     private const string STRATEGY = 'ultra.event_store.postgres.lock_strategy';
 
     private const array VARIANTS = [
-        'hstore' => [PostgresEventStoreHStore::class, PostgresEventStoreHStoreSchema::class],
+        'array' => [PostgresEventStoreArray::class, PostgresEventStoreArraySchema::class],
         'query-streams' => [PostgresEventStoreQueryStreams::class, PostgresEventStoreQueryStreamsSchema::class],
     ];
 
@@ -43,7 +43,8 @@ final class PostgresEventStoreConfiguration
             ->children()
             ->arrayNode('postgres')
             ->children();
-        $postgres->enumNode('variant')->values(array_keys(self::VARIANTS))->defaultValue('query-streams');
+        $postgres->enumNode('variant')->values(array_keys(self::VARIANTS))->defaultValue('array');
+        $postgres->arrayNode('scope_keys')->scalarPrototype()->cannotBeEmpty();
         $postgres->scalarNode('connection')->defaultValue('database_connection')->cannotBeEmpty();
         $postgres->scalarNode('table_prefix')->defaultValue(PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX);
         $postgres->scalarNode('lock_strategy')->defaultValue('bucket')->cannotBeEmpty();
@@ -76,13 +77,24 @@ final class PostgresEventStoreConfiguration
         }
         $lockStrategy = new Reference($strategy);
 
-        $container
+        $store = $container
             ->register(self::STORE, $storeClass)
             ->setArguments([
                 new Reference($connection),
                 $prefix,
                 '$lockStrategy' => $lockStrategy,
             ]);
+        $scopeKeys = $config['scope_keys'] ?? [];
+        if ([] !== $scopeKeys) {
+            if (
+                'query-streams' === $variant
+                || !is_array($scopeKeys)
+                || !array_all($scopeKeys, static fn(mixed $key): bool => is_string($key))
+            ) {
+                throw new \InvalidArgumentException('scope_keys requires a list of identifier names for array.');
+            }
+            $store->setArgument('$scopeKeys', array_values($scopeKeys));
+        }
         $container->setAlias(EventStore::class, self::STORE);
         $container
             ->register(self::SCHEMA, $schemaClass)

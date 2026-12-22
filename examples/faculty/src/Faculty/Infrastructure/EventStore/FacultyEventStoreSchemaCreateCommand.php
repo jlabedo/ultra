@@ -10,7 +10,7 @@ use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\EventStore_Postgres\PostgresEventStoreArraySchema;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 
 #[AsCommand(
@@ -43,7 +43,7 @@ final class FacultyEventStoreSchemaCreateCommand extends Command
         }
 
         foreach ([
-            ...new PostgresEventStoreHStoreSchema($this->tablePrefix)->createStatements(),
+            ...new PostgresEventStoreArraySchema($this->tablePrefix)->createStatements(),
             ...PostgresPersonalDataStorage::createStatements($this->tablePrefix),
         ] as $statement) {
             $this->connection->executeStatement($statement);

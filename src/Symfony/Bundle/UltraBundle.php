@@ -13,7 +13,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Ultra\Container\ContainerExtension;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
 use Ultra\Mapper_Bundle\MapperCompilerPass;
 use Ultra\Mapper_Bundle\MapperExtension;
 use Ultra\Mapper_Bundle\MapperValueResolverPass;
@@ -56,7 +56,7 @@ final class UltraBundle extends AbstractBundle
             $mapper->booleanNode('prefer_value_resolver');
             $mapper->arrayNode('default_context')->defaultValue(null)->normalizeKeys(false)->variablePrototype();
         }
-        if (class_exists(PostgresEventStoreHStore::class)) {
+        if (class_exists(PostgresEventStoreArray::class)) {
             PostgresEventStoreConfiguration::configure($definition);
         }
         if (class_exists(ProjectionExtension::class)) {

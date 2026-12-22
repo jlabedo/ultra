@@ -273,8 +273,10 @@ For worker execution, the partition dimension declares which events require orde
 sharing the same value of that dimension are processed in event-store order;
 there is no processing-order guarantee across different partition values.
 Projection authors must choose a dimension that covers their ordering dependencies.
-Traversal uses [dimension queries](../event-sourcing/event-store.md#domain-identifier-values)
-to exclude events missing the partition identifier before pagination.
+Traversal queries the journal by handled event types alone. Each page can include historical
+events missing the partition identifier. The worker skips them before locking partitions and
+advances the traversal checkpoint even when the entire page is skipped. Targeted refreshes
+still query the exact partition identifier.
 
 For the rationale behind metadata-driven handler dispatch, see [ADR 0002](../adr/0002-prefer-compiled-runtime-code.md).
 

@@ -227,6 +227,9 @@ final class SchemaReconciler
                         : null,
                     dropDefault: null !== $currentColumn->defaultExpression
                     && null === $targetColumn->defaultExpression,
+                    statisticsTarget: $currentColumn->statisticsTarget === $targetColumn->statisticsTarget
+                        ? null
+                        : $targetColumn->statisticsTarget ?? -1,
                 );
             }
         }

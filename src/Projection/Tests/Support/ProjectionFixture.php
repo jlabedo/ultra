@@ -49,7 +49,7 @@ final class ProjectionFixture
             }
             $this->connection = PostgresConnectionSupport::sharedConnection($dsn);
             $eventPrefix = $this->prefix . 'event_';
-            $eventStoreImplementation = 'hstore' === $backend ? 'hstore' : 'query-streams';
+            $eventStoreImplementation = 'postgres' === $backend ? 'query-streams' : $backend;
             $this->schemas = [
                 PostgresTestSupport::schemaForImplementation($eventPrefix, $eventStoreImplementation),
             ];

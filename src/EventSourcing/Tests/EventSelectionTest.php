@@ -14,6 +14,7 @@ use Ultra\EventStore\StreamQueryBranch;
 use Ultra\EventStore\StreamRead;
 use Ultra\EventStore\Tests\Support\MutableDomainId;
 use Ultra\EventStore\Tests\Support\StorageTestCase;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
 use Ultra\Testing\SqlTrace;
 use Ultra\Testing\SqlTraceMiddleware;
 
@@ -234,6 +235,56 @@ final class EventSelectionTest extends StorageTestCase
         $pages = $store->loadMany($reads);
         static::assertEquals([$events[1]], $pages[0]->events);
         static::assertEquals([$events[0]], $pages[1]->events);
+    }
+
+    public function test_array_keys_and_values_cannot_collide_at_the_separator(): void
+    {
+        $store = $this->fixture('array')->store;
+        $ids = ['a=b' => 'c=d', 'a%3Db' => '%3D'];
+        $store->append([self::event(domainIds: ['a' => 'b=c=d']), self::event(domainIds: $ids)]);
+        $result = $store->load(StreamQuery::forStream(new DomainIdentifier('a=b', 'c=d')));
+        static::assertSame([2], $result->sequences);
+        static::assertSame($ids, $result->events[0]->domainIds);
+        static::assertSame([2], $store->load(StreamQuery::forDimension('a=b'))->sequences);
+    }
+
+    public function test_gin_filters_scopes_outside_containment_for_single_and_grouped_reads(): void
+    {
+        $trace = new SqlTrace();
+        $config = new Configuration();
+        $config->setMiddlewares([new SqlTraceMiddleware($trace)]);
+        $fixture = $this->fixture('array', $config);
+        static::assertNotNull($fixture->connection);
+        $store = new PostgresEventStoreArray($fixture->connection, $fixture->prefix, scopeKeys: ['org']);
+        $store->append([
+            self::event('sold', ['org' => 'two', 'product' => '1']),
+            self::event('sold', ['product' => '1']),
+            self::event('sold', ['org' => 'one', 'product' => '1']),
+            self::event('other', ['org' => 'one', 'product' => '1']),
+            self::event('sale,reversed', ['org' => 'one', 'product' => '2']),
+        ]);
+        $query = static fn(string $id) => new StreamQuery([
+            new StreamQueryBranch(['org' => 'one', 'product' => $id], ['sold', 'sale,reversed']),
+        ]);
+
+        $trace->clear();
+        $first = $store->load($query('1'));
+        static::assertSame([3], $first->sequences);
+        static::assertSame([], $store->load($query('1'), from: $first->checkpoint)->sequences);
+        [$one, $two] = $store->loadMany([new StreamRead($query('1')), new StreamRead($query('2'))]);
+        static::assertSame([3], $one->sequences);
+        static::assertSame([5], $two->sequences);
+        foreach ($trace->entries() as $entry) {
+            static::assertStringNotContainsString('sequence + 0', (string) $entry->sql);
+            static::assertStringContainsString('event_type = ANY(', (string) $entry->sql);
+            static::assertStringContainsString('ANY(e.domain_ids)', (string) $entry->sql);
+            static::assertStringContainsString('domain_ids @>', (string) $entry->sql);
+        }
+
+        $trace->clear();
+        $scope = StreamQuery::forStream(new DomainIdentifier('org', 'one'));
+        static::assertSame([3, 4, 5], $store->load($scope)->sequences);
+        static::assertStringNotContainsString('@>', (string) $trace->entries()[0]->sql);
     }
 
     public function test_query_streams_keeps_the_parameter_count_constant_as_scoped_alternatives_grow(): void

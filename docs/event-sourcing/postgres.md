@@ -1,13 +1,13 @@
 # Event Store Postgres
 
-PostgreSQL implementations of `Ultra\EventStore\EventStore`. Both require PostgreSQL 18 or later.
+PostgreSQL implementations of `Ultra\EventStore\EventStore`. All require PostgreSQL 18 or later.
 
 ## Implementations
 
-- **PostgresEventStoreHStore** – Stores events in one `events` table and evaluates queries directly from the persisted `hstore` domain identifiers.
+- **PostgresEventStoreArray** – Stores escaped identifier pairs in a single `text[]` column with a GIN index.
 - **PostgresEventStoreQueryStreams** – Stores events once and also indexes one row per domain identifier in `event_domain_ids` for relational query replay.
 
-Both implement the [same read and append contract](event-store.md#eventstore-interface).
+All implement the [same read and append contract](event-store.md#eventstore-interface).
 Compare [query costs](#choosing-an-implementation) before selecting a backend.
 For a new deployment, install the matching [schema](#schema-migrations).
 
@@ -39,7 +39,7 @@ retains both observations until one covers the other. Bounded replay restricts
 the saved observations to the page boundary. Optimistic append checks use the
 same unseen-event predicate as catch-up.
 
-For [multi-stream reads](event-store.md#reading-multiple-streams), both stores use one
+For [multi-stream reads](event-store.md#reading-multiple-streams), all stores use one
 statement when each input has one exact identifier on the same dimension, identical
 event type filters and at most one snapshot, subject to the PostgreSQL parameter limit.
 QueryStreams also accepts additional exact identifiers shared by all inputs when
@@ -49,7 +49,9 @@ share the statement while retaining independent checkpoints, page limits and res
 Nearby cursors share a scan for late commits. A large gap between cursors can split
 the scan into independent queries combined with `UNION ALL` under the same snapshot.
 QueryStreams applies the common identifiers to both late commits and the ordered
-identifier index scan before limiting each page. HStore uses containment on the journal.
+identifier index scan before limiting each page. Array uses containment on the journal.
+It can share the scan when all common identifiers are configured scope keys and the varying
+identifier is outside the scope.
 Mixed query shapes and compound snapshots use `UNION ALL` in groups of up to 256
 reads, split earlier if needed for the parameter limit.
 
@@ -58,9 +60,9 @@ reads, split earlier if needed for the parameter limit.
 state and its cursors together from the beginning of the journal before resuming
 consumers. A previous sequence position cannot recover events skipped by older readers.
 
-Both variants persist the occurrence time supplied by the event in a required `occurred_at timestamptz` column.
+All variants persist the occurrence time supplied by the event in a required `occurred_at timestamptz` column.
 
-Both variants store non-null `message_id`, `correlation_id` and `causation_id` metadata in
+All variants store non-null `message_id`, `correlation_id` and `causation_id` metadata in
 nullable PostgreSQL `uuid` columns. Pass UUID strings for these keys. Reads return the
 canonical lowercase, hyphenated representation. Other metadata stays in JSONB, including
 explicit null entries. An empty remainder is stored as SQL NULL. Events written before the
@@ -75,7 +77,7 @@ Declare the installation under `ultra.event_store.postgres` in `config/packages/
 ultra:
     event_store:
         postgres:
-            variant: query-streams
+            variant: array
             table_prefix: journal_
             lock_strategy: bucket
 ```
@@ -83,8 +85,9 @@ ultra:
 The bundle configures `EventStore` and its schema provider from this block. Both services receive the
 same prefix and strategy. Storage uses DoctrineBundle's `database_connection` alias by default.
 Set `connection` to the Symfony service ID of a different DBAL connection.
-With the `postgres` block present, `variant` defaults to `query-streams`.
-Set `variant: hstore` explicitly to use HStore. The prefix defaults to `event_store_` and the strategy
+With the `postgres` block present, `variant` defaults to `array`. **Existing QueryStreams installations
+that omitted the variant must set `variant: query-streams` before upgrading** to keep their current
+storage layout. The prefix defaults to `event_store_` and the strategy
 defaults to `bucket` for both Symfony and standalone stores and schemas.
 Use an unqualified prefix and select the target PostgreSQL schema through `search_path` when applying the migration.
 
@@ -92,17 +95,33 @@ Run the [Schema migration command](../schema/README.md#from-symfony) to generate
 the connection. For an Event Store wired manually, register its schema method as a separate
 [Schema contribution](../schema/README.md#symfony-discovery).
 
-HStore requires `hstore` and `btree_gin` before its tables and GIN index can be created. The migration
-emits idempotent extension creation. The server must have the extensions available and the deployment
-role must be able to install them, or an operator can preinstall them. QueryStreams adds
-`event_domain_ids` and uses PostgreSQL's built-in `jsonb` type. Both variants include the configured
-lock strategy's function. The table and function definitions also supply the standalone creation scripts.
+For standalone setup use `PostgresEventStoreArraySchema` and `PostgresEventStoreArray`.
+Array stores one `key=value` element per identifier in `domain_ids text[]`. Escape `%` as `%25`
+and `=` as `%3D` in the key only. Keep the entire value after the first `=`, including an empty
+value. Each event still has one value per dimension. The former HStore adapter has been removed.
+Migrate existing `hstore` values to the escaped pairs and rebuild the GIN index on `domain_ids`
+before switching the application. Changing the variant alone cannot convert existing rows.
+
+Array binds the type filter as `event_type = ANY(?::text[])`. Both migrations and standalone DDL
+set the statistics target for `domain_ids` to 1000 to improve estimates for rare pairs.
+Run `ANALYZE` on the events table after a bulk load or a change to the target on existing data.
+The higher target increases sampling work for the table. Both stores order journal reads by
+sequence, including the late-commit branch.
+
+QueryStreams adds `event_domain_ids` and stores the original identifiers as `jsonb`.
+Both variants use built-in PostgreSQL types and install the configured lock function.
+
+For frequent identifiers on Array, set `scope_keys: [organizationId]` or pass
+`scopeKeys: ['organizationId']` to the constructor. Use the persisted identifier names.
+The default list is empty. The query checks each configured pair with `pair = ANY(domain_ids)`
+and keeps the other identifiers in the GIN containment predicate. Queries restricted to scope
+keys alone lose that index path. Callers must still supply the identifier and value.
 
 Set `lock_strategy` to a service ID to use a custom strategy that implements `SchemaLockStrategy`
 and declares its functions for migration generation.
 
-If an existing installation relied on the previous default, set
-`lock_strategy: shared-exclusive` to keep it. To switch to `bucket`, pause all writers, let pending
+If an existing installation uses shared-exclusive locks, set
+`lock_strategy: shared-exclusive` to keep them. To switch to `bucket`, pause all writers, let pending
 transactions finish, apply the schema migration that installs the prefixed `acquire_multi_xact`
 function, then restart all writers with the same strategy. The two strategies use different lock keys.
 Plan a data migration when changing storage variants. The integration is exercised by
@@ -148,7 +167,7 @@ append condition for one is rejected before a lock strategy is involved.
 
 ## Transactions
 
-Both implementations join an existing transaction when one is active.
+All implementations join an existing transaction when one is active.
 For standalone appends, PostgreSQL provides the implicit transaction for a
 single statement. The store manages an explicit transaction when acquisition,
 validation and insertion require separate statements.
@@ -161,18 +180,16 @@ This makes them work naturally with:
 
 ## Choosing an Implementation
 
-Start with `PostgresEventStoreQueryStreams` for aggregate reads and targeted
-projection refresh. Its primary key on `(identifier_name, identifier_value, sequence)`
-supports ordered reads from independent cursors without per-dimension indexes.
-The extra identifier rows and indexes increase storage and write costs.
+Array keeps the journal and identifiers together. Its GIN index supports exact pair containment.
+PostgreSQL can also scan in sequence order and stop at the page limit. Check plans on representative
+stream densities and cursor distances, especially when only a few events match.
 
-Consider `PostgresEventStoreHStore` for compact storage, write-heavy workloads or
-predominantly global replay. Its GIN index supports containment. Ordered reads
-of sparse streams can still scan intervening journal rows. Benchmark representative
-identifier distributions and cursor distances before choosing.
+QueryStreams maintains a separate identifier table. Its primary key on
+`(identifier_name, identifier_value, sequence)` supports ordered reads from independent cursors
+without per-dimension indexes. The extra rows and indexes increase storage and write costs.
 
 Both implementations filter by identifier presence before pagination for
-`StreamQuery::forDimension()`. HStore checks the value at the requested key.
+`StreamQuery::forDimension()`. Array scans each candidate row for the encoded key prefix.
 QueryStreams checks for an identifier row with the requested name and sequence.
 
 The `bucket` lock strategy for optimistic writes is independent of projection routing.
@@ -196,7 +213,7 @@ equally to [scoped states](states.md#scope-tags) and direct event-store queries.
 ## Benchmarks
 
 [PostgresEventStoreBench](../../src/EventSourcing/Tests/Benchmark/PostgresEventStoreBench.php) exercises the public
-EventStore API against a real database, with both implementations and both lock strategies.
+EventStore API against a real database, with all implementations and both lock strategies.
 Use [benchmark tooling](../development.md#benchmarks) to run and compare results, and the
 [test connection setup](../development.md#tests) to select the database or driver.
 
@@ -254,8 +271,7 @@ Treat small differences in the control as measurement noise.
 
 ### Append condition batches
 
-For a before-and-after comparison, copy the same benchmark class to a worktree at `34c30d3` and run each
-revision with the same dependencies and environment. The workload prepares checkpoints for 100 separate
+The historical comparison below used `34c30d3` as its baseline. HStore results predate the Array backend. The workload prepares checkpoints for 100 separate
 course histories outside the timer. Each timed append writes to another stream.
 
 ```bash

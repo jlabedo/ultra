@@ -9,7 +9,7 @@ use App\Booking\StateStoreDirect\Persistence\BookingSchema as DirectBookingSchem
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\EventStore_Postgres\PostgresEventStoreArraySchema;
 use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\ColumnDefinition;
@@ -54,7 +54,7 @@ final readonly class CoworkingSchema
         $operations = new SchemaReconciler()->reconcile(new SchemaDefinition([]), $stateStoreSchema);
         $statements = new PostgresSqlGenerator()->generate($operations);
 
-        $eventStore = new PostgresEventStoreHStoreSchema($this->eventStoreTablePrefix);
+        $eventStore = new PostgresEventStoreArraySchema($this->eventStoreTablePrefix);
         foreach ([...$eventStore->dropStatements(), ...$eventStore->createStatements()] as $statement) {
             $this->connection->executeStatement($statement);
         }

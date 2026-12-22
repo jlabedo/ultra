@@ -18,11 +18,11 @@ require_once __DIR__ . '/PartitionCounter.php';
 
 if (
     !in_array(count($argv), [3, 4], true)
-    || !in_array($argv[1], ['query-streams', 'hstore'], true)
+    || !in_array($argv[1], ['query-streams', 'array'], true)
     || !ctype_digit($argv[2])
     || isset($argv[3]) && (!ctype_digit($argv[3]) || (int) $argv[3] < 1)
 ) {
-    throw new \InvalidArgumentException('Usage: php partition-append.php query-streams|hstore OTHER_EVENTS [SAMPLES]');
+    throw new \InvalidArgumentException('Usage: php partition-append.php query-streams|array OTHER_EVENTS [SAMPLES]');
 }
 $variant = $argv[1];
 $otherEvents = (int) $argv[2];

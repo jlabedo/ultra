@@ -335,6 +335,10 @@ new ColumnDefinition('metadata', type: 'hstore');
 Schema can reference types supplied by extensions or the application. Create and alter those types
 in explicit SQL migrations. Mapped Table documents the [types it can expose](../stored-state/mapped-table.md#column-types).
 
+Set `statisticsTarget: 1000` on a `ColumnDefinition` to request PostgreSQL column statistics
+in generated migrations. Values range from 0 (disabled) to 10000. Removing an explicit target
+restores the database default. Run `ANALYZE` to refresh estimates for existing data.
+
 ### Table attributes
 
 `TableDefinition::attributes` accepts a list of objects for consumers of the schema.

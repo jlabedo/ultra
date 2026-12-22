@@ -25,7 +25,7 @@ abstract class StorageTestCase extends EventStoreTestCase
     /** @return iterable<string, array{string}> */
     public static function postgresBackends(): iterable
     {
-        yield 'hstore' => ['hstore'];
+        yield 'array' => ['array'];
         yield 'query-streams' => ['query-streams'];
     }
 

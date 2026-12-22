@@ -36,7 +36,7 @@ verify(
     'Projection registration command missing.',
 );
 verify(class_exists(Ultra\MessageHandling\Command\DrainQueueCommand::class), 'Queue drain command missing.');
-verify(class_exists(Ultra\EventStore_Postgres\PostgresEventStoreHStore::class), 'PostgreSQL event store missing.');
+verify(class_exists(Ultra\EventStore_Postgres\PostgresEventStoreArray::class), 'PostgreSQL event store missing.');
 verify(class_exists(Ultra\StateStore\StateStore::class), 'StateStore missing.');
 
 verify(class_exists(Doctrine\DBAL\DriverManager::class), 'DBAL missing.');

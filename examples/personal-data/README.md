@@ -159,7 +159,7 @@ in both roles while leaving the other person's history intact.
 ```sh
 php examples/personal-data/replay.php 10001 500 query-streams
 php examples/personal-data/replay.php 10001 500 query-streams --objects
-php examples/personal-data/replay.php 10001 500 hstore --objects
+php examples/personal-data/replay.php 10001 500 array --objects
 php examples/personal-data/replay.php 50000 1000 query-streams --objects
 ```
 

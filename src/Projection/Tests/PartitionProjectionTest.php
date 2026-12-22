@@ -32,7 +32,7 @@ final class PartitionProjectionTest extends ProjectionTestCase
     public static function stores(): iterable
     {
         yield 'partition index' => ['postgres'];
-        yield 'hstore' => ['hstore'];
+        yield 'array' => ['array'];
     }
 
     #[DataProvider('stores')]

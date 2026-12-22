@@ -9,9 +9,9 @@ use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
 use Ultra\Schema\SchemaDefinition;
 
 /**
- * Generates the PostgreSQL DDL required by `PostgresEventStore`.
+ * Generates the PostgreSQL DDL required by `PostgresEventStoreArray`.
  */
-final readonly class PostgresEventStoreHStoreSchema implements PostgresEventStoreSchemaDefinition
+final readonly class PostgresEventStoreArraySchema implements PostgresEventStoreSchemaDefinition
 {
     public function __construct(
         private string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
@@ -20,13 +20,17 @@ final readonly class PostgresEventStoreHStoreSchema implements PostgresEventStor
 
     public function definition(): SchemaDefinition
     {
-        return new PostgresEventStoreSchema($this->tablePrefix, $this->lockStrategy, hstore: true)->definition();
+        return new PostgresEventStoreSchema($this->tablePrefix, $this->lockStrategy, queryStreams: false)->definition();
     }
 
     /** @return list<string> */
     public function createStatements(): array
     {
-        return new PostgresEventStoreSchema($this->tablePrefix, $this->lockStrategy, hstore: true)->createStatements();
+        return new PostgresEventStoreSchema(
+            $this->tablePrefix,
+            $this->lockStrategy,
+            queryStreams: false,
+        )->createStatements();
     }
 
     /**

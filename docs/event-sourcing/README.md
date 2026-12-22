@@ -37,7 +37,7 @@ The context's suites live in `src/EventSourcing/Tests`, including its compiler a
 | Invalid handlers and alias declarations fail during compilation | [HandlerDeclarationTest](../../src/EventSourcing/Tests/HandlerDeclarationTest.php) |
 | State loading folds matching history page by page, releases consumed pages and applies pending events once | [StateReconstructionTest](../../src/EventSourcing/Tests/StateReconstructionTest.php) |
 
-Add a case to its owning guarantee. Storage cases use a memory/HStore/query-streams provider; buffer-only
+Add a case to its owning guarantee. Storage cases use a memory/array/query-streams provider; buffer-only
 rules use memory, while transaction and race cases use real Postgres connections. Concurrency cases retain
 the `slow` and `event-store-concurrency` groups. Lock-namespace tests cover the subset algorithm without
 asserting SQL text or hash values.

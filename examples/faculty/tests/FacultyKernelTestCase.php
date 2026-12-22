@@ -9,7 +9,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\EventStore_Postgres\PostgresEventStoreArraySchema;
 use Ultra\PersonalData_Postgres\PostgresPersonalDataStorage;
 
 abstract class FacultyKernelTestCase extends KernelTestCase
@@ -74,12 +74,12 @@ abstract class FacultyKernelTestCase extends KernelTestCase
         }
 
         $connection->executeStatement("DROP TABLE IF EXISTS {$this->tablePrefix}records, {$this->tablePrefix}subjects");
-        foreach (new PostgresEventStoreHStoreSchema($this->tablePrefix)->dropStatements() as $statement) {
+        foreach (new PostgresEventStoreArraySchema($this->tablePrefix)->dropStatements() as $statement) {
             $connection->executeStatement($statement);
         }
 
         foreach ([
-            ...new PostgresEventStoreHStoreSchema($this->tablePrefix)->createStatements(),
+            ...new PostgresEventStoreArraySchema($this->tablePrefix)->createStatements(),
             ...PostgresPersonalDataStorage::createStatements($this->tablePrefix),
         ] as $statement) {
             $connection->executeStatement($statement);
@@ -96,7 +96,7 @@ abstract class FacultyKernelTestCase extends KernelTestCase
         }
 
         $connection->executeStatement("DROP TABLE IF EXISTS {$this->tablePrefix}records, {$this->tablePrefix}subjects");
-        foreach (new PostgresEventStoreHStoreSchema($this->tablePrefix)->dropStatements() as $statement) {
+        foreach (new PostgresEventStoreArraySchema($this->tablePrefix)->dropStatements() as $statement) {
             $connection->executeStatement($statement);
         }
 

@@ -213,7 +213,7 @@ Accepted for now, but not considered acceptable long term. Each one needs code r
 
 - **Multi-valued tags (sets).** Aliases cover fixed roles (old/new day, source/destination wallet), not an event
   touching a variable number of entities of one kind (an order over N products, a bulk cancellation). Supporting
-  sets means `Event::$domainIds` holding lists, a `jsonb` (or per-identifier rows) storage instead of `hstore`,
+  sets requires list values in `Event::$domainIds`, decoding repeated keys from the stored pairs,
   append-condition locks multiplied across values, projection partitioning for events in several buckets, and state
   identity available in handlers so they can tell their role.
 

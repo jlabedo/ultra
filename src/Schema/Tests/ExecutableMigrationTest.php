@@ -316,6 +316,28 @@ final class ExecutableMigrationTest extends MigrationTestCase
         ];
     }
 
+    public function test_column_statistics_follow_add_change_and_reset_migrations(): void
+    {
+        $id = new ColumnDefinition('id', type: 'bigint');
+        $table = new TableDefinition('journal', columns: [$id]);
+        $this->create($table);
+        $current = new SchemaDefinition([$table]);
+        foreach ([1000, 0, null] as $target) {
+            $requested = new SchemaDefinition([new TableDefinition('journal', columns: [
+                $id,
+                new ColumnDefinition('tags', type: 'text[]', statisticsTarget: $target),
+            ])]);
+            $this->execute(new SchemaReconciler()->reconcile($current, $requested));
+            static::assertSame(
+                $target,
+                $this->connection->fetchOne(
+                    "SELECT attstattarget FROM pg_attribute WHERE attrelid = 'journal'::regclass AND attname = 'tags'",
+                ),
+            );
+            $current = $requested;
+        }
+    }
+
     public function test_table_creation_marks_the_table_and_preserves_column_definitions(): void
     {
         $this->connection->executeStatement('CREATE EXTENSION IF NOT EXISTS hstore');

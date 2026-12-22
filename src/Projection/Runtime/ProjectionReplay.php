@@ -11,7 +11,6 @@ use Ultra\CacheRefresh\ScopeResult;
 use Ultra\CacheRefresh\TraversalContext;
 use Ultra\CacheRefresh\TraversalResult;
 use Ultra\EventStore\Checkpoint;
-use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Sequence;
 use Ultra\EventStore\StreamRead;
@@ -34,11 +33,16 @@ final readonly class ProjectionReplay implements RefreshWork
             null === $pass->cursor ? Checkpoint::beginning() : Checkpoint::deserialize($pass->cursor),
             batchSize: $this->batchSize,
         );
-        if ([] !== $page->events) {
-            $tags = array_values(array_unique(array_map(
-                fn(Event $event): string => $event->domainIds[$this->definition->partitionDimension],
-                $page->events,
-            )));
+        // Keep page offsets aligned with sequences and transaction IDs even for older, unroutable events.
+        $partitions = [];
+        foreach ($page->events as $index => $event) {
+            $id = $event->domainIds[$this->definition->partitionDimension] ?? null;
+            if (null !== $id) {
+                $partitions[$index] = $id;
+            }
+        }
+        if ([] !== $partitions) {
+            $tags = array_values(array_unique($partitions));
             /** @var array<array-key, Checkpoint> $local */
             $local = [];
             foreach ($pass->lockScopes($tags) as $entry) {
@@ -48,18 +52,17 @@ final readonly class ProjectionReplay implements RefreshWork
                 $local[$entry->scope] = Checkpoint::deserialize($entry->cursor);
             }
             $missing = [];
-            foreach ($page->events as $index => $event) {
+            foreach ($partitions as $index => $id) {
                 $sequence = $page->sequences[$index] ?? throw new \LogicException(
                     'Projection traversal requires persisted event sequences.',
                 );
-                $id = $event->domainIds[$this->definition->partitionDimension];
                 if (
                     isset($local[$id])
                     && $local[$id]->contains(new Sequence($sequence), $page->transactionIds[$index] ?? null)
                 ) {
                     continue;
                 }
-                $missing[$sequence] = $event;
+                $missing[$sequence] = $page->events[$index];
             }
             if ([] !== $missing) {
                 $this->catalog->runtime($this->definition->projectionId)->applyBatch($missing, keyedBySequence: true);

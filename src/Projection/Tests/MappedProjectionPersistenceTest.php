@@ -14,7 +14,7 @@ use Symfony\Component\DependencyInjection\Reference;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\StreamQuery;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\MappedTable\Attribute\DefineQueryGuard;
 use Ultra\MappedTable\MappedTableAdapter;
@@ -193,7 +193,7 @@ final class MappedProjectionPersistenceTest extends ProjectionTestCase
             EventStore::class,
             true,
         ];
-        yield 'HStore store on a separate connection' => [PostgresEventStoreHStore::class, EventStore::class, true];
+        yield 'Array store on a separate connection' => [PostgresEventStoreArray::class, EventStore::class, true];
         yield 'mapped tables on a separate connection' => [
             PostgresEventStoreQueryStreams::class,
             MappedTableAdapter::class,

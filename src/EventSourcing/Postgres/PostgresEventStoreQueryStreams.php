@@ -32,10 +32,22 @@ final class PostgresEventStoreQueryStreams extends PostgresEventStore
         );
     }
 
-    protected function sharedIdentifierPredicates(): array
+    protected function identifierFilters(IdentifierPartition $partition): array
     {
-        // Match the index sequence before looking up the journal row for each tail candidate.
-        return [$this->identifierPredicate('e.sequence'), $this->identifierPredicate('d.sequence')];
+        $params = $partition->eventTypes;
+        $late = [] === $params
+            ? ''
+            : ' AND e.event_type IN (' . implode(', ', array_fill(0, count($params), '?')) . ')';
+        $tail = $late;
+        foreach ($partition->common as $key => $value) {
+            // Match the index sequence before looking up the journal row for each tail candidate.
+            $late .= ' AND ' . $this->identifierPredicate('e.sequence');
+            $tail .= ' AND ' . $this->identifierPredicate('d.sequence');
+            $params[] = (string) $key;
+            $params[] = $value;
+        }
+
+        return [$late, $tail, $params];
     }
 
     private function identifierPredicate(string $sequence, bool $many = false): string

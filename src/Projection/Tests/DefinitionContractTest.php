@@ -48,14 +48,20 @@ final class DefinitionContractTest extends ProjectionTestCase
         $query = $definition->streamQuery();
 
         static::assertFalse($query->isEmpty());
-        static::assertFalse($query->hasGlobalBranch());
-        static::assertFalse($query->matches(new Event('student.subscribed', [], ['studentId' => 'student-1'])));
+        static::assertTrue($query->hasGlobalBranch());
+        static::assertTrue($query->matches(new Event('student.subscribed', [], ['studentId' => 'student-1'])));
 
         $domainIds = ['courseId' => 'course-1'];
 
         static::assertTrue($query->matches(new Event('student.subscribed', [], $domainIds)));
         static::assertTrue($query->matches(new Event('course.created', [], $domainIds)));
         static::assertFalse($query->matches(new Event('unrelated.event', [], $domainIds)));
+    }
+
+    public function test_a_projection_without_handlers_does_not_read_the_whole_journal(): void
+    {
+        $definition = new ProjectionDefinition('empty', 'courseId', null, []);
+        static::assertTrue($definition->streamQuery()->isEmpty());
     }
 
     public function test_event_routing_uses_the_declared_type_and_partition_dimension(): void

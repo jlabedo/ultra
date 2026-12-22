@@ -11,22 +11,22 @@ use Ultra\EventStore\EventStore;
 use Ultra\EventStore_Postgres\LockStrategy\BucketLockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\LockStrategy;
 use Ultra\EventStore_Postgres\LockStrategy\SharedExclusiveLockStrategy;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStore;
-use Ultra\EventStore_Postgres\PostgresEventStoreHStoreSchema;
+use Ultra\EventStore_Postgres\PostgresEventStoreArray;
+use Ultra\EventStore_Postgres\PostgresEventStoreArraySchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams;
 use Ultra\EventStore_Postgres\PostgresEventStoreQueryStreamsSchema;
 use Ultra\EventStore_Postgres\PostgresEventStoreSchemaDefinition;
 
 final class PostgresTestSupport
 {
-    public static function store(Connection $connection, string $tablePrefix): PostgresEventStoreHStore
+    public static function store(Connection $connection, string $tablePrefix): PostgresEventStoreArray
     {
-        return new PostgresEventStoreHStore(connection: $connection, tablePrefix: $tablePrefix);
+        return new PostgresEventStoreArray(connection: $connection, tablePrefix: $tablePrefix);
     }
 
-    public static function schema(string $tablePrefix): PostgresEventStoreHStoreSchema
+    public static function schema(string $tablePrefix): PostgresEventStoreArraySchema
     {
-        return new PostgresEventStoreHStoreSchema($tablePrefix);
+        return new PostgresEventStoreArraySchema($tablePrefix);
     }
 
     /**
@@ -34,7 +34,7 @@ final class PostgresTestSupport
      */
     public static function supportedImplementations(): array
     {
-        return ['hstore', 'query-streams'];
+        return ['array', 'query-streams'];
     }
 
     /**
@@ -59,7 +59,7 @@ final class PostgresTestSupport
     }
 
     /**
-     * @return PostgresEventStoreHStore|PostgresEventStoreQueryStreams
+     * @return PostgresEventStoreArray|PostgresEventStoreQueryStreams
      */
     public static function storeForImplementation(
         Connection $connection,
@@ -71,12 +71,7 @@ final class PostgresTestSupport
         $strategy = self::lockStrategy($lockStrategy);
 
         return match ($implementation) {
-            'hstore' => new PostgresEventStoreHStore(
-                connection: $connection,
-                tablePrefix: $tablePrefix,
-                logger: $logger,
-                lockStrategy: $strategy,
-            ),
+            'array' => new PostgresEventStoreArray($connection, $tablePrefix, $logger, $strategy),
             'query-streams' => new PostgresEventStoreQueryStreams(
                 connection: $connection,
                 tablePrefix: $tablePrefix,
@@ -84,7 +79,7 @@ final class PostgresTestSupport
                 lockStrategy: $strategy,
             ),
             default => throw new \InvalidArgumentException(sprintf(
-                'Unsupported Postgres event store implementation "%s". Expected one of: hstore, query-streams.',
+                'Unsupported Postgres event store implementation "%s". Expected one of: array, query-streams.',
                 $implementation,
             )),
         };
@@ -98,10 +93,10 @@ final class PostgresTestSupport
         $strategy = self::lockStrategy($lockStrategy);
 
         return match ($implementation) {
-            'hstore' => new PostgresEventStoreHStoreSchema($tablePrefix, $strategy),
+            'array' => new PostgresEventStoreArraySchema($tablePrefix, $strategy),
             'query-streams' => new PostgresEventStoreQueryStreamsSchema($tablePrefix, $strategy),
             default => throw new \InvalidArgumentException(sprintf(
-                'Unsupported Postgres event store implementation "%s". Expected one of: hstore, query-streams.',
+                'Unsupported Postgres event store implementation "%s". Expected one of: array, query-streams.',
                 $implementation,
             )),
         };

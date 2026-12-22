@@ -15,7 +15,7 @@ use Ultra\Schema\SchemaReconciler;
 use Ultra\Schema\SqlType;
 use Ultra\Schema\TableDefinition;
 
-/** @internal Shared storage definitions for both PostgreSQL Event Store variants. */
+/** @internal Shared storage definitions for PostgreSQL Event Store variants. */
 final readonly class PostgresEventStoreSchema
 {
     public const string DEFAULT_TABLE_PREFIX = 'event_store_';
@@ -23,7 +23,7 @@ final readonly class PostgresEventStoreSchema
     public function __construct(
         private string $tablePrefix,
         private LockStrategy $lockStrategy,
-        private bool $hstore,
+        private bool $queryStreams,
     ) {}
 
     public function definition(): SchemaDefinition
@@ -74,11 +74,11 @@ final readonly class PostgresEventStoreSchema
                 ['event_type', 'sequence'],
             ),
         ];
-        if ($this->hstore) {
+        if (!$this->queryStreams) {
             $indexes[] = new IndexDefinition(
-                'event_type_domain_ids',
-                $events . '_event_type_domain_ids_gin_idx',
-                ['event_type', 'domain_ids'],
+                'domain_ids',
+                $events . '_domain_ids_gin_idx',
+                ['domain_ids'],
                 method: 'gin',
             );
         }
@@ -99,15 +99,19 @@ final readonly class PostgresEventStoreSchema
                 new ColumnDefinition('correlation_id', type: ColumnType::Uuid, nullable: true),
                 new ColumnDefinition('causation_id', type: ColumnType::Uuid, nullable: true),
                 new ColumnDefinition('metadata', type: ColumnType::Jsonb, nullable: true),
-                new ColumnDefinition('domain_ids', type: SqlType::fromSql($this->hstore ? 'hstore' : 'jsonb')),
+                new ColumnDefinition(
+                    'domain_ids',
+                    type: $this->queryStreams ? ColumnType::Jsonb : ColumnType::TextArray,
+                    statisticsTarget: $this->queryStreams ? null : 1000,
+                ),
                 new ColumnDefinition('occurred_at', type: ColumnType::TimestampWithTimeZone),
             ],
             indexes: $indexes,
             primaryKey: ['sequence'],
         )];
 
-        if ($this->hstore) {
-            return new SchemaDefinition($tables, requiredExtensions: ['hstore', 'btree_gin']);
+        if (!$this->queryStreams) {
+            return new SchemaDefinition($tables);
         }
 
         $identifiers = $prefix . 'event_domain_ids';

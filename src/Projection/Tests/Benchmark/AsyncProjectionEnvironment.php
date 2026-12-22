@@ -138,14 +138,6 @@ final class AsyncProjectionEnvironment
             $this->eventTablePrefix,
             $implementation,
         )->createStatements();
-        // HStore extensions belong to the database's usual search path and can be reused by other runs.
-        foreach ($eventStatements as $index => $statement) {
-            if (str_starts_with($statement, 'CREATE EXTENSION ')) {
-                $this->connection->executeStatement($statement);
-                unset($eventStatements[$index]);
-            }
-        }
-
         $searchPath = (string) $this->connection->fetchOne('SHOW search_path');
         $this->connection->executeStatement('CREATE SCHEMA ' . $this->schema);
         $this->schemaCreated = true;

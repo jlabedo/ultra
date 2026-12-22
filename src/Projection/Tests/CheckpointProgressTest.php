@@ -31,6 +31,8 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $eventStore->append([
             self::courseCreatedEvent('course-1', 'Math'),
             new Event('unrelated', [], ['courseId' => 'course-2']),
+            // PostgreSQL uses single-event pages here. Traversal must continue past an unroutable page.
+            new Event('runner.course.created', [], ['otherId' => 'legacy']),
             self::courseCreatedEvent('course-2', 'Science', ['sequence' => 999]),
         ]);
 
@@ -38,7 +40,7 @@ final class CheckpointProgressTest extends ProjectionTestCase
         $worker = $refresh instanceof InMemoryProjectionRefresh ? $refresh : $refresh->worker();
         static::assertGreaterThan(0, $worker->drain());
         $sequences = $eventStore->load(StreamQuery::all())->sequences;
-        static::assertSame([$sequences[0], $sequences[2]], array_column($projection->records, 'sequence'));
+        static::assertSame([$sequences[0], $sequences[3]], array_column($projection->records, 'sequence'));
         static::assertSame(['sequence' => 999], $projection->records[1]->envelope->metadata);
         static::assertSame(
             [

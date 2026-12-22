@@ -349,16 +349,9 @@ final class PostgresEventStoreBench
     {
         $command = 'maintained' === $state ? 'VACUUM (ANALYZE)' : 'ANALYZE';
         $this->connection->executeStatement($command . ' ' . $this->prefix . 'events');
-        if ('query-streams' === $this->storeImplementation()) {
+        if ($this->store instanceof \Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams) {
             $this->connection->executeStatement($command . ' ' . $this->prefix . 'event_domain_ids');
         }
-    }
-
-    private function storeImplementation(): string
-    {
-        return $this->store instanceof \Ultra\EventStore_Postgres\PostgresEventStoreQueryStreams
-            ? 'query-streams'
-            : 'hstore';
     }
 
     /** @param Parameters $params */
