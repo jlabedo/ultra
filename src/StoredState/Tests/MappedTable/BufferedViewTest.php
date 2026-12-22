@@ -6,8 +6,10 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 
@@ -16,23 +18,88 @@ use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 final class BufferedViewTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_a_failure_on_a_hypothetical_row_requires_resolving_presence_before_evaluation(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'present', 'units' => 1, 'event_count' => 1]);
+        foreach (['present', 'missing'] as $id) {
+            $row = $fixture->rows->withKey($id);
+            $row->update(['units' => 'present' === $id ? 4 : 2_147_483_647]);
+            $row->insertIfAbsent(['units' => 'missing' === $id ? 4 : 2_147_483_647, 'event_count' => 1]);
+            $row->update(['units' => new Increment(1)]);
+            static::assertSame(['units' => 5], $row->get(['units']));
+        }
+        $expected = [['units' => 5], ['units' => 5]];
+        static::assertSame($expected, $fixture->rows->getMany(['present', 'missing'], ['units']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany(['present', 'missing'], ['units']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_repeated_keys_and_plan_snapshots_do_not_share_mutable_json_with_the_buffer(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $rows = $fixture->rows;
+        $rows->withKey('a')->insert(['payload' => [(object) []]]);
+        $rows->withKey('b')->upsert(['status' => 'ok'], onInsert: ['payload' => [(object) []]]);
+        $snapshot = $rows->updatePlan();
+        $first = $snapshot->rowUpdates[0]->setColumns;
+        $second = $snapshot->ordered[1]->initialValues;
+        $first['payload'][0]->changed = true;
+        $second['payload'][0]->changed = true;
+        $copies = $rows->getMany(['a', 'b', 'a'], ['payload']);
+        $copies[0]['payload'][0]->changed = true;
+        $expected = ['payload' => [(object) []]];
+        static::assertEquals($expected, $copies[1]);
+        static::assertEquals($expected, $copies[2]);
+        $fixture->flush();
+        static::assertEquals([$expected, $expected], $rows->getMany(['a', 'b'], ['payload']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_later_condition_sees_null_for_a_nullable_column_omitted_at_creation(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'present', 'status' => 'old']);
+        $keys = ['insert', 'upsert', 'present'];
+        $change = new RowChanges()->set('note', 'changed', when: RowCondition::equals('status', null));
+        foreach ($keys as $id) {
+            $row = $fixture->rows->withKey($id);
+            if ('insert' === $id) {
+                $row->insert(['note' => 'initial']);
+            } else {
+                $row->upsert(['note' => 'initial']);
+            }
+            $row->update($change);
+        }
+
+        $expected = [['note' => 'changed'], ['note' => 'changed'], ['note' => 'initial']];
+        static::assertSame($expected, $fixture->rows->getMany($keys, ['note']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany($keys, ['note']));
+    }
+
+    #[DataProvider('backends')]
     public function test_json_object_assignments_compose_in_call_order_and_preserve_numeric_property_names(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);
         $fixture->seed(['id' => 'doc']);
-        $row = $fixture
-            ->rows
-            ->withKey('doc')
-            ->setColumn('payload', (object) [])
-            ->mergeJsonObject('payload', (object) ['0' => 3])
-            ->incrementJsonKey('payload', '0', 2)
-            ->incrementJsonKey('payload', '0', -1);
+        $row = $fixture->rows->withKey('doc');
+        $row->update(
+            new RowChanges()
+                ->set('payload', (object) [])
+                ->mergeJsonObject('payload', (object) ['0' => 3])
+                ->incrementJsonKey('payload', '0', 2)
+                ->incrementJsonKey('payload', '0', -1),
+        );
         $expected = (object) ['0' => 4];
         static::assertEquals(['payload' => $expected], $row->get(['payload']));
         $fixture->flush();
         static::assertEquals(['payload' => $expected], $fixture->stored('doc', ['payload']));
 
-        $fixture->rows->withKey('doc')->incrementJsonKey('payload', '0', 1)->setColumn('payload', ['finished' => true]);
+        $row = $fixture->rows->withKey('doc');
+        $row->update(new RowChanges()->incrementJsonKey('payload', '0', 1));
+        $row->update(['payload' => ['finished' => true]]);
         $fixture->flush();
         static::assertSame(['payload' => ['finished' => true]], $fixture->stored('doc', ['payload']));
     }
@@ -46,13 +113,14 @@ final class BufferedViewTest extends RowSetTestCase
         $fixture->seed($key->values + ['status' => null, 'note' => 'old']);
         $row = $rows->withKey($key);
         $condition = RowCondition::equals('status', null);
-        $row->setColumn('note', 'new', when: $condition);
+        $change = new RowChanges()->set('note', 'new', when: $condition);
+        $row->update($change);
 
         static::assertSame([['note' => 'new']], $rows->getMany([$key], ['note']));
         static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
-        $row->setColumn('note', 'intermediate');
+        $row->update(['note' => 'intermediate']);
         static::assertSame(['note' => 'intermediate'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
-        $row->setColumn('note', 'new', when: $condition);
+        $row->update($change);
         static::assertSame(['note' => 'new'], $rows->rowsForOwner($owner, ['note'])[0]->columns);
         $fixture->flush($rows);
 
@@ -64,17 +132,23 @@ final class BufferedViewTest extends RowSetTestCase
     {
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'row', 'units' => 20, 'event_count' => 8]);
-        $row = $fixture->rows->withKey('row')->incrementColumn('units', -4)->incrementColumn('event_count', 1);
+        $row = $fixture->rows->withKey('row');
+        $row->update(
+            new RowChanges()
+                ->increment('units', -4)
+                ->increment('event_count', 1),
+        );
         static::assertSame(['units' => 16, 'event_count' => 9], $row->get(['units', 'event_count']));
 
-        $row->setColumns(['units' => 10, 'event_count' => 2])->incrementColumn('event_count', -1);
+        $row->update(['units' => 10, 'event_count' => 2]);
+        $row->update(new RowChanges()->increment('event_count', -1));
         static::assertSame(['units' => 10, 'event_count' => 1], $row->get(['units', 'event_count']));
-        $new = $fixture
-            ->rows
-            ->withKey('new')
-            ->upsert()
-            ->incrementColumn('units', -1)
-            ->incrementColumn('event_count', 1);
+        $new = $fixture->rows->withKey('new');
+        $new->upsert(
+            new RowChanges()
+                ->increment('units', -1)
+                ->increment('event_count', 1),
+        );
         static::assertSame(['units' => -1, 'event_count' => 1], $new->get(['units', 'event_count']));
         static::assertFalse($fixture->stored('new', ['units']));
         $fixture->seed(['id' => 'row', 'units' => 25, 'event_count' => 9]);

@@ -7,6 +7,7 @@ namespace Ultra\MappedTable;
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ForeignKeyTiming;
+use Ultra\Schema\RowLevelSecurity;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\TableDefinition;
 
@@ -29,6 +30,10 @@ final class MappedRowSetCompiler
             ));
         }
 
+        $indexed = array_fill_keys($table->primaryKey, true);
+        foreach ($table->indexes as $index) {
+            $indexed += array_fill_keys($index->columns, true);
+        }
         $columns = [];
         foreach ($table->columns as $column) {
             $codec = $column->mappingCodec();
@@ -45,7 +50,8 @@ final class MappedRowSetCompiler
                 $codec,
                 $column->type->sql,
                 1 === preg_match('/\bcollate\b/i', implode(' ', $column->constraints)),
-                null !== $column->defaultExpression,
+                $column->defaultExpression,
+                isset($indexed[$column->id]),
             );
         }
 
@@ -102,7 +108,48 @@ final class MappedRowSetCompiler
             $owner,
             $mapping->scope,
             array_keys($targets),
+            $mapping instanceof BatchedRowMapping
+            && $mapping->mergeWrites
+            && self::canMergeWrites($table, [...$key, ...$mapping->scope]),
         );
+    }
+
+    /**
+     * Intermediate rows may fail a constraint or change which rows a policy makes visible.
+     * @param list<string> $identity Immutable physical columns, including the scope.
+     */
+    private static function canMergeWrites(TableDefinition $table, array $identity): bool
+    {
+        if (
+            [] !== $table->checks
+            || [] !== $table->policies
+            || RowLevelSecurity::Disabled !== ($table->rowLevelSecurity ?? RowLevelSecurity::Disabled)
+        ) {
+            return false;
+        }
+        foreach ($table->indexes as $index) {
+            if ($index->unique || null !== $index->rawSql || null !== $index->predicate) {
+                return false;
+            }
+        }
+
+        $immutable = [];
+        foreach ($table->columns as $column) {
+            if ([] !== $column->constraints) {
+                return false;
+            }
+            if (in_array($column->name, $identity, true)) {
+                $immutable[$column->id] = true;
+            }
+        }
+        foreach ($table->foreignKeys as $foreignKey) {
+            if ([] !== array_diff_key($foreignKey->columns, $immutable)) {
+                return false;
+            }
+        }
+
+        // An explicit mapped key can leave the table's primary key writable.
+        return [] === array_diff($table->primaryKey, array_keys($immutable));
     }
 
     /**

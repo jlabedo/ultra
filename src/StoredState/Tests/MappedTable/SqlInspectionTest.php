@@ -17,12 +17,15 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\FlushSqlSnapshot;
 use Ultra\Schema\ColumnDefinition;
@@ -124,7 +127,7 @@ final class SqlInspectionTest extends TestCase
 
     #[TestWith([false], 'default')]
     #[TestWith([true], 'single writer')]
-    public function test_single_writer_flush_preserves_write_order_without_observation_locks(bool $singleWriter): void
+    public function test_batched_flush_preserves_write_order_without_observation_locks(bool $singleWriter): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE single_writer_rows (id TEXT PRIMARY KEY, status TEXT)');
         $this->connection->insert('single_writer_rows', ['id' => 'present', 'status' => 'ready']);
@@ -142,8 +145,8 @@ final class SqlInspectionTest extends TestCase
         )();
         $unit = new MappedTableUnitOfWork(['single_writer_rows' => $rows], $adapter);
 
-        $rows->withKey('b')->upsert()->setColumn('status', 'second');
-        $rows->withKey('a')->upsert()->setColumn('status', 'first');
+        $rows->withKey('b')->upsert(['status' => 'second']);
+        $rows->withKey('a')->upsert(['status' => 'first']);
         $this->trace->clear();
         $this->connection->transactional($unit->flush(...));
 
@@ -157,10 +160,7 @@ final class SqlInspectionTest extends TestCase
         static::assertStringNotContainsString('FOR SHARE', $sql);
         $upsert = array_last($queries);
         static::assertStringStartsWith('INSERT', $upsert->sql);
-        static::assertSame(
-            $singleWriter ? ['b', 'second', 'a', 'first'] : ['a', 'first', 'b', 'second'],
-            array_values($upsert->parameters),
-        );
+        static::assertSame(['b', 'second', 'a', 'first'], array_values($upsert->parameters));
         static::assertSame(
             ['a' => 'first', 'b' => 'second', 'present' => 'ready'],
             $this->connection->fetchAllKeyValue('SELECT id, status FROM single_writer_rows ORDER BY id'),
@@ -168,12 +168,10 @@ final class SqlInspectionTest extends TestCase
         static::assertFalse($unit->hasPendingChanges());
     }
 
-    #[TestWith([false, 8], 'default')]
-    #[TestWith([true, 4], 'single writer')]
-    public function test_single_writer_batches_interleaved_writes_by_their_columns(
-        bool $singleWriter,
-        int $statementCount,
-    ): void {
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_interleaved_writes_never_move_to_an_earlier_batch(bool $singleWriter): void
+    {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE batched_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT, units INT NOT NULL DEFAULT 0)',
         );
@@ -197,26 +195,26 @@ final class SqlInspectionTest extends TestCase
         )();
         $unit = new MappedTableUnitOfWork(['batched_rows' => $rows], $adapter);
 
-        $rows->withKey('a')->setColumns([
+        $rows->withKey('a')->update([
             'status' => 'updated-a',
             'note' => 'note-a',
         ]);
-        $rows->withKey('b')->insert()->setColumns(['status' => 'inserted-b', 'note' => 'note-b']);
-        $rows->withKey('c')->upsert()->incrementColumn('units', -2);
-        $rows->withKey('d')->upsert()->setColumns(['status' => 'upserted-d', 'note' => 'note-d']);
-        $rows->withKey('e')->setColumns([
+        $rows->withKey('b')->insert(['status' => 'inserted-b', 'note' => 'note-b']);
+        $rows->withKey('c')->upsert(['units' => new Increment(-2)]);
+        $rows->withKey('d')->upsert(['status' => 'upserted-d', 'note' => 'note-d']);
+        $rows->withKey('e')->update([
             'note' => null,
             'status' => 'updated-e',
         ]);
-        $rows->withKey('f')->insert()->setColumns(['note' => 'note-f', 'status' => 'inserted-f']);
-        $rows->withKey('g')->upsert()->incrementColumn('units', 3);
-        $rows->withKey('h')->upsert()->setColumns(['note' => null, 'status' => 'upserted-h']);
+        $rows->withKey('f')->insert(['note' => 'note-f', 'status' => 'inserted-f']);
+        $rows->withKey('g')->upsert(['units' => new Increment(3)]);
+        $rows->withKey('h')->upsert(['note' => null, 'status' => 'upserted-h']);
 
         $this->trace->clear();
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_filter(array_column($this->trace->entries(), 'sql'));
-        static::assertCount($statementCount, $sql);
+        static::assertCount(8, $sql);
         static::assertSame(
             [
                 ['a', 'updated-a',  'note-a', 0],
@@ -229,6 +227,49 @@ final class SqlInspectionTest extends TestCase
                 ['h', 'upserted-h', null,     0],
             ],
             $this->connection->fetchAllNumeric('SELECT id, status, note, units FROM batched_rows ORDER BY id'),
+        );
+    }
+
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_upsert_batches_stop_at_repeated_keys_and_different_insert_only_columns(bool $singleWriter): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE counts (id TEXT PRIMARY KEY, label TEXT, note TEXT, units INT NOT NULL)',
+        );
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'counts',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('label', type: 'text', nullable: true),
+                    new ColumnDefinition('note', type: 'text', nullable: true),
+                    new ColumnDefinition('units', type: 'integer'),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping(singleWriter: $singleWriter)],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['counts' => $rows], $adapter);
+        $this->trace->clear();
+
+        $rows->withKey('a')->upsert(['units' => new Increment(1)], onInsert: ['label' => 'first']);
+        $rows->withKey('b')->upsert(['units' => new Increment(2)], onInsert: ['label' => 'second']);
+        $rows->withKey('a')->upsert(['units' => new Increment(3)], onInsert: ['label' => 'ignored']);
+        $rows->withKey('c')->upsert(['units' => new Increment(4)], onInsert: ['label' => 'third']);
+        $rows->withKey('d')->upsert(['units' => new Increment(5)], onInsert: ['note' => 'note']);
+        $this->connection->transactional($unit->flush(...));
+
+        static::assertCount(3, array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertSame(
+            [
+                ['a', 'first',  null,   4],
+                ['b', 'second', null,   2],
+                ['c', 'third',  null,   4],
+                ['d', null,     'note', 5],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, label, note, units FROM counts ORDER BY id'),
         );
     }
 
@@ -293,10 +334,10 @@ final class SqlInspectionTest extends TestCase
             ),
         )();
         $unit = new MappedTableUnitOfWork(['plain_stock' => $rows], $adapter);
-        $rows->withKey('a')->setColumn('status', 'ready');
-        $rows->withKey('b')->setColumn('status', 'archived');
-        $rows->withKey('c')->incrementColumn('units', 2);
-        $rows->withKey('d')->incrementColumn('units', -3);
+        $rows->withKey('a')->update(['status' => 'ready']);
+        $rows->withKey('b')->update(['status' => 'archived']);
+        $rows->withKey('c')->update(['units' => new Increment(2)]);
+        $rows->withKey('d')->update(['units' => new Increment(-3)]);
         $rows->withKey('e')->delete();
         $rows->withKey('f')->delete();
 
@@ -332,13 +373,13 @@ final class SqlInspectionTest extends TestCase
         $unit = new MappedTableUnitOfWork(['lists' => $rows], $adapter);
         $this->trace->clear();
         foreach (['a', 'b'] as $id) {
-            $rows->withKey($id)->insertIfAbsent()->appendJsonValue('payload', $id);
+            $rows->withKey($id)->insertIfAbsent(new RowChanges()->appendJsonValue('payload', $id));
         }
-        $rows
-            ->withKey('c')
-            ->addJsonValueIfAbsent('payload', 'c')
-            ->upsert()
-            ->setColumn('status', 'ready', when: RowCondition::equals('payload', ['c']));
+        $rows->withKey('c')->upsert(new RowChanges()->addJsonValueIfAbsent('payload', 'c')->set(
+            'status',
+            'ready',
+            when: RowCondition::equals('payload', ['c']),
+        ));
         $this->connection->transactional($unit->flush(...));
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
         static::assertCount(2, $sql);
@@ -371,11 +412,11 @@ final class SqlInspectionTest extends TestCase
             ),
         )();
         $unit = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
-        $row = $rows->withKey('doc');
+        $changes = new RowChanges();
         if (null !== $mergedAttempts) {
-            $row->mergeJsonObject('payload', ['attempts' => $mergedAttempts]);
+            $changes = $changes->mergeJsonObject('payload', ['attempts' => $mergedAttempts]);
         }
-        $row->incrementJsonKey('payload', 'attempts', 1);
+        $rows->withKey('doc')->update($changes->incrementJsonKey('payload', 'attempts', 1));
 
         $this->trace->during('flush', fn() => $this->connection->transactional($unit->flush(...)));
 
@@ -441,7 +482,7 @@ final class SqlInspectionTest extends TestCase
     }
 
     #[TestWith([false, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'default')]
-    #[TestWith([true, [['a', 'b', 'e', 'f'], ['c', 'd'], ['g']]], 'single writer')]
+    #[TestWith([true, [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']]], 'single writer')]
     public function test_conditional_updates_batch_by_expression_shape_and_keep_the_mode_order(
         bool $singleWriter,
         array $expectedBatches,
@@ -471,16 +512,17 @@ final class SqlInspectionTest extends TestCase
         $conditional = static function (string $id, string $status, int $delta, RowCondition $threshold) use (
             $rows,
         ): void {
-            $rows
-                ->withKey($id)
-                ->incrementColumn('units', $delta, when: RowCondition::equals('status', $status))
-                ->incrementColumn('units', 1, when: $threshold)
-                ->setColumn('status', 'done');
+            $rows->withKey($id)->update(
+                new RowChanges()
+                    ->increment('units', $delta, when: RowCondition::equals('status', $status))
+                    ->increment('units', 1, when: $threshold)
+                    ->set('status', 'done'),
+            );
         };
         $conditional('a', 'draft', 2, RowCondition::atLeast('units', 4));
         $conditional('b', 'draft', 7, RowCondition::atLeast('units', 3));
-        $rows->withKey('c')->incrementColumn('units', 2);
-        $rows->withKey('d')->incrementColumn('units', -2);
+        $rows->withKey('c')->update(['units' => new Increment(2)]);
+        $rows->withKey('d')->update(['units' => new Increment(-2)]);
         $conditional('e', 'draft', 3, RowCondition::atLeast('units', 9));
         $conditional('f', 'queue', 1, RowCondition::atLeast('units', 6));
         $conditional('g', 'draft', 1, RowCondition::equals('units', 5));
@@ -554,7 +596,7 @@ final class SqlInspectionTest extends TestCase
         $this->assertFlushSnapshot('optimistic-conflict.rollback');
     }
 
-    public function test_single_writer_batches_strict_deletes_and_replacements_with_rollback(): void
+    public function test_single_writer_rolls_back_ordered_deletes_and_inserts_after_a_conflict(): void
     {
         $this->connection->executeStatement(
             "CREATE TEMP TABLE replaced_rows (id TEXT PRIMARY KEY, status TEXT, note TEXT DEFAULT 'default')",
@@ -580,14 +622,16 @@ final class SqlInspectionTest extends TestCase
         $buffer = static function (string $replacementKey) use ($rows): void {
             $rows->withKey('a')->delete();
             $rows->withKey('b')->delete();
-            $rows->withKey('c')->delete()->insert()->setColumn('status', 'new-c');
-            $rows->withKey($replacementKey)->delete()->insert()->setColumn('status', 'new-d');
+            $rows->withKey('c')->delete();
+            $rows->withKey('c')->insert(['status' => 'new-c']);
+            $rows->withKey('d')->delete();
+            $rows->withKey($replacementKey)->insert(['status' => 'new-d']);
         };
 
-        $buffer('incorrect');
+        $buffer('c');
         try {
             $this->connection->transactional($unit->flush(...));
-            static::fail('Expected the replacement batch to require every initial row.');
+            static::fail('The second insertion of c must fail.');
         } catch (ConcurrencyException) {
             static::assertSame(
                 ['a', 'b', 'c', 'd'],
@@ -600,10 +644,11 @@ final class SqlInspectionTest extends TestCase
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(3, $sql);
+        static::assertCount(4, $sql);
         static::assertStringStartsWith('DELETE', $sql[0]);
-        static::assertStringStartsWith('DELETE', $sql[1]);
-        static::assertStringStartsWith('INSERT', $sql[2]);
+        static::assertStringStartsWith('INSERT', $sql[1]);
+        static::assertStringStartsWith('DELETE', $sql[2]);
+        static::assertStringStartsWith('INSERT', $sql[3]);
         static::assertSame(
             [
                 ['c', 'new-c', 'default'],
@@ -613,7 +658,7 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_single_writer_reconciles_multiple_owners_in_batches(): void
+    public function test_single_writer_runs_each_owner_reconciliation_at_its_submission_point(): void
     {
         $this->connection->executeStatement(
             'CREATE TEMP TABLE reconciled_rows (owner TEXT, id TEXT, PRIMARY KEY (owner, id))',
@@ -641,16 +686,18 @@ final class SqlInspectionTest extends TestCase
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(2, $sql);
+        static::assertCount(3, $sql);
         static::assertStringStartsWith('DELETE', $sql[0]);
         static::assertStringStartsWith('INSERT', $sql[1]);
+        static::assertStringStartsWith('DELETE', $sql[2]);
         static::assertSame(
             [['a', 'keep'], ['c', 'keep']],
             $this->connection->fetchAllNumeric('SELECT owner, id FROM reconciled_rows ORDER BY owner, id'),
         );
     }
 
-    public function test_increment_writes_batch_by_shape_without_reading_rows(): void
+    /** @return array{BatchedRowSet, MappedTableUnitOfWork} */
+    private function stock(): array
     {
         $this->connection->executeStatement('CREATE TEMP TABLE stock (id TEXT PRIMARY KEY, units INTEGER NOT NULL,
                 event_count BIGINT NOT NULL, tags TEXT[], payload JSONB)');
@@ -671,22 +718,100 @@ final class SqlInspectionTest extends TestCase
             ),
         ]);
         $rows = $adapter->compileRowSet($schema->table('stock'))();
+        static::assertInstanceOf(BatchedRowSet::class, $rows);
         $unit = new MappedTableUnitOfWork(['stock' => $rows], $adapter);
         $this->trace->clear();
 
-        $rows->withKey('a')->upsert()->incrementColumn('units', -2)->incrementColumn('event_count', 1);
-        $rows->withKey('a')->incrementColumn('units', -1);
-        $rows->withKey('b')->upsert()->incrementColumn('event_count', 1)->incrementColumn('units', 2);
-        $rows->withKey('c')->setColumn('tags', ['one'])->incrementColumn('units', 3);
-        $rows->withKey('d')->incrementColumn('units', -4)->setColumn('tags', ['two', 'three']);
+        return [$rows, $unit];
+    }
+
+    #[TestWith([false], 'one key per operation')]
+    #[TestWith([true], 'alternating keys')]
+    public function test_repeated_increments_bind_one_delta_per_column_and_key(bool $alternate): void
+    {
+        [$rows, $unit] = $this->stock();
+        for ($i = 0; $i < 10; ++$i) {
+            $rows->withKey('a')->update(['units' => new Increment(2), 'event_count' => new Increment(3_000_000_000)]);
+            if ($alternate) {
+                $rows->withKey('c')->update(['units' => new Increment(3), 'event_count' => new Increment(4)]);
+            }
+        }
+        for ($i = 0; $i < 10; ++$i) {
+            $rows->withKey('b')->upsert(['units' => new Increment(-2), 'event_count' => new Increment(-1)]);
+            if ($alternate) {
+                $rows->withKey('a')->upsert(['units' => new Increment(-1), 'event_count' => new Increment(-2)]);
+            }
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(2, $queries);
+        static::assertStringStartsWith('UPDATE', $queries[0]->sql);
+        static::assertStringStartsWith('INSERT', $queries[1]->sql);
+        foreach ($queries as $query) {
+            static::assertCount($alternate ? 6 : 3, $query->parameters);
+        }
+        static::assertSame(
+            [
+                $alternate ? ['a', 30, 29_999_999_981] : ['a', 40, 30_000_000_001],
+                ['b', -20, -10],
+                $alternate ? ['c', 60, 42] : ['c', 30, 2],
+                ['d', 40, 3],
+            ],
+            $this->connection->fetchAllNumeric('SELECT id, units, event_count FROM stock ORDER BY id'),
+        );
+    }
+
+    public function test_mixed_increments_keep_update_and_upsert_parameter_counts_bounded(): void
+    {
+        [$rows, $unit] = $this->stock();
+        $deltas = array_merge(...array_fill(0, 25, [2, -5, 4, -1]));
+        $deltas[] = 1;
+        foreach ($deltas as $delta) {
+            $rows->withKey('a')->update(['units' => new Increment($delta)]);
+        }
+        foreach ($deltas as $delta) {
+            $rows->withKey('b')->upsert(['units' => new Increment($delta), 'event_count' => new Increment(1)]);
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $queries = array_values(array_filter(
+            $this->trace->entries(),
+            static fn(SqlTraceEntry $entry): bool => null !== $entry->sql,
+        ));
+        static::assertCount(2, $queries);
+        static::assertStringStartsWith('UPDATE', $queries[0]->sql);
+        static::assertLessThanOrEqual(5, count($queries[0]->parameters));
+        static::assertStringStartsWith('INSERT', $queries[1]->sql);
+        static::assertLessThanOrEqual(6, count($queries[1]->parameters));
+        static::assertSame(
+            [['a', 21, 1], ['b', 1, 101]],
+            $this->connection->fetchAllNumeric(
+                "SELECT id, units, event_count FROM stock WHERE id IN ('a', 'b') ORDER BY id",
+            ),
+        );
+    }
+
+    public function test_increment_writes_batch_by_shape_without_reading_rows(): void
+    {
+        [$rows, $unit] = $this->stock();
+        $rows->withKey('a')->upsert(['units' => new Increment(-2), 'event_count' => new Increment(1)]);
+        $rows->withKey('b')->upsert(['units' => new Increment(2), 'event_count' => new Increment(1)]);
+        $rows->withKey('a')->update(['units' => new Increment(-1)]);
+        $rows->withKey('c')->update(['tags' => ['one'], 'units' => new Increment(3)]);
+        $rows->withKey('d')->update(['units' => new Increment(-4), 'tags' => ['two', 'three']]);
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(2, $sql);
+        static::assertCount(3, $sql);
         static::assertStringStartsWith('INSERT', $sql[0]);
         static::assertStringContainsString('VALUES (?, ?, ?), (?, ?, ?)', $sql[0]);
         static::assertStringStartsWith('UPDATE', $sql[1]);
-        static::assertStringContainsString('VALUES (?::text, ?::text[], ?::bigint)', $sql[1]);
+        static::assertStringStartsWith('UPDATE', $sql[2]);
+        static::assertStringContainsString('VALUES (?::text, ?::text[], ?::bigint)', $sql[2]);
         static::assertSame(
             [
                 ['id' => 'a', 'units' => 17, 'event_count' => 2, 'tags' => null],
@@ -698,17 +823,17 @@ final class SqlInspectionTest extends TestCase
         );
 
         $this->trace->clear();
-        $rows->withKey('c')->updateIfPresent()->incrementColumn('units', 1);
-        $rows->withKey('missing-update')->updateIfPresent()->incrementColumn('units', 1);
-        $rows->withKey('b')->deleteIfPresent();
-        $rows->withKey('missing-delete')->deleteIfPresent();
+        $rows->withKey('c')->update(['units' => new Increment(1)]);
+        $rows->withKey('missing-update')->update(['units' => new Increment(1)]);
+        $rows->withKey('b')->delete();
+        $rows->withKey('missing-delete')->delete();
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
         static::assertCount(2, $sql);
-        static::assertStringStartsWith('DELETE', $sql[0]);
-        static::assertStringStartsWith('UPDATE', $sql[1]);
-        static::assertStringContainsString('VALUES (?::text, ?::bigint), (?::text, ?::bigint)', $sql[1]);
+        static::assertStringStartsWith('UPDATE', $sql[0]);
+        static::assertStringStartsWith('DELETE', $sql[1]);
+        static::assertStringContainsString('VALUES (?::text, ?::bigint), (?::text, ?::bigint)', $sql[0]);
     }
 
     public function test_batched_conditions_preserve_domain_and_timestamp_comparisons(): void
@@ -735,14 +860,13 @@ final class SqlInspectionTest extends TestCase
             ),
         )();
         $unit = new MappedTableUnitOfWork(['conditional_types' => $rows], $adapter);
-        $rows
-            ->withKey('a')
-            ->setColumn('status', 'approved', when: RowCondition::equals('level', 1))
-            ->setColumn('status', 'exact', when: RowCondition::equals('recorded', '2026-01-01 12:00:00.1234'));
-        $rows
-            ->withKey('b')
-            ->setColumn('status', 'approved', when: RowCondition::equals('level', -1))
-            ->setColumn('status', 'exact', when: RowCondition::equals('recorded', '2026-01-01 12:00:00.1234'));
+        foreach (['a' => 1, 'b' => -1] as $id => $level) {
+            $rows->withKey($id)->update(new RowChanges()->set(
+                'status',
+                'approved',
+                when: RowCondition::equals('level', $level),
+            )->set('status', 'exact', when: RowCondition::equals('recorded', '2026-01-01 12:00:00.1234')));
+        }
         $this->trace->clear();
 
         $this->connection->transactional($unit->flush(...));
@@ -758,31 +882,29 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_plan_explains_merged_changes_and_trace_exposes_actual_batches_and_cleanup(): void
+    public function test_plan_preserves_instructions_and_trace_exposes_adjacent_batches_and_cleanup(): void
     {
         $inspection = $this->inspect('batch-writes');
         static::assertTrue($inspection->succeeded());
         static::assertSame(
-            ['active', 'active'],
+            ['draft', 'active', 'active'],
             array_column(array_column($inspection->plan->rowUpdates, 'setColumns'), 'status'),
         );
         $inserts = array_values(array_filter(
             $this->scenarioEntries($inspection),
             static fn(SqlTraceEntry $entry): bool => str_starts_with($entry->sql ?? '', 'INSERT'),
         ));
-        static::assertCount(1, $inserts);
-        static::assertSame(['a', 'active', 'b', 'active', 'c', 'note only'], array_values($inserts[0]->parameters));
-        static::assertStringContainsString(
-            'VALUES (?, ?, DEFAULT), (?, ?, DEFAULT), (?, DEFAULT, ?)',
-            $inserts[0]->sql,
-        );
+        static::assertCount(2, $inserts);
+        static::assertSame(['a', 'draft'], array_values($inserts[0]->parameters));
+        static::assertSame(['b', 'active', 'c', 'note only'], array_values($inserts[1]->parameters));
+        static::assertStringContainsString('VALUES (?, ?, DEFAULT), (?, DEFAULT, ?)', $inserts[1]->sql);
         static::assertSame('commit', array_last($this->scenarioEntries($inspection))->operation);
         $this->assertCleanedUp($inspection);
         $report = TextReport::render($inspection);
         static::assertStringContainsString('Pending plan', $report);
         static::assertStringContainsString('[setup]', $report);
         static::assertStringContainsString('[cleanup]', $report);
-        static::assertStringContainsString('Scenario: 1 SQL execution call(s)', $report);
+        static::assertStringContainsString('Scenario: 3 SQL execution call(s)', $report);
         static::assertStringContainsString('Result: OK', $report);
     }
 

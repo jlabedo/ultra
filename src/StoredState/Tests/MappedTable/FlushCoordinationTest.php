@@ -8,6 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\BatchedRowSet;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedKey;
@@ -36,6 +38,64 @@ use Ultra\UnitOfWork\UnitOfWork;
 #[CoversNamespace('Ultra\MappedTable')]
 final class FlushCoordinationTest extends RowSetTestCase
 {
+    #[DataProvider('backends')]
+    public function test_batched_cleanup_runs_before_parent_removal_and_creations_run_parent_first(string $backend): void
+    {
+        [$parent, $child, $orders, $lines, $flush] = $this->batchedTables($backend);
+        $old = new MappedKey(['tenant' => 'one', 'id' => 'old']);
+        $oldLine = new MappedKey(['order_tenant' => 'one', 'order_id' => 'old', 'id' => 'line']);
+        $new = new MappedKey(['tenant' => 'one', 'id' => 'new']);
+        $newLine = new MappedKey(['order_tenant' => 'one', 'order_id' => 'new', 'id' => 'line']);
+        $parent->seed($old->values);
+        $child->seed($oldLine->values);
+
+        $lines->reconcileForOwner(['order_tenant' => 'one', 'order_id' => 'old'], []);
+        $lines->withKey($newLine)->insert(['status' => 'created']);
+        $orders->withKey($old)->delete();
+        $orders->withKey($new)->insert();
+        $parent->flush($flush);
+
+        static::assertFalse($child->stored($oldLine));
+        static::assertFalse($parent->stored($old));
+        static::assertNotFalse($parent->stored($new));
+        static::assertSame(['status' => 'created'], $child->stored($newLine, ['status']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_batched_cleanup_excludes_unknown_parent_keys_from_later_child_writes(string $backend): void
+    {
+        [$parent, , $orders, $lines, $flush] = $this->batchedTables($backend);
+        $orders->reconcileRows([]);
+        $lines->withKey(['order_tenant' => 'one', 'order_id' => 'old', 'id' => 'line'])->insert();
+
+        $this->expectExceptionMessage('leaves its parent');
+        $parent->flush($flush);
+    }
+
+    #[DataProvider('backends')]
+    public function test_batched_deletes_and_reconciliations_cannot_replace_a_referenced_parent(string $backend): void
+    {
+        [$parent, , $orders, , $flush] = $this->batchedTables($backend);
+        $order = new MappedKey(['tenant' => 'one', 'id' => 'old']);
+        $parent->seed([...$order->values, 'status' => 'old']);
+        $orders->withKey($order)->delete();
+        $orders->withKey($order)->insert(['status' => 'new']);
+
+        try {
+            $parent->flush($flush);
+            static::fail('A referenced parent cannot be physically replaced.');
+        } catch (\LogicException $exception) {
+            static::assertStringContainsString('Cannot replace a row of referenced table', $exception->getMessage());
+            static::assertSame(['status' => 'old'], $parent->stored($order, ['status']));
+            $flush->clear();
+        }
+
+        $orders->reconcileRows([]);
+        $orders->reconcileRows([new MappedRow($order, ['status' => 'new'])]);
+        $this->expectExceptionMessage('Cannot replace a row of referenced table');
+        $parent->flush($flush);
+    }
+
     #[DataProvider('backends')]
     public function test_one_flush_orders_explicit_removals_and_creations_for_composite_owner_keys(string $backend): void
     {
@@ -380,6 +440,31 @@ final class FlushCoordinationTest extends RowSetTestCase
     /** @return array{RowSetFixture, RowSetFixture, OptimisticRowSet, OptimisticRowSet, MappedTableUnitOfWork} */
     private function tables(string $backend): array
     {
+        [$parent, $child] = $this->fixtures($backend);
+
+        return [$parent, $child, ...$this->coordinate($parent, $child)];
+    }
+
+    /** @return array{RowSetFixture, RowSetFixture, BatchedRowSet, BatchedRowSet, MappedTableUnitOfWork} */
+    private function batchedTables(string $backend): array
+    {
+        [$parent, $child] = $this->fixtures($backend);
+        $schema = FlushSchema::definition($parent->tableName, $child->tableName, batched: true);
+        $orders = $parent->adapter->compileRowSet($schema->table(FlushSchema::ORDERS))();
+        $lines = $child->adapter->compileRowSet($schema->table(FlushSchema::LINES), schema: $schema)();
+        static::assertInstanceOf(BatchedRowSet::class, $orders);
+        static::assertInstanceOf(BatchedRowSet::class, $lines);
+        $flush = new MappedTableUnitOfWork([
+            FlushSchema::LINES => $lines,
+            FlushSchema::ORDERS => $orders,
+        ], $parent->adapter);
+
+        return [$parent, $child, $orders, $lines, $flush];
+    }
+
+    /** @return array{RowSetFixture, RowSetFixture} */
+    private function fixtures(string $backend): array
+    {
         $parent = $this->fixture($backend, ['tenant', 'id']);
         $child = $this->fixture(
             $backend,
@@ -396,7 +481,7 @@ final class FlushCoordinationTest extends RowSetTestCase
             ));
         }
 
-        return [$parent, $child, ...$this->coordinate($parent, $child)];
+        return [$parent, $child];
     }
 
     /** @return array{OptimisticRowSet, OptimisticRowSet, MappedTableUnitOfWork} */
@@ -425,7 +510,7 @@ final class FlushSchema
     public const string ORDERS = 'orders';
     public const string LINES = 'lines';
 
-    public static function definition(string $orders, string $lines): SchemaDefinition
+    public static function definition(string $orders, string $lines, bool $batched = false): SchemaDefinition
     {
         return new SchemaDefinition([
             new TableDefinition(
@@ -437,7 +522,7 @@ final class FlushSchema
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['tenant', 'id'],
-                attributes: [new OptimisticRowMapping()],
+                attributes: [$batched ? new BatchedRowMapping() : new OptimisticRowMapping()],
             ),
             new TableDefinition(
                 self::LINES,
@@ -449,7 +534,9 @@ final class FlushSchema
                     new ColumnDefinition('status', type: ColumnType::Text, nullable: true),
                 ],
                 primaryKey: ['order_tenant', 'order_id', 'id'],
-                attributes: [new OptimisticRowMapping(owner: 'owner')],
+                attributes: [
+                    $batched ? new BatchedRowMapping(owner: 'owner') : new OptimisticRowMapping(owner: 'owner'),
+                ],
                 foreignKeys: ['owner' => new ForeignKeyDefinition(self::ORDERS, [
                     'order_tenant' => 'tenant',
                     'order_id' => 'id',

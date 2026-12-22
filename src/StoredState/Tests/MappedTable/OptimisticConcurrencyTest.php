@@ -6,9 +6,11 @@ namespace Ultra\MappedTable\Tests;
 
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
@@ -22,16 +24,21 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     public function test_json_updates_accumulate_across_units_and_preserve_unrelated_keys(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);
-        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
+        $fixture->rows->withKey('doc')->insert(['payload' => ['n' => 10]]);
         $fixture->flush();
 
         $first = $fixture->newRows();
-        $first->withKey('doc')->mergeJsonObject('payload', ['first' => true])->incrementJsonKey('payload', 'n', 2);
-        $second = $fixture
-            ->rows
+        $first
             ->withKey('doc')
+            ->update(
+                new RowChanges()
+                    ->mergeJsonObject('payload', ['first' => true])
+                    ->incrementJsonKey('payload', 'n', 2),
+            );
+        $second = $fixture->rows->withKey('doc');
+        $second->update(new RowChanges()
             ->incrementJsonKey('payload', 'n', -3)
-            ->mergeJsonObject('payload', ['second' => true]);
+            ->mergeJsonObject('payload', ['second' => true]));
         static::assertEquals(['payload' => ['n' => 7, 'second' => true]], $second->get(['payload']));
 
         $fixture->flush($first);
@@ -406,7 +413,7 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         }
     }
 
-    public function test_postgres_optional_increments_merge_across_integer_aliases(): void
+    public function test_postgres_increments_share_an_address_across_integer_aliases(): void
     {
         $fixture = $this->fixture(
             'postgres',
@@ -418,12 +425,13 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         );
         $fixture->seed(['id' => 1, 'units' => 10]);
         $rows = $fixture->rows;
-        $rows->withKey('01')->updateIfPresent()->incrementColumn('units', 2);
-        $rows->withKey(1)->updateIfPresent()->incrementColumn('units', 3);
+        $rows->withKey('01')->update(['units' => new Increment(2)]);
+        $rows->withKey(1)->update(['units' => new Increment(3)]);
 
         $updates = $rows->updatePlan()->rowUpdates;
         static::assertCount(1, $updates);
         static::assertSame(['units' => 5], $updates[0]->increments);
+        static::assertSame(['units' => 15], $rows->withKey(1)->get(['units']));
         $fixture->flush($rows);
 
         static::assertSame(['units' => 15], $fixture->stored(1, ['units']));
@@ -441,16 +449,18 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         );
         $fixture->seed(['id' => 1, 'units' => 10, 'status' => 'pending']);
         $rows = $fixture->rows;
-        $rows
-            ->withKey('01')
-            ->incrementColumn('units', 2)
-            ->setColumn('status', 'active', when: RowCondition::equals('status', 'pending'));
-        $rows
-            ->withKey(1)
-            ->incrementColumn('units', 3)
-            ->setColumn('status', 'archived', when: RowCondition::equals('status', 'active'));
+        $rows->withKey('01')->update(new RowChanges()->increment('units', 2)->set(
+            'status',
+            'active',
+            when: RowCondition::equals('status', 'pending'),
+        ));
+        $rows->withKey(1)->update(new RowChanges()->increment('units', 3)->set(
+            'status',
+            'archived',
+            when: RowCondition::equals('status', 'active'),
+        ));
 
-        static::assertCount(1, $rows->updatePlan()->rowUpdates);
+        static::assertCount(2, $rows->updatePlan()->rowUpdates);
         $fixture->flush($rows);
 
         static::assertSame(['units' => 15, 'status' => 'archived'], $fixture->stored(1, ['units', 'status']));
@@ -517,32 +527,28 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
     public static function mixedUpdateOrders(): iterable
     {
         foreach (self::backends() as $name => [$backend]) {
-            yield $name . ' optional first' => [$backend, true];
-            yield $name . ' strict first' => [$backend, false];
+            yield $name . ' assignment first' => [$backend, true];
+            yield $name . ' increment first' => [$backend, false];
         }
     }
 
     #[DataProvider('mixedUpdateOrders')]
-    public function test_a_strict_update_requires_presence_for_all_changes_to_the_same_key(
+    public function test_missing_row_ignores_both_relative_and_absolute_updates(
         string $backend,
-        bool $optionalFirst,
+        bool $assignmentFirst,
     ): void {
         $fixture = $this->stock($backend);
         $rows = $fixture->rows;
-        if ($optionalFirst) {
-            $rows->withKey('row')->updateIfPresent()->setColumn('units', 3);
-            $rows->withKey('row')->incrementColumn('units', 2);
-        } else {
-            $rows->withKey('row')->setColumns(['units' => 3]);
-            $rows->withKey('row')->updateIfPresent()->incrementColumn('units', 2);
-        }
-
-        $this->expectException(ConcurrencyException::class);
+        $assignment = ['units' => 3];
+        $increment = ['units' => new Increment(2)];
+        $rows->withKey('row')->update($assignmentFirst ? $assignment : $increment);
+        $rows->withKey('row')->update($assignmentFirst ? $increment : $assignment);
         $fixture->flush();
+        static::assertFalse($fixture->stored('row'));
     }
 
     /** @return iterable<string, array{string, string, bool}> */
-    public static function optionalAndRequiredWrites(): iterable
+    public static function writesOnPresentAndAbsentKeys(): iterable
     {
         foreach (self::conditionalWrites() as $name => [$backend, $operation]) {
             yield $name => [$backend, $operation, false];
@@ -551,8 +557,8 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         yield 'single-writer delete' => ['postgres', 'delete', true];
     }
 
-    #[DataProvider('optionalAndRequiredWrites')]
-    public function test_optional_writes_do_not_relax_other_rows_in_the_same_flush(
+    #[DataProvider('writesOnPresentAndAbsentKeys')]
+    public function test_a_missing_row_does_not_cancel_changes_to_other_rows(
         string $backend,
         string $operation,
         bool $singleWriter,
@@ -560,22 +566,18 @@ final class OptimisticConcurrencyTest extends RowSetTestCase
         $fixture = $this->stock($backend);
         $fixture->seed(['id' => 'a-optional', 'units' => 3, 'event_count' => 1]);
         $rows = $fixture->newRows(singleWriter: $singleWriter);
-        $optional = $rows->withKey('a-optional');
-        $required = $rows->withKey('b-required');
-        if ('delete' === $operation) {
-            $optional->deleteIfPresent();
-            $required->delete();
-        } else {
-            $optional->updateIfPresent()->incrementColumn('units', 1);
-            $required->incrementColumn('units', 1);
+        $present = $rows->withKey('a-optional');
+        $absent = $rows->withKey('b-missing');
+        foreach ([$present, $absent] as $target) {
+            if ('delete' === $operation) {
+                $target->delete();
+            } else {
+                $target->update(['units' => new Increment(1)]);
+            }
         }
-
-        $this->expectException(ConcurrencyException::class);
-        try {
-            $fixture->flush($rows);
-        } finally {
-            static::assertSame(['units' => 3], $fixture->stored('a-optional', ['units']));
-        }
+        $fixture->flush($rows);
+        static::assertFalse($fixture->stored('b-missing'));
+        static::assertSame('delete' === $operation ? false : ['units' => 4], $fixture->stored('a-optional', ['units']));
     }
 
     public function test_expectations_on_created_or_deleted_rows_use_the_local_view(): void

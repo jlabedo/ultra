@@ -10,6 +10,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Symfony\Component\DependencyInjection\Reference;
 use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedTableAdapter;
@@ -120,10 +121,12 @@ final class ColumnCodecRegistrationTest extends RowSetTestCase
 
         $compiled = new $class();
         $compiled->set(MappedTableAdapter::class, new InMemoryMappedTableAdapter(new InMemoryRowDatabase()));
-        $entry = $compiled->get('public.levels')->withKey('entry')->insert()->setColumn('level', 12);
-        $entry->setColumn('counter', 2)->incrementColumn('counter', 3);
+        $entry = $compiled->get('public.levels')->withKey('entry');
+        $entry->insert(['level' => 12]);
+        $entry->update(['counter' => 2]);
+        $entry->update(['counter' => new Increment(3)]);
         self::assertSame(['counter' => 5], $entry->get(['counter']));
-        $entry->setColumn('created_at', Instant::fromEpochMicroseconds(999999));
+        $entry->update(['created_at' => Instant::fromEpochMicroseconds(999999)]);
         self::assertSame(['created_at' => '1970-01-01 00:00:00'], $entry->get(['created_at']));
         self::assertSame(['level' => 'rank:12'], $entry->get(['level']));
     }

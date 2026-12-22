@@ -136,6 +136,7 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
                 $mapping->scopeColumnSet,
                 $mapping->unscopedKey,
                 $mapping->incrementableColumnSet,
+                $mapping->mergeWrites,
             ]);
             $rowSet = $postgres
                 ? $this->postgresRowSet($container, $mapping, $metadata, $serviceKeys)
@@ -194,7 +195,8 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             $codec instanceof ColumnCodec ? $this->inlineCodec($codec) : $service,
             $container->getParameterBag()->escapeValue($column->sqlType),
             $column->hasExplicitCollation,
-            $column->hasDefault,
+            $container->getParameterBag()->escapeValue($column->defaultExpression),
+            $column->indexed,
         ]);
         if (null === $id) {
             return $definition;

@@ -16,11 +16,11 @@ final readonly class OrderSummaryRepository
 
     public function place(string $orderId, string $customer): void
     {
-        $this->rows->withKey($orderId)->insert()->setColumns(['customer' => $customer, 'status' => 'placed']);
+        $this->rows->withKey($orderId)->insert(['customer' => $customer, 'status' => 'placed']);
     }
 
     public function ship(string $orderId): void
     {
-        $this->rows->withKey($orderId)->setColumn('status', 'shipped');
+        $this->rows->withKey($orderId)->update(['status' => 'shipped']);
     }
 }

@@ -29,7 +29,7 @@ $definition = new TableDefinition(
 );
 $rows = $adapter->compileRowSet($definition)();
 $writer = new MappedTableUnitOfWork(['documents' => $rows], $adapter);
-$rows->withKey(1)->insert()->setColumn('title', 'Workshop');
+$rows->withKey(1)->insert(['title' => 'Workshop']);
 $database->transactional($writer->flush(...));
 
 if ($rows->hasPendingChanges() || ['title' => 'Workshop'] !== $rows->withKey(1)->get(['title'])) {

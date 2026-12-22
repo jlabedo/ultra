@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Plan;
 
 use Ultra\MappedTable\MappedKey;
+use Ultra\MappedTable\MappedRowSetMetadata;
 
 /**
  * Immutable row mutation plan prepared by a row set before it reaches an adapter.
@@ -42,6 +43,40 @@ final readonly class RowUpdatePlan
         public array $expressions = [],
         public array $initialValues = [],
     ) {}
+
+    /**
+     * @internal
+     * @param array<string, int> $increments
+     * @param array<string, ColumnExpression> $expressions
+     * @param array<string, int> $initialValues
+     */
+    public function withOperations(array $increments, array $expressions, array $initialValues): self
+    {
+        return clone($this, [
+            'increments' => $increments,
+            'expressions' => $expressions,
+            'initialValues' => $initialValues,
+        ]);
+    }
+
+    /** @internal A public snapshot must not expose mutable values held by the journal. */
+    public function detached(MappedRowSetMetadata $mapping): self
+    {
+        foreach ([$this->setColumns, $this->initialValues] as $values) {
+            foreach ($values as $value) {
+                if (!is_array($value) && !is_object($value)) {
+                    continue;
+                }
+
+                return clone($this, [
+                    'setColumns' => $mapping->copyValues($this->setColumns),
+                    'initialValues' => $mapping->copyValues($this->initialValues),
+                ]);
+            }
+        }
+
+        return $this;
+    }
 
     public function writes(): bool
     {

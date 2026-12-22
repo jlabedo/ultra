@@ -8,17 +8,17 @@ flushes them through one adapter on one storage resource.
 | `BatchedRowMapping` | `BatchedRowSet` | `BatchedRowHandle` | Projections that compose writes without first reading a row. Only this model accepts `singleWriter`. |
 | `OptimisticRowMapping` | `OptimisticRowSet` | `OptimisticRowHandle` | Decisions based on observed data, StateStore and query guards. Only this model accepts `protectAbsentKeys`. |
 
-Both models support `get()`, `getMany()`, owner reads, reconciliation, `insert()`, `upsert()`,
-`updateIfPresent()`, absolute assignments and strict or optional deletion. Both can batch SQL.
-Only optimistic rows expose observations and explicit expectations, including membership checks.
-Only batched rows expose `insertIfAbsent()`, increments, JSONB edits and `when:` conditions.
+Both models support `get()`, `getMany()`, owner reads, reconciliation, inserts, upserts, updates
+and deletes. Both can batch SQL. [Batched writes](#batched-writes) submit independent instructions
+with optional expressions. Optimistic rows merge edits and support observations, explicit expectations
+and membership checks.
 
 | Task | Start with | Check before flush |
 | --- | --- | --- |
 | Map a table | [Schema compilation](#compile-row-sets-from-schema) or [manual assembly](#manual-assembly-and-whole-table-membership) | Declare the full immutable key and [column codecs](#column-codecs). |
 | Reconcile a collection | [Owner keys](#defined-row-sets-and-owner-collections) | Observe membership if concurrent inserts or deletions must invalidate the decision. |
 | Protect a read | [Row observations](#reading-and-observing-rows) or [query guards](query-guards.md) | Enable [absence checks](#protecting-absent-keys) for missing keys that may remain check-only. |
-| Compose writes | [Insert if absent](#inserting-only-absent-rows), [increments](#incrementing-integer-columns), JSONB [objects](#updating-jsonb-objects) and [lists](#editing-jsonb-lists), or [conditions](#conditional-column-writes) | Check missing-row behavior and operation order. |
+| Compose writes | [Batched instructions](#batched-writes), [field maps and ordered changes](#field-maps-and-ordered-changes) or [custom operations](#custom-column-operations) | Check missing-row behavior and operation order. |
 | Implement storage | [Adapter contract](#adapter-contract) and [coordinated flush](#coordinated-flush) | Keep checks and writes in the same transaction. |
 | Investigate PostgreSQL | [Key requirements](#postgresql-adapter), [batches](#statement-batching) and [SQL inspection](#sql-inspection) | Verify the actual statements and rollback path. |
 
@@ -28,11 +28,32 @@ A row set uses the declared columns and defaults to the table's complete primary
 [codecs](#column-codecs). Unrecognized SQL types use scalar values in the driver's representation.
 Each nullable column accepts null. Keys normalize to a non-null integer or string. Use a key codec
 when the same database identity has several application representations. Row writes assign only
-non-key columns. A value supplied by a database default becomes available after persistence.
+non-key columns. The buffered view can resolve [simple defaults](#included-in-memory-adapter)
+on batched creations. Database-generated values become available after persistence.
 
 The owner columns, when present, identify one collection for each complete owner key in the child table's
 column names. They leave at least one further key column for the item. Reads by owner and direct writes by
 complete row key use the same buffer.
+
+With a batched row set, a projection can supply the full new collection directly.
+
+```php
+use Ultra\MappedTable\MappedRow;
+
+$owner = ['order_id' => 'o-42'];
+$lines->reconcileForOwner($owner, [
+    new MappedRow($owner + ['line_id' => 'l-7'], ['sku' => 'P-2', 'quantity' => 4]),
+]);
+$visible = $lines->rowsForOwner($owner, ['sku', 'quantity']);
+```
+
+Preparation validates the rows without reading storage. At this point in the sequence, reconciliation
+deletes unlisted keys of that owner, then upserts the supplied rows in input order. Repeated keys
+receive successive upserts. Retained rows keep unspecified columns. An empty list clears the
+collection. Reintroducing an excluded key with `insertIfAbsent()` creates a fresh row, including when
+the excluded row was committed just before flush. Other owners are unaffected.
+
+With an optimistic row set, observe membership to protect a decision about the collection.
 
 ```php
 $owner = ['order_id' => 'o-42'];
@@ -51,9 +72,7 @@ excluded items. Preconditions imposed solely by discarded writes disappear with 
 observations and checks delegated by a membership expectation survive.
 Later writes by complete key can retain or remove an item
 from the desired membership, including an unchanged item whose row update becomes a check only.
-In a batched row set, calling `insertIfAbsent()` on an excluded key retains it. A row already in storage
-keeps its values and a missing row receives the supplied defaults. This also applies to whole-table reconciliation.
-A reconciliation validates all supplied rows before modifying the buffer. Different owner keys are disjoint.
+Both models validate the supplied rows before publishing a reconciliation.
 
 ## Compile row sets from Schema
 
@@ -143,7 +162,7 @@ distinct, non-nullable columns with key-compatible codecs. Runtime buffers use t
 key for reads, writes, membership and locking. A physical primary key column outside the mapped
 key and scope is an ordinary writable column. Omit a database-generated ID from upserts to
 preserve the existing ID on conflict. Supply required IDs explicitly when using in-memory
-storage, which does not evaluate database defaults.
+storage, which supports only [simple batched defaults](#included-in-memory-adapter).
 
 Use `new OptimisticRowMapping(owner: 'order_fk')` to select a named foreign key referencing the
 complete parent primary key, which must also be its mapped key. Parent and child can use different
@@ -186,6 +205,19 @@ optimistic row and assign the computed value with `setColumn()`. A concurrent ch
 column will reject the flush. For a projection that should apply the operation to the current
 stored value at flush, use a batched row. The schema declarations require no SQL migration.
 
+For existing batched callers, submit each complete instruction to the handle.
+
+| Previous Batched call | Current call |
+| --- | --- |
+| `$row->insert()->setColumns($values)` | `$row->insert($values)` |
+| `$row->updateIfPresent()->setColumn('status', $status)` | `$row->update(['status' => $status])` |
+| `$row->deleteIfPresent()` | `$row->delete()` |
+| `$row->upsert()->setColumns($values)->insertIfAbsent()->setColumns($defaults)` | `$row->upsert($values, onInsert: $defaults)` for disjoint field maps |
+
+Review any reliance on strict updates, strict deletions or cancellation of a pending insert.
+Batched updates and deletes succeed on missing rows and earlier instructions still execute.
+Use optimistic rows for decisions that require presence.
+
 ## Row scope
 
 When an ID is globally unique but access also requires an organization, keep the primary key
@@ -221,16 +253,19 @@ The complete address contains the mapped key and scope. You can also supply both
 in one named key. Every addressed row requires all of them. A row outside the supplied
 scope reads as missing, including in the buffer. A check-only absence protects that
 combination when [absent key protection](#protecting-absent-keys) is enabled. The ID can still be taken in another
-organization. Inserting that ID or upserting it under a different scope raises
-`ConcurrencyException` at flush. While a write is pending, attempting another write to that mapped
-key in a different scope raises `ConcurrencyException` immediately. Cancelling an
-insertion frees the ID. Separate observations of absence can coexist.
+organization. Attempting to create that ID in another scope with `insert()`, `insertIfAbsent()`
+or `upsert()` raises `ConcurrencyException` at flush.
+
+Use one write scope per physical key per batch. While a write is pending, writing the same
+mapped key in another scope raises `ConcurrencyException` immediately. A batched deletion
+remains pending until flush or clear. On optimistic rows, cancelling an insertion frees the
+ID. Separate observations of absence can coexist.
 
 Inserts take the scope from the key. Column writes cannot change it. PostgreSQL uses
 the mapped key as its conflict target and checks the scope on the conflicting row.
-Even an upsert with only key columns may fire update triggers on a matching row.
-Updates and deletes include the scope in their predicates. The optional
-`updateIfPresent()` and `deleteIfPresent()` skip rows outside the scope.
+Scoped `insertIfAbsent()` and key-only upserts can fire update triggers on a matching row.
+Updates and deletes include the scope in their predicates. Batched `update()` and `delete()`
+and optimistic `updateIfPresent()` and `deleteIfPresent()` skip rows outside the scope.
 
 Whole-table reconciliation and membership checks are unavailable on scoped tables.
 For a collection, explicitly activate both tables with the same scope column names.
@@ -269,16 +304,24 @@ A referenced table remains protected from replacement even if no consumer reques
 For each flush, the coordinator takes a snapshot of every pending plan, validates the combined plan and
 acquires the query guards before replaying observed queries. It calls its adapter with the complete ordered
 plan. The adapter checks membership and check-only row expectations, takes intrinsic locks and enforces
-update and delete predicates in the writes. Explicit deletes and reconciliation cleanup run in
-child-before-parent order, followed by other writes in parent-before-child order. Within each row set,
-explicit deletes precede cleanup so they can validate their conditional predicates. An empty reconciliation
-requests cleanup even when no child row is buffered.
+update and delete predicates in the writes. The adapter then uses two phases.
+
+1. Visit children before parents. For optimistic rows, run explicit deletes followed by reconciliation
+   cleanup. For batched rows, run the leading sequence of deletes and cleanups, stopping at the first
+   insert, upsert or update.
+2. Visit parents before children. Apply remaining optimistic writes and replay each remaining batched
+   sequence in [plan order](#merging-repeated-writes), including later deletes and cleanups.
+
+An empty reconciliation requests cleanup even when no child row is buffered. When a parent must be
+deleted after its children, submit the child deletions first in the child row set or use separate
+flushes in the same transaction. The coordinator preserves the order of dependent instructions within each batched
+table. Cross-table order follows the dependency graph.
 
 Applications request child cleanup explicitly. For existing children
 outside the plan, an immediate foreign key can reject the parent deletion. For declared owners, the coordinator rejects a
 write or retention of a child whose parent the plan leaves absent. For ordinary foreign keys, the database
 checks the values. Moving a reference away from a parent being deleted can require a separate flush
-because deletes run before updates. The coordinator rejects physical replacement of a row in any table
+because the parent deletion can precede the update. The coordinator rejects physical replacement of a row in any table
 referenced by an ordering dependency, since replacement deletes the row before recreating it.
 
 A successful flush consumes all applied plans together and clears any cancelled insertions from the local view,
@@ -300,7 +343,8 @@ under that column name. You can also supply the complete key as a `MappedKey`. A
 an associative key when constructed and exposes its normalized key as a `MappedKey`.
 
 The built-in integer codec accepts integers and signed decimal strings as keys. For example, `01`
-and `1` address the same buffered row and produce one row plan. The same key normalization applies
+and `1` address the same buffered row. Batched instructions for that row retain their order.
+The same key normalization applies
 to owners and to expectations on a key column.
 
 ### Read one row
@@ -333,9 +377,14 @@ is a list in input order, including repeated keys and `null` for each missing ro
 returns an empty list without reading storage.
 
 Both methods skip storage for keys whose presence and projected values the buffer determines.
-For example, after a required assignment, reading just the assigned column needs no query.
-An optional update still needs to check presence. Reading a relative update needs its stored
-base unless a preceding assignment already supplied it.
+An optimistic required assignment supplies both presence and the assigned value. On batched rows,
+reads assume strict inserts succeed. An upsert can supply a value without reading storage when
+the same value is known on creation and conflict. An update alone still needs to establish
+presence. A relative update or a condition can require fetching additional source columns.
+If a hypothetical creation or conflict would fail, a read resolves row presence before surfacing
+an error from the applicable path. Only the requested projection is returned.
+A preview registers no expectation and may change if
+a concurrent writer changes the stored row before flush.
 
 For grouped reads, the row set normalizes an explicit [scope](#row-scope) once per batch.
 When all keys sent to PostgreSQL share the same scope, each scope value is bound once
@@ -362,131 +411,176 @@ the visible keys and the requested values. This includes an empty collection. `o
 uses the same optimization for keys alone. If a requested value still depends on storage, the
 row set reads the owner's rows as usual.
 
-## Inserting only absent rows
+## Batched writes
 
-Available on `BatchedRowHandle`.
+Each write on a `BatchedRowHandle` submits one complete instruction and returns `void`.
+The handle identifies a row. It carries no write mode. Reusing the handle, acquiring a second one
+or interleaving keys gives the same row values as submitting the instructions in sequence.
+No write needs a preliminary read.
 
-```php
-$documents->withKey($id)
-    ->insertIfAbsent()
-    ->setColumn('status', 'draft')
-    ->appendJsonValue('tags', 'imported');
-```
+| Instruction | Row absent at this step | Row present at this step |
+| --- | --- | --- |
+| `insert($values = [])` | Insert | Fail with `ConcurrencyException` |
+| `insertIfAbsent($values = [])` | Insert | Keep its values |
+| `upsert($values = [], $onInsert = [])` | Insert using initial values and common changes | Apply only the common changes |
+| `update($changes)` | Leave absent | Apply changes |
+| `delete()` | Leave absent | Delete |
 
-`insertIfAbsent()` buffers initial values for the key. An existing row keeps all its values,
-even if another writer creates it before flush. A read of those columns returns the stored
-values when present and the candidate values otherwise. Use `insert()` to require absence.
-After `insertIfAbsent()`, a direct `delete()` behaves like `deleteIfPresent()`. It removes
-a row that exists at flush and tolerates a missing row. This also applies when an optional update
-or an upsert precedes the insert defaults. A prior required update still requires a stored row.
+These rules assume a matching [scope](#row-scope) and valid inputs. Empty inserts support key-only
+rows. An empty update submits no work. Omitted columns keep their values on update and take their
+defaults on insertion. Supplying `null` explicitly writes SQL `NULL` to a nullable column.
 
-After a strict `insert()`, a replacement or a required update, `insertIfAbsent()` skips the defaults.
-The buffer validates their arguments without evaluating increments or JSON edits against the pending row.
-For example, `insert()->setColumn('status', 'active')->insertIfAbsent()->setColumn('status', 'new')`
-keeps `active`. To initialize a list only on creation, call `insertIfAbsent()->appendJsonValue(...)`.
-Reversing the calls makes the append a required update.
+The result follows sequential PostgreSQL instructions on the mapped table. An update before an
+insert affects only a row already present at the update. A delete followed by an insert creates
+a fresh row. An insert followed by a delete still fails if the key was occupied at the insert.
+A later assignment, deletion or reconciliation cannot suppress a failure in a preceding instruction.
+Flush uses the [same transaction](#coordinated-flush) for the entire sequence. Compatible instructions
+on distinct keys can [share a statement](#statement-batching).
 
-Earlier `updateIfPresent()` edits apply only to an existing row. A subsequent strict `insert()` discards
-those edits because it requires absence. With `insertIfAbsent()`, `upsert()` or reconciliation, the edits
-apply to the stored row and supply no initial values for a new row. The insert candidate still needs
-values for required columns without defaults. These rules also apply across handles for the same key.
-If an optional edit fails validation, the buffer keeps its previous values and write mode.
+### Merging repeated writes
 
-After `upsert()`, use `insertIfAbsent()` to restrict subsequent assignments to the insert
-candidate. Earlier assignments still apply on conflict. A subsequent `upsert()` or
-column edit through `updateIfPresent()` applies to either branch, including a new row with
-its defaults. For example, the following write preserves the original creation date on conflict.
+A batched row set merges compatible writes in memory as they arrive. Buffered reads and flush
+use the same compacted instructions. For example, on a simple counter table this loop produces
+one relative update by ten. PostgreSQL still reads the current counter at write time.
 
 ```php
-$documents->withKey($id)
-    ->upsert()
-    ->setColumn('status', 'ready')
-    ->insertIfAbsent()
-    ->setColumn('created_at', $now);
+use Ultra\MappedTable\Increment;
+
+for ($i = 0; $i < 10; ++$i) {
+    $stock->withKey($itemId)->update(['units' => new Increment(1)]);
+}
 ```
 
-For a standalone unscoped `insertIfAbsent()`, PostgreSQL uses `ON CONFLICT DO NOTHING`.
-As for a scoped key-only upsert, it checks the scope on conflict and can fire update triggers.
-A conflicting scope raises `ConcurrencyException`.
+- Consecutive updates on the same key can combine matching sets of integer increments,
+  validated scalar assignments and [opt-in operations](#custom-column-operations). The last
+  assignment wins for a column assigned a literal each time. Indexed text keeps separate
+  writes because even a non-unique index can reject a large value.
+- Simple upserts can combine when the insert candidates are fully determined and fit the
+  columns. A computed insert value, an omitted default or an out-of-range total can require
+  separate instructions.
+- Runs of independent increments in the same mode can combine per key even when keys alternate.
+  Mixed signs retain the smallest and largest cumulative deltas so an intermediate overflow
+  still fails. When the range fits, the expression needs at most three additions per column.
+- Conditions, JSONB edits, strict inserts, deletes, reconciliation cleanup and changes of mode
+  keep their instruction boundaries. Any pair the row set cannot safely combine stays separate.
 
-## Incrementing integer columns
+The compiler disables merging across instructions for declared checks, column constraints,
+unique, partial or raw indexes, row policies, row-level security and mutable primary or foreign
+keys. Set `attributes: [new BatchedRowMapping(mergeWrites: false)]` when triggers, constraints
+outside the definition or concurrent writers must observe each intermediate write. This keeps
+separate calls distinct. Edits inside one `RowChanges` still describe a single write.
+[Statement batching](#statement-batching) across different keys remains available.
 
-Available on `BatchedRowHandle`.
+### Inserting only absent rows
 
 ```php
-$stock->withKey($itemId)
-    ->upsert()
-    ->incrementColumn('units', $delta)
-    ->incrementColumn('event_count', 1);
+use Ultra\MappedTable\AppendJsonValue;
+
+$document = $documents->withKey($id);
+$document->insertIfAbsent(['status' => 'draft', 'tags' => new AppendJsonValue('imported')]);
+$document->update(['last_seen' => $now]);
 ```
 
-`incrementColumn()` accepts signed integer deltas for non-null, non-key columns mapped with
-`IntegerCodec`. Schema supplies this codec for integer and bigint columns. A direct definition
-must supply the codec and declare nullability with `nullable`, listing any nullable columns.
+The first instruction supplies initial values only for missing documents. A document created by
+another writer before flush keeps its status and tags. The second instruction updates either row.
+On an unscoped table PostgreSQL uses `ON CONFLICT DO NOTHING` for `insertIfAbsent()`.
 
-The buffer accumulates deltas for each row and column without reading storage. A plain increment
-requires an existing row at flush, like a plain column update. With `upsert()`, the accumulated delta
-is the initial value for an absent row and is added atomically to the current value on conflict.
-Explicit inserts and replacements also initialize incremented columns from zero. A later
-`setColumn()` replaces earlier deltas for that column. An increment after an assignment adds to
-the assigned value. Deletion discards pending deltas. Reconciliation keeps deltas for unspecified
-columns of retained rows and discards them for excluded rows.
-
-`get()`, `getMany()` and owner reads show the incremented value when the base is known. When no stored row
-exists, an upsert shows the initial value and a plain increment leaves the value unknown.
-
-The default PostgreSQL mode batches compatible consecutive writes in flush order. Its upsert checks
-the insertion candidate against the applicable table constraints, even when a conflicting row
-exists and the updated row would pass those constraints. For example, a negative delta for a
-column with `CHECK (units >= 0)` can be applied with a plain increment when the resulting value
-satisfies the check.
-
-## Updating JSONB objects
-
-Available on `BatchedRowHandle`.
+Use `upsert()` to combine creation-only values with changes that apply in either case.
 
 ```php
-$documents->withKey($id)
-    ->mergeJsonObject('payload', ['status' => 'processed'])
-    ->incrementJsonKey('payload', 'attempts', 1);
+$document->upsert(['status' => 'ready'], onInsert: ['created_at' => $now]);
 ```
 
-Both methods require a `jsonb` column mapped with the built-in
-`JsonbCodec`. The caller is responsible for ensuring the column contains a JSON object.
-A plain update requires a stored row at flush. `updateIfPresent()` skips an absent row.
+The key, scope and literal `onInsert` values initialize the insert candidate **before** the common
+changes. Both can target the same column. A conflict starts the common changes from the current
+stored row instead. PostgreSQL can reject the insert candidate before testing for a conflict.
+Supply all required values for each candidate, even if an earlier instruction created the row.
+For example, a negative increment can violate `CHECK (units >= 0)` on an upsert candidate even
+if adding it to the stored count would pass. Use `update()` to change only existing rows.
 
-After `insert()`, both methods operate on the document buffered for insertion, including when
-called through another handle for the same key. A first merge on an unset column supplies the
-initial object explicitly, so the insert uses that value instead of a database default.
-An increment requires a key initialized by an earlier assignment or merge. A replacement
-uses the same rules for its new document. For an upsert that can also update a stored row, use
-`setColumn()` to supply a complete document.
+### Field maps and ordered changes
 
-`mergeJsonObject()` takes an associative array or a `stdClass` representing an object. It adds
-or replaces properties at the top level, preserves other properties and replaces a supplied nested
-object in full. A property supplied as PHP `null` is stored as JSON null. Use `(object) []` for
-an empty object and `(object) ['0' => 3]` for an object with a lone numeric key.
+Pass a column map or an immutable `RowChanges` to any of the four instructions accepting values.
+A map accepts literals, `Column::ref()`, built-in operations and [custom operations](#custom-column-operations).
+As in a SQL `SET` list, all map expressions see the same input row.
+
+```php
+use Ultra\MappedTable\Column;
+use Ultra\MappedTable\RowChanges;
+
+$document->update(['status' => 'ready', 'previous' => Column::ref('status')]);
+
+$document->update(
+    new RowChanges()
+        ->set('status', 'sent')
+        ->set('published_as', Column::ref('status')),
+);
+```
+
+Here `previous` receives the status from before the first update. In the second,
+`published_as` receives `sent`. A `RowChanges` method returns a new description. It can repeat
+a column and refer to intermediate values of other columns. Submission validates writable columns,
+binds references and captures normalized, detached operands. Constructing the description alone
+does no work. Direct copies and comparisons require compatible column types and codecs.
+
+The expressions in one instruction produce one resulting row. A superseded expression may
+never be evaluated. Use separate calls and [disable merging](#merging-repeated-writes) when the database
+must see each intermediate row.
+On creation, a copy or custom operation that needs an unset input must receive it through
+`onInsert` or an earlier edit in the same `RowChanges`.
+
+### Incrementing integer columns
+
+```php
+use Ultra\MappedTable\Increment;
+
+$stock->withKey($itemId)->upsert(['units' => new Increment($delta), 'event_count' => new Increment(1)]);
+```
+
+`Increment` and `RowChanges::increment()` accept signed integer deltas for non-null,
+non-key columns mapped with the built-in `IntegerCodec`. On creation an unset count starts
+at zero. An assignment or `onInsert` value can supply another starting value. On update,
+PostgreSQL adds the delta atomically to the current value at flush. Buffered reads show the
+result when the base is known.
+
+### Updating JSONB objects
+
+```php
+use Ultra\MappedTable\RowChanges;
+
+$documents->withKey($id)->upsert(
+    new RowChanges()
+        ->mergeJsonObject('payload', ['status' => 'processed'])
+        ->incrementJsonKey('payload', 'attempts', 1),
+    onInsert: ['payload' => ['attempts' => 0]],
+);
+```
+
+Use a `jsonb` column mapped with the built-in `JsonbCodec`. Ensure stored values are JSON objects.
+A first merge on an unset insert column initializes an object. Merging into an explicit SQL
+`NULL` leaves it null, following PostgreSQL’s `||` operator. `mergeJsonObject()` takes an
+associative array or a `stdClass`. It adds or replaces top-level properties and replaces any
+supplied nested object in full. A property supplied as PHP `null` becomes JSON null. Use
+`(object) []` for an empty object and `(object) ['0' => 3]` for an object with a lone numeric key.
 
 `incrementJsonKey()` treats its key as a literal property name and adds a signed integer delta.
-The existing property and the result must both be signed 64-bit integers. A missing property,
-JSON null, a numeric string, a decimal or an overflow raises an error. Initialize a counter
-explicitly by assigning its starting value in a merge.
+The existing property and result must both be signed 64-bit integers. A missing property, JSON
+null, a numeric string, a decimal or an overflow raises an error. Initialize the counter on creation
+with an assignment, merge or `onInsert` value. The field-map equivalents are `MergeJsonObject`
+and `IncrementJsonKey`. PostgreSQL applies the expressions to the current document at flush,
+preserving independent edits to other properties.
 
-Writes compose in call order. Buffered reads show the result. PostgreSQL applies the operations
-together in the row update against the current document at flush, so independent writers can
-accumulate increments and preserve each other's edits to distinct keys. A later `setColumn()`
-replaces the pending result.
-
-## Editing JSONB lists
-
-Available on `BatchedRowHandle`.
+### Editing JSONB lists
 
 ```php
-$documents->withKey($id)
-    ->upsert()
-    ->appendJsonValue('tags', 'imported')
-    ->addJsonValueIfAbsent('tags', 'review')
-    ->removeJsonValue('tags', 'obsolete');
+use Ultra\MappedTable\RowChanges;
+
+$documents->withKey($id)->upsert(
+    new RowChanges()
+        ->appendJsonValue('tags', 'imported')
+        ->addJsonValueIfAbsent('tags', 'review')
+        ->removeJsonValue('tags', 'obsolete'),
+);
 ```
 
 Use a `jsonb` column with the built-in `JsonbCodec`. An unset list on insertion or SQL `NULL`
@@ -496,55 +590,103 @@ element, including a nested array, object or PHP `null` (JSON null).
 `appendJsonValue()` always appends. `addJsonValueIfAbsent()` appends only if no element is
 equal and preserves existing duplicates. `removeJsonValue()` removes every equal element
 and keeps the remaining order. Equality compares complete JSONB values, including numeric
-equivalence and object properties independent of key order.
+equivalence and object properties independent of key order. Maps accept `AppendJsonValue`,
+`AddJsonValueIfAbsent` and `RemoveJsonValue`.
 
-Edits run in call order against the current list at flush. A plain update requires a row and
-`updateIfPresent()` skips missing rows. Assigning the column replaces earlier edits.
-
-## Conditional column writes
-
-Available on `BatchedRowHandle`.
-
-`setColumn()` and `incrementColumn()` accept a `when:` predicate on any exposed column of the same row.
-Each predicate sees the preceding buffered writes to that row. A false predicate preserves the target
-column's value at that point. A later assignment can replace a conditional result while leaving
-earlier predicates that used that result intact.
+### Conditional column writes
 
 ```php
+use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 
-$orders->withKey($orderId)
-    ->incrementColumn('attempts', 1, when: RowCondition::equals('status', 'Draft'))
-    ->setColumn('review_required', true, when: RowCondition::atLeast('attempts', 3));
+$orders->withKey($orderId)->update(
+    new RowChanges()
+        ->increment('attempts', 1, when: RowCondition::equals('status', 'Draft'))
+        ->set('review_required', true, when: RowCondition::atLeast('attempts', 3)),
+);
 ```
+
+All edits in `RowChanges` accept a `when:` predicate, including JSONB edits. Each sees preceding edits
+at its position, so an increase from two attempts to three enables review. A false predicate keeps
+the target's previous value. The instruction can still fire SQL update triggers.
 
 `RowCondition::equals()` accepts values supported by the tested column, including `null` on nullable
 columns. `RowCondition::atLeast()` accepts integer thresholds on columns mapped with `IntegerCodec`.
-An ordered comparison to a stored null is false. An increment still requires a non-null integer
-target outside the key.
+Both accept `Column::ref()` for the right operand. Equality considers two stored nulls equal.
+An ordered comparison to a stored null is false.
 
-Conditional writes require no preliminary read. They work with updates, `updateIfPresent()`,
-`insert()`, `insertIfAbsent()`, replacements and `upsert()`. On creation, predicates see the key
-and earlier assignments or increments. A predicate on an unset input is false. A skipped
-assignment leaves an unset target available for its database default. If a first conditional
-increment is skipped, the insert candidate uses zero unless the schema declares a default.
+On creation, a predicate on an unset input is false. A skipped assignment leaves an unset target
+available for its database default. A skipped first increment supplies zero unless the schema
+declares a default. If a conditional assignment leaves a required target without a value or default,
+submission throws `LogicException`. Provide a value for that target in the same instruction.
+A subsequent instruction sees the inserted row, including nulls and [supported defaults](#included-in-memory-adapter).
 
-If a conditional assignment or an earlier optional edit targets a non-null column without
-a declared default, supply a value for that column on the insert branch. Both adapters
-reject an incomplete candidate with `LogicException` during plan preparation, even when
-the row already exists. A later assignment in the same batch can supply the missing value
-before the plan is prepared.
+### Custom column operations
 
-For an upsert, PostgreSQL evaluates the conflict branch against the current stored row in the
-same statement. For reconciliation, a supplied value supersedes a conditional assignment
-to that column. Deletion or exclusion from reconciliation discards pending conditional assignments.
+Implement `ColumnOperation` for a deterministic scalar calculation. For example, on a non-null
+integer column this operation keeps the larger of the current value and an incoming minimum.
 
-Reads reflect conditional results when their inputs are known. They read any required source columns
-and return the requested projection.
+```php
+use Ultra\MappedTable\Column;
+use Ultra\MappedTable\MergeableColumnOperation;
+use Ultra\MappedTable\PostgresExpression;
 
-At flush PostgreSQL applies the complete row update in one statement using the current stored values.
-A conditional assignment can still cause an SQL update when its predicate is false. Updates with
-the same expression shape can share a statement and use their own parameter values.
+final readonly class AtLeast implements MergeableColumnOperation
+{
+    public function __construct(private int $minimum) {}
+
+    public function operands(string $target): array
+    {
+        return [Column::ref($target), $this->minimum];
+    }
+
+    public static function evaluate(array $values): mixed
+    {
+        return max($values);
+    }
+
+    public static function postgres(array $operands): PostgresExpression
+    {
+        return PostgresExpression::call('greatest', ...$operands);
+    }
+
+    public static function merge(array $previous, array $next): ?array
+    {
+        return [max($previous[0], $next[0])];
+    }
+}
+
+$row = $stock->withKey($itemId);
+$row->update(['units' => new AtLeast(8)]);
+$row->update(['units' => new AtLeast(5)]); // One greatest(units, 8) on a mergeable table.
+```
+
+Use the operation in a map or with `RowChanges::apply($column, $operation, when: $condition)`.
+Declare every input in `operands()` as a literal, a `Column::ref()`, a built-in operation such as
+`new Increment(1)` or another `ColumnOperation`.
+Include the target explicitly when its previous value matters. Literals and the result use the
+target codec. References use their own codecs. Submission captures the operands so later changes to
+the operation instance cannot change the pending write.
+
+`evaluate()` receives evaluated values in declaration order. It runs for insert candidates,
+buffered reads and in-memory writes. `postgres()` receives the corresponding SQL expressions.
+Build the result with `PostgresExpression::call()` or `binary()`. Use every operand at least
+once. Repeating or reordering operands preserves parameter binding. Keep function names and
+operators fixed in trusted application code and pass external data through operands.
+
+The application must keep both implementations deterministic and free of side effects, with
+equivalent types, null handling, rounding, overflow and error behavior. Test the operation on
+both adapters, including insert candidates and conflicts. The framework cannot prove equivalence.
+
+Implement the optional `MergeableColumnOperation` interface when two applications can be
+replaced by one instance of the same calculation. The first declared operand must be
+`Column::ref($target)` and the others must be literals. For two operations of the same class
+on the same column, `merge()` receives the two normalized, detached lists of literals, excluding
+the target. Return a new list of literal operands, or `null` to decline. Keep this method pure.
+The replacement must preserve both results and failures for **every** starting value. Its output
+can be merged again. The row set can use this rule within ordered edits and across compatible
+updates. It keeps separate computed upserts. Implement only `ColumnOperation` when there is no
+safe combination.
 
 ## Manual assembly and whole-table membership
 
@@ -576,26 +718,11 @@ $table->withKey('user-1')
 $database->transactional($unitOfWork->flush(...));
 ```
 
-`withKey($key)->delete()` buffers a conditional deletion, retaining existing column and presence expectations.
-
 ### Deletion and cancelled inserts
 
-On batched rows, a pending creation can satisfy the presence requirement of `delete()`.
-The buffer tracks the outcome for an initially missing row and for an initially present row without
-reading storage. The table shows what happens when the final operation is `delete()`.
-
-| Earlier batched writes | Initially missing | Initially present |
-| --- | --- | --- |
-| None or only an optional update | Conflict | Delete |
-| Required update, even with subsequent insert defaults | Conflict | Delete |
-| Strict insert | Cancel | Cancel and leave the stored row untouched |
-| Upsert, reconciliation retaining this key, or insert if absent | Stay absent | Delete |
-| Optional deletion followed by creation | Stay absent | Delete |
-| Strict deletion followed by creation | Conflict | Delete |
-
-For example, `deleteIfPresent()->insertIfAbsent()->setColumn('status', 'new')->delete()` leaves the
-key absent in either case. Changing the first call to `delete()` keeps the original presence requirement.
-A final `deleteIfPresent()` also preserves any presence requirement of an earlier strict deletion or update.
+The following cancellation rules apply to optimistic rows. `withKey($key)->delete()` buffers a
+conditional deletion, retaining existing column and presence expectations. For batched rows, see
+[sequential deletion](#batched-writes).
 
 A deletion cancels a buffered strict insertion and keeps the row absent in the local view until flush or clear.
 When only the insertion required absence, the cancellation emits no SQL for that key. Any row already in
@@ -609,23 +736,24 @@ rejects a competing creation.
 
 ### Whole-table membership
 
-A row set without owner columns supports whole-table membership operations.
-`expectSameRowKeys(...)` buffers an optimistic expectation that the table's row-key set has not changed before
-`flush()`. Row sets with owner columns use `expectSameRowKeysForOwner()` and `reconcileForOwner()`.
+An unscoped row set without owner columns supports `reconcileRows(iterable $rows)` for a whole table.
+Supply `MappedRow` values. Preparation reads no storage. The new membership is visible in
+`withKey()->get()` immediately. An empty set requests deletion of every row. Explicit writes can
+subsequently add or remove keys. `clear()` discards pending reconciliations.
 
-`reconcileRows(iterable $rows)` accepts desired `MappedRow` values, upserts their supplied columns and deletes
-rows missing from that set across the table at flush. Preparing reconciliation does not read storage.
-The desired membership is reflected immediately in `withKey()->get()` alongside buffered column changes.
-An empty set clears the table at flush. Successive calls supersede earlier membership and discard writes to
-removed rows.
-Unspecified columns on retained rows and existing optimistic expectations are preserved. Repeated keys merge their supplied columns in input order, with the last supplied
-value winning. Reconciliation does not register new optimistic expectations. Without prior expectations, it
-imposes the saved membership, removing rows added to storage before the flush deletion. An earlier
-`expectSameRowKeys()` still rejects concurrent membership changes. A key expectation registered after
-reconciliation checks the local membership without replacing any earlier committed expectation. Later explicit
-row writes can add or remove keys from the reconciled set. `clear()` discards the reconciliation.
+Batched cleanup and upserts follow the same [ordered rules as owner collections](#defined-row-sets-and-owner-collections).
+Each reconciliation executes in place and may remove rows added to storage before its cleanup.
+
+On optimistic rows, successive reconciliations supersede earlier membership and discard writes to
+removed rows. Unspecified columns on retained rows and existing expectations are preserved.
+Repeated keys merge their supplied columns in input order, with the last supplied value winning.
+Reconciliation registers no new expectations. An earlier `expectSameRowKeys()` rejects concurrent
+membership changes. A key expectation registered after reconciliation checks the local membership
+without replacing any earlier committed expectation.
 
 ### Updates and deletes when present
+
+These examples use optimistic rows. For batched rows, use [`update()` and `delete()`](#batched-writes).
 
 ```php
 $rows->withKey($key)->updateIfPresent()->setColumn('status', 'archived');
@@ -636,8 +764,8 @@ $rows->withKey($key)->deleteIfPresent();
 their work without reading storage. The write at flush determines whether the row exists. A row deleted
 before the write is skipped, and a row created before the write can be affected.
 
-Column writes to the same key merge into one update. A column write directly through the handle
-returned by `withKey()` requires the row to exist for the entire update, regardless of call order.
+Column writes to the same key merge into one update. If any edit requires presence, an update without
+a subsequent creation instruction fails on a missing row, regardless of call order.
 
 On optimistic rows, explicit expectations still apply. In the unit-of-work view, an optional
 update changes the values of a present row and leaves an absent row absent. A pending insertion accepts
@@ -684,9 +812,12 @@ Committed reads return mutable values detached from storage and other rows. Each
 an independent snapshot for its optimistic expectation.
 
 The immutable types under `Ultra\MappedTable\Plan` describe the row operations and membership entries.
-Multi-writer row sets sort these plans by key. Each membership entry carries
-its owner key (or `null` for the whole table), the expected and ignored keys, and the final retained keys
-when reconciliation was requested. An empty retained set removes all rows covered by the entry.
+Optimistic row sets sort their plans by key. Each membership entry carries its owner key (or
+`null` for the whole table), expected and ignored keys, and final retained keys when reconciled.
+A batched `RowSetUpdatePlan` carries a [compacted journal](#merging-repeated-writes) in `ordered`.
+Replay those row and membership entries in the order given. A membership entry removes unlisted keys at that point. Each supplied row
+follows as an upsert. The `rowUpdates` and `memberships` lists alone lose this interleaving.
+
 Row plans carry relative deltas in `increments` and absolute assignments in `setColumns`.
 `MODE_INSERT_IF_ABSENT` applies these only on creation. Upserts with computed assignments
 carry their insert-side results in `initialValues` and their conflict-side calculations in
@@ -751,6 +882,16 @@ It delegates storage to `Ultra\MappedTable\InMemoryRowDatabase`, which exposes a
 
 Writes are applied directly to the in-memory tables, `commit()` simply closes the transaction, and `rollBack()` restores the snapshot captured at `beginTransaction()`.
 
+For batched creations the adapter and the read view decode simple schema defaults, including
+signed integer literals, booleans, single-quoted strings and quoted JSON with a `::jsonb` cast.
+An omitted nullable column without another default is absent from the creation preview.
+A later instruction reads it as SQL `NULL`. An explicit null is visible immediately.
+For batched inserts and upserts the in-memory adapter checks required columns without a default
+before resolving a conflict, including for `insertIfAbsent()`. It raises `LogicException` for
+a missing required value. PostgreSQL reports the underlying constraint violation through DBAL.
+The in-memory adapter does not evaluate arbitrary SQL defaults, triggers or other database constraints.
+Supply values explicitly when a projection needs a generated value to behave identically in memory.
+
 ## PostgreSQL Adapter
 
 When `doctrine/dbal` is installed, you can use `Ultra\MappedTable\PostgresMappedTableAdapter`:
@@ -780,6 +921,19 @@ in a separate statement. Under `READ COMMITTED` the read takes its snapshot afte
 
 ### Statement batching
 
+After [in-memory merging](#merging-repeated-writes), both PostgreSQL writer modes group consecutive,
+compatible plan entries addressing distinct physical keys. A repeated key in the plan starts another statement.
+A cleanup separates the surrounding writes. Upserts with computed conflict expressions run
+individually. Compatible literal or simple increment upserts can share a statement.
+
+When multiple instructions remain for the same key, the adapter can reuse the prepared statement
+when the SQL stays the same.
+
+Shared calculations can be reused within one assignment. Expressions that may fail stay in the
+`CASE` branches that need them. Deeply interdependent branches can duplicate SQL. The renderer
+raises `LengthException` after 65,535 expanded nodes per assignment to bound that cost.
+PostgreSQL also imposes its own limits on statement depth and bound parameters.
+
 Consecutive updates with the same ordered lists of written and expected columns and the same SQL
 expression shapes can share a statement. A change of shape starts a separate batch.
 Consecutive inserts can share a statement across different column lists. PostgreSQL uses `DEFAULT` for
@@ -797,7 +951,8 @@ Column precision and length still apply when PostgreSQL assigns the result to th
 Reconciliation can clean up several owners in one `DELETE`. Each owner contributes its own scope and
 complete retained set to the statement. A batch groups up to 256 owners subject to the bind parameter budget.
 
-A mismatch between planned and affected rows raises `ConcurrencyException`. Roll back the transaction on
+A mismatch on a write that requires a particular row count raises `ConcurrencyException`.
+Zero affected rows are valid for batched updates and deletes. Roll back the transaction on
 conflict, since other rows in the batch may already have been written. PostgreSQL fires statement-level
 triggers once per statement and chooses the order in which a statement visits its rows. See the
 [flush benchmark](mapped-table-postgres-benchmark.md).
@@ -829,16 +984,11 @@ When the application serializes all writes to the PostgreSQL table, declare
 `attributes: [new BatchedRowMapping(singleWriter: true)]` on its `TableDefinition`.
 Manual assembly and Symfony use the same setting.
 
-Within each flush phase and table, PostgreSQL groups compatible operations across the entire buffer, regardless
-of the order in which the caller supplied their columns. Inserts can share a batch across column lists, and
-explicit deletes share batches with their individual predicates. A replacement batch deletes its rows, then
-inserts the replacements. The PostgreSQL batching limits above also apply in this mode.
-Any dependency on the execution order of targets in a phase, such as a trigger or unique constraint, requires
-separate flushes in the same transaction. The coordinator applies the usual parent-child order between tables.
-
-A single-writer table still requires a transaction and enforces strict insert, update and deletion
-preconditions. Optimistic tables in the same unit of work keep their usual checks and locks.
-In-memory row sets accept the same definition and use their usual execution path.
+PostgreSQL can group consecutive compatible writes even when callers supply their columns in a
+different order. It retains the [same batching limits](#statement-batching), instruction order,
+transaction requirement and strict insert checks. Repeated keys remaining after merging start another statement.
+Optimistic tables in the same unit of work keep their usual checks and locks. In-memory row sets
+accept the same definition and use their usual execution path.
 
 The caller owns writer exclusivity for the full read and write operation, including direct SQL, other
 coordinators and maintenance operations. Use the default mode when writes to the table can overlap.
@@ -916,7 +1066,7 @@ $schema = new SchemaDefinition([
         new ColumnDefinition('id', type: ColumnType::Uuid),
         new ColumnDefinition('accepted_at', type: SqlType::timestampWithTimeZone(precision: 3)),
         new ColumnDefinition('evidence', type: ColumnType::Jsonb, nullable: true),
-    ], primaryKey: ['id']),
+    ], primaryKey: ['id'], attributes: [new OptimisticRowMapping()]),
 ]);
 $acceptances = $adapter->compileRowSet($schema->table('acceptances'))();
 ```
@@ -953,8 +1103,10 @@ and transaction contracts remain unchanged.
 and transaction calls in order, with each bound value and its driver type. The snapshot renderer adds
 line breaks to the parameterized SQL for readability. Fixture setup, verification queries and elapsed times
 are outside the snapshot. The tests also check the rows persisted or restored by the transaction.
-The cases cover ordinary inserts, upserts, assignments, increments and deletes, conditional batching in
-both writer modes, and rollback after an optimistic conflict.
+The cases cover ordinary inserts, upserts, assignments, increments, deletes, JSONB edits and rollback
+after an optimistic conflict. Compare the [default](../../src/StoredState/Tests/MappedTable/Snapshots/conditional-updates.default.sql.txt)
+and [single-writer](../../src/StoredState/Tests/MappedTable/Snapshots/conditional-updates.single-writer.sql.txt)
+conditional updates. Each preserves the intervening batch of increments.
 
 After an intentional change to the flush SQL, regenerate the snapshots against the development database
 and review the diff.
@@ -986,16 +1138,20 @@ same scenario exercises the in-memory and Postgres adapters.
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |
 | Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, shared owner and direct overlays, check-only observations. |
+| Batched statements match sequential PostgreSQL results and roll back on failure | [BatchedReplayTest](../../src/StoredState/Tests/MappedTable/Sequential/BatchedReplayTest.php) | Compare final rows and errors with the [independent SQL reference](../../src/StoredState/Tests/MappedTable/Sequential/README.md). |
+| Insert candidates satisfy required columns before conflict handling | [BatchedInsertCandidateTest](../../src/StoredState/Tests/MappedTable/BatchedInsertCandidateTest.php) | Inserts, upserts and insert-if-absent on present and missing keys, defaults and creation-only fields. |
+| Column operations use declared inputs and bind expressions on both adapters | [ColumnOperationTest](../../src/StoredState/Tests/MappedTable/ColumnOperationTest.php) | References, detached operands, nested inputs, invalid operations and optional merging. |
+| Batched updates affect only rows present at their step and preserve condition inputs | [BatchedCompositionTest](../../src/StoredState/Tests/MappedTable/BatchedCompositionTest.php) | Mixed updates, intermediate overflow, snapshots, lists and nested conditions in the buffer and after flush. |
 | Writes have distinct insert, update, upsert, replacement and deletion semantics | [WriteSemanticsTest](../../src/StoredState/Tests/MappedTable/WriteSemanticsTest.php) | Preservation of unspecified values, conflicts, multiple deletions, replacement expectations, cancellation and merging. |
 | Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions and first-expectation retention. |
-| Saved membership supersedes earlier membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |
+| Reconciliation sets membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |
 | Declared query guards protect decisions against affected coordinated writes | [QueryGuardTest](../../src/StoredState/Tests/MappedTable/QueryGuardTest.php) | Direct writes, changing guard values, empty reconciliations, consolidation, strict replay and PostgreSQL participation. |
 | Coordinated flush orders explicit child deletions and parent creation atomically | [FlushCoordinationTest](../../src/StoredState/Tests/MappedTable/FlushCoordinationTest.php) | Composite owner keys, immediate foreign keys, checks before writes, rollback and reuse, one active transaction. |
 | Preparation, flush, clear and transactions retain their separate responsibilities | [FlushLifecycleTest](../../src/StoredState/Tests/MappedTable/FlushLifecycleTest.php) | Preparation without I/O, sorted immutable snapshots, check-only writes, successive flushes consuming completed work, complete cleanup, external rollback and in-memory transaction snapshots. |
 | Complete keys and owner keys address independent rows and collections | [KeyIsolationTest](../../src/StoredState/Tests/MappedTable/KeyIsolationTest.php) | Composite keys, scalar and Stringable shortcuts, canonical integer and date addresses, distinct UTF-8 spellings and invalid addresses. |
 | Persisted column values survive encoding and decoding | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | Text/UUID/integer arrays, escaping and nulls, JSON, dates, booleans, single and multiple writes and optimistic typed comparisons. |
 | Persistence observations hold competing writers until their transaction ends | [PersistenceLockingTest](../../src/StoredState/Tests/MappedTable/PersistenceLockingTest.php) | Two Postgres connections, shared absence locks, insert/upsert/update contention, release, transaction requirements and per-table activation. |
-| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Single-writer batching, optimistic observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
+| SQL traces show the PostgreSQL execution guarantees and distinguish scenario work from setup | [SqlInspectionTest](../../src/StoredState/Tests/MappedTable/SqlInspectionTest.php) | Compacted increments and parameter counts, single-writer batching, optimistic observation locks, executed prefixes, rollback, setup/work failures, cleanup, repeated runs and CLI status. |
 
 Add or change a case in the suite owning its guarantee. A new file needs a distinct guarantee, rather than a
 new implementation class. Use another dataset for a different input or failure mode of the same guarantee;

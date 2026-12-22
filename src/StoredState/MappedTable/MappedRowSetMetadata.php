@@ -6,6 +6,10 @@ namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
+use Ultra\Schema\Codec\BooleanCodec;
+use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\JsonbCodec;
+use Ultra\Schema\Codec\TextCodec;
 
 /** @internal Immutable metadata validated by the row set definition. */
 readonly class MappedRowSetMetadata
@@ -40,7 +44,37 @@ readonly class MappedRowSetMetadata
         public array $scopeColumnSet,
         public array $unscopedKey,
         public array $incrementableColumnSet,
+        public bool $mergeWrites,
     ) {}
+
+    /**
+     * Decode simple SQL constants only. Other defaults require database evaluation.
+     * @return array<string, mixed>
+     */
+    public function creationDefaults(): array
+    {
+        $defaults = [];
+        foreach ($this->nonKeyColumns as $name) {
+            $column = $this->columns[$name];
+            $parts = [];
+            $sql = trim($column->defaultExpression ?? '');
+            if ('' === $sql || 'NULL' === strtoupper($sql)) {
+                if ($column->nullable) {
+                    $defaults[$name] = null;
+                }
+            } elseif ($column->codec instanceof IntegerCodec && preg_match('/^[+-]?[0-9]+$/D', $sql)) {
+                $defaults[$name] = $column->key($sql);
+            } elseif ($column->codec instanceof BooleanCodec && in_array(strtolower($sql), ['true', 'false'], true)) {
+                $defaults[$name] = 'true' === strtolower($sql);
+            } elseif (
+                ($column->codec instanceof TextCodec || $column->codec instanceof JsonbCodec)
+                && preg_match("/^'((?:[^']|'')*)'(?:::jsonb)?$/Di", $sql, $parts)
+            ) {
+                $defaults[$name] = $column->decode(str_replace("''", "'", $parts[1]));
+            }
+        }
+        return $defaults;
+    }
 
     /** @return class-string<BatchedRowSet|OptimisticRowSet> */
     public function rowSetClass(): string

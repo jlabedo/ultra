@@ -4,6 +4,10 @@ Use this benchmark to isolate [flush cost](#what-is-measured). To measure an ent
 decision through transaction completion, use the [rewrite protocol](../research/mapped-table-rewrite/performance.md).
 For individual SQL statements and failures, [trace a scenario](../../examples/mapped-table-sql/README.md).
 
+All workloads here use `OptimisticRowMapping` in the current driver. The historical results
+measure SQL batching for those workloads. For `BatchedRowMapping`, see [ordered statement batching](mapped-table.md#statement-batching)
+and the [SQL snapshots](mapped-table.md#sql-inspection).
+
 ## Run
 
 From the repository root, install the Composer dependencies and start the

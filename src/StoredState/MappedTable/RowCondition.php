@@ -21,19 +21,26 @@ final readonly class RowCondition
         return new self($column, $value, atLeast: false);
     }
 
-    public static function atLeast(string $column, int $value): self
+    public static function atLeast(string $column, int|Column $value): self
     {
         return new self($column, $value, atLeast: true);
     }
 
-    /** @internal Bind the predicate to the expression visible at the time of the call. */
-    public function bind(MappedRowSetMetadata $mapping, ColumnExpression $operand): ColumnExpression
+    /**
+     * @internal Bind the predicate to the expressions visible at the time of the call.
+     * @param \Closure(string): ColumnExpression $read
+     */
+    public function bind(MappedRowSetMetadata $mapping, ColumnExpression $operand, \Closure $read): ColumnExpression
     {
         $type = $mapping->column($this->column);
         if ($this->atLeast && !$type->codec instanceof IntegerCodec) {
             throw new \InvalidArgumentException('An ordered row condition requires the built-in integer codec.');
         }
 
-        return $operand->comparedTo($mapping->normalizeValue($this->column, $this->value), $this->atLeast);
+        $expected = $this->value instanceof Column
+            ? ColumnExpression::reference($this->column, $mapping, $this->value, $read)
+            : $mapping->normalizeValue($this->column, $this->value);
+
+        return $operand->comparedTo($expected, $this->atLeast);
     }
 }

@@ -7,6 +7,7 @@ namespace Ultra\MappedTable;
 use Psr\Container\ContainerInterface;
 use Ultra\MappedTable\Guard\QueryGuardRules;
 use Ultra\MappedTable\Guard\QueryGuardWork;
+use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetDependencies;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
@@ -157,37 +158,55 @@ final class MappedTableUnitOfWork implements UnitOfWorkParticipant
         $absent = [];
         $retainedByMembership = [];
         foreach ($plans as $definition => $plan) {
-            $table = $this->rowSets[$definition]->mappingForCoordination()->table;
-            if (!$this->schedule[$table]['referenced']) {
+            $mapping = $this->rowSets[$definition]->mappingForCoordination();
+            if (!$this->schedule[$mapping->table]['referenced']) {
                 continue;
             }
 
-            foreach ($plan->rowUpdates as $row) {
-                if (RowUpdatePlan::MODE_REPLACE === $row->mode) {
-                    throw new \LogicException(sprintf('Cannot replace a row of referenced table "%s".', $table));
+            $steps =
+                $plan->ordered
+                ?? ([] === $plan->memberships ? $plan->rowUpdates : [...$plan->rowUpdates, ...$plan->memberships]);
+            foreach ($steps as $row) {
+                if ($row instanceof RowMembershipPlan) {
+                    if (null === $row->retainedRowKeys) {
+                        continue;
+                    }
+                    $id = $row->owner?->fingerprint() ?? '';
+                    $retained = [];
+                    foreach ($row->retainedRowKeys as $key) {
+                        $retained[$key->fingerprint()] = true;
+                    }
+                    // A later reconciliation cannot undo a physical deletion.
+                    $previous = $retainedByMembership[$definition][$id] ?? null;
+                    $retainedByMembership[$definition][$id] = null === $previous
+                        ? $retained
+                        : array_intersect_key($previous, $retained);
+                    continue;
                 }
 
+                $fingerprint = $row->key->fingerprint();
                 if (
                     RowUpdatePlan::MODE_DELETE === $row->mode
                     || RowUpdatePlan::MODE_EXPECT === $row->mode
                     && RowUpdatePlan::EXPECTED_ABSENT === $row->expectedPresence
                 ) {
-                    $absent[$definition][$row->key->fingerprint()] = true;
-                }
-            }
-            foreach ($plan->memberships as $membership) {
-                if (null === $membership->retainedRowKeys) {
+                    $absent[$definition][$fingerprint] = true;
                     continue;
                 }
-
-                $keys = array_map(
-                    static fn(MappedKey $key): string => $key->fingerprint(),
-                    $membership->retainedRowKeys,
-                );
-                $retainedByMembership[$definition][$membership->owner?->fingerprint() ?? ''] = array_fill_keys(
-                    $keys,
-                    true,
-                );
+                if (
+                    RowUpdatePlan::MODE_REPLACE === $row->mode
+                    || null !== $plan->ordered
+                    && RowUpdatePlan::MODE_UPDATE !== $row->mode
+                    && (
+                        isset($absent[$definition][$fingerprint])
+                        || self::excluded($mapping, $row->key, $retainedByMembership[$definition] ?? [])
+                    )
+                ) {
+                    throw new \LogicException(sprintf(
+                        'Cannot replace a row of referenced table "%s".',
+                        $mapping->table,
+                    ));
+                }
             }
         }
 
@@ -212,15 +231,11 @@ final class MappedTableUnitOfWork implements UnitOfWorkParticipant
             ): void {
                 $parentKey = $parent->key($owner->parentKey($childKey));
                 $fingerprint = $parentKey->fingerprint();
-                $removed = isset($absent[$owner->definition][$fingerprint]);
-                $parentMemberships = $retainedByMembership[$owner->definition] ?? [];
-                if ([] !== $parentMemberships) {
-                    $id = [] === $parent->ownerColumns ? '' : $parent->ownerKey($parentKey)->fingerprint();
-                    $retained = $parentMemberships[$id] ?? null;
-                    $removed = $removed || null !== $retained && !isset($retained[$fingerprint]);
-                }
-
-                if ($removed || $parentRows->hasPendingDeletion($fingerprint)) {
+                if (
+                    isset($absent[$owner->definition][$fingerprint])
+                    || self::excluded($parent, $parentKey, $retainedByMembership[$owner->definition] ?? [])
+                    || $parentRows->hasPendingDeletion($fingerprint)
+                ) {
                     throw new \LogicException(sprintf(
                         'Cannot retain mapped row %s because the flush leaves its parent %s absent from "%s".',
                         $childKey,
@@ -243,5 +258,16 @@ final class MappedTableUnitOfWork implements UnitOfWorkParticipant
                 }
             }
         }
+    }
+
+    /** @param array<string, array<string, true>> $memberships */
+    private static function excluded(MappedRowSetMetadata $mapping, MappedKey $key, array $memberships): bool
+    {
+        if ([] === $memberships) {
+            return false;
+        }
+        $id = [] === $mapping->ownerColumns ? '' : $mapping->ownerKey($key)->fingerprint();
+
+        return isset($memberships[$id]) && !isset($memberships[$id][$key->fingerprint()]);
     }
 }

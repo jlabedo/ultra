@@ -7,13 +7,10 @@ namespace Ultra\MappedTable;
 use Ultra\MappedTable\Buffer\BatchedRowUpdate;
 use Ultra\MappedTable\Buffer\BufferedMembership;
 use Ultra\MappedTable\Buffer\OptimisticRowUpdate;
-use Ultra\MappedTable\Plan\RowMembershipPlan;
-use Ultra\MappedTable\Plan\RowSetUpdatePlan;
-use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**
- * @internal Shared key handling, collection reconciliation and coordination.
+ * @internal Shared addressing, buffered reads and coordination.
  *
  * @template T of BatchedRowUpdate|OptimisticRowUpdate
  */
@@ -43,8 +40,8 @@ trait RowSetOperations
         $this->scopedWriters = [] === $mapping->scopeColumns ? null : [];
     }
 
-    /** @return T */
-    abstract private function newUpdate(MappedKey $key): BatchedRowUpdate|OptimisticRowUpdate;
+    /** @param iterable<MappedRow> $rows */
+    abstract private function reconcile(?MappedKey $owner, iterable $rows): void;
 
     /**
      * @param T|null $update
@@ -183,7 +180,20 @@ trait RowSetOperations
             }
         }
 
-        return array_map(static fn(string $fingerprint): ?array => $results[$fingerprint], $order);
+        if (count($order) === count($results)) {
+            return array_values($results);
+        }
+
+        // Two occurrences of the same key must not share mutable JSON objects.
+        $ordered = [];
+        $seen = [];
+        foreach ($order as $id) {
+            $row = $results[$id];
+            $ordered[] = null !== $row && isset($seen[$id]) ? $this->mapping->copyValues($row) : $row;
+            $seen[$id] = true;
+        }
+
+        return $ordered;
     }
 
     /** @param iterable<MappedRow> $rows */
@@ -200,83 +210,6 @@ trait RowSetOperations
     public function reconcileForOwner(MappedKey|array $owner, iterable $rows): void
     {
         $this->reconcile($this->normalizeOwner($owner), $rows);
-    }
-
-    /** @param iterable<MappedRow> $rows */
-    private function reconcile(?MappedKey $owner, iterable $rows): void
-    {
-        $desiredKeys = [];
-        $desiredColumns = [];
-        foreach ($rows as $row) {
-            $key = $this->normalizeKey($row->key);
-            if (!$this->belongsTo($key, $owner)) {
-                throw new \InvalidArgumentException('Mapped row key does not belong to the declared owner.');
-            }
-
-            $values = [];
-            foreach ($row->columns as $column => $value) {
-                $values[$column] = $this->mapping->normalizeWritableValue($column, $value);
-            }
-            $fingerprint = $key->fingerprint();
-            $desiredKeys[$fingerprint] = $key;
-            $desiredColumns[$fingerprint] = [...($desiredColumns[$fingerprint] ?? []), ...$values];
-        }
-
-        if (null !== $this->scopedWriters) {
-            foreach ($desiredKeys as $fingerprint => $key) {
-                $this->claimWrite($key, $fingerprint);
-            }
-        }
-        $this->applyReconciledRows($desiredKeys, $desiredColumns);
-
-        foreach ($this->updates as $fingerprint => $update) {
-            if (isset($desiredKeys[$fingerprint]) || !$this->belongsTo($update->key, $owner)) {
-                continue;
-            }
-
-            // Discard superseded writes, retaining expectations on the committed row.
-            $update->excludeFromReconciliation();
-        }
-        $this->membership($owner)->reconciled = $desiredKeys;
-    }
-
-    /**
-     * @param array<string, MappedKey> $keys
-     * @param array<string, array<string, mixed>> $columns
-     */
-    private function applyReconciledRows(array $keys, array $columns): void
-    {
-        foreach ($keys as $fingerprint => $key) {
-            $this->updates[$fingerprint] ??= $this->newUpdate($key);
-            $this->updates[$fingerprint]->reconcile($columns[$fingerprint]);
-        }
-    }
-
-    /** An immutable snapshot of the buffered row changes and expectations. */
-    public function updatePlan(): RowSetUpdatePlan
-    {
-        $memberships = $this->memberships;
-        if ($this->sortPlans) {
-            ksort($memberships, SORT_STRING);
-        }
-        $membershipPlans = [];
-        $updatesByMembership = [];
-        if ([] !== $memberships) {
-            foreach ($this->updates as $update) {
-                $updatesByMembership[$this->membershipIdForRow($update->key)][] = $update;
-            }
-        }
-        foreach ($memberships as $id => $membership) {
-            $retained = $membership->retained($updatesByMembership[$id] ?? []);
-            $membershipPlans[] = new RowMembershipPlan(
-                $membership->owner,
-                $membership->expected,
-                $membership->ignored,
-                null === $retained ? null : array_values($retained),
-            );
-        }
-
-        return new RowSetUpdatePlan($this->rowPlans(), $membershipPlans);
     }
 
     /**
@@ -432,21 +365,6 @@ trait RowSetOperations
         return [] !== $this->updates || [] !== $this->memberships;
     }
 
-    public function hasPendingChanges(): bool
-    {
-        if ([] !== $this->memberships) {
-            return true;
-        }
-
-        foreach ($this->updates as $update) {
-            if ($update->hasPendingChanges()) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     public function clear(): void
     {
         ++$this->generation;
@@ -570,23 +488,5 @@ trait RowSetOperations
         $column = $keyColumns[0];
 
         return new MappedKey([$column => $this->mapping->keyValue($column, $key)]);
-    }
-
-    /** @return list<RowUpdatePlan> */
-    private function rowPlans(): array
-    {
-        $plans = [];
-        foreach ($this->updates as $fingerprint => $update) {
-            $plan = $update->toPlan();
-            if (null !== $plan) {
-                $plans[$fingerprint] = $plan;
-            }
-        }
-
-        if ($this->sortPlans) {
-            ksort($plans, SORT_STRING);
-        }
-
-        return array_values($plans);
     }
 }

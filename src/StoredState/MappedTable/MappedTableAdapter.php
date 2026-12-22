@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
+use Ultra\MappedTable\Plan\RowMembershipPlan;
 use Ultra\MappedTable\Plan\RowSetUpdatePlan;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
 use Ultra\MappedTable\Storage\PostgresRowSetSql;
@@ -103,8 +104,22 @@ abstract class MappedTableAdapter
             $this->tables[$table]->check($plan);
         }
 
+        $starts = [];
         foreach (array_reverse($plans, preserve_keys: true) as $table => $plan) {
             $storage = $this->tables[$table];
+            if (null !== $plan->ordered) {
+                // Only a prefix of removals can run child-first without reordering this table.
+                $end = 0;
+                foreach ($plan->ordered as $step) {
+                    if ($step instanceof RowUpdatePlan && RowUpdatePlan::MODE_DELETE !== $step->mode) {
+                        break;
+                    }
+                    ++$end;
+                }
+                $this->replay($storage, $plan->ordered, 0, $end);
+                $starts[$table] = $end;
+                continue;
+            }
             $storage->writeRows(array_values(array_filter(
                 $plan->rowUpdates,
                 static fn(RowUpdatePlan $row): bool => RowUpdatePlan::MODE_DELETE === $row->mode,
@@ -113,10 +128,40 @@ abstract class MappedTableAdapter
         }
 
         foreach ($plans as $table => $plan) {
+            if (null !== $plan->ordered) {
+                if (0 === $starts[$table] && [] === $plan->memberships) {
+                    $this->tables[$table]->writeRows($plan->rowUpdates);
+                } else {
+                    $this->replay($this->tables[$table], $plan->ordered, $starts[$table], count($plan->ordered));
+                }
+                continue;
+            }
             $this->tables[$table]->writeRows(array_values(array_filter(
                 $plan->rowUpdates,
                 static fn(RowUpdatePlan $row): bool => $row->writes() && RowUpdatePlan::MODE_DELETE !== $row->mode,
             )));
+        }
+    }
+
+    /** @param list<RowUpdatePlan|RowMembershipPlan> $steps */
+    private function replay(RowSetStorage $storage, array $steps, int $start, int $end): void
+    {
+        while ($start < $end) {
+            $step = $steps[$start++];
+            if ($step instanceof RowMembershipPlan) {
+                $cleanups = [$step];
+                while ($start < $end && $steps[$start] instanceof RowMembershipPlan) {
+                    $cleanups[] = $steps[$start++];
+                }
+                $storage->deleteExcludedRows(new RowSetUpdatePlan([], $cleanups));
+                continue;
+            }
+
+            $writes = [$step];
+            while ($start < $end && $steps[$start] instanceof RowUpdatePlan) {
+                $writes[] = $steps[$start++];
+            }
+            $storage->writeRows($writes);
         }
     }
 

@@ -9,10 +9,13 @@ use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use Ultra\MappedTable\BatchedRowMapping;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\OptimisticRowMapping;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
+use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
@@ -41,8 +44,8 @@ final class PersistenceLockingTest extends RowSetTestCase
         $adapter = new PostgresMappedTableAdapter($other);
         $competing = $fixture->newRows($adapter);
         $writer = new MappedTableUnitOfWork([$fixture->tableName => $competing], $adapter);
-        $fixture->rows->withKey('row')->upsert()->incrementColumn('units', 10);
-        $competing->withKey('row')->upsert()->incrementColumn('units', -3);
+        $fixture->rows->withKey('row')->upsert(['units' => new Increment(10)]);
+        $competing->withKey('row')->upsert(['units' => new Increment(-3)]);
         $connection->beginTransaction();
         try {
             $fixture->unit()->flush();
@@ -277,7 +280,7 @@ final class PersistenceLockingTest extends RowSetTestCase
     public function test_a_waiting_json_update_uses_the_document_committed_by_the_lock_holder(): void
     {
         $fixture = $this->fixture('postgres', batched: true);
-        $fixture->rows->withKey('doc')->insert()->setColumn('payload', ['n' => 10]);
+        $fixture->rows->withKey('doc')->insert(['payload' => ['n' => 10]]);
         $fixture->flush();
         $holder = $fixture->connection();
         $dsn = (string) getenv('ULTRA_TEST_POSTGRES_DSN');
@@ -288,8 +291,11 @@ final class PersistenceLockingTest extends RowSetTestCase
             $fixture
                 ->rows
                 ->withKey('doc')
-                ->mergeJsonObject('payload', ['first' => true])
-                ->incrementJsonKey('payload', 'n', 2);
+                ->update(
+                    new RowChanges()
+                        ->mergeJsonObject('payload', ['first' => true])
+                        ->incrementJsonKey('payload', 'n', 2),
+                );
             $fixture->unit()->flush();
             $cluster = new Cluster(timeout: 5.0);
             $worker = $cluster->spawn(static function () use ($dsn, $table): void {
@@ -304,17 +310,18 @@ final class PersistenceLockingTest extends RowSetTestCase
                                 new ColumnDefinition('payload', type: 'jsonb', nullable: true),
                             ],
                             primaryKey: ['id'],
-                            attributes: [new OptimisticRowMapping()],
+                            attributes: [new BatchedRowMapping()],
                         ),
                     )();
-                    $rows
-                        ->withKey('doc')
-                        ->incrementJsonKey('payload', 'n', -3)
-                        ->mergeJsonObject('payload', ['second' => true])
-                        ->setColumn('payload', ['stale' => true], when: RowCondition::equals('payload', [
-                            'n' => 7,
-                            'second' => true,
-                        ]));
+                    $rows->withKey('doc')->update(
+                        new RowChanges()
+                            ->incrementJsonKey('payload', 'n', -3)
+                            ->mergeJsonObject('payload', ['second' => true])
+                            ->set('payload', ['stale' => true], when: RowCondition::equals('payload', [
+                                'n' => 7,
+                                'second' => true,
+                            ])),
+                    );
                     $unit = new MappedTableUnitOfWork([$table => $rows], $adapter);
                     $connection->transactional(static function () use ($connection, $unit): void {
                         $connection->executeStatement('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');

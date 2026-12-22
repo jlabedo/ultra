@@ -8,6 +8,7 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
+use Ultra\MappedTable\Column;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
@@ -30,17 +31,42 @@ final class FlushLifecycleTest extends RowSetTestCase
     {
         $storage = new RecordingRowSetStorage();
         [$rows] = $storage->assemble($batched);
-        $row = $rows->withKey('a')->setColumn('status', null);
-        $rows->withKey('b')->upsert()->setColumn('status', 'ready');
+        $row = $rows->withKey('a');
+        if ($batched) {
+            $row->insert(['status' => null]);
+            $rows->withKey('b')->upsert(['status' => 'ready']);
+        } else {
+            $row->setColumn('status', null);
+            $rows->withKey('b')->upsert()->setColumn('status', 'ready');
+        }
         static::assertSame(['status' => null], $row->get(['status']));
         static::assertSame(
             [['status' => 'ready'], ['status' => null], ['status' => 'ready']],
             $rows->getMany(['b', 'a', 'b'], ['status']),
         );
         static::assertSame(0, $storage->reads);
-        $rows->withKey('c')->updateIfPresent()->setColumn('status', 'maybe');
+        if ($batched) {
+            $rows->withKey('c')->update(['status' => 'maybe']);
+        } else {
+            $rows->withKey('c')->updateIfPresent()->setColumn('status', 'maybe');
+        }
         static::assertSame([['status' => null], null], $rows->getMany(['a', 'c'], ['status']));
         static::assertSame(1, $storage->reads);
+    }
+
+    public function test_reads_can_follow_a_copy_after_both_paths_converge_without_storage(): void
+    {
+        $storage = new RecordingRowSetStorage();
+        [$rows] = $storage->assemble(batched: true);
+        $row = $rows->withKey('a');
+        $row->insertIfAbsent(['status' => 'draft']);
+        $row->update(['status' => 'ready']);
+        $row->update(['note' => Column::ref('status')]);
+        $row->update(['status' => 'sent']);
+        $expected = ['note' => 'ready'];
+        static::assertSame($expected, $row->get(['note']));
+        static::assertSame([$expected, $expected], $rows->getMany(['a', 'a'], ['note']));
+        static::assertSame(0, $storage->reads);
     }
 
     public function test_preparation_performs_no_io_and_flush_uses_a_sorted_immutable_snapshot(): void

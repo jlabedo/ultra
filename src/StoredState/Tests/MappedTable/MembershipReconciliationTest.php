@@ -8,7 +8,9 @@ use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
+use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
+use Ultra\Schema\ColumnDefinition;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /** @internal */
@@ -56,19 +58,20 @@ final class MembershipReconciliationTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_insert_if_absent_after_whole_table_reconciliation_retains_a_concurrent_insert(string $backend): void
+    public function test_insert_if_absent_after_whole_table_reconciliation_replaces_a_late_insert(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);
         $fixture->rows->reconcileRows([]);
-        $row = $fixture->rows->withKey('late')->insertIfAbsent()->setColumn('status', 'default');
+        $row = $fixture->rows->withKey('late');
+        $row->insertIfAbsent(['status' => 'default']);
         static::assertSame(['status' => 'default'], $row->get(['status']));
         $fixture->seed(['id' => 'late', 'status' => 'concurrent']);
         $fixture->flush();
-        static::assertSame(['status' => 'concurrent'], $fixture->stored('late', ['status']));
+        static::assertSame(['status' => 'default'], $fixture->stored('late', ['status']));
     }
 
     #[DataProvider('backends')]
-    public function test_insert_if_absent_retains_excluded_keys_without_overwriting_stored_rows(string $backend): void
+    public function test_insert_if_absent_creates_fresh_rows_after_owner_reconciliation(string $backend): void
     {
         [$fixture, $rows] = $this->ownedRows($backend, batched: true);
         $owner = ['tenant' => 'tenant', 'owner' => 'one'];
@@ -76,18 +79,18 @@ final class MembershipReconciliationTest extends RowSetTestCase
         $added = [...$owner, 'id' => 'added'];
         $fixture->seed([...$existing, 'status' => 'old']);
         $fixture->seed([...$owner, 'id' => 'removed']);
-        $rows->withKey($existing)->setColumn('status', 'discarded');
+        $rows->withKey($existing)->update(['status' => 'discarded']);
         $rows->reconcileForOwner($owner, []);
         foreach ([$existing, $added] as $key) {
-            $rows->withKey($key)->insertIfAbsent()->setColumn('status', 'default');
+            $rows->withKey($key)->insertIfAbsent(['status' => 'default']);
         }
 
         static::assertCount(2, $rows->rowsForOwner($owner));
-        static::assertSame(['status' => 'old'], $rows->withKey($existing)->get(['status']));
+        static::assertSame(['status' => 'default'], $rows->withKey($existing)->get(['status']));
         static::assertSame(['status' => 'default'], $rows->withKey($added)->get(['status']));
         $fixture->flush($rows);
         static::assertCount(2, $rows->rowsForOwner($owner));
-        static::assertSame(['status' => 'old'], $rows->withKey($existing)->get(['status']));
+        static::assertSame(['status' => 'default'], $rows->withKey($existing)->get(['status']));
         static::assertSame(['status' => 'default'], $rows->withKey($added)->get(['status']));
     }
 
@@ -123,35 +126,55 @@ final class MembershipReconciliationTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
-    public function test_invalid_creation_during_reconciliation_keeps_all_earlier_writes(string $backend): void
+    public function test_invalid_row_during_reconciliation_keeps_all_earlier_writes(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);
         $rows = $fixture->rows;
-        $rows->withKey('first')->insert()->setColumn('status', 'original');
-        $rows->withKey('last')->mergeJsonObject('payload', ['edited' => true]);
+        $rows->withKey('first')->insert(['status' => 'original']);
+        $rows->withKey('last')->update(new RowChanges()->mergeJsonObject('payload', ['edited' => true]));
         $before = $rows->updatePlan();
         try {
             $rows->reconcileRows([
                 new MappedRow(['id' => 'first'], ['status' => 'overwritten']),
                 new MappedRow(['id' => 'new'], ['status' => 'added']),
-                new MappedRow(['id' => 'last'], ['status' => 'invalid']),
+                new MappedRow(['id' => 'last'], ['unknown' => 'invalid']),
             ]);
-            static::fail('A merge without an initial object requires an existing row.');
-        } catch (\LogicException $exception) {
-            static::assertStringContainsString('existing row', $exception->getMessage());
+            static::fail('An unknown column must invalidate the entire reconciliation.');
+        } catch (\InvalidArgumentException) {
+            static::assertEquals($before, $rows->updatePlan());
         }
-        static::assertEquals($before, $rows->updatePlan());
+        $rows->reconcileRows([
+            new MappedRow(['id' => 'first'], ['note' => 'retained']),
+            new MappedRow(['id' => 'last'], ['status' => 'new']),
+        ]);
+        $fixture->flush();
+        static::assertSame(
+            ['status' => 'original', 'note' => 'retained'],
+            $fixture->stored('first', ['status', 'note']),
+        );
+        static::assertSame(['status' => 'new', 'payload' => null], $fixture->stored('last', ['status', 'payload']));
     }
 
     #[DataProvider('backends')]
     public function test_reconciliation_keeps_increments_only_for_unspecified_columns_of_retained_rows(string $backend): void
     {
-        $fixture = $this->stock($backend);
+        $fixture = $this->fixture(
+            $backend,
+            columnTypes: [
+                'units' => new ColumnDefinition('units', type: 'integer'),
+                'event_count' => new ColumnDefinition('event_count', type: 'bigint', defaultExpression: '0'),
+            ],
+            batched: true,
+        );
         $rows = $fixture->rows;
         $fixture->seed(['id' => 'kept', 'units' => 10, 'event_count' => 1]);
         $fixture->seed(['id' => 'removed', 'units' => 20, 'event_count' => 2]);
-        $rows->withKey('kept')->incrementColumn('units', 3)->incrementColumn('event_count', 2);
-        $rows->withKey('removed')->incrementColumn('units', 50);
+        $rows->withKey('kept')->update(
+            new RowChanges()
+                ->increment('units', 3)
+                ->increment('event_count', 2),
+        );
+        $rows->withKey('removed')->update(new RowChanges()->increment('units', 50));
         $rows->reconcileRows([new MappedRow(['id' => 'kept'], ['units' => 4])]);
         static::assertSame(['units' => 4, 'event_count' => 3], $rows->withKey('kept')->get(['units', 'event_count']));
         static::assertNull($rows->withKey('removed')->get(['units']));

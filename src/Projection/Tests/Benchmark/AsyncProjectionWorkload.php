@@ -9,6 +9,7 @@ use Ultra\Events\Attribute\Event as EventAttribute;
 use Ultra\EventStore\Event;
 use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\BatchedRowSet;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedTableUnitOfWork;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\Mapper\UltraNormalizer;
@@ -313,7 +314,7 @@ final readonly class MappedItemStockProjection
 
     private function write(string $itemId, int $units): void
     {
-        $this->rows->withKey($itemId)->upsert()->incrementColumn('units', $units)->incrementColumn('event_count', 1);
+        $this->rows->withKey($itemId)->upsert(['units' => new Increment($units), 'event_count' => new Increment(1)]);
     }
 }
 

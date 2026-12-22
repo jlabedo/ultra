@@ -6,664 +6,237 @@ namespace Ultra\MappedTable\Buffer;
 
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRowSetMetadata;
-use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\RowUpdatePlan;
-use Ultra\MappedTable\RowCondition;
-use Ultra\Schema\Codec\IntegerCodec;
-use Ultra\Schema\Codec\JsonbCodec;
-use Ultra\UnitOfWork\Exception\ConcurrencyException;
 
 /**
- * Track the outcome for each possible initial state until the plan is requested.
- * The two branches share column expressions and may have different initial values.
- *
- * @internal
+ * @internal Per-key index for reads. Discarding obsolete history here never affects the flush journal.
  */
 final class BatchedRowUpdate
 {
-    /** @var RowBranch::ABSENT|RowBranch::CREATED|RowBranch::CONFLICT */
-    private RowBranch $whenAbsent = RowBranch::ABSENT;
-    private RowBranch $whenPresent = RowBranch::ORIGINAL;
-
-    /** Restrict later edits to insert defaults when another write already targets this key. */
-    private bool $defaultsOnly = false;
-
-    /** @var array<string, true> Required targets that a conditional write can leave unset. */
-    private array $requiredOnInsert = [];
-
-    /** @var array<string, mixed> */
-    private array $setColumns = [];
-
-    /** @var array<string, int> */
-    private array $increments = [];
-
-    /** @var array<string, ColumnExpression> */
-    private array $expressions = [];
+    /** @var list<RowUpdatePlan> */
+    private array $steps = [];
+    /** null means presence still depends on storage. */
+    private ?bool $present;
+    private bool $startsAbsent;
 
     public function __construct(
         public readonly MappedKey $key,
         private readonly MappedRowSetMetadata $mapping,
-        private bool $locallyAbsent = false,
-    ) {}
+        bool $locallyAbsent = false,
+    ) {
+        $this->present = $locallyAbsent ? false : null;
+        $this->startsAbsent = $locallyAbsent;
+    }
+
+    public function append(RowUpdatePlan $step): void
+    {
+        switch ($step->mode) {
+            case RowUpdatePlan::MODE_DELETE:
+                $this->excludeFromReconciliation();
+                return;
+            case RowUpdatePlan::MODE_INSERT:
+                // A preview assumes that the strict insertion will succeed.
+                $this->steps = [];
+                $this->startsAbsent = true;
+                $this->present = true;
+                break;
+            case RowUpdatePlan::MODE_INSERT_IF_ABSENT:
+                if (true === $this->present) {
+                    return;
+                }
+                $this->present = true;
+                break;
+            case RowUpdatePlan::MODE_UPSERT:
+                $this->present = true;
+                break;
+            case RowUpdatePlan::MODE_UPDATE:
+                if (false === $this->present) {
+                    return;
+                }
+                break;
+        }
+        $this->steps[] = $step;
+    }
+
+    /** Merging preserves presence. An update of a known missing row has no read-side step. */
+    public function replaceLast(RowUpdatePlan $step): void
+    {
+        if ([] !== $this->steps) {
+            $this->steps[count($this->steps) - 1] = $step;
+        }
+    }
+
+    public function excludeFromReconciliation(): void
+    {
+        $this->steps = [];
+        $this->startsAbsent = true;
+        $this->present = false;
+    }
 
     public function isDeleted(): bool
     {
-        return $this->locallyAbsent || RowBranch::ABSENT === $this->whenPresent;
+        return false === $this->present;
+    }
+
+    public function updatesIfPresent(): bool
+    {
+        return null === $this->present;
     }
 
     public function hasWriteIntent(): bool
     {
-        return $this->writes();
+        return true;
     }
 
     public function writes(): bool
     {
-        return (
-            !$this->locallyAbsent
-            && (RowBranch::ORIGINAL !== $this->whenPresent || RowBranch::CREATED === $this->whenAbsent)
-        );
-    }
-
-    private function replacesStoredRow(): bool
-    {
-        return (
-            RowBranch::CREATED === $this->whenPresent
-            || RowBranch::CONFLICT === $this->whenPresent
-            && !$this->locallyAbsent
-        );
-    }
-
-    private function insertsIfAbsent(): bool
-    {
-        return RowBranch::ORIGINAL === $this->whenPresent && RowBranch::CREATED === $this->whenAbsent;
+        return true;
     }
 
     /** @param list<string> $projection */
     public function covers(array $projection): bool
     {
-        if ($this->replacesStoredRow()) {
+        if ($this->startsAbsent) {
             return true;
         }
-        if (!$this->writes() || $this->updatesIfPresent()) {
+        if (null === $this->present) {
             return false;
         }
-        foreach ($projection as $column) {
-            if ($this->key->contains($column)) {
-                continue;
-            }
-            if ($this->insertsIfAbsent()) {
+        $last = $this->steps[count($this->steps) - 1];
+        if (
+            RowUpdatePlan::MODE_INSERT_IF_ABSENT !== $last->mode
+            && [] === array_diff_key(
+                array_fill_keys($projection, true),
+                $last->setColumns,
+                $this->mapping->keyColumnSet,
+            )
+        ) {
+            return true;
+        }
+
+        // A stored row with only its key known is sufficient if no unknown value
+        // survives and creation produces the same projection.
+        try {
+            $existing = $this->project([], $projection);
+            if (count($existing) < count($projection)) {
                 return false;
             }
-            if (array_key_exists($column, $this->setColumns)) {
-                continue;
-            }
+            $created = $this->project(false, $projection);
+        } catch (\Throwable) {
+            // Either hypothetical row can fail, including inside application code.
+            // Resolve presence first. Errors on the actual row propagate from project().
+            return false;
+        }
+        foreach ($existing as $name => $value) {
             if (
-                !isset($this->expressions[$column])
-                || [] !== $this->expressions[$column]->dependencies
-                && [] === $this->expressions[$column]->value($this->key->values)
+                !array_key_exists($name, $created)
+                || !$this->mapping->column($name)->equivalent($value, $created[$name])
             ) {
                 return false;
             }
         }
-
         return true;
     }
 
     /**
      * @param list<string> $projection
-     * @return array<string, true>|null Additional source columns, or null when the buffer covers the projection.
+     * @return array<string, true>|null
      */
     public function readDependencies(array $projection): ?array
     {
         return $this->covers($projection) ? null : $this->dependenciesFor($projection);
     }
 
-    private function canCreate(): bool
-    {
-        return RowBranch::CREATED === $this->whenAbsent || RowBranch::CREATED === $this->whenPresent;
-    }
-
-    public function updatesIfPresent(): bool
-    {
-        return RowBranch::UPDATED === $this->whenPresent && RowBranch::ABSENT === $this->whenAbsent;
-    }
-
-    private function updatesOrCreates(): bool
-    {
-        return RowBranch::UPDATED === $this->whenPresent && RowBranch::CREATED === $this->whenAbsent;
-    }
-
-    /** @return array<string, mixed> */
-    private function writtenColumns(): array
-    {
-        return $this->mapping->copyValues($this->setColumns);
-    }
-
-    /** @return array<string, ColumnExpression> */
-    public function expressions(): array
-    {
-        return $this->expressions;
-    }
-
     /**
+     * Walk backwards so a later copy reads the right version of its source, even
+     * when another instruction subsequently overwrites the source.
      * @param list<string> $projection
+     * @param array<int, array<string, true>>|null $outputs Requested columns after each step.
      * @return array<string, true>
      */
-    public function dependenciesFor(array $projection): array
+    public function dependenciesFor(array $projection, ?array &$outputs = null): array
     {
-        if ([] === $this->expressions) {
-            return [];
+        $needed = array_fill_keys($projection, true);
+        for ($i = count($this->steps) - 1; $i >= 0; --$i) {
+            $step = $this->steps[$i];
+            if (null !== $outputs) {
+                $outputs[$i] = $needed;
+            }
+            if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $step->mode) {
+                continue;
+            }
+            $inputs = array_diff_key($needed, $step->setColumns, $step->expressions);
+            foreach ($step->expressions as $name => $expression) {
+                if (!isset($needed[$name])) {
+                    continue;
+                }
+
+                $inputs += $expression->dependencies;
+            }
+            $needed = $inputs;
         }
 
-        $dependencies = [];
-        foreach (array_intersect_key($this->expressions, array_fill_keys($projection, true)) as $expression) {
-            $dependencies += $expression->dependencies;
-        }
-
-        return $dependencies;
+        return array_diff_key($needed, $this->mapping->keyColumnSet);
     }
 
     /**
      * @param array<string, mixed>|false $stored
      * @param list<string> $projection
-     * @return array<string,mixed>
+     * @return array<string, mixed>
      */
     public function project(array|false $stored, array $projection): array
     {
-        $key = $this->key;
-        $useStored = $this->insertsIfAbsent() && false !== $stored;
-        $creating = $this->canCreate() && (false === $stored || $this->replacesStoredRow());
-        $stored = false === $stored || $this->replacesStoredRow() ? [] : $stored;
-        $written = $useStored ? [] : $this->writtenColumns();
-        $increments = $useStored ? [] : $this->increments;
-        $expressions = $useStored ? [] : $this->expressions;
-        $expressionInput = [] === $expressions ? [] : $key->values + $stored;
-        $values = [];
-        foreach ($projection as $column) {
-            if (isset($key->values[$column])) {
-                $values[$column] = $key->values[$column];
-                continue;
-            }
-            if (array_key_exists($column, $written)) {
-                $values[$column] = $written[$column];
-            } elseif (isset($expressions[$column])) {
-                $result = $expressions[$column]->value($expressionInput, creating: $creating);
-                if ([] === $result) {
+        $row = $this->startsAbsent || false === $stored ? null : $this->key->values + $stored;
+        $outputs = [];
+        $this->dependenciesFor($projection, $outputs);
+        $implicit = [];
+        foreach ($this->steps as $i => $step) {
+            if (null === $row) {
+                if (RowUpdatePlan::MODE_UPDATE === $step->mode) {
                     continue;
                 }
-                $values[$column] = $result[0];
-            } elseif (array_key_exists($column, $stored)) {
-                $values[$column] = isset($increments[$column])
-                    ? $this->mapping->column($column)->increment($stored[$column], $increments[$column])
-                    : $stored[$column];
-            } elseif ($creating && isset($increments[$column])) {
-                $values[$column] = $this->mapping->column($column)->increment(0, $increments[$column]);
+                $implicit = $this->mapping->creationDefaults();
+                $row =
+                    $this->key->values
+                    + $step->initialValues
+                    + $step->setColumns
+                    + $step->increments
+                    + array_filter($implicit, static fn(mixed $value): bool => null !== $value);
+                continue;
             }
-        }
-
-        return $values;
-    }
-
-    public function excludeFromReconciliation(): void
-    {
-        $this->discardColumns();
-        $this->whenAbsent = RowBranch::ABSENT;
-        $this->whenPresent = RowBranch::ORIGINAL;
-        $this->locallyAbsent = true;
-    }
-
-    public function insertIfAbsent(): void
-    {
-        if (RowBranch::ORIGINAL === $this->whenPresent) {
-            // Retaining a key excluded by reconciliation leaves any stored row untouched.
-            $this->locallyAbsent = false;
-            $this->whenAbsent = RowBranch::CREATED;
-            return;
-        }
-        if ($this->isDeleted()) {
-            $this->insert();
-            return;
-        }
-        if ($this->updatesIfPresent()) {
-            $this->applyUpsert();
-        }
-        $this->defaultsOnly = true;
-    }
-
-    /** A later optional edit sees the row established by the pending insertion. */
-    public function resumeUpdates(): void
-    {
-        $this->defaultsOnly = false;
-        if ($this->insertsIfAbsent()) {
-            $this->applyUpsert();
-        }
-    }
-
-    private function keepEditsOnExistingRow(): void
-    {
-        foreach (array_keys($this->setColumns + $this->increments + $this->expressions) as $column) {
-            $this->expressions[$column] = $this->expressionFor($column)->withInitialResult([]);
-            $this->requireInsertValueIfNeeded($column);
-        }
-        $this->setColumns = [];
-        $this->increments = [];
-    }
-
-    /** @return array<string, mixed> */
-    private function initialValues(): array
-    {
-        $values = [];
-        foreach ($this->expressions as $column => $expression) {
-            $result = $expression->value($this->key->values, creating: true);
-            if ([] !== $result) {
-                $values[$column] = $result[0];
+            if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $step->mode) {
+                continue;
             }
-        }
+            $next = $step->setColumns + $row;
+            foreach ($step->increments as $name => $delta) {
+                if (!isset($outputs[$i][$name]) || !array_key_exists($name, $row)) {
+                    continue;
+                }
 
-        return $values;
-    }
-
-    public function insert(): void
-    {
-        if (RowBranch::ABSENT === $this->whenPresent) {
-            $this->createAfterDeletion();
-            return;
-        }
-
-        if (RowBranch::CREATED === $this->whenPresent && RowBranch::CONFLICT === $this->whenAbsent) {
-            throw new ConcurrencyException(sprintf(
-                'Cannot mark table "%s", row "%s" for insert because the row is already expected to exist.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
-        }
-
-        if ($this->updatesIfPresent()) {
-            $this->discardColumns();
-        } elseif ([] !== $this->expressions) {
-            $this->setColumns += $this->initialValues();
-            $this->expressions = [];
-        }
-        $this->defaultsOnly = false;
-        $this->whenAbsent = RowBranch::CREATED;
-        $this->whenPresent = RowBranch::CONFLICT;
-        $this->locallyAbsent = false;
-    }
-
-    private function createAfterDeletion(): void
-    {
-        if (RowBranch::ABSENT === $this->whenAbsent) {
-            $this->whenAbsent = RowBranch::CREATED;
-        }
-        $this->whenPresent = RowBranch::CREATED;
-    }
-
-    /** @param array<string, mixed> $values Normalized columns of a retained row. */
-    public function reconcile(array $values): void
-    {
-        $this->applyUpsert();
-        foreach ($values as $column => $value) {
-            $this->assign($column, $value);
-        }
-    }
-
-    /** @param array<string, mixed> $overwrittenColumns Columns supplied by a reconciliation. */
-    public function validateUpsert(array $overwrittenColumns = []): void
-    {
-        if (RowBranch::UPDATED === $this->whenPresent && RowBranch::CONFLICT === $this->whenAbsent) {
-            foreach (array_diff_key($this->expressions, $overwrittenColumns) as $expression) {
-                $expression->value($this->key->values, creating: true);
+                $next[$name] = $this->mapping->column($name)->increment($row[$name], $delta);
             }
-        }
-    }
-
-    public function upsert(): void
-    {
-        $this->validateUpsert();
-        $this->applyUpsert();
-    }
-
-    private function applyUpsert(): void
-    {
-        $this->defaultsOnly = false;
-        $this->locallyAbsent = false;
-        if (RowBranch::CONFLICT === $this->whenPresent) {
-            // Even a cancelled strict insertion still requires absence on a later creation.
-            $this->whenAbsent = RowBranch::CREATED;
-            return;
-        }
-        if (RowBranch::ABSENT === $this->whenPresent) {
-            $this->createAfterDeletion();
-            return;
-        }
-        if (RowBranch::CREATED === $this->whenPresent) {
-            return;
-        }
-        if ($this->updatesIfPresent()) {
-            $this->keepEditsOnExistingRow();
-        } elseif ($this->insertsIfAbsent()) {
-            // Keep the defaults on the insert side only, including during reconciliation.
-            foreach ($this->setColumns + $this->increments as $column => $value) {
-                $this->expressions[$column] = ColumnExpression::stored(
-                    $column,
-                    $this->mapping->column($column),
-                )->withInitialResult([$value]);
+            foreach ($step->expressions as $name => $expression) {
+                if (!isset($outputs[$i][$name])) {
+                    continue;
+                }
+                $value = $expression->value($row + $implicit);
+                if ([] === $value) {
+                    unset($next[$name]);
+                } else {
+                    $next[$name] = $value[0];
+                }
             }
-            $this->setColumns = [];
-            $this->increments = [];
-        }
-        $this->whenAbsent = RowBranch::CREATED;
-        $this->whenPresent = RowBranch::UPDATED;
-    }
-
-    public function delete(bool $requirePresence = true): void
-    {
-        if ($this->locallyAbsent) {
-            return;
-        }
-        $this->discardColumns();
-        if (RowBranch::CONFLICT === $this->whenPresent) {
-            // Cancel a strict insert without deleting a competing creation.
-            $this->whenAbsent = RowBranch::ABSENT;
-            $this->locallyAbsent = true;
-            return;
+            $row = $next;
         }
 
-        // A row created in this batch already satisfies a strict delete.
-        $this->whenAbsent = match ($this->whenAbsent) {
-            RowBranch::CREATED => RowBranch::ABSENT,
-            RowBranch::ABSENT => $requirePresence ? RowBranch::CONFLICT : RowBranch::ABSENT,
-            RowBranch::CONFLICT => RowBranch::CONFLICT,
-        };
-        $this->whenPresent = RowBranch::ABSENT;
-    }
-
-    private function discardColumns(): void
-    {
-        $this->defaultsOnly = false;
-        $this->requiredOnInsert = [];
-        $this->setColumns = [];
-        $this->increments = [];
-        $this->expressions = [];
-    }
-
-    public function setColumn(
-        string $column,
-        mixed $value,
-        bool $allowMissing = false,
-        ?RowCondition $when = null,
-    ): void {
-        $value = $this->mapping->normalizeWritableValue($column, $value);
-        if (null !== $when) {
-            $this->writeExpression(
-                $column,
-                ColumnExpression::literal($column, $this->mapping->column($column), $value),
-                $allowMissing,
-                $when,
-            );
-            return;
-        }
-
-        if (ColumnWriteMode::NONE !== $this->prepareColumnWrite($allowMissing)) {
-            $this->assign($column, $value);
-        }
-    }
-
-    private function requireInsertValueIfNeeded(string $column): void
-    {
-        $type = $this->mapping->column($column);
-        if (!$type->nullable && !$type->hasDefault) {
-            $this->requiredOnInsert[$column] = true;
-        }
-    }
-
-    private function assign(string $column, mixed $value): void
-    {
-        if ($this->defaultsOnly) {
-            $this->expressions[$column] = $this->expressionFor($column)->withInitialResult([$value]);
-            unset($this->setColumns[$column], $this->increments[$column]);
-            return;
-        }
-        $this->setColumns[$column] = $value;
-        unset($this->increments[$column], $this->expressions[$column]);
-    }
-
-    public function incrementColumn(
-        string $column,
-        int $delta,
-        bool $allowMissing = false,
-        ?RowCondition $when = null,
-    ): void {
-        if (!isset($this->mapping->incrementableColumnSet[$column])) {
-            $this->mapping->column($column);
-            throw new \InvalidArgumentException(sprintf(
-                'Increment requires a non-null mapped integer column outside the key, got "%s.%s".',
-                $this->mapping->table,
-                $column,
-            ));
-        }
-        if ($this->defaultsOnly || null !== $when || isset($this->expressions[$column])) {
-            $this->writeExpression($column, $this->expressionFor($column)->incrementedBy($delta), $allowMissing, $when);
-
-            return;
-        }
-
-        if (isset($this->setColumns[$column])) {
-            $this->setColumn(
-                $column,
-                $this->mapping->columns[$column]->increment($this->setColumns[$column], $delta),
-                $allowMissing,
-            );
-
-            return;
-        }
-
-        $sum = IntegerCodec::add($this->increments[$column] ?? 0, $delta);
-        if (ColumnWriteMode::NONE !== $this->prepareColumnWrite($allowMissing)) {
-            $this->increments[$column] = $sum;
-        }
-    }
-
-    /** @param 'append'|'add'|'remove' $action */
-    public function editJsonList(string $column, string $action, mixed $value, bool $allowMissing): void
-    {
-        $expression = $this->jsonExpression($column)->withListEdit($action, $value);
-        $this->writeExpression($column, $expression, $allowMissing);
-    }
-
-    public function mergeJsonObject(string $column, array|\stdClass $properties, bool $allowMissing): void
-    {
-        $expression = $this->jsonObjectExpression($column)->mergedWith($properties);
-        $this->writeExpression($column, $expression, $allowMissing, objectEdit: true);
-    }
-
-    public function incrementJsonKey(string $column, string $key, int $delta, bool $allowMissing): void
-    {
-        $expression = $this->jsonObjectExpression($column)->withIncrementedKey($key, $delta);
-        $this->writeExpression($column, $expression, $allowMissing, objectEdit: true);
-    }
-
-    private function jsonObjectExpression(string $column): ColumnExpression
-    {
-        $base = $this->jsonExpression($column);
-        if (!$this->defaultsOnly || !$this->updatesOrCreates()) {
-            return $base;
-        }
-
-        // A conflict-only edit cannot supply the initial object.
-        $initial = $base->value($this->key->values, creating: true);
-        return ColumnExpression::literal(
-            $column,
-            $this->mapping->column($column),
-            [] === $initial ? new \stdClass() : $initial[0],
-        );
-    }
-
-    private function jsonExpression(string $column): ColumnExpression
-    {
-        $type = $this->mapping->column($column);
-        if ('jsonb' !== $type->sqlType || !$type->codec instanceof JsonbCodec) {
-            throw new \InvalidArgumentException(sprintf(
-                'JSON updates require a jsonb column mapped with JsonbCodec, got "%s.%s".',
-                $this->mapping->table,
-                $column,
-            ));
-        }
-
-        return $this->expressionFor($column);
-    }
-
-    private function expressionFor(string $column): ColumnExpression
-    {
-        if (isset($this->expressions[$column])) {
-            return $this->expressions[$column];
-        }
-
-        $type = $this->mapping->column($column);
-        if (array_key_exists($column, $this->setColumns)) {
-            return ColumnExpression::literal($column, $type, $this->setColumns[$column]);
-        }
-
-        $stored = ColumnExpression::stored($column, $type);
-
-        return isset($this->increments[$column]) ? $stored->incrementedBy($this->increments[$column]) : $stored;
-    }
-
-    private function writeExpression(
-        string $column,
-        ColumnExpression $expression,
-        bool $allowMissing,
-        ?RowCondition $when = null,
-        bool $objectEdit = false,
-    ): void {
-        if (null !== $when) {
-            $condition = $when->bind($this->mapping, $this->expressionFor($when->column));
-            $expression = $this->expressionFor($column)->withConditionalValue($condition, $expression);
-        }
-
-        $mode = $this->prepareColumnWrite($allowMissing);
-        if (ColumnWriteMode::NONE === $mode) {
-            return;
-        }
-        if (ColumnWriteMode::CREATE === $mode || ColumnWriteMode::BOTH === $mode && [] === $expression->dependencies) {
-            $result = $objectEdit && ColumnWriteMode::CREATE === $mode
-                ? $expression->value([$column => new \stdClass()])
-                : $expression->value($this->key->values, creating: true);
-            if ([] !== $result) {
-                $this->assign($column, $result[0]);
+        $result = [];
+        foreach ($projection as $name) {
+            if (null === $row || !array_key_exists($name, $row)) {
+                continue;
             }
-        } else {
-            if ($objectEdit && ColumnWriteMode::BOTH === $mode) {
-                $expression->value($this->key->values, creating: true);
-            }
-            $this->expressions[$column] = $expression;
-            unset($this->setColumns[$column], $this->increments[$column]);
-        }
-        if (null !== $when) {
-            $this->requireInsertValueIfNeeded($column);
-        }
-    }
 
-    private function prepareColumnWrite(bool $allowMissing): ColumnWriteMode
-    {
-        if ($this->isDeleted()) {
-            if ($allowMissing) {
-                return ColumnWriteMode::NONE;
-            }
-            throw new ConcurrencyException(sprintf(
-                'Cannot register column updates for table "%s", row "%s" because it is already marked for delete.',
-                $this->mapping->table,
-                (string) $this->key,
-            ));
+            $result[$name] = $this->mapping->column($name)->copy($row[$name]);
         }
-
-        if ($this->updatesOrCreates()) {
-            return $this->defaultsOnly ? ColumnWriteMode::CREATE : ColumnWriteMode::BOTH;
-        }
-        if ($this->defaultsOnly) {
-            return ColumnWriteMode::NONE;
-        }
-        if ($this->canCreate()) {
-            return ColumnWriteMode::CREATE;
-        }
-        $this->whenPresent = RowBranch::UPDATED;
-        if (!$allowMissing) {
-            $this->whenAbsent = RowBranch::CONFLICT;
-        }
-
-        return ColumnWriteMode::UPDATE;
-    }
-
-    /** @param array<string, mixed> $values */
-    public function setColumns(array $values, bool $allowMissing = false): void
-    {
-        $shouldWrite = null;
-        foreach ($values as $column => $value) {
-            $value = $this->mapping->normalizeWritableValue($column, $value);
-            // Validate the first value before changing the row's write mode.
-            $shouldWrite ??= ColumnWriteMode::NONE !== $this->prepareColumnWrite($allowMissing);
-            if ($shouldWrite) {
-                $this->assign($column, $value);
-            }
-        }
-    }
-
-    public function hasPendingChanges(): bool
-    {
-        return $this->writes();
-    }
-
-    public function toPlan(): ?RowUpdatePlan
-    {
-        if (!$this->writes()) {
-            return null;
-        }
-        // A strict update checks its own affected row count. Deletes and replacements
-        // also carry the presence requirement into the deletion phase.
-        [$mode, $expectedPresence, $allowMissing] = match ($this->whenPresent) {
-            RowBranch::ORIGINAL => [RowUpdatePlan::MODE_INSERT_IF_ABSENT, null, false],
-            RowBranch::CONFLICT => [RowUpdatePlan::MODE_INSERT, RowUpdatePlan::EXPECTED_ABSENT, false],
-            RowBranch::UPDATED => match ($this->whenAbsent) {
-                RowBranch::ABSENT => [RowUpdatePlan::MODE_UPDATE, null, true],
-                RowBranch::CONFLICT => [RowUpdatePlan::MODE_UPDATE, null, false],
-                RowBranch::CREATED => [RowUpdatePlan::MODE_UPSERT, null, false],
-            },
-            RowBranch::ABSENT => RowBranch::CONFLICT === $this->whenAbsent
-                ? [RowUpdatePlan::MODE_DELETE, RowUpdatePlan::EXPECTED_PRESENT, false]
-                : [RowUpdatePlan::MODE_DELETE, null, true],
-            RowBranch::CREATED => RowBranch::CONFLICT === $this->whenAbsent
-                ? [RowUpdatePlan::MODE_REPLACE, RowUpdatePlan::EXPECTED_PRESENT, false]
-                : [RowUpdatePlan::MODE_REPLACE, null, true],
-        };
-        $values = $this->writtenColumns();
-        $increments = $this->increments;
-        if ([] !== $increments) {
-            ksort($values, SORT_STRING);
-            ksort($increments, SORT_STRING);
-        }
-
-        $initialValues = RowUpdatePlan::MODE_UPSERT === $mode ? $this->initialValues() : [];
-        if ($this->canCreate() && [] !== $this->requiredOnInsert) {
-            $column = array_key_first(array_diff_key($this->requiredOnInsert, $values, $increments, $initialValues));
-            if (null !== $column) {
-                throw new \LogicException(sprintf(
-                    'Insert into "%s" requires a value for non-null column "%s" without a default.',
-                    $this->mapping->table,
-                    $column,
-                ));
-            }
-        }
-
-        return new RowUpdatePlan(
-            key: $this->key,
-            expectedPresence: $expectedPresence,
-            mode: $mode,
-            expectedColumns: [],
-            setColumns: $values,
-            increments: $increments,
-            allowMissing: $allowMissing,
-            expressions: $this->expressions,
-            initialValues: $initialValues,
-        );
+        return $result;
     }
 }

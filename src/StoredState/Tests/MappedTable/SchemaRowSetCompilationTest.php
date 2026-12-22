@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Tests;
 
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
-use PHPUnit\Framework\TestCase;
 use Psr\Container\NotFoundExceptionInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Dumper\PhpDumper;
 use Ultra\MappedTable\BatchedRowMapping;
 use Ultra\MappedTable\BatchedRowSet;
+use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\InMemoryMappedTableAdapter;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MappedTable\InMemoryRowSetContainer;
@@ -23,12 +25,16 @@ use Ultra\MappedTable\OptimisticRowSet;
 use Ultra\MappedTable\PostgresMappedTableAdapter;
 use Ultra\MappedTable\RowMappings;
 use Ultra\MappedTable\Symfony\MappedTableExtension;
+use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\Attribute\DefineSchema;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\ScalarCodec;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
 use Ultra\Schema\ForeignKeyDefinition;
+use Ultra\Schema\IndexDefinition;
+use Ultra\Schema\PostgresPolicyDefinition;
+use Ultra\Schema\RowLevelSecurity;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SqlType;
 use Ultra\Schema\Symfony\SchemaExtension;
@@ -36,7 +42,7 @@ use Ultra\Schema\TableDefinition;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
-final class SchemaRowSetCompilationTest extends TestCase
+final class SchemaRowSetCompilationTest extends RowSetTestCase
 {
     public function test_manual_compilation_requires_an_explicit_mapping(): void
     {
@@ -83,6 +89,117 @@ final class SchemaRowSetCompilationTest extends TestCase
         $first->insert()->setColumn('entry_name', 'Workshop');
         self::assertSame(['entry_name' => 'Workshop'], $first->get(['entry_name']));
         self::assertNull($factory()->withKey(7)->get());
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, bool}> */
+    public static function mergeEligibility(): iterable
+    {
+        $reference = ['source' => new ForeignKeyDefinition('stock', ['units' => 'id'])];
+        $constraint = new ColumnDefinition('units', type: 'integer', constraints: ['CHECK (units <> 1)']);
+        $partial = new IndexDefinition('qty', columns: ['units'], predicate: 'quantity > 0');
+        $raw = new IndexDefinition('qty', rawSql: 'CREATE INDEX qty ON stock ((1 / quantity))');
+        yield 'default' => [[], true];
+        yield 'ordinary index' => [['indexes' => [new IndexDefinition('qty', columns: ['units'])]], true];
+        yield 'immutable scope reference' => [
+            [
+                'attributes' => [new BatchedRowMapping(scope: ['quantity'])],
+                'foreignKeys' => $reference,
+            ],
+            true,
+        ];
+        yield 'mutable reference' => [['foreignKeys' => $reference], false];
+        yield 'writable primary key' => [['attributes' => [new BatchedRowMapping(key: ['units'])]], false];
+        yield 'column constraint' => [['columns' => [new ColumnDefinition('id', type: 'integer'), $constraint]], false];
+        yield 'table constraint' => [['checks' => ['qty' => 'quantity <> 1']], false];
+        yield 'unique index' => [['indexes' => [new IndexDefinition('qty', columns: ['units'], unique: true)]], false];
+        yield 'raw index' => [['indexes' => [$raw]], false];
+        yield 'partial index' => [['indexes' => [$partial]], false];
+        yield 'row security' => [['rowLevelSecurity' => RowLevelSecurity::Enabled], false];
+        yield 'policy' => [['policies' => ['visible' => new PostgresPolicyDefinition(using: 'quantity > 0')]], false];
+        yield 'opt out' => [['attributes' => [new BatchedRowMapping(mergeWrites: false)]], false];
+        yield 'optimistic' => [['attributes' => [new OptimisticRowMapping()]], false];
+    }
+
+    /** @param array<string, mixed> $options */
+    #[DataProvider('mergeEligibility')]
+    public function test_compilation_preserves_intermediate_writes_when_the_schema_requires_them(
+        array $options,
+        bool $mergeWrites,
+    ): void {
+        $table = new TableDefinition(
+            'stock',
+            ...$options
+            + [
+                'columns' => [
+                    new ColumnDefinition('id', type: 'integer'),
+                    new ColumnDefinition('units', 'quantity', 'integer'),
+                ],
+                'primaryKey' => ['id'],
+                'attributes' => [new BatchedRowMapping()],
+            ],
+        );
+        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+        $rows = $adapter->compileRowSet($table)();
+        self::assertSame($mergeWrites, $rows->mappingForCoordination()->mergeWrites);
+    }
+
+    public function test_a_later_assignment_cannot_hide_a_text_index_entry_too_large_for_postgres(): void
+    {
+        $fixture = $this->fixture('postgres');
+        $fixture->connection()->executeStatement('CREATE INDEX ON ' . $fixture->tableName . ' (status)');
+        $fixture->seed(['id' => 'a', 'status' => 'old']);
+        $rows = $fixture->adapter->compileRowSet(
+            new TableDefinition(
+                $fixture->tableName,
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('state', 'status', 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+                indexes: [new IndexDefinition('state_idx', columns: ['state'])],
+                attributes: [new BatchedRowMapping()],
+            ),
+        )();
+        $row = $rows->withKey('a');
+        $row->update(['status' => base64_encode(random_bytes(4_000))]);
+        $row->update(['status' => 'done']);
+        self::assertCount(2, $rows->updatePlan()->ordered);
+
+        try {
+            $fixture->flush($rows);
+            self::fail('PostgreSQL must reject the oversized first index entry.');
+        } catch (DriverException $exception) {
+            self::assertSame('54000', $exception->getSQLState());
+            self::assertSame(['status' => 'old'], $fixture->stored('a', ['status']));
+        }
+    }
+
+    #[TestWith([true], 'declared check')]
+    #[TestWith([false], 'external check with merging disabled')]
+    public function test_postgres_checks_the_intermediate_total_of_consecutive_updates(bool $declared): void
+    {
+        $units = new ColumnDefinition('units', type: 'integer');
+        $fixture = $this->fixture('postgres', columnTypes: ['units' => $units]);
+        $fixture->connection()->executeStatement('ALTER TABLE ' . $fixture->tableName . ' ADD CHECK (units <> 1)');
+        $fixture->seed(['id' => 'a', 'units' => 0]);
+        $rows = $fixture->adapter->compileRowSet(new TableDefinition(
+            $fixture->tableName,
+            columns: [new ColumnDefinition('id', type: 'text'), $units],
+            primaryKey: ['id'],
+            checks: $declared ? ['forbidden' => 'units <> 1'] : [],
+            attributes: [new BatchedRowMapping(singleWriter: true, mergeWrites: $declared)],
+        ))();
+        $row = $rows->withKey('a');
+        $row->update(['units' => new Increment(1)]);
+        $row->update(['units' => new Increment(1)]);
+
+        try {
+            $fixture->flush($rows);
+            self::fail('PostgreSQL must reject the first update even though the final total would pass.');
+        } catch (DriverException $exception) {
+            self::assertSame('23514', $exception->getSQLState());
+            self::assertSame(['units' => 0], $fixture->stored('a', ['units']));
+        }
     }
 
     public function test_dumped_container_uses_physical_names_the_inferred_key_and_all_declared_columns(): void
@@ -268,7 +385,10 @@ final class SchemaRowSetCompilationTest extends TestCase
         }
         new MappedTableUnitOfWork($rows, $adapter);
 
-        self::assertEqualsCanonicalizing(['test.roots', 'test.parents', 'test.children'], array_keys($rows));
+        self::assertEqualsCanonicalizing(
+            ['test.roots', 'test.parents', 'test.children', 'test.counters'],
+            array_keys($rows),
+        );
 
         $container = new InMemoryRowSetContainer($rows);
         self::assertTrue($container->has('test.children'));
@@ -287,7 +407,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $unit = $container->get('public.' . MappedTableUnitOfWork::class);
         self::assertInstanceOf(BatchedRowSet::class, $children);
         self::assertInstanceOf(OptimisticRowSet::class, $parents);
-        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insertIfAbsent()->setColumn('child_id', 7);
+        $children->withKey(['root' => 1, 'parent' => 2, 'id' => 3])->insertIfAbsent(['child_id' => 7]);
         $parents->withKey(['root' => 1, 'id' => 2])->insert();
         $roots->withKey(1)->insert();
         $database->transactional($unit->flush(...));
@@ -296,6 +416,20 @@ final class SchemaRowSetCompilationTest extends TestCase
         self::assertSame(1, $parents->rowsForOwner(['root' => 1])[0]->key->value('root'));
         self::assertSame(3, $children->rowsForOwner(['root' => 1, 'parent' => 2])[0]->key->value('id'));
         self::assertFalse($container->has('test.entries'));
+    }
+
+    public function test_symfony_keeps_immutable_owner_references_eligible_for_merging(): void
+    {
+        [$container] = self::compiledCollections();
+        $counters = $container->get('public.test.counters');
+        $row = $counters->withKey(['root_id' => 1, 'id' => 2]);
+        $row->update(['units' => new Increment(1)]);
+        $row->update(['units' => new Increment(1)]);
+
+        self::assertCount(1, $counters->updatePlan()->rowUpdates);
+        self::assertSame(['units' => 2], $counters->updatePlan()->rowUpdates[0]->increments);
+        // The explicit key of the other collection leaves its primary key writable.
+        self::assertFalse($container->get('public.test.children')->mappingForCoordination()->mergeWrites);
     }
 
     public function test_an_uninitialized_child_still_protects_its_parent_from_replacement(): void
@@ -387,6 +521,7 @@ final class SchemaRowSetCompilationTest extends TestCase
         $container = self::container(MappedCollectionsSchema::class);
         foreach ([
             'test.children',
+            'test.counters',
             'test.parents',
             'test.roots',
             MappedTableUnitOfWork::class,
@@ -481,6 +616,17 @@ final class MappedCollectionsSchema
                     singleWriter: true,
                     key: ['root', 'parent', 'id'],
                 )],
+            ),
+            new TableDefinition(
+                'test.counters',
+                columns: [
+                    new ColumnDefinition('root', 'root_id', ColumnType::Int32),
+                    new ColumnDefinition('id', type: ColumnType::Int32),
+                    new ColumnDefinition('units', type: ColumnType::Int32),
+                ],
+                primaryKey: ['root', 'id'],
+                foreignKeys: ['root_reference' => new ForeignKeyDefinition('test.roots', ['root' => 'id'])],
+                attributes: [new BatchedRowMapping(owner: 'root_reference')],
             ),
         ]);
     }

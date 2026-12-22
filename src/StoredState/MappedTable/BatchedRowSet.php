@@ -5,29 +5,38 @@ declare(strict_types=1);
 namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Buffer\BatchedRowUpdate;
+use Ultra\MappedTable\Plan\BatchedWrite;
+use Ultra\MappedTable\Plan\BatchedWriteMerger;
+use Ultra\MappedTable\Plan\RowMembershipPlan;
+use Ultra\MappedTable\Plan\RowSetUpdatePlan;
+use Ultra\MappedTable\Plan\RowUpdatePlan;
 
 final class BatchedRowSet
 {
     /** @use RowSetOperations<BatchedRowUpdate> */
     use RowSetOperations {
         clear as private clearRows;
-        applyReconciledRows as private publishReconciledRows;
-        storedOwnerRows as private readStoredOwnerRows;
     }
+
+    /** @var list<RowUpdatePlan|RowMembershipPlan> */
+    private array $journal = [];
+
+    /** @var array<string, int> Journal positions in the current run of independent increments. */
+    private array $incrementSlots = [];
 
     public function clear(): void
     {
         $this->clearRows();
-        $this->conditionalKeys = [];
+        $this->journal = [];
+        $this->incrementSlots = [];
     }
 
-    /** @var array<string, true> Keys with conditional dependencies to check at the next owner read. */
-    private array $conditionalKeys = [];
+    public function hasPendingChanges(): bool
+    {
+        return [] !== $this->journal;
+    }
 
-    /**
-     * Resolve a single-column mapped key or a complete named key through the column codecs.
-     * @param array<string, mixed> $scope Physical column names and values shared by this row handle.
-     */
+    /** @param array<string, mixed> $scope */
     public function withKey(mixed $key, array $scope = []): BatchedRowHandle
     {
         $key = [] === $scope ? $this->normalizeKey($key) : $this->scopedKey($key, $this->mapping->scope($scope));
@@ -35,58 +44,119 @@ final class BatchedRowSet
         return new BatchedRowHandle($this, $key, $this->generation);
     }
 
-    /** @internal */
-    public function updateForHandle(MappedKey $key, string $fingerprint, int $generation): BatchedRowUpdate
-    {
-        $this->assertHandleGeneration($generation);
-        if (null !== $this->scopedWriters) {
-            $this->claimWrite($key, $fingerprint);
-        }
-
-        return $this->updates[$fingerprint] ??= $this->newUpdate($key);
-    }
-
-    /** @internal Publish a validated optional edit. */
-    public function acceptOptionalUpdate(BatchedRowUpdate $update): void
-    {
-        $this->updates[$update->key->fingerprint()] = $update;
-    }
-
-    /** @internal */
-    public function trackConditionalUpdate(BatchedRowUpdate $update): void
-    {
-        if ([] !== $this->mapping->ownerColumns && [] !== $update->expressions()) {
-            $this->conditionalKeys[$update->key->fingerprint()] = true;
-        }
-    }
-
     /**
-     * Validate creation expressions before changing any of the retained rows.
-     * @param array<string, MappedKey> $keys
-     * @param array<string, array<string, mixed>> $columns
+     * @internal
+     * @param array<string, mixed>|RowChanges $values
+     * @param array<string, mixed> $onInsert
      */
-    private function applyReconciledRows(array $keys, array $columns): void
+    public function submit(
+        MappedKey $key,
+        int $generation,
+        string $mode,
+        array|RowChanges $values,
+        array $onInsert = [],
+    ): void {
+        $this->assertHandleGeneration($generation);
+        if (
+            RowUpdatePlan::MODE_UPDATE === $mode
+            && ([] === $values || $values instanceof RowChanges && $values->isEmpty())
+        ) {
+            return;
+        }
+        $step = new BatchedWrite($this->mapping)->compile($key, $mode, $values, $onInsert);
+        if (null !== $this->scopedWriters) {
+            $this->claimWrite($key, $key->fingerprint());
+        }
+        $this->append($step);
+    }
+
+    private function append(RowUpdatePlan $step): void
     {
-        if ([] !== $this->updates) {
-            foreach ($columns as $fingerprint => $values) {
-                ($this->updates[$fingerprint] ?? null)?->validateUpsert($values);
+        $id = $step->key->fingerprint();
+        if ($this->mapping->mergeWrites) {
+            $last = count($this->journal) - 1;
+            $prior = $this->journal[$last] ?? null;
+            $independent = BatchedWriteMerger::independent($step, $this->mapping);
+            if (!$independent || !$prior instanceof RowUpdatePlan || $prior->mode !== $step->mode) {
+                $this->incrementSlots = [];
+            }
+
+            $position = $this->incrementSlots[$id] ?? $last;
+            $previous = $this->journal[$position] ?? null;
+            if ($previous instanceof RowUpdatePlan && $previous->key->values === $step->key->values) {
+                $merged = BatchedWriteMerger::merge($previous, $step, $this->mapping);
+                if (null !== $merged) {
+                    $this->journal[$position] = $merged;
+                    $this->updates[$id]->replaceLast($merged);
+                    return;
+                }
+            }
+            if ($independent) {
+                $this->incrementSlots[$id] = $last + 1;
             }
         }
-        $this->publishReconciledRows($keys, $columns);
+        $this->updates[$id] ??= $this->newUpdate($step->key);
+        $this->updates[$id]->append($step);
+        $this->journal[] = $step;
     }
 
     private function newUpdate(MappedKey $key): BatchedRowUpdate
     {
-        if ([] === $this->memberships) {
-            return new BatchedRowUpdate($key, $this->mapping);
-        }
-        $reconciled = $this->membershipFor($key)?->reconciled;
+        $keys = [] === $this->memberships ? null : $this->membershipFor($key)?->reconciled;
+        return new BatchedRowUpdate($key, $this->mapping, null !== $keys && !isset($keys[$key->fingerprint()]));
+    }
 
-        return new BatchedRowUpdate(
-            $key,
-            $this->mapping,
-            locallyAbsent: null !== $reconciled && !isset($reconciled[$key->fingerprint()]),
-        );
+    /** @param iterable<MappedRow> $rows */
+    private function reconcile(?MappedKey $owner, iterable $rows): void
+    {
+        $keys = [];
+        $steps = [];
+        foreach ($rows as $row) {
+            $key = $this->normalizeKey($row->key);
+            if (!$this->belongsTo($key, $owner)) {
+                throw new \InvalidArgumentException('Mapped row key does not belong to the declared owner.');
+            }
+            $keys[$key->fingerprint()] = $key;
+            $steps[] = new BatchedWrite($this->mapping)->compile($key, RowUpdatePlan::MODE_UPSERT, $row->columns);
+        }
+        if (null !== $this->scopedWriters) {
+            foreach ($keys as $fingerprint => $key) {
+                $this->claimWrite($key, $fingerprint);
+            }
+        }
+        $this->incrementSlots = [];
+        $this->journal[] = new RowMembershipPlan($owner, null, [], array_values($keys));
+        foreach ($this->updates as $id => $update) {
+            if (isset($keys[$id]) || !$this->belongsTo($update->key, $owner)) {
+                continue;
+            }
+
+            $update->excludeFromReconciliation();
+        }
+        // A newly mentioned key may have been excluded by a previous reconciliation.
+        foreach ($steps as $step) {
+            $this->append($step);
+        }
+        $this->membership($owner)->reconciled = $keys;
+    }
+
+    public function updatePlan(): RowSetUpdatePlan
+    {
+        $rows = [];
+        $memberships = [];
+        $journal = $this->journal;
+        foreach ($journal as $index => $entry) {
+            if ($entry instanceof RowUpdatePlan) {
+                $row = $entry->detached($this->mapping);
+                if ($row !== $entry) {
+                    $journal[$index] = $row;
+                }
+                $rows[] = $row;
+            } else {
+                $memberships[] = $entry;
+            }
+        }
+        return new RowSetUpdatePlan($rows, $memberships, ordered: $journal);
     }
 
     /**
@@ -105,36 +175,18 @@ final class BatchedRowSet
      */
     private function storedOwnerRows(MappedKey $owner, array $projection): array
     {
-        $selected = [] === $projection ? $this->mapping->keyColumns : $projection;
-        if ([] !== $projection && [] !== $this->conditionalKeys) {
-            $selected = $this->withDependencies($projection, $this->conditionalDependenciesForOwner(
-                $owner,
-                $projection,
-            ));
+        if ($this->canReadOwnerFromBuffer($owner, $projection)) {
+            return [];
         }
-
-        return $this->readStoredOwnerRows($owner, $selected);
-    }
-
-    /**
-     * @param list<string> $projection
-     * @return array<string, true>
-     */
-    private function conditionalDependenciesForOwner(MappedKey $owner, array $projection): array
-    {
-        $dependencies = [];
-        foreach ($this->conditionalKeys as $fingerprint => $_) {
-            $update = $this->updates[$fingerprint];
-            if ([] === $update->expressions()) {
-                unset($this->conditionalKeys[$fingerprint]);
+        $sources = [];
+        foreach ($this->updates as $update) {
+            if ($update->isDeleted() || !$this->belongsTo($update->key, $owner)) {
                 continue;
             }
-            $sources = $update->dependenciesFor($projection);
-            if ([] !== $sources && $this->belongsTo($update->key, $owner)) {
-                $dependencies += $sources;
-            }
-        }
 
-        return $dependencies;
+            $sources += $update->dependenciesFor($projection);
+        }
+        $selected = [] === $projection ? $this->mapping->keyColumns : $projection;
+        return $this->adapter->rows($this->mapping->table, $this->withDependencies($selected, $sources), $owner);
     }
 }

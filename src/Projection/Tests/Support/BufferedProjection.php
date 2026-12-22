@@ -59,11 +59,10 @@ final class BufferedProjection implements UnitOfWorkParticipant
     #[ProjectionHandler]
     public function apply(RunnerCourseCreated $event): void
     {
-        $this->courses->withKey($event->courseId)->insert()->setColumn('name', $event->name);
+        $this->courses->withKey($event->courseId)->insert(['name' => $event->name]);
         $this->index
             ->withKey($event->courseId)
-            ->insert()
-            ->setColumn('name', 'buffer' === $this->failAt ? 'rejected' : $event->name);
+            ->insert(['name' => 'buffer' === $this->failAt ? 'rejected' : $event->name]);
         $this->failIf('apply');
     }
 

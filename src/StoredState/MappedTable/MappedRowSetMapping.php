@@ -25,6 +25,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
         ?MappedRowSetOwner $owner = null,
         array $scope = [],
         array $foreignKeyTargets = [],
+        bool $mergeWrites = false,
     ) {
         if ('' === $table) {
             throw new \InvalidArgumentException('A mapped table name cannot be empty.');
@@ -113,6 +114,7 @@ final readonly class MappedRowSetMapping extends MappedRowSetMetadata
             array_fill_keys($scope, true),
             [] === $scope ? $keyColumns : array_values(array_diff($keyColumns, $scope)),
             $incrementable,
+            $mergeWrites,
         );
     }
 }

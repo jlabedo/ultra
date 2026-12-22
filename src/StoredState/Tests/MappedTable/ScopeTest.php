@@ -88,8 +88,10 @@ final class ScopeTest extends RowSetTestCase
     }
 
     #[DataProvider('writes')]
-    public function test_wrong_scope_fails_atomically(string $backend, string $mode): void
-    {
+    public function test_wrong_scope_skips_updates_and_deletes_and_rejects_creations_atomically(
+        string $backend,
+        string $mode,
+    ): void {
         $fixture = $this->fixture(
             $backend,
             columnTypes: ['tenant' => new ColumnDefinition('tenant', type: 'text')],
@@ -99,16 +101,21 @@ final class ScopeTest extends RowSetTestCase
         $rows = $fixture->newRows(scope: ['tenant']);
         $handle = $rows->withKey('x', self::B);
         if ('batch' === $mode) {
-            $rows->withKey('w', self::B)->upsert()->setColumn('status', 'bad');
+            $rows->withKey('w', self::B)->upsert(['status' => 'bad']);
         }
         match ($mode) {
             'delete' => $handle->delete(),
             'insert' => $handle->insert(),
-            'insertIfAbsent' => $handle->insertIfAbsent()->setColumn('status', 'bad'),
-            'update' => $handle->setColumn('status', 'bad'),
+            'insertIfAbsent' => $handle->insertIfAbsent(['status' => 'bad']),
+            'update' => $handle->update(['status' => 'bad']),
             'keyOnly' => $handle->upsert(),
-            default => $handle->upsert()->setColumn('status', 'bad'),
+            default => $handle->upsert(['status' => 'bad']),
         };
+        if (in_array($mode, ['update', 'delete'], true)) {
+            $fixture->flush($rows);
+            static::assertSame(['tenant' => 'a', 'status' => 'ok'], $fixture->stored('x', ['tenant', 'status']));
+            return;
+        }
         try {
             $fixture->flush($rows);
             static::fail('A conflicting write must fail.');

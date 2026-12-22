@@ -11,6 +11,7 @@ use Ultra\Schema\JsonNull;
 /** @internal Column metadata and value semantics for a compiled row set. */
 final readonly class MappedColumn
 {
+    public bool $hasDefault;
     public ?string $type;
     public ?string $keyType;
 
@@ -20,8 +21,10 @@ final readonly class MappedColumn
         public ColumnCodec|string $codec,
         public string $sqlType,
         public bool $hasExplicitCollation = false,
-        public bool $hasDefault = false,
+        public ?string $defaultExpression = null,
+        public bool $indexed = false,
     ) {
+        $this->hasDefault = null !== $defaultExpression;
         $this->type = $codec::representation();
         $this->keyType = $codec::supportsKeys() ? $this->type : null;
         if (null !== $this->keyType && !in_array($this->keyType, ['int', 'string'], true)) {

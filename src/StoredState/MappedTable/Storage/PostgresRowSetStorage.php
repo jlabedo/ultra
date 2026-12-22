@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ultra\MappedTable\Storage;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Ultra\MappedTable\MappedKey;
 use Ultra\MappedTable\MappedRow;
 use Ultra\MappedTable\MappedRowSetMetadata;
@@ -255,9 +256,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             return;
         }
 
+        $statement = null;
         foreach ($this->writeBatches($writes) as [$batch, $expressions]) {
             if (1 === count($batch)) {
-                $this->flushOne($batch[0]);
+                $statement ??= new PostgresWriteStatement($this->connection);
+                $this->flushOne($batch[0], $statement);
                 continue;
             }
 
@@ -332,14 +335,17 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         );
     }
 
-    private function flushOne(RowUpdatePlan $update): void
+    private function flushOne(RowUpdatePlan $update, ?PostgresWriteStatement $statement = null): void
     {
         match ($update->mode) {
-            RowUpdatePlan::MODE_DELETE => $this->flushDelete($update),
+            RowUpdatePlan::MODE_DELETE => $this->flushDelete($update, $statement),
             RowUpdatePlan::MODE_INSERT => $this->flushInsert($update),
             RowUpdatePlan::MODE_REPLACE => $this->flushReplace($update),
-            RowUpdatePlan::MODE_INSERT_IF_ABSENT, RowUpdatePlan::MODE_UPSERT => $this->flushUpsert([$update]),
-            RowUpdatePlan::MODE_UPDATE => $this->flushUpdate($update),
+            RowUpdatePlan::MODE_INSERT_IF_ABSENT, RowUpdatePlan::MODE_UPSERT => $this->flushUpsert(
+                [$update],
+                $statement,
+            ),
+            RowUpdatePlan::MODE_UPDATE => $this->flushUpdate($update, $statement),
             default => throw new \LogicException(sprintf('Unsupported row update mode "%s".', $update->mode)),
         };
     }
@@ -350,35 +356,9 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
      */
     private function writeBatches(array $updates): iterable
     {
-        if (RowWriteMode::SingleWriter !== $this->mapping->writeMode) {
-            yield from $this->groupConsecutive($updates);
-
-            return;
-        }
-
-        $groups = [];
-        $compiled = [];
-        foreach ($updates as $update) {
-            $expressions = null;
-            if ($this->hasUpdateExpressions($update)) {
-                $expressions = $this->compileUpdateExpressions($update);
-                $compiled[$update->key->fingerprint()] = $expressions;
-            }
-            $groups[$this->batchKey($update, $expressions)][] = $update;
-        }
-        foreach ($groups as $group) {
-            yield from $this->groupConsecutive($group, $compiled);
-        }
-    }
-
-    /**
-     * @param list<RowUpdatePlan> $updates
-     * @param array<string, PostgresUpdateExpressions>|null $compiled Expressions for pre-grouped single-writer plans.
-     * @return iterable<array{list<RowUpdatePlan>, list<PostgresUpdateExpressions>}>
-     */
-    private function groupConsecutive(array $updates, ?array $compiled = null): iterable
-    {
-        $alreadyGrouped = null !== $compiled;
+        // A VALUES join must not supply two candidates for the same physical row.
+        // Keep different scopes of a key separate and never sort past a prior command.
+        $seen = [];
         $keyCount = count($this->keyColumns);
         $currentKey = null;
         $current = [];
@@ -395,8 +375,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $hasExpressions
                 && (
                     !$updateBatch
-                    || !$alreadyGrouped
-                    && [] === $currentExpressions
+                    || [] === $currentExpressions
                     && !$this->hasUpdateExpressions($updates[$index + 1] ?? null)
                 )
             ) {
@@ -410,22 +389,18 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 continue;
             }
 
-            $expressions = match (true) {
-                !$hasExpressions => null,
-                null !== $compiled => $compiled[$update->key->fingerprint()],
-                default => $this->compileUpdateExpressions($update),
-            };
+            $expressions = $hasExpressions ? $this->compileUpdateExpressions($update) : null;
             $increments = [] !== $update->increments;
             $delete = RowUpdatePlan::MODE_DELETE === $update->mode;
             $replace = RowUpdatePlan::MODE_REPLACE === $update->mode;
             $conditionalDelete = ($delete || $replace) && [] !== $update->expectedColumns;
             $insertColumns = RowUpdatePlan::MODE_INSERT === $update->mode
-                ? [...array_keys($update->setColumns), ...array_keys($update->increments)]
+                ? array_keys($update->setColumns + $update->increments + $update->initialValues)
                 : null;
-            if ($alreadyGrouped && null !== $insertColumns) {
+            if (RowWriteMode::SingleWriter === $this->mapping->writeMode && null !== $insertColumns) {
                 sort($insertColumns, SORT_STRING);
             }
-            $columnsWritten = count($update->setColumns) + count($update->increments);
+            $columnsWritten = count($update->setColumns) + count($update->increments) + count($update->initialValues);
             $paramsForRow = match (true) {
                 null !== $insertColumns,
                 RowUpdatePlan::MODE_INSERT_IF_ABSENT === $update->mode,
@@ -435,9 +410,11 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                 $replace => $keyCount + max($columnsWritten, count($update->expectedColumns)),
                 default => 0,
             };
-            $key = $alreadyGrouped ? '' : $this->batchKey($update, $expressions);
+            $key = $this->batchKey($update, $expressions);
+            $identity = $this->mapping->withoutScope($update->key)->fingerprint();
             if (
                 $key !== $currentKey
+                || isset($seen[$identity])
                 || count($current) >= $limit
                 || $conditionalDelete && count($current) >= self::MAX_CONDITIONAL_BATCH_ROWS
                 || ($boundParams + $paramsForRow) > self::MAX_PARAMETERS
@@ -449,6 +426,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     yield [$current, $currentExpressions];
                 }
                 $currentKey = $key;
+                $seen = [];
                 $current = [];
                 $currentExpressions = [];
                 $limit = PHP_INT_MAX;
@@ -468,6 +446,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
                     }
                 }
             }
+            $seen[$identity] = true;
             $current[] = $update;
             if (null !== $expressions) {
                 $currentExpressions[] = $expressions;
@@ -499,14 +478,16 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
 
         $assigned = array_keys($update->setColumns);
         $incremented = array_keys($update->increments);
+        $initial = array_keys($update->initialValues);
         // The delete half of a replacement uses its own predicates for each row.
         $expected = RowUpdatePlan::MODE_UPDATE === $update->mode ? array_keys($update->expectedColumns) : [];
         if (RowWriteMode::SingleWriter === $this->mapping->writeMode) {
             sort($assigned, SORT_STRING);
             sort($incremented, SORT_STRING);
+            sort($initial, SORT_STRING);
         }
 
-        $key = [$update->mode, $update->allowMissing, $assigned, $incremented, $expected];
+        $key = [$update->mode, $update->allowMissing, $assigned, $incremented, $expected, $initial];
         if (null !== $expressions) {
             $key[] = [$expressions->assignments, $expressions->placeholders];
         }
@@ -573,12 +554,14 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             ...$this->keyColumns,
             ...array_keys($first->setColumns),
             ...array_keys($first->increments),
+            ...array_keys($first->initialValues),
         ], true);
         if (RowUpdatePlan::MODE_INSERT === $first->mode) {
             foreach ($updates as $update) {
                 $columnSet += array_fill_keys([
                     ...array_keys($update->setColumns),
                     ...array_keys($update->increments),
+                    ...array_keys($update->initialValues),
                 ], true);
             }
         }
@@ -607,21 +590,44 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $tuples[] = '(' . implode(', ', $placeholders) . ')';
         }
+        $this->insert($columns, $tuples, $params, count($updates));
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param list<string> $tuples
+     * @param list<mixed> $params
+     */
+    private function insert(array $columns, array $tuples, array $params, int $count): void
+    {
+        $sql = sprintf(
+            'INSERT INTO %s (%s) VALUES %s',
+            $this->sql->table,
+            implode(', ', array_map($this->quoteColumn(...), $columns)),
+            implode(', ', $tuples),
+        );
+        if (!$this->mapping->writeMode->isOptimistic()) {
+            // DO NOTHING would hide an earlier duplicate if a later candidate is invalid.
+            try {
+                $this->connection->executeStatement($sql, $params);
+            } catch (UniqueConstraintViolationException $e) {
+                throw new ConcurrencyException(
+                    sprintf('Insert failed for table "%s": duplicate key.', $this->tableName),
+                    previous: $e,
+                );
+            }
+            return;
+        }
+
         $affected = $this->connection->executeStatement(
-            sprintf(
-                'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) DO NOTHING',
-                $this->sql->table,
-                implode(', ', array_map($this->quoteColumn(...), $columns)),
-                implode(', ', $tuples),
-                $this->sql->conflictKey,
-            ),
+            $sql . ' ON CONFLICT (' . $this->sql->conflictKey . ') DO NOTHING',
             $params,
         );
-        if ($affected !== count($updates)) {
+        if ($affected !== $count) {
             throw new ConcurrencyException(sprintf(
-                'Batch insert failed for table "%s": %d rows already existed.',
+                'Insert failed for table "%s": %d rows already existed.',
                 $this->tableName,
-                count($updates) - $affected,
+                $count - $affected,
             ));
         }
     }
@@ -634,7 +640,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     }
 
     /** @param list<RowUpdatePlan> $updates */
-    private function flushUpsert(array $updates): void
+    private function flushUpsert(array $updates, ?PostgresWriteStatement $statement = null): void
     {
         $first = $updates[0];
         [$columns, $params] = $this->insertValues($first);
@@ -668,7 +674,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             }
             $action .= ' WHERE ' . $this->sql->scopePredicate;
         }
-        $affected = $this->connection->executeStatement(
+        $affected = ($statement ?? $this->connection)->executeStatement(
             sprintf(
                 'INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s) %s',
                 $this->sql->table
@@ -1016,10 +1022,10 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         }
     }
 
-    private function flushDelete(RowUpdatePlan $update): void
+    private function flushDelete(RowUpdatePlan $update, ?PostgresWriteStatement $statement = null): void
     {
         [$where, $params] = $this->conditionalWhere($update);
-        $affected = $this->connection->executeStatement(
+        $affected = ($statement ?? $this->connection)->executeStatement(
             sprintf('DELETE FROM %s WHERE %s', $this->sql->table, implode(' AND ', $where)),
             $params,
         );
@@ -1032,20 +1038,8 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     private function flushInsert(RowUpdatePlan $update): void
     {
         [$columns, $params] = $this->insertValues($update);
-        $affected = $this->connection->executeStatement(
-            sprintf(
-                'INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING',
-                $this->sql->table,
-                implode(', ', array_map($this->quoteColumn(...), $columns)),
-                implode(', ', array_fill(0, count($columns), '?')),
-                $this->sql->conflictKey,
-            ),
-            $params,
-        );
-
-        if (1 !== $affected) {
-            throw $this->concurrency('Insert failed because the row already exists', $update);
-        }
+        $tuple = '(' . implode(', ', array_fill(0, count($columns), '?')) . ')';
+        $this->insert($columns, [$tuple], $params, 1);
     }
 
     private function flushReplace(RowUpdatePlan $update): void
@@ -1054,7 +1048,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $this->flushInsert($update);
     }
 
-    private function flushUpdate(RowUpdatePlan $update): void
+    private function flushUpdate(RowUpdatePlan $update, ?PostgresWriteStatement $statement = null): void
     {
         $set = [];
         $params = [];
@@ -1073,7 +1067,7 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         [$where, $whereParams] = $this->conditionalWhere($update);
         array_push($params, ...$whereParams);
 
-        $affected = $this->connection->executeStatement(
+        $affected = ($statement ?? $this->connection)->executeStatement(
             sprintf('UPDATE %s SET %s WHERE %s', $this->sql->table, implode(', ', $set), implode(' AND ', $where)),
             $params,
         );

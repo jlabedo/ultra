@@ -4,19 +4,25 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable\Plan;
 
+use Ultra\MappedTable\Column;
+use Ultra\MappedTable\ColumnOperation;
 use Ultra\MappedTable\MappedColumn;
+use Ultra\MappedTable\MappedRowSetMetadata;
+use Ultra\MappedTable\PostgresExpression;
 use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\TextCodec;
 
 /**
  * @internal An immutable expression over the stored row.
  *
  * @phpstan-type Operation array{kind: 'stored'}|array{kind: 'literal', value: mixed}
- *     |array{kind: 'initial', base: self, initial: array{}|array{mixed}}
- *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
+ *     |array{kind: 'increment', base: self, range: IncrementRange, sqlType: 'integer'|'bigint'}
  *     |array{kind: 'jsonList', base: self, action: 'append'|'add'|'remove', item: mixed}
  *     |array{kind: 'jsonMerge', base: self, properties: array<array-key, mixed>}
  *     |array{kind: 'jsonIncrement', base: self, key: string, delta: int}
- *     |array{kind: 'comparison', operand: self, value: mixed, atLeast: bool}
+ *     |array{kind: 'copy', source: self}
+ *     |array{kind: 'application', methods: ColumnOperationMethods, operands: list<self>, sql: PostgresExpression}
+ *     |array{kind: 'comparison', operand: self, expected: self, atLeast: bool}
  *     |array{kind: 'conditional', condition: self, ifTrue: self, otherwise: self}
  */
 final readonly class ColumnExpression
@@ -37,18 +43,17 @@ final readonly class ColumnExpression
         return new self($column, $type, [$column => true], ['kind' => 'stored']);
     }
 
-    /**
-     * Retain the preceding expression on conflict. An empty result omits the column on insert.
-     * @param array{}|array{mixed} $result
-     */
-    public function withInitialResult(array $result): self
+    private function isStored(): bool
     {
-        $base = 'initial' === $this->operation['kind'] ? $this->operation['base'] : $this;
-        return new self($this->column, $this->type, $this->dependencies + [$this->column => true], [
-            'kind' => 'initial',
-            'base' => $base,
-            'initial' => $result,
-        ]);
+        return 'stored' === $this->operation['kind'];
+    }
+
+    /** Relative updates can use the adapter's batched increment path. */
+    public function relativeIncrements(): ?IncrementRange
+    {
+        return 'increment' === $this->operation['kind'] && $this->operation['base']->isStored()
+            ? $this->operation['range']
+            : null;
     }
 
     public static function literal(string $column, MappedColumn $type, mixed $value): self
@@ -56,7 +61,192 @@ final readonly class ColumnExpression
         return new self($column, $type, [], ['kind' => 'literal', 'value' => $value]);
     }
 
+    /** @return array{}|array{mixed} An empty list distinguishes an expression from a literal null. */
+    public function literalValue(): array
+    {
+        if ('literal' !== $this->operation['kind']) {
+            return [];
+        }
+        return [$this->type->copy($this->operation['value'])];
+    }
+
+    /**
+     * Resolve references now, before later edits can change the expressions they name.
+     * @param \Closure(string): self $read
+     * @param \SplObjectStorage<ColumnOperation, self|null>|null $bound
+     */
+    public static function bindOperation(
+        string $target,
+        MappedRowSetMetadata $mapping,
+        ColumnOperation|Column|BuiltinOperation $operation,
+        \Closure $read,
+        ?\SplObjectStorage $bound = null,
+    ): self {
+        $type = $mapping->column($target);
+        if ($operation instanceof BuiltinOperation) {
+            return $operation->bind($mapping, $target, $read($target));
+        }
+        if ($operation instanceof Column) {
+            $source = self::reference($target, $mapping, $operation, $read);
+
+            // A copy must retain the target type, even when subsequent edits increment it.
+            return new self($target, $type, $source->dependencies, ['kind' => 'copy', 'source' => $source]);
+        }
+
+        // Preserve shared subexpressions within this snapshot. Null marks a node being bound.
+        $bound ??= new \SplObjectStorage();
+        /** @var \SplObjectStorage<ColumnOperation, self|null> $bound */
+        if ($bound->offsetExists($operation)) {
+            return $bound[$operation] ?? throw new \InvalidArgumentException('Recursive column operation.');
+        }
+        $bound[$operation] = null;
+        $inputs = $operation->operands($target);
+        $operands = [];
+        $dependencies = [];
+        foreach ($inputs as $input) {
+            $operand = match (true) {
+                $input instanceof Column => $read($input->name),
+                $input instanceof ColumnOperation, $input instanceof BuiltinOperation => self::bindOperation(
+                    $target,
+                    $mapping,
+                    $input,
+                    $read,
+                    $bound,
+                ),
+                default => self::literal($target, $type, $mapping->normalizeValue($target, $input)),
+            };
+            $operands[] = $operand;
+            $dependencies += $operand->dependencies;
+        }
+
+        $methods = new ColumnOperationMethods($operation, $target, $inputs);
+        $application = self::application($methods, $target, $type, $dependencies, $operands);
+        if (null !== $methods->merge && !$operands[0]->isStored()) {
+            $application = $application->mergeAfter($operands[0]) ?? $application;
+        }
+        return $bound[$operation] = $application;
+    }
+
+    /**
+     * @param array<string, true> $dependencies
+     * @param list<self> $operands
+     */
+    private static function application(
+        ColumnOperationMethods $methods,
+        string $target,
+        MappedColumn $type,
+        array $dependencies,
+        array $operands,
+    ): self {
+        $sql = ($methods->postgres)(array_map(PostgresExpression::operand(...), array_keys($operands)));
+        $used = array_fill_keys($sql->positions, true);
+        if (count($used) !== count($operands) || [] !== array_diff_key($operands, $used)) {
+            throw new \InvalidArgumentException('SQL must use exactly the declared column operands.');
+        }
+
+        return new self($target, $type, $dependencies, [
+            'kind' => 'application',
+            'methods' => $methods,
+            'operands' => $operands,
+            'sql' => $sql,
+        ]);
+    }
+
+    /** @internal Only a direct operation on this target with literal arguments can opt in. */
+    public function mergeAfter(self $previous): ?self
+    {
+        $first = $previous->operation;
+        $next = $this->operation;
+        if (
+            'application' !== $next['kind']
+            || 'application' !== $first['kind']
+            || $previous->column !== $this->column
+            || $first['methods']->class !== $next['methods']->class
+            || null === $first['methods']->merge
+            || null === $next['methods']->merge
+        ) {
+            return null;
+        }
+        $base = $first['operands'][0];
+        $input = $next['operands'][0];
+        if (!$base->isStored() || $input !== $previous && !$input->isStored()) {
+            return null;
+        }
+
+        $earlier = self::arguments($first['operands']);
+        $later = self::arguments($next['operands']);
+        if (null === $earlier || null === $later) {
+            return null;
+        }
+
+        $merged = ($next['methods']->merge)($earlier, $later);
+        if (null === $merged) {
+            return null;
+        }
+        if (!array_is_list($merged)) {
+            throw new \InvalidArgumentException('Merged column arguments must be a list of literals.');
+        }
+        $operands = [$base];
+        foreach ($merged as $value) {
+            $operands[] = self::literal($this->column, $this->type, $this->type->normalize($value));
+        }
+
+        return self::application($next['methods'], $this->column, $this->type, $base->dependencies, $operands);
+    }
+
+    /**
+     * @param list<self> $operands
+     * @return list<mixed>|null
+     */
+    private static function arguments(array $operands): ?array
+    {
+        $arguments = [];
+        foreach (array_slice($operands, 1) as $operand) {
+            $literal = $operand->literalValue();
+            if ([] === $literal) {
+                return null;
+            }
+            $arguments[] = $literal[0];
+        }
+        return $arguments;
+    }
+
+    /** @param \Closure(string): self $read */
+    public static function reference(
+        string $target,
+        MappedRowSetMetadata $mapping,
+        Column $reference,
+        \Closure $read,
+    ): self {
+        $to = $mapping->column($target);
+        $from = $mapping->column($reference->name);
+        if (
+            !($to->codec instanceof IntegerCodec && $from->codec instanceof IntegerCodec)
+            && !($to->codec instanceof TextCodec && $from->codec instanceof TextCodec)
+            && ($to->sqlType !== $from->sqlType || get_debug_type($to->codec) !== get_debug_type($from->codec))
+        ) {
+            throw new \InvalidArgumentException(sprintf(
+                'Incompatible column reference from "%s" to "%s".',
+                $reference->name,
+                $target,
+            ));
+        }
+
+        return $read($reference->name);
+    }
+
     public function incrementedBy(int $delta): self
+    {
+        if ('increment' === $this->operation['kind']) {
+            $range = $this->operation['range']->then($delta);
+            if (null !== $range) {
+                return $this->operation['base']->withIncrements($range);
+            }
+        }
+        return $this->withIncrements(IncrementRange::of($delta));
+    }
+
+    public function withIncrements(IncrementRange $range): self
     {
         $codec = $this->type->codec;
         if (!$codec instanceof IntegerCodec) {
@@ -66,7 +256,7 @@ final readonly class ColumnExpression
         return new self($this->column, $this->type, $this->dependencies, [
             'kind' => 'increment',
             'base' => $this,
-            'delta' => $delta,
+            'range' => $range,
             'sqlType' => $codec->int32 ? 'integer' : 'bigint',
         ]);
     }
@@ -134,10 +324,11 @@ final readonly class ColumnExpression
 
     public function comparedTo(mixed $value, bool $atLeast = false): self
     {
-        return new self($this->column, $this->type, $this->dependencies, [
+        $expected = $value instanceof self ? $value : self::literal($this->column, $this->type, $value);
+        return new self($this->column, $this->type, $this->dependencies + $expected->dependencies, [
             'kind' => 'comparison',
             'operand' => $this,
-            'value' => $value,
+            'expected' => $expected,
             'atLeast' => $atLeast,
         ]);
     }
@@ -161,7 +352,20 @@ final readonly class ColumnExpression
     public function value(array $row, bool $creating = false): array
     {
         $cache = [];
-        return $this->cachedValue($row, $creating, $cache);
+        $result = $this->cachedValue($row, $creating, $cache);
+        if ([] !== $result && (null === $result[0] || $this->type->codec instanceof TextCodec)) {
+            return [$this->type->normalize($result[0])];
+        }
+        return $result;
+    }
+
+    /** SQL checks nullability and text length on assignment. Integer casts apply to every intermediate result. */
+    private function intermediateValue(mixed $value): mixed
+    {
+        if (null === $value || is_string($value) && $this->type->codec instanceof TextCodec) {
+            return $value;
+        }
+        return $this->type->normalize($value);
     }
 
     /**
@@ -192,16 +396,6 @@ final readonly class ColumnExpression
     {
         $operation = $this->operation;
         switch ($operation['kind']) {
-            case 'initial':
-                if ($creating) {
-                    $initial = $operation['initial'];
-                    return [] === $initial ? [] : [$this->type->copy($initial[0])];
-                }
-                // A key-only evaluation cannot decide which branch applies.
-                if (!array_key_exists($this->column, $row)) {
-                    return [];
-                }
-                return $operation['base']->cachedValue($row, false, $cache);
             case 'stored':
                 if (!array_key_exists($this->column, $row)) {
                     return [];
@@ -213,11 +407,17 @@ final readonly class ColumnExpression
             case 'increment':
                 $base = $operation['base']->cachedValue($row, $creating, $cache);
 
-                return (
-                    [] === $base && !$creating
-                        ? []
-                        : [$this->type->increment([] === $base ? 0 : $base[0], $operation['delta'])]
-                );
+                if ([] === $base && !$creating) {
+                    return [];
+                }
+                if ([null] === $base) {
+                    return [null];
+                }
+                $value = [] === $base ? 0 : $base[0];
+                foreach ($operation['range']->deltas() as $delta) {
+                    $value = $this->type->increment($value, $delta);
+                }
+                return [$value];
             case 'jsonList':
                 $base = $operation['base']->cachedValue($row, $creating, $cache);
                 if ([] === $base && !$creating) {
@@ -239,14 +439,18 @@ final readonly class ColumnExpression
             case 'jsonMerge':
             case 'jsonIncrement':
                 $base = $operation['base']->cachedValue($row, $creating, $cache);
-                if ([] === $base) {
-                    if ($creating) {
-                        throw new \LogicException('This column expression requires an update of an existing row.');
-                    }
+                if ([] === $base && !$creating) {
                     return [];
                 }
-                /** @var array<array-key, mixed>|\stdClass $object The caller supplies an object-valued column. */
-                $object = $base[0];
+                if ([null] === $base && 'jsonMerge' === $operation['kind']) {
+                    // SQL NULL || jsonb stays NULL. Only an unset insert operand starts a new object.
+                    return [null];
+                }
+                if ([] === $base && 'jsonIncrement' === $operation['kind']) {
+                    throw new \LogicException('This column expression requires an update of an existing row.');
+                }
+                /** @var array<array-key, mixed>|\stdClass $object An initial merge creates a fresh object. */
+                $object = $base[0] ?? [];
                 $entries = (array) $object;
                 if ('jsonMerge' === $operation['kind']) {
                     $entries = array_replace($entries, $operation['properties']);
@@ -256,17 +460,36 @@ final readonly class ColumnExpression
                 }
 
                 return [$this->type->normalize((object) $entries)];
+            case 'copy':
+                $value = $operation['source']->cachedValue($row, $creating, $cache);
+                if ([] === $value) {
+                    return $this->unavailableOperand($creating);
+                }
+                return [$this->intermediateValue($value[0])];
+            case 'application':
+                $values = [];
+                foreach ($operation['operands'] as $input) {
+                    $value = $input->cachedValue($row, $creating, $cache);
+                    if ([] === $value) {
+                        return $this->unavailableOperand($creating);
+                    }
+                    $values[] = null === $value[0] ? null : $input->type->copy($value[0]);
+                }
+                return [$this->intermediateValue(($operation['methods']->evaluate)($values))];
             case 'comparison':
                 $operand = $operation['operand']->cachedValue($row, $creating, $cache);
                 if ([] === $operand) {
                     return [];
                 }
-                $expected = $operation['value'];
+                $expected = $operation['expected']->cachedValue($row, $creating, $cache);
+                if ([] === $expected) {
+                    return [];
+                }
 
                 return [
                     $operation['atLeast']
-                        ? is_int($operand[0]) && is_int($expected) && $operand[0] >= $expected
-                        : $this->type->equivalent($operand[0], $expected),
+                        ? is_int($operand[0]) && is_int($expected[0]) && $operand[0] >= $expected[0]
+                        : $this->type->equivalent($operand[0], $expected[0]),
                 ];
             case 'conditional':
                 $test = $operation['condition']->cachedValue($row, $creating, $cache);
@@ -292,6 +515,19 @@ final readonly class ColumnExpression
         throw new \LogicException('Unknown column expression.');
     }
 
+    /** @return array{} */
+    private function unavailableOperand(bool $creating): array
+    {
+        if ($creating) {
+            throw new \LogicException(sprintf(
+                'The insert expression for "%s" needs an initialized operand. Supply it before use or in onInsert.',
+                $this->column,
+            ));
+        }
+
+        return [];
+    }
+
     /**
      * @param \Closure(string): string $quote
      * @param \Closure(string, mixed): string $bind
@@ -299,101 +535,134 @@ final readonly class ColumnExpression
      */
     public function sql(\Closure $quote, \Closure $bind, \Closure $bindParameter): string
     {
-        // A derived table's result cannot shadow an unqualified column of the target row.
-        $resultColumn = 'mapped_value';
-        for ($suffix = 0; isset($this->dependencies[$resultColumn]); ++$suffix) {
-            $resultColumn = 'mapped_value_' . $suffix;
-        }
-
-        return $this->scopedSql($quote, $bind, $bindParameter, [], $resultColumn);
+        return $this->scopedSql(new ExpressionSql($quote, $bind, $bindParameter, $this->dependencies), []);
     }
 
-    /**
-     * @param \Closure(string): string $quote
-     * @param \Closure(string, mixed): string $bind
-     * @param \Closure(string, int|string): string $bindParameter
-     * @param array<int, string> $references
-     */
-    private function scopedSql(
-        \Closure $quote,
-        \Closure $bind,
-        \Closure $bindParameter,
-        array $references,
-        string $resultColumn,
-    ): string {
+    /** @param array<int, string> $references */
+    private function scopedSql(ExpressionSql $context, array $references): string
+    {
         $nodes = [];
-        $required = [];
         $shared = [];
-        $needed = $this->collectNodes($references, $nodes, $required, $shared);
+        $safe = [];
+        $this->collectNodes($references, $nodes, $shared, $safe);
+        if ([] === $shared) {
+            return $this->renderSql($context, $references);
+        }
+        $needed = $safe;
+        $fallible = array_diff_key($shared, $safe);
+        if ([] !== $fallible) {
+            $required = [];
+            $needed += $this->requiredNodes($fallible, $references, $required);
+        }
+        $resultColumn = $context->resultColumn;
         $prefix = '';
         $suffix = '';
         foreach (array_intersect_key($nodes, $shared, $needed) as $id => $node) {
             $name = 'mapped_expression_' . count($references);
-            $sql = $node->renderSql($quote, $bind, $bindParameter, $references, $resultColumn);
+            $sql = $node->renderSql($context, $references);
             // OFFSET 0 keeps the expression evaluated once per input row, including lock rechecks.
             $prefix .= "(WITH {$name} AS NOT MATERIALIZED (SELECT {$sql} AS {$resultColumn} OFFSET 0) SELECT ";
             $suffix = " FROM {$name})" . $suffix;
             $references[$id] = "{$name}.{$resultColumn}";
         }
 
-        return $prefix . $this->renderSql($quote, $bind, $bindParameter, $references, $resultColumn) . $suffix;
+        return $prefix . $this->renderSql($context, $references) . $suffix;
     }
 
     /**
-     * Only hoist values required on every path. Each CASE branch can share additional values locally.
+     * Find repeated nodes in dependency order. A copy, comparison or choice between
+     * safe operands can be shared across CASE branches, even if a branch skips it.
+     * Casts that narrow integers, arithmetic and user code must stay lazy.
      *
      * @param array<int, string> $references
-     * @param array<int, self> $nodes Expressions in dependency order.
-     * @param array<int, array<int, true>> $required
+     * @param array<int, self> $nodes
      * @param array<int, true> $shared
-     * @return array<int, true>
+     * @param array<int, true> $safe
      */
-    private function collectNodes(array $references, array &$nodes, array &$required, array &$shared): array
+    private function collectNodes(array $references, array &$nodes, array &$shared, array &$safe): bool
     {
         $id = spl_object_id($this);
-        if (isset($references[$id])) {
-            return [];
+        if ($this->isStored() || isset($references[$id])) {
+            return true;
         }
         if (isset($nodes[$id])) {
             $shared[$id] = true;
 
-            return $required[$id];
+            return isset($safe[$id]);
         }
 
-        $operation = $this->operation;
-        $needed = match ($operation['kind']) {
-            'stored', 'literal' => [],
-            'initial', 'increment', 'jsonList', 'jsonMerge', 'jsonIncrement' => $operation['base']->collectNodes(
-                $references,
-                $nodes,
-                $required,
-                $shared,
-            ),
-            'comparison' => $operation['operand']->collectNodes($references, $nodes, $required, $shared),
-            'conditional' => $operation['condition']->collectNodes($references, $nodes, $required, $shared)
-                + array_intersect_key(
-                    $operation['ifTrue']->collectNodes($references, $nodes, $required, $shared),
-                    $operation['otherwise']->collectNodes($references, $nodes, $required, $shared),
-                ),
+        $op = $this->operation;
+        $canShare = match ($op['kind']) {
+            'stored', 'literal', 'comparison', 'conditional' => true,
+            'copy' => !$this->type->codec instanceof IntegerCodec
+                || !$this->type->codec->int32
+                || $op['source']->type->codec instanceof IntegerCodec && $op['source']->type->codec->int32,
+            default => false,
         };
+        foreach ($this->inputs() as $input) {
+            $canShare = $input->collectNodes($references, $nodes, $shared, $safe) && $canShare;
+        }
+        if ($canShare) {
+            $safe[$id] = true;
+        }
         $nodes[$id] = $this;
 
-        return $required[$id] = $needed + [$id => true];
+        return $canShare;
+    }
+
+    /** @return list<self> */
+    private function inputs(): array
+    {
+        $op = $this->operation;
+        return match ($op['kind']) {
+            'stored', 'literal' => [],
+            'increment', 'jsonList', 'jsonMerge', 'jsonIncrement' => [$op['base']],
+            'copy' => [$op['source']],
+            'application' => array_map(static fn(int $i): self => $op['operands'][$i], $op['sql']->positions),
+            'comparison' => [$op['operand'], $op['expected']],
+            'conditional' => [$op['condition'], $op['ifTrue'], $op['otherwise']],
+        };
     }
 
     /**
-     * @param \Closure(string): string $quote
-     * @param \Closure(string, mixed): string $bind
-     * @param \Closure(string, int|string): string $bindParameter
+     * Only cache shared nodes reached on every path. Each CASE branch can share
+     * additional results locally without evaluating an unused expression.
+     *
+     * @param array<int, true> $shared
      * @param array<int, string> $references
+     * @param array<int, array<int, true>> $required
+     * @return array<int, true>
      */
-    private function renderSql(
-        \Closure $quote,
-        \Closure $bind,
-        \Closure $bindParameter,
-        array $references,
-        string $resultColumn,
-    ): string {
+    private function requiredNodes(array $shared, array $references, array &$required): array
+    {
+        $id = spl_object_id($this);
+        if ($this->isStored() || isset($references[$id])) {
+            return [];
+        }
+        if (isset($required[$id])) {
+            return $required[$id];
+        }
+        $op = $this->operation;
+        $needed = isset($shared[$id]) ? [$id => true] : [];
+        if ('conditional' === $op['kind']) {
+            $needed += $op['condition']->requiredNodes($shared, $references, $required);
+            $needed += array_intersect_key(
+                $op['ifTrue']->requiredNodes($shared, $references, $required),
+                $op['otherwise']->requiredNodes($shared, $references, $required),
+            );
+        } else {
+            foreach ($this->inputs() as $input) {
+                $needed += $input->requiredNodes($shared, $references, $required);
+            }
+        }
+
+        return $required[$id] = $needed;
+    }
+
+    /** @param array<int, string> $references */
+    private function renderSql(ExpressionSql $context, array $references, bool $computedInput = false): string
+    {
+        $context->visit();
         $reference = $references[spl_object_id($this)] ?? null;
         if (null !== $reference) {
             return $reference;
@@ -401,9 +670,15 @@ final readonly class ColumnExpression
 
         $operation = $this->operation;
 
+        if ('literal' === $operation['kind']) {
+            $value = ($context->bind)($this->column, $this->type->copy($operation['value']));
+            // Otherwise PostgreSQL can fold arithmetic constants in an unused CASE branch.
+            return $computedInput ? "(SELECT {$value} OFFSET 0)" : $value;
+        }
+
         if ('jsonList' === $operation['kind']) {
-            $input = $operation['base']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn);
-            $item = $bind($this->column, [$operation['item']]);
+            $input = $operation['base']->renderSql($context, $references);
+            $item = ($context->bind)($this->column, [$operation['item']]);
             // Compare complete elements. JSONB containment would also match partial objects.
             $edit = match ($operation['action']) {
                 'append' => 'CASE WHEN jsonb_array_length(doc) >= 0 THEN doc || item END',
@@ -420,13 +695,13 @@ final readonly class ColumnExpression
             $base = $operation['base'];
             $document = $references[spl_object_id($base)] ?? null;
             if ('stored' === $base->operation['kind']) {
-                $document ??= $quote($base->column);
+                $document ??= ($context->quote)($base->column);
             }
 
             $source = $document ?? 'operand.doc';
-            $pathKey = $bindParameter('?::text', $operation['key']);
-            $readKey = $bindParameter('?::text', $operation['key']);
-            $delta = $bindParameter('?::bigint', $operation['delta']);
+            $pathKey = ($context->bindParameter)('?::text', $operation['key']);
+            $readKey = ($context->bindParameter)('?::text', $operation['key']);
+            $delta = ($context->bindParameter)('?::bigint', $operation['delta']);
             // JSON text retains quotes on strings. A missing key must also fail the integer cast.
             $counter = "COALESCE(({$source} -> {$readKey})::text, 'null')::bigint";
             $increment = "jsonb_set({$source}, ARRAY[{$pathKey}], to_jsonb({$counter} + {$delta}))";
@@ -435,38 +710,57 @@ final readonly class ColumnExpression
             }
 
             // Bind the FROM operand after the SELECT list and evaluate the composed document once.
-            $input = $base->renderSql($quote, $bind, $bindParameter, $references, $resultColumn);
+            $input = $base->renderSql($context, $references);
 
             return "(SELECT {$increment} FROM (SELECT {$input} AS doc OFFSET 0) AS operand)";
         }
 
+        if ('increment' === $operation['kind']) {
+            $result = $operation['base']->renderSql($context, $references, computedInput: true);
+            foreach ($operation['range']->deltas() as $delta) {
+                $parameter = ($context->bindParameter)('?::bigint', $delta);
+                $result = "({$result} + {$parameter})::{$operation['sqlType']}";
+            }
+            return $result;
+        }
+
         return match ($operation['kind']) {
-            'stored' => $quote($this->column),
-            'initial' => $operation['base']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn),
-            'literal' => $bind($this->column, $this->type->copy($operation['value'])),
-            'increment' => sprintf(
-                '(%s + %s)::%s',
-                $operation['base']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn),
-                $bindParameter('?::bigint', $operation['delta']),
-                $operation['sqlType'],
-            ),
+            'stored' => ($context->quote)($this->column),
             'jsonMerge' => sprintf(
                 '(%s || %s)',
-                $operation['base']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn),
-                $bind($this->column, (object) $operation['properties']),
+                $operation['base']->renderSql($context, $references),
+                ($context->bind)($this->column, (object) $operation['properties']),
             ),
+            'copy' => $this->typedResult($operation['source']->renderSql($context, $references, computedInput: true)),
+            'application'
+                => $this->typedResult($operation['sql']->sql(static fn(int $i): string => $operation['operands'][$i]->renderSql(
+                $context,
+                $references,
+                computedInput: true,
+            ))),
             'comparison' => sprintf(
                 '(%s %s %s)',
-                $operation['operand']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn),
+                $operation['operand']->renderSql($context, $references),
                 $operation['atLeast'] ? '>=' : 'IS NOT DISTINCT FROM',
-                $bind($this->column, $this->type->copy($operation['value'])),
+                $operation['expected']->renderSql($context, $references),
             ),
             'conditional' => sprintf(
                 'CASE WHEN %s THEN %s ELSE %s END',
-                $operation['condition']->renderSql($quote, $bind, $bindParameter, $references, $resultColumn),
-                $operation['ifTrue']->scopedSql($quote, $bind, $bindParameter, $references, $resultColumn),
-                $operation['otherwise']->scopedSql($quote, $bind, $bindParameter, $references, $resultColumn),
+                $operation['condition']->renderSql($context, $references),
+                $operation['ifTrue']->scopedSql($context, $references),
+                $operation['otherwise']->scopedSql($context, $references),
             ),
         };
+    }
+
+    /** Subsequent arithmetic must see the destination width before PostgreSQL assigns the final row. */
+    private function typedResult(string $sql): string
+    {
+        $codec = $this->type->codec;
+        if (!$codec instanceof IntegerCodec) {
+            return $sql;
+        }
+
+        return $codec->int32 ? "({$sql})::integer" : "({$sql})::bigint";
     }
 }

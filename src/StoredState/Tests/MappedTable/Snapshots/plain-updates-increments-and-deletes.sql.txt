@@ -1,12 +1,6 @@
 -- 01 BEGIN
 
 -- 02 EXECUTE
-DELETE FROM "plain_stock"
-    WHERE ("id" = ?) OR ("id" = ?)
--- Bind 1 [STRING] "e"
--- Bind 2 [STRING] "f"
-
--- 03 EXECUTE
 UPDATE "plain_stock" AS mapped_target
     SET "status" = incoming.value_0 FROM
     (VALUES (?::text, ?::text),
@@ -17,7 +11,7 @@ UPDATE "plain_stock" AS mapped_target
 -- Bind 3 [STRING] "b"
 -- Bind 4 [STRING] "archived"
 
--- 04 EXECUTE
+-- 03 EXECUTE
 UPDATE "plain_stock" AS mapped_target
     SET "units" = mapped_target."units" + incoming.delta_0 FROM
     (VALUES (?::text, ?::bigint),
@@ -27,5 +21,11 @@ UPDATE "plain_stock" AS mapped_target
 -- Bind 2 [STRING] 2
 -- Bind 3 [STRING] "d"
 -- Bind 4 [STRING] -3
+
+-- 04 EXECUTE
+DELETE FROM "plain_stock"
+    WHERE ("id" = ?) OR ("id" = ?)
+-- Bind 1 [STRING] "e"
+-- Bind 2 [STRING] "f"
 
 -- 05 COMMIT

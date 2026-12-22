@@ -12,9 +12,12 @@ final readonly class RowSetUpdatePlan
     /**
      * @param list<RowUpdatePlan> $rowUpdates
      * @param list<RowMembershipPlan> $memberships
+     * @param list<RowUpdatePlan|RowMembershipPlan>|null $ordered Batched instructions in submission order.
+     *     Optimistic plans group removals before writes and have no journal.
      */
     public function __construct(
         public array $rowUpdates,
         public array $memberships,
+        public ?array $ordered = null,
     ) {}
 }

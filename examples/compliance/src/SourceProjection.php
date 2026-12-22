@@ -33,7 +33,7 @@ final readonly class SourceProjection
     public function provided(EvidenceProvided $event): void
     {
         $key = self::evidenceKey($event->account, $event->subject, $event->evidence);
-        $this->evidence->withKey($key)->insert()->setColumn('document_type', $event->documentType);
+        $this->evidence->withKey($key)->insert(['document_type' => $event->documentType]);
         $this->tags->invalidate(new SubjectEvidence($event->account, $event->subject));
     }
 
@@ -48,7 +48,7 @@ final readonly class SourceProjection
     public function qualificationDefined(QualificationDefined $event): void
     {
         $key = new MappedKey(['account_id' => $event->account, 'qualification_id' => $event->qualification]);
-        $this->qualifications->withKey($key)->insert()->setColumn('requirements', $event->requirements);
+        $this->qualifications->withKey($key)->insert(['requirements' => $event->requirements]);
         $this->tags->invalidate(new QualificationRequirements($event->account, $event->qualification));
     }
 

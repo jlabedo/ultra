@@ -17,10 +17,24 @@ use Ultra\UnitOfWork\Exception\ConcurrencyException;
 /** @internal */
 final readonly class InMemoryRowSetStorage implements RowSetStorage
 {
+    /** @var list<string> */
+    private array $requiredColumns;
+
     public function __construct(
         private InMemoryRowDatabase $database,
         private MappedRowSetMetadata $mapping,
-    ) {}
+    ) {
+        $required = [];
+        if (!$mapping->writeMode->isOptimistic()) {
+            foreach ($mapping->nonKeyColumns as $name) {
+                $column = $mapping->column($name);
+                if (!$column->nullable && !$column->hasDefault) {
+                    $required[] = $name;
+                }
+            }
+        }
+        $this->requiredColumns = $required;
+    }
 
     public function keyColumns(): array
     {
@@ -154,11 +168,11 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
 
     private function applyInsert(RowUpdatePlan $update): void
     {
+        $candidate = $this->insertCandidate($update);
         if (false !== $this->database->rowByKey($this->mapping->table, $this->mapping->withoutScope($update->key))) {
             throw $this->concurrency('Insert failed because the row already exists', $update);
         }
-
-        $this->writeValues($update, []);
+        $this->database->writeRowByKey($this->mapping->table, $update->key, $candidate);
     }
 
     private function applyReplace(RowUpdatePlan $update): void
@@ -167,15 +181,15 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             $this->applyInsert($update);
             return;
         }
-        $this->writeValues($update, []);
+        $this->database->writeRowByKey($this->mapping->table, $update->key, $this->insertCandidate($update));
     }
 
     private function applyUpsert(RowUpdatePlan $update): void
     {
+        $candidate = $this->insertCandidate($update);
         $row = $this->database->rowByKey($this->mapping->table, $this->mapping->withoutScope($update->key));
         if (false === $row) {
-            $this->writeValues($update, []);
-
+            $this->database->writeRowByKey($this->mapping->table, $update->key, $candidate);
             return;
         }
         foreach ($this->mapping->scopeColumns as $column) {
@@ -184,45 +198,54 @@ final readonly class InMemoryRowSetStorage implements RowSetStorage
             }
         }
 
-        // The insert candidate must also fit the declared integer range on conflict.
-        foreach ($update->increments as $column => $delta) {
-            $this->mapping->column($column)->increment(0, $delta);
+        if (RowUpdatePlan::MODE_INSERT_IF_ABSENT !== $update->mode) {
+            $this->writeValues($update, $row);
         }
-        if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $update->mode) {
-            return;
+    }
+
+    /**
+     * PostgreSQL validates the insert candidate before looking for a conflict.
+     * @return array<string, mixed>
+     */
+    private function insertCandidate(RowUpdatePlan $update): array
+    {
+        $values = $update->setColumns + $update->initialValues;
+        foreach ($update->increments as $column => $delta) {
+            $values[$column] = $this->mapping->column($column)->increment(0, $delta);
+        }
+        foreach ($this->requiredColumns as $column) {
+            if (!isset($values[$column])) {
+                throw new \LogicException(sprintf(
+                    'Insert into "%s" requires a value for non-null column "%s" without a default.',
+                    $this->mapping->table,
+                    $column,
+                ));
+            }
         }
 
-        $this->writeValues($update, $row, startsAtZero: false);
+        return $this->mapping->writeMode->isOptimistic() ? $values : $values + $this->mapping->creationDefaults();
     }
 
     private function applyUpdate(RowUpdatePlan $update): void
     {
         $row = $this->matchingRow($update, 'Conditional update failed');
         if (false !== $row) {
-            $this->writeValues($update, $row, startsAtZero: false);
+            $this->writeValues($update, $row);
         }
     }
 
     /** @param array<string, mixed> $row */
-    private function writeValues(RowUpdatePlan $update, array $row, bool $startsAtZero = true): void
+    private function writeValues(RowUpdatePlan $update, array $row): void
     {
-        $evaluated = $update->initialValues;
-        if (!$startsAtZero) {
-            foreach ($update->expressions as $column => $expression) {
-                $evaluated[$column] = $this->storedValue($expression, $row);
-            }
+        $values = $update->setColumns;
+        foreach ($update->expressions as $column => $expression) {
+            $values[$column] = $this->storedValue($expression, $row);
         }
         foreach ($update->increments as $column => $delta) {
-            $row[$column] = $this->mapping->column($column)->increment(
-                $startsAtZero ? 0 : $row[$column] ?? null,
-                $delta,
-            );
+            $values[$column] = $this->mapping->column($column)->increment($row[$column] ?? null, $delta);
         }
-        $this->database->writeRowByKey($this->mapping->table, $update->key, [
-            ...$row,
-            ...$update->setColumns,
-            ...$evaluated,
-        ]);
+
+        $this->database->writeRowByKey($this->mapping->table, $update->key, $values + $row);
     }
 
     /** @return array<string, mixed>|false */

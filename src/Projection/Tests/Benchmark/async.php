@@ -89,7 +89,7 @@ if (
 if ('read-model' === $coordinatorMode && !class_exists(ProjectionMaintenance::class)) {
     throw new \InvalidArgumentException('The selected checkout does not support read-model maintenance.');
 }
-$supportsMappedStock = method_exists(BatchedRowHandle::class, 'incrementColumn');
+$supportsMappedStock = method_exists(BatchedRowHandle::class, 'update');
 $itemStock = $options['item-stock'] ?? ($supportsMappedStock ? 'mapped' : 'direct');
 if (!in_array($itemStock, ['direct', 'mapped'], true)) {
     throw new \InvalidArgumentException('Choose direct or mapped for --item-stock.');
