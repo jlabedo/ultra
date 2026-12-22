@@ -4,39 +4,34 @@ declare(strict_types=1);
 
 namespace Ultra\CacheRefresh;
 
-/** @internal A compiled subscription. Only dynamic routes retain the immutable tag. */
+/** @internal A compiled subscription with selectors or a batched route method. */
 final readonly class RefreshRoute
 {
-    public ?RefreshInstance $fixedInstance;
-
-    /** @param \Closure(): (TargetedRefresh|Traversal) $handler */
+    /**
+     * @param \Closure(): (TargetedRefresh|Traversal) $handler
+     * @param list<string> $instanceBy
+     * @param non-empty-list<string>|string|null $scopeBy
+     */
     public function __construct(
         public string $family,
         public bool $synchronous,
         public \Closure $handler,
-        public ?string $by,
-        private ?string $method,
+        public array $instanceBy,
+        public array|string|null $scopeBy,
+        public ?string $method,
         public bool $initialTraversal = false,
-    ) {
-        $this->fixedInstance = null === $by ? null : new RefreshInstance($family);
-    }
+    ) {}
 
-    /** @param non-empty-list<string|object> $inputs
+    /** @param non-empty-list<object> $inputs
      * @return iterable<RefreshTarget>
      */
     public function targets(array $inputs): iterable
     {
-        if (null !== $this->method) {
-            $handler = ($this->handler)();
-            /** @var iterable<RefreshTarget> $targets */
-            // @mago-expect analysis:string-member-selector
-            $targets = $handler->{$this->method}($inputs);
-            yield from $targets;
-            return;
-        }
-        foreach ($inputs as $id) {
-            assert(is_string($id), 'Selectors capture only string identifiers.');
-            yield RefreshTarget::scope([], $id);
-        }
+        assert(null !== $this->method, 'Only dynamic routes perform a lookup.');
+        $handler = ($this->handler)();
+        /** @var iterable<RefreshTarget> $targets */
+        // @mago-expect analysis:string-member-selector
+        $targets = $handler->{$this->method}($inputs);
+        yield from $targets;
     }
 }

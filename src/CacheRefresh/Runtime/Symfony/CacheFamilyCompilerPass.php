@@ -87,38 +87,38 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
             $emits[$name] = $family->emits;
             $subscriptions = [];
             foreach ($type->getAttributes(RefreshOn::class) as $selector) {
-                $on = $selector->newInstance();
-                $tag = new \ReflectionClass($on->tag);
-                $property = $tag->getProperty($on->by);
-                $identifier = $property->getType();
-                if (
-                    !$type->implementsInterface(TargetedRefresh::class)
-                    || !$property->isPublic()
-                    || $property->isStatic()
-                    || !$identifier instanceof \ReflectionNamedType
-                    || $identifier->allowsNull()
-                    || 'string' !== $identifier->getName() && !is_a($identifier->getName(), \Stringable::class, true)
-                ) {
+                if (array_key_exists(1, $selector->getArguments())) {
                     throw new \LogicException(
-                        'RefreshOn requires a targeted handler and a public string or Stringable identifier.',
+                        $class
+                        . ' must use named arguments for instanceBy and scopeBy in RefreshOn. '
+                        . 'Use scopeBy for the former second argument.',
                     );
                 }
-                $subscriptions[] = [$on->tag, $on->by, null];
+                $on = $selector->newInstance();
+                $tag = new \ReflectionClass($on->tag);
+                $required = null === $on->scopeBy ? Traversal::class : TargetedRefresh::class;
+                if (!$type->implementsInterface($required)) {
+                    throw new \LogicException($class . ' must implement ' . $required . ' for this RefreshOn.');
+                }
+                self::validateSelector($tag, $on->instanceBy);
+                self::validateSelector($tag, $on->scopeBy);
+                $subscriptions[] = [$on->tag, (array) ($on->instanceBy ?? []), $on->scopeBy, null];
             }
             foreach ($type->getMethods() as $method) {
                 foreach ($method->getAttributes(Route::class) as $route) {
                     $tag = $route->newInstance()->tag;
                     self::validateRoute($method, new \ReflectionClass($tag));
-                    $subscriptions[] = [$tag, null, $method->name];
+                    $subscriptions[] = [$tag, [], null, $method->name];
                 }
             }
-            foreach ($subscriptions as [$tag, $by, $method]) {
+            foreach ($subscriptions as [$tag, $instanceBy, $scopeBy, $method]) {
                 $consumers[$tag][] = $family->name;
                 $routes[$tag][] = new Definition(RefreshRoute::class, [
                     $family->name,
                     $synchronous,
                     new ServiceClosureArgument($service),
-                    $by,
+                    $instanceBy,
+                    $scopeBy,
                     $method,
                     $family->initialTraversal,
                 ]);
@@ -131,6 +131,37 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
         $container
             ->register(Invalidations::class, Invalidations::class)
             ->setArguments([new Reference(CacheRefresh::class), $routes, $emits]);
+    }
+
+    /**
+     * @param \ReflectionClass<object> $tag
+     * @param array<array-key, mixed>|string|null $selector
+     */
+    private static function validateSelector(\ReflectionClass $tag, array|string|null $selector): void
+    {
+        if (null === $selector) {
+            return;
+        }
+        $names = (array) $selector;
+        if ([] === $names || !array_is_list($names)) {
+            throw new \LogicException('RefreshOn requires a non-empty list of property names.');
+        }
+        foreach ($names as $name) {
+            if (!is_string($name) || '' === $name || !$tag->hasProperty($name)) {
+                throw new \LogicException('RefreshOn requires an existing property on ' . $tag->name);
+            }
+            $property = $tag->getProperty($name);
+            $identifier = $property->getType();
+            if (
+                !$property->isPublic()
+                || $property->isStatic()
+                || !$identifier instanceof \ReflectionNamedType
+                || $identifier->allowsNull()
+                || 'string' !== $identifier->getName() && !is_a($identifier->getName(), \Stringable::class, true)
+            ) {
+                throw new \LogicException('RefreshOn requires public string or Stringable identifiers.');
+            }
+        }
     }
 
     /** @param \ReflectionClass<object> $tag */

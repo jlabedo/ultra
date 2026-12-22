@@ -77,6 +77,9 @@ PostgreSQL à [l’installation](src/Schema.php) et les métadonnées à MappedT
    compte et reçoit les Mapped Tables des justificatifs et des exigences par injection.
    Elle émet un tag [SubjectEvidence](src/Refresh/SubjectEvidence.php) ou
    [QualificationRequirements](src/Refresh/QualificationRequirements.php).
+   Pour une modification des exigences, `RefreshOn` sélectionne le compte et
+   l’habilitation avec `instanceBy: ['account', 'qualification']`. Sans `scopeBy`,
+   le worker parcourt tous les sujets de cette habilitation.
    Après écriture des lignes, la route des justificatifs recherche les habilitations
    des comptes concernés en une requête. Elle voit les créations du même lot.
    Les écritures, les invalidations et le checkpoint partagent la transaction.

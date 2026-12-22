@@ -6,20 +6,24 @@ namespace Ultra\CacheRefresh;
 
 final readonly class Invalidations
 {
+    private RefreshQueue $queue;
+
     /**
      * @param array<class-string, list<RefreshRoute>> $routes
      * @param array<array-key, list<class-string>> $emits
      */
     public function __construct(
-        private CacheRefresh $cache,
+        CacheRefresh $cache,
         private array $routes,
         private array $emits = [],
-    ) {}
+    ) {
+        $this->queue = $cache->pending();
+    }
 
     public function invalidate(object $tag, object ...$others): void
     {
-        $queue = $this->cache->pending();
-        $source = $queue->producer();
+        $queue = $this->queue;
+        $source = $queue->producer;
         foreach ([$tag, ...$others] as $input) {
             if (
                 null !== $source
@@ -29,12 +33,38 @@ final readonly class Invalidations
                 throw new \LogicException($source . ' did not declare emission of ' . $input::class);
             }
             foreach ($this->routes[$input::class] ?? [] as $route) {
-                // The compiler verifies the public identifier on this exact tag class.
-                // @mago-expect analysis:ambiguous-object-property-access
-                // @mago-expect analysis:string-member-selector
-                $value = null === $route->by ? $input : (string) $input->{$route->by};
-                $queue->collect($route, $value);
+                if (null !== $route->method) {
+                    $queue->tags()->lookup($route, $input);
+                    continue;
+                }
+                $key = [] === $route->instanceBy
+                    ? '[]'
+                    : IdentifierParts::encode(self::parts($input, $route->instanceBy));
+                $scope = $route->scopeBy;
+                if (is_string($scope)) {
+                    // @mago-expect analysis:ambiguous-object-property-access
+                    // @mago-expect analysis:string-member-selector
+                    $scope = (string) $input->{$scope};
+                } elseif (null !== $scope) {
+                    $scope = self::parts($input, $scope);
+                }
+                $queue->tags()->add($route, $key, $scope);
             }
         }
+    }
+
+    /**
+     * @param non-empty-list<string> $names
+     * @return non-empty-list<string>
+     */
+    private static function parts(object $tag, array $names): array
+    {
+        $parts = [];
+        foreach ($names as $name) {
+            // @mago-expect analysis:ambiguous-object-property-access
+            // @mago-expect analysis:string-member-selector
+            $parts[] = (string) $tag->{$name};
+        }
+        return $parts;
     }
 }

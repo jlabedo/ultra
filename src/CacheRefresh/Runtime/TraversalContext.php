@@ -16,12 +16,18 @@ final readonly class TraversalContext
         private \Closure $lock,
     ) {}
 
+    /** @return list<string> Instance identifiers in declaration order, empty for the global instance. */
+    public function instanceParts(): array
+    {
+        return IdentifierParts::decode($this->key);
+    }
+
     /**
-     * @param non-empty-list<string> $scopes
+     * @param non-empty-list<string|non-empty-list<string>> $scopes
      * @return non-empty-list<ScopeCursor>
      */
     public function lockScopes(array $scopes): array
     {
-        return ($this->lock)($scopes);
+        return ($this->lock)(array_map(IdentifierParts::scope(...), $scopes));
     }
 }

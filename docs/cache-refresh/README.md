@@ -81,7 +81,7 @@ final readonly class CustomerOrders
 }
 
 #[CacheFamily('customer_revenue', synchronous: true)]
-#[RefreshOn(CustomerOrders::class, by: 'customerId')]
+#[RefreshOn(CustomerOrders::class, scopeBy: 'customerId')]
 final readonly class CustomerRevenue implements TargetedRefresh
 {
     public function __construct(private RevenueRows $rows) {}
@@ -96,13 +96,62 @@ final readonly class CustomerRevenue implements TargetedRefresh
 
 The [compiler](../../src/CacheRefresh/Runtime/Symfony/CacheFamilyCompilerPass.php)
 indexes subscriptions by exact tag class. A tag without a subscriber does nothing.
-`RefreshOn` captures the selected public string or Stringable property as text
-at emission. Multiple subscriptions can consume the same tag. The default mode is
-asynchronous. To override a family at container compilation, set the parameter
+Multiple subscriptions can consume the same tag. The default mode is asynchronous.
+To override a family at container compilation, set the parameter
 `ultra.cache_refresh.modes` to a map such as `['customer_revenue' => 'asynchronous']`.
 Projections retain their [own settings](../projections/README.md#default-projection-mode).
 
-For a lookup or a composite key, put `#[Route(Tag::class)]` on a public instance method
+### Select instances and scopes
+
+`RefreshOn` accepts a property name or an ordered, non-empty list of names for
+each selector. Properties must be public, non-static, non-nullable strings or
+`Stringable` values. Ultra preserves their text at emission, including leading zeros.
+Only the tag may be positional. Name both selectors when present. Replace either
+`#[RefreshOn(Change::class, 'id')]` or `#[RefreshOn(Change::class, by: 'id')]`
+with `#[RefreshOn(Change::class, scopeBy: 'id')]`. The compiler rejects positional
+selectors to prevent a correction from becoming a full traversal.
+
+| Subscription | Work requested |
+| --- | --- |
+| `#[RefreshOn(PricesChanged::class)]` | Traverse the global instance |
+| `#[RefreshOn(ShopChanged::class, instanceBy: 'shop')]` | Traverse the selected shop |
+| `#[RefreshOn(CustomerOrders::class, scopeBy: 'customerId')]` | Correct one customer in the global instance |
+| `#[RefreshOn(SaleChanged::class, instanceBy: 'shop', scopeBy: ['product', 'day'])]` | Correct one product and day in the selected shop |
+
+Omitting `scopeBy` requires `Traversal` and schedules a worker pass, including for a
+synchronous family. Providing `scopeBy` requires `TargetedRefresh`.
+
+```php
+#[CacheFamily('daily_sales')]
+#[RefreshOn(SaleChanged::class, instanceBy: ['company', 'shop'], scopeBy: ['product', 'day'])]
+final readonly class DailySales implements TargetedRefresh
+{
+    public function __construct(private SalesRows $rows) {}
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        [$company, $shop] = $batch->instanceParts();
+        foreach ($batch->scopeParts() as [$product, $day]) {
+            $this->rows->recalculate($company, $shop, $product, $day);
+        }
+        return new ScopeResult();
+    }
+}
+```
+
+`instanceParts()` on a batch or traversal returns the selected values in declaration
+order, with `[]` for the global instance. Use `identifiers()` for a string scope
+selector and `scopeParts()` for a list, even a one-element list. Keep the scope
+format consistent across subscriptions to the same instance.
+
+For cursor updates, iterate over `$batch->scopes` and read each composite identifier
+with `$entry->parts()`. Return `$entry->withCursor($cursor)` in the updates.
+During traversal, `$pass->lockScopes([[$product, $day]])` locks the same scope and
+returns its cursor entry.
+
+### Dynamic routes
+
+For a lookup, put `#[Route(Tag::class)]` on a public instance method
 taking one array of tags and returning iterable [RefreshTarget](../../src/CacheRefresh/Runtime/RefreshTarget.php)
 values. The method receives a batch after the producing writes. Use final readonly
 tags with plain string properties for these deferred routes. Keep route methods
@@ -113,9 +162,9 @@ read-only and serialize changes that can affect the same lookup. See the
 - `RefreshTarget::traversal([$account, $qualification])` schedules a worker pass
   even for a synchronous family. A correction during a build stays independent.
 
-Use a consistent ordered list of strings for each family's key. A single-instance
-family uses the empty list. Handlers receive its compact JSON encoding in `$batch->key`
-or `$pass->key`. Scopes are text. The backend registers missing instances in the
+Use the same order as in `RefreshOn` for instance and scope components.
+`RefreshTarget::scope([$company, $shop], [$product, $day])` selects the same
+correction as the daily sales example. The backend registers missing instances in the
 source transaction. Durable requests contain resolved identities. A worker can process
 them after a tag class rename without repeating the routing query.
 
@@ -134,7 +183,7 @@ wait for an upstream checkpoint.
 
 ```php
 #[CacheFamily('course_totals', initialTraversal: true)]
-#[RefreshOn(CourseChanged::class, by: 'courseId')]
+#[RefreshOn(CourseChanged::class, scopeBy: 'courseId')]
 final readonly class CourseTotals implements RefreshWork
 {
     public function __construct(private CourseFacts $facts) {}
@@ -153,10 +202,10 @@ final readonly class CourseTotals implements RefreshWork
 }
 ```
 
-Use `RefreshOn` when the tag contains the scope identifier. Ultra can skip building
-scope requests while the initial pass is pending. For conditional lookups or
-multiple instances, use `Route`. Ultra calls the method to discover the affected
-instances and applies the policy to each one.
+`RefreshOn` captures the selected values at emission and releases the tag.
+Ultra checks initial progress per instance before encoding composite scopes
+or queuing corrections. Dynamic routes retain their tags until the lookup
+discovers the affected instances.
 
 With PostgreSQL's `RefreshWorker` or the in-memory `ultra.projection.refresh.consumer`,
 restrict the first pass to the source projection. Keep other workers from processing

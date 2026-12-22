@@ -13,6 +13,18 @@ final readonly class ScopeBatch
         public array $scopes,
     ) {}
 
+    /** @return list<string> Instance identifiers in declaration order, empty for the global instance. */
+    public function instanceParts(): array
+    {
+        return IdentifierParts::decode($this->key);
+    }
+
+    /** @return non-empty-list<non-empty-list<string>> Composite scopes in declaration order. */
+    public function scopeParts(): array
+    {
+        return array_map(static fn(ScopeCursor $entry): array => $entry->parts(), $this->scopes);
+    }
+
     /** @return non-empty-list<string> */
     public function identifiers(): array
     {

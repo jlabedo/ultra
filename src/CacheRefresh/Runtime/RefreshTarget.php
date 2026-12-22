@@ -11,10 +11,7 @@ final readonly class RefreshTarget
         array $key,
         public ?string $scope,
     ) {
-        if (!array_is_list($key) || !array_all($key, static fn(mixed $id): bool => is_string($id))) {
-            throw new \InvalidArgumentException('A cache key must be an ordered list of strings.');
-        }
-        $this->key = json_encode($key, JSON_THROW_ON_ERROR);
+        $this->key = IdentifierParts::encode($key);
     }
 
     public string $key;
@@ -25,9 +22,12 @@ final readonly class RefreshTarget
         return new self($key, null);
     }
 
-    /** @param list<string> $key */
-    public static function scope(array $key, string $scope): self
+    /**
+     * @param list<string> $key
+     * @param string|non-empty-list<string> $scope
+     */
+    public static function scope(array $key, string|array $scope): self
     {
-        return new self($key, $scope);
+        return new self($key, IdentifierParts::scope($scope));
     }
 }

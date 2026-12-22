@@ -14,7 +14,8 @@ final class RefreshQueue
     /** @var array<array-key, \Closure(callable(): mixed): mixed> */
     private array $materializers = [];
     private ?PendingTags $tags = null;
-    private ?string $producer = null;
+    /** @internal */
+    public private(set) ?string $producer = null;
     private bool $draining = false;
     /** @var (\Closure(): void)|null */
     private ?\Closure $flushWrites = null;
@@ -58,21 +59,15 @@ final class RefreshQueue
     }
 
     /** @internal */
-    public function collect(RefreshRoute $route, string|object $value): void
+    public function tags(): PendingTags
     {
-        ($this->tags ??= new PendingTags())->add($route, $value);
+        return $this->tags ??= new PendingTags();
     }
 
     /** @param \Closure(callable(): mixed): mixed $run Run one calculation and flush its buffers before returning. */
     public function materializeWith(string $family, \Closure $run): void
     {
         $this->materializers[$family] = $run;
-    }
-
-    /** @internal */
-    public function producer(): ?string
-    {
-        return $this->producer;
     }
 
     /**

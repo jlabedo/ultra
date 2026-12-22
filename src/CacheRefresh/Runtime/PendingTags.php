@@ -7,67 +7,70 @@ namespace Ultra\CacheRefresh;
 /** @internal One batch per subscription. All routes resolve before the first calculation. */
 final class PendingTags
 {
-    /** @var array<int, array{route: RefreshRoute, values: non-empty-list<string|object>}> */
+    /** @var array<int, array{route: RefreshRoute, values: non-empty-list<object>}> */
     private array $inputs = [];
 
-    public function add(RefreshRoute $route, string|object $value): void
+    /**
+     * @var array<array-key, array<string, array{
+     *     route: RefreshRoute,
+     *     scopes: list<string|non-empty-list<string>>,
+     *     traverse: bool
+     * }>>
+     */
+    private array $targets = [];
+
+    public function lookup(RefreshRoute $route, object $tag): void
     {
         $id = spl_object_id($route);
         if (isset($this->inputs[$id])) {
-            $this->inputs[$id]['values'][] = $value;
+            $this->inputs[$id]['values'][] = $tag;
             return;
         }
-        $this->inputs[$id] = ['route' => $route, 'values' => [$value]];
+        $this->inputs[$id] = ['route' => $route, 'values' => [$tag]];
+    }
+
+    /** @param string|non-empty-list<string>|null $scope */
+    public function add(RefreshRoute $route, string $key, string|array|null $scope): void
+    {
+        $family = $route->family;
+        if (!isset($this->targets[$family][$key])) {
+            $this->targets[$family][$key] = ['route' => $route, 'scopes' => [], 'traverse' => false];
+        }
+        if (null === $scope) {
+            $this->targets[$family][$key]['traverse'] = true;
+        } else {
+            $this->targets[$family][$key]['scopes'][] = $scope;
+        }
     }
 
     public function resolve(CacheRefresh $cache): void
     {
-        $fixed = [];
-        foreach ($this->inputs as ['route' => $route]) {
-            if (!$route->initialTraversal || null === $route->fixedInstance) {
-                continue;
-            }
-            $fixed[$route->fixedInstance->id] = $route->fixedInstance;
-        }
-        $covered = [] === $fixed ? [] : $cache->coverByInitialTraversal(array_values($fixed));
-        $targets = [];
         foreach ($this->inputs as ['route' => $route, 'values' => $values]) {
-            if (null !== $route->fixedInstance && isset($covered[$route->fixedInstance->id])) {
-                continue;
-            }
-            $cache->pending()->producing($route->family, static function () use ($route, $values, &$targets): void {
+            $cache->pending()->producing($route->family, function () use ($route, $values): void {
                 foreach ($route->targets($values) as $target) {
-                    $targets[$route->family][$target->key] ??= ['route' => $route, 'scopes' => [], 'traverse' => false];
-                    if (null === $target->scope) {
-                        $targets[$route->family][$target->key]['traverse'] = true;
-                    } else {
-                        $targets[$route->family][$target->key]['scopes'][$target->scope] = $target->scope;
-                    }
+                    $this->add($route, $target->key, $target->scope);
                 }
             });
         }
+        $targets = $this->targets;
         ksort($targets, SORT_STRING);
         $registrations = [];
         $requests = [];
-        $dynamic = [];
+        $initial = [];
         foreach ($targets as $instances) {
             ksort($instances, SORT_STRING);
             foreach ($instances as $key => $request) {
                 $route = $request['route'];
-                $work = $route->fixedInstance ?? new RefreshInstance($route->family, $key);
+                $work = new RefreshInstance($route->family, $key);
                 $requests[] = [$work, $request];
                 if ($route->initialTraversal) {
-                    if (!isset($fixed[$work->id])) {
-                        $dynamic[] = $work;
-                    }
+                    $initial[] = $work;
                 } else {
                     $registrations[] = $work;
                 }
             }
         }
-        if ([] !== $dynamic) {
-            $covered += $cache->coverByInitialTraversal($dynamic);
-        }
+        $covered = [] === $initial ? [] : $cache->coverByInitialTraversal($initial);
         if ([] !== $registrations) {
             $cache->ensureWorks($registrations);
         }
@@ -91,7 +94,11 @@ final class PendingTags
                 throw new \LogicException('Targeted refresh unsupported for ' . $work->family);
             }
             $executor = $route->synchronous ? new RefreshExecutor($cache, $work, $handler) : null;
-            $cache->pending()->enqueue($work->id, array_values($request['scopes']), $executor);
+            $cache->pending()->enqueue(
+                $work->id,
+                array_map(IdentifierParts::scope(...), $request['scopes']),
+                $executor,
+            );
         }
         $cache->invalidateInTransaction($traversals);
     }

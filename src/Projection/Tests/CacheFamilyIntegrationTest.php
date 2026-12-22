@@ -66,7 +66,7 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
         self::assertCount($count, $rows->stored);
         self::assertSame([], $totals->pages);
         self::assertSame(2, $worker->drain('totals'));
-        self::assertSame(['[]', '[]'], $totals->pages);
+        self::assertSame([[], []], $totals->pages);
         self::assertSame([], $totals->batches);
         self::assertFalse($worker->processOne());
 
@@ -158,7 +158,103 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
         $container->get('work')->run(static fn() => $container->get('tags')->invalidate(new RegionChanged('west')));
         self::assertSame(3, $worker->drain());
         self::assertSame([['during'], ['after'], ['west']], $totals->batches);
-        self::assertSame(['[]', '[]', '["west"]', '["west"]'], $totals->pages);
+        self::assertSame([[], [], ['west'], ['west']], $totals->pages);
+    }
+
+    #[DataProvider('backends')]
+    public function test_composite_selectors_share_scope_progress_with_traversal(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(DailySales::class)
+            ->withAlias('sales', DailySales::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('work', UnitOfWork::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $sales = $container->get('sales');
+        $tags = $container->get('tags');
+        $work = $container->get('work');
+        $work->run(static function () use ($tags): void {
+            $sale = new SaleChanged('01', 'north/é', 'a,"b', '02');
+            // The lookup and declarative selector target the same composite scope.
+            $tags->invalidate($sale, $sale, new ProductCorrection('01', 'north/é', 'a,"b', '02'));
+            $sale->company = '1';
+            $sale->day = '2';
+            $tags->invalidate($sale);
+        });
+        self::assertSame(2, $worker->drain());
+        $batches = $sales->batches;
+        usort($batches, static fn(array $a, array $b): int => strcmp($a[0][0], $b[0][0]));
+        self::assertSame(
+            [
+                [['01', 'north/é'], [['a,"b', '02']]],
+                [['1', 'north/é'], [['a,"b', '2']]],
+            ],
+            $batches,
+        );
+
+        $work->run(static fn() => $tags->invalidate(new ShopChanged('01', 'north/é')));
+        self::assertSame(1, $worker->drain());
+        self::assertSame([[['01', 'north/é'], ['a,"b', '02'], 'applied']], $sales->passes);
+    }
+
+    public function test_omitting_scope_schedules_global_and_single_key_traversals(): void
+    {
+        $container = $this
+            ->projectionUltraLight()
+            ->withExtension(new UnitOfWorkExtension())
+            ->withClass(RegionalReport::class)
+            ->withAlias('report', RegionalReport::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('work', UnitOfWork::class)
+            ->boot();
+        $container->get('work')->run(static fn() => $container->get('tags')->invalidate(
+            new RebuildReport(),
+            new RegionChanged('01'),
+            new RegionChanged('01'),
+        ));
+        self::assertSame(2, $container->get('ultra.projection.refresh.consumer')->drain());
+        $instances = $container->get('report')->instances;
+        self::assertContains([], $instances);
+        self::assertContains(['01'], $instances);
+    }
+
+    public function test_positional_selectors_cannot_turn_a_correction_into_a_traversal(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('named arguments for instanceBy and scopeBy');
+        $this->projectionUltraLight()->withClass(PositionalSelector::class)->boot();
+    }
+
+    public function test_pending_selectors_release_tags_before_the_source_flush(): void
+    {
+        $container = $this
+            ->projectionUltraLight()
+            ->withExtension(new UnitOfWorkExtension())
+            ->withClass(CourseTotals::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('work', UnitOfWork::class)
+            ->boot();
+        $container->get('work')->run(static function () use ($container): void {
+            $tag = new CourseChanged('01');
+            $reference = \WeakReference::create($tag);
+            $container->get('tags')->invalidate($tag);
+            unset($tag);
+            self::assertNull($reference->get());
+        });
+        self::assertSame(2, $container->get('ultra.projection.refresh.consumer')->drain('totals'));
+    }
+
+    public function test_empty_selectors_are_rejected_at_compilation(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('non-empty list of property names');
+        $this->projectionUltraLight()->withClass(EmptySelector::class)->boot();
     }
 
     public function test_an_initial_traversal_requires_a_traversal_handler(): void
@@ -287,7 +383,7 @@ final readonly class CourseSource
 }
 
 #[CacheFamily('summary', synchronous: true, emits: [SummaryChanged::class])]
-#[RefreshOn(CourseChanged::class, by: 'id')]
+#[RefreshOn(CourseChanged::class, scopeBy: 'id')]
 final class CourseSummary implements TargetedRefresh
 {
     /** @var list<list<string>> */
@@ -310,7 +406,7 @@ final class CourseSummary implements TargetedRefresh
 }
 
 #[CacheFamily('search')]
-#[RefreshOn(SummaryChanged::class, by: 'id')]
+#[RefreshOn(SummaryChanged::class, scopeBy: 'id')]
 class CourseSearch implements TargetedRefresh
 {
     /** @var list<list<string>> */
@@ -324,15 +420,15 @@ class CourseSearch implements TargetedRefresh
 }
 
 #[CacheFamily('search')]
-#[RefreshOn(CourseChanged::class, by: 'id')]
+#[RefreshOn(CourseChanged::class, scopeBy: 'id')]
 final class RenamedSearch extends CourseSearch {}
 
 #[CacheFamily('search', emits: [CourseChanged::class])]
-#[RefreshOn(SummaryChanged::class, by: 'id')]
+#[RefreshOn(SummaryChanged::class, scopeBy: 'id')]
 final class CyclicSearch extends CourseSearch {}
 
 #[CacheFamily('undeclared')]
-#[RefreshOn(CourseChanged::class, by: 'id')]
+#[RefreshOn(CourseChanged::class, scopeBy: 'id')]
 final readonly class UndeclaredProducer implements TargetedRefresh
 {
     public function __construct(
@@ -357,10 +453,10 @@ final readonly class RegionChanged
 }
 
 #[CacheFamily('totals', initialTraversal: true)]
-#[RefreshOn(CourseChanged::class, by: 'id')]
+#[RefreshOn(CourseChanged::class, scopeBy: 'id')]
 final class CourseTotals extends CourseSearch implements Traversal
 {
-    /** @var list<string> */
+    /** @var list<list<string>> */
     public array $pages = [];
 
     /** @param list<RegionChanged> $tags
@@ -377,7 +473,101 @@ final class CourseTotals extends CourseSearch implements Traversal
 
     public function traverse(TraversalContext $pass): TraversalResult
     {
-        $this->pages[] = $pass->key;
+        $this->pages[] = $pass->instanceParts();
         return null === $pass->cursor ? new TraversalResult('page', true) : new TraversalResult(null, false);
+    }
+}
+
+final class SaleChanged
+{
+    public function __construct(
+        public string $company,
+        public string $shop,
+        public string $product,
+        public string $day,
+    ) {}
+}
+
+final readonly class ProductCorrection
+{
+    public function __construct(
+        public string $company,
+        public string $shop,
+        public string $product,
+        public string $day,
+    ) {}
+}
+
+final readonly class ShopChanged
+{
+    public function __construct(
+        public string $company,
+        public string $shop,
+    ) {}
+}
+
+#[CacheFamily('sales')]
+#[RefreshOn(SaleChanged::class, instanceBy: ['company', 'shop'], scopeBy: ['product', 'day'])]
+#[RefreshOn(ShopChanged::class, instanceBy: ['company', 'shop'])]
+final class DailySales implements TargetedRefresh, Traversal
+{
+    /** @var list<array{list<string>, list<list<string>>}> */
+    public array $batches = [];
+    /** @var list<array{list<string>, list<string>, ?string}> */
+    public array $passes = [];
+
+    /** @param list<ProductCorrection> $tags
+     * @return iterable<RefreshTarget>
+     */
+    #[Route(ProductCorrection::class)]
+    public function corrections(array $tags): iterable
+    {
+        foreach ($tags as $tag) {
+            yield RefreshTarget::scope([$tag->company, $tag->shop], [$tag->product, $tag->day]);
+        }
+    }
+
+    public function refreshScopes(ScopeBatch $batch): ScopeResult
+    {
+        $this->batches[] = [$batch->instanceParts(), $batch->scopeParts()];
+        return new ScopeResult([$batch->scopes[0]->withCursor('applied')]);
+    }
+
+    public function traverse(TraversalContext $pass): TraversalResult
+    {
+        [$entry] = $pass->lockScopes([['a,"b', '02']]);
+        $this->passes[] = [$pass->instanceParts(), $entry->parts(), $entry->cursor];
+        return new TraversalResult(null, false);
+    }
+}
+
+#[CacheFamily('empty')]
+#[RefreshOn(CourseChanged::class, scopeBy: [])]
+final class EmptySelector extends CourseSearch {}
+
+final readonly class RebuildReport {}
+
+#[CacheFamily('report')]
+#[RefreshOn(RebuildReport::class)]
+#[RefreshOn(RegionChanged::class, instanceBy: 'region')]
+final class RegionalReport implements Traversal
+{
+    /** @var list<list<string>> */
+    public array $instances = [];
+
+    public function traverse(TraversalContext $pass): TraversalResult
+    {
+        $this->instances[] = $pass->instanceParts();
+        return new TraversalResult(null, false);
+    }
+}
+
+#[CacheFamily('positional')]
+#[RefreshOn(CourseChanged::class, 'id')]
+final class PositionalSelector extends CourseSearch implements Traversal
+{
+    public function traverse(TraversalContext $pass): TraversalResult
+    {
+        return new TraversalResult(null, false);
     }
 }

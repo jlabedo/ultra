@@ -10,6 +10,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Ultra\CacheRefresh\Attribute\CacheFamily;
+use Ultra\CacheRefresh\Attribute\RefreshOn;
 use Ultra\CacheRefresh\Attribute\Route;
 use Ultra\CacheRefresh\RefreshTarget;
 use Ultra\CacheRefresh\RefreshWork;
@@ -20,6 +21,7 @@ use Ultra\CacheRefresh\TraversalResult;
 use Ultra\MappedTable\BatchedRowSet;
 
 #[CacheFamily(ComplianceSchema::ELIGIBILITY)]
+#[RefreshOn(QualificationRequirements::class, instanceBy: ['account', 'qualification'])]
 final readonly class EligibilityRefresh implements RefreshWork
 {
     public function __construct(
@@ -29,17 +31,6 @@ final readonly class EligibilityRefresh implements RefreshWork
         private BatchedRowSet $resultRows,
         private SubjectBatchSize $subjectBatchSize,
     ) {}
-
-    /** @param non-empty-list<QualificationRequirements> $tags
-     * @return iterable<RefreshTarget>
-     */
-    #[Route(QualificationRequirements::class)]
-    public function requirements(array $tags): iterable
-    {
-        foreach ($tags as $tag) {
-            yield RefreshTarget::traversal([$tag->account, $tag->qualification]);
-        }
-    }
 
     /** @param non-empty-list<SubjectEvidence> $tags
      * @return iterable<RefreshTarget>
@@ -65,7 +56,7 @@ final readonly class EligibilityRefresh implements RefreshWork
 
     public function refreshScopes(ScopeBatch $batch): ScopeResult
     {
-        [$account, $qualification] = json_decode($batch->key, true, flags: JSON_THROW_ON_ERROR);
+        [$account, $qualification] = $batch->instanceParts();
         $this->apply(
             $account,
             $qualification,
@@ -76,7 +67,7 @@ final readonly class EligibilityRefresh implements RefreshWork
 
     public function traverse(TraversalContext $pass): TraversalResult
     {
-        [$account, $qualification] = json_decode($pass->key, true, flags: JSON_THROW_ON_ERROR);
+        [$account, $qualification] = $pass->instanceParts();
         $page = $this->reference->page($account, $qualification, $pass->cursor, $this->subjectBatchSize->value + 1);
         $finished = count($page) <= $this->subjectBatchSize->value;
         if (!$finished) {
