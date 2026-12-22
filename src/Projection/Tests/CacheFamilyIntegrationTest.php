@@ -76,6 +76,111 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_dependencies_keep_aggregates_queued_until_the_last_projection_page(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(CourseSource::class, DependentCourseTotals::class, BufferedProjectionRows::class)
+            ->withAlias('projection', BufferedProjectionRows::class)
+            ->withAlias('totals', DependentCourseTotals::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $rows = $container->get('projection');
+        $totals = $container->get('totals');
+        $count = (2 * ProjectionRefresh::DEFAULT_TRAVERSAL_BATCH_SIZE) + 2;
+        $fixture->store->append(array_map(
+            static fn(int $i) => self::courseCreatedEvent("C$i", "Course $i"),
+            range(1, $count),
+        ));
+        $container->projectionRefresh()->activate('course_source');
+
+        self::assertTrue($worker->processOne());
+        self::assertFalse($worker->processOne('totals'));
+        self::assertTrue($worker->processOne());
+        self::assertFalse($worker->processOne('totals'));
+        self::assertSame(3, $worker->drain());
+        self::assertCount($count, $rows->stored);
+        self::assertSame([$count, $count], $totals->factsPerPage);
+        self::assertSame([], $totals->batches);
+    }
+
+    #[DataProvider('backends')]
+    public function test_only_the_first_batch_waits_for_every_source_family_and_instance(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(RegionalReport::class, CourseTotals::class, DependentSearch::class)
+            ->withAlias('search', DependentSearch::class)
+            ->withAlias('work', UnitOfWork::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('tracking', RefreshTracking::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $search = $container->get('search');
+        $tracking = $container->get('tracking');
+        $emit = static fn(object $tag) => $container->get('work')->run(
+            static fn() => $container->get('tags')->invalidate($tag),
+        );
+
+        $receipt = $tracking->capture(static fn() => $emit(new SummaryChanged('first')), expect: ['search'])->receipt;
+        self::assertNotNull($receipt);
+        self::assertSame(0, $worker->drain());
+        $emit(new CourseChanged('01'));
+        self::assertSame(2, $worker->drain('totals'));
+        self::assertFalse($worker->processOne('search'));
+        $emit(new RebuildReport());
+        $emit(new RegionChanged('west'));
+        self::assertSame(3, $worker->drain('totals'));
+        self::assertTrue($worker->processOne('report'));
+        self::assertFalse($worker->processOne('search'));
+        self::assertSame(RefreshWaitResult::TimedOut, $tracking->await($receipt, 0));
+        self::assertSame(2, $worker->drain());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+        self::assertSame([['first']], $search->batches);
+
+        $emit(new RegionChanged('east'));
+        $emit(new SummaryChanged('later'));
+        self::assertTrue($worker->processOne('search'));
+        self::assertSame([['first'], ['later']], $search->batches);
+    }
+
+    public function test_unknown_backfill_dependencies_are_rejected_at_compilation(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('course_source');
+        $this->projectionUltraLight()->withClass(DependentCourseTotals::class, BufferedProjectionRows::class)->boot();
+    }
+
+    public function test_a_synchronous_consumer_cannot_wait_for_a_worker_backfill(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Only asynchronous cache families');
+        $this->projectionUltraLight()->withClass(SynchronousSearch::class, RegionalReport::class)->boot();
+    }
+
+    public function test_a_targeted_only_family_cannot_supply_a_backfill(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('implementing Traversal: search');
+        $this->projectionUltraLight()->withClass(SearchReport::class, CourseSearch::class)->boot();
+    }
+
+    public function test_cycles_in_backfill_dependencies_are_rejected_without_emission_edges(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Cyclic cache dependencies');
+        $this->projectionUltraLight()->withClass(FirstReport::class, SecondReport::class)->boot();
+    }
+
+    #[DataProvider('backends')]
     public function test_a_projection_worker_refreshes_synchronous_children_and_records_the_others(string $backend): void
     {
         $fixture = $this->fixture($backend);
@@ -550,7 +655,7 @@ final readonly class RebuildReport {}
 #[CacheFamily('report')]
 #[RefreshOn(RebuildReport::class)]
 #[RefreshOn(RegionChanged::class, instanceBy: 'region')]
-final class RegionalReport implements Traversal
+class RegionalReport implements Traversal
 {
     /** @var list<list<string>> */
     public array $instances = [];
@@ -571,3 +676,37 @@ final class PositionalSelector extends CourseSearch implements Traversal
         return new TraversalResult(null, false);
     }
 }
+
+#[CacheFamily('totals', initialTraversal: true, dependsOn: ['course_source'])]
+#[RefreshOn(CourseChanged::class, scopeBy: 'id')]
+final class DependentCourseTotals extends CourseSearch implements Traversal
+{
+    /** @var list<int> */
+    public array $factsPerPage = [];
+
+    public function __construct(
+        private readonly BufferedProjectionRows $rows,
+    ) {}
+
+    public function traverse(TraversalContext $pass): TraversalResult
+    {
+        $this->factsPerPage[] = count($this->rows->stored);
+        return null === $pass->cursor ? new TraversalResult('page', true) : new TraversalResult(null, false);
+    }
+}
+
+#[CacheFamily('search', dependsOn: ['totals', 'report'])]
+#[RefreshOn(SummaryChanged::class, scopeBy: 'id')]
+final class DependentSearch extends CourseSearch {}
+
+#[CacheFamily('first', dependsOn: ['second'])]
+final class FirstReport extends RegionalReport {}
+
+#[CacheFamily('second', dependsOn: ['first'])]
+final class SecondReport extends RegionalReport {}
+
+#[CacheFamily('sync', synchronous: true, dependsOn: ['report'])]
+final class SynchronousSearch extends CourseSearch {}
+
+#[CacheFamily('search_report', dependsOn: ['search'])]
+final class SearchReport extends RegionalReport {}

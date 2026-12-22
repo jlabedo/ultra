@@ -11,12 +11,17 @@ use Ultra\Transaction\TransactionMode;
 
 /**
  * Single-process backend. Pending work and cursor participate in the storage transaction.
+ * @phpstan-type Work array{family:string, work_key:string, cursor:?string, initial:InitialTraversal}
  * @phpstan-type Request array{tag: ?string, receipts: list<string>, continuation: bool}
  */
 final readonly class InMemoryCacheRefresh implements CacheRefresh
 {
-    /** @var InMemoryArray<array<array-key,array{family:string, work_key:string, cursor:?string, initial:string}>> */
+    /** @var InMemoryArray<array<array-key,Work>> */
     private InMemoryArray $works;
+    /** Missing families have no registered instance. Zero means all have finished.
+     * @var InMemoryArray<array<array-key,int>>
+     */
+    private InMemoryArray $unfinished;
     /** @var InMemoryArray<array<array-key,list<Request>>> */
     private InMemoryArray $requests;
     /** @var InMemoryArray<array<array-key, array<array-key, string>>> */
@@ -30,13 +35,16 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         InMemoryStorage $storage,
         private TransactionManager $transactions,
     ) {
-        /** @var array<array-key,array{family:string, work_key:string, cursor:?string, initial:string}> $works */
+        /** @var array<array-key,Work> $works */
         $works = [];
         /** @var array<array-key,list<Request>> $requests */
         $requests = [];
         /** @var array<array-key, array<array-key, string>> $tagCursors */
         $tagCursors = [];
         $this->works = $storage->array(self::class . '.works', $works);
+        /** @var array<array-key,int> $unfinished */
+        $unfinished = [];
+        $this->unfinished = $storage->array(self::class . '.unfinished', $unfinished);
         $this->requests = $storage->array(self::class . '.requests', $requests);
         $this->tagCursors = $storage->array(self::class . '.tagCursors', $tagCursors);
         /** @var array<string, non-empty-list<string>> $receipts */
@@ -96,8 +104,9 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
             'family' => $family,
             'work_key' => $key,
             'cursor' => null,
-            'initial' => 'new',
+            'initial' => InitialTraversal::Unstarted,
         ];
+        $this->unfinished->values[$family] = ($this->unfinished->values[$family] ?? 0) + 1;
         if ($schedule) {
             $this->invalidate([['work' => $id]]);
         }
@@ -197,10 +206,10 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
         $covered = [];
         foreach ($instances as $instance) {
             $id = $instance->id;
-            if (!in_array($this->works->values[$id]['initial'], ['new', 'pending'], true)) {
+            if (!$this->works->values[$id]['initial']->awaitsFirstBatch()) {
                 continue;
             }
-            $this->works->values[$id]['initial'] = 'pending';
+            $this->works->values[$id]['initial'] = InitialTraversal::Coalescing;
             $covered[$id] = true;
             $index = array_search(null, array_column($this->requests->values[$id] ?? [], 'tag'), true);
             if (false === $index) {
@@ -263,24 +272,36 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
     }
 
     /** @param array<array-key, TargetedRefresh|Traversal> $families
+     * @param array<array-key, list<string>> $dependencies
      * @param null|callable(string):bool $enabled Read-only filter on eligible work keys, evaluated before opening a batch transaction.
      */
-    public function processOne(array $families, ?callable $enabled = null): bool
+    public function processOne(array $families, ?callable $enabled = null, array $dependencies = []): bool
     {
-        $id = array_find_key(
-            $this->requests->values,
-            fn(array $requests, string|int $id): bool => (
-                [] !== $requests
-                && isset($families[$this->works->values[$id]['family']])
-                && (null === $enabled || $enabled($this->works->values[$id]['work_key']))
-            ),
-        );
+        $id = array_find_key($this->requests->values, function (array $requests, string|int $id) use (
+            $families,
+            $enabled,
+            $dependencies,
+        ): bool {
+            $work = $this->works->values[$id];
+            $family = $work['family'];
+            if ([] === $requests || !isset($families[$family])) {
+                return false;
+            }
+            if (isset($dependencies[$family]) && $work['initial']->awaitsFirstBatch()) {
+                foreach ($dependencies[$family] as $source) {
+                    if (0 !== ($this->unfinished->values[$source] ?? null)) {
+                        return false;
+                    }
+                }
+            }
+            return null === $enabled || $enabled($work['work_key']);
+        });
         if (null === $id) {
             return false;
         }
 
         return $this->transactions->transactional(
-            function () use ($families, $id): bool {
+            function () use ($families, $id, $dependencies): bool {
                 $work = $this->works->values[$id];
                 $executor = new RefreshExecutor(
                     $this,
@@ -289,7 +310,7 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 );
                 $pending = $this->requests->values[$id];
                 $continuing = $this->hasContinuation((string) $id);
-                $initial = in_array($work['initial'], ['pending', 'running'], true);
+                $initial = $work['initial']->defersCorrections();
                 $first = array_find($pending, static fn(array $r): bool => $initial
                     ? null === $r['tag'] && $continuing === $r['continuation']
                     : !$continuing || $r['continuation'] || null !== $r['tag']);
@@ -310,11 +331,12 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                 unset($this->requests->values[$id]);
                 $this->requests->values[$id] = $remaining;
                 if (null === $first['tag']) {
-                    $this->works->values[$id]['initial'] = $initial ? 'running' : 'done';
+                    $this->works->values[$id]['initial'] = $work['initial']->start();
                     $progress = $this->pending->isolated(static fn() => $executor->traverse($work['cursor']));
                     $this->works->values[$id]['cursor'] = $progress->cursor;
-                    if (!$progress->more) {
-                        $this->works->values[$id]['initial'] = 'done';
+                    if (!$progress->more && InitialTraversal::Completed !== $work['initial']) {
+                        $this->works->values[$id]['initial'] = InitialTraversal::Completed;
+                        --$this->unfinished->values[$work['family']];
                     }
                     if ($progress->more) {
                         $receipts = [];
@@ -328,6 +350,9 @@ final readonly class InMemoryCacheRefresh implements CacheRefresh
                         ];
                     }
                 } else {
+                    if (InitialTraversal::Unstarted === $work['initial'] && isset($dependencies[$work['family']])) {
+                        $this->works->values[$id]['initial'] = InitialTraversal::BatchStarted;
+                    }
                     /** @var non-empty-list<string> $tags */
                     $tags = array_values(array_unique(array_column($requests, 'tag')));
                     if (

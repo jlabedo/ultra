@@ -27,6 +27,37 @@ use Ultra\UnitOfWork\UnitOfWork;
 
 final class InMemoryCacheRefreshTest extends TestCase
 {
+    public function test_dependency_readiness_follows_committed_first_completions_only(): void
+    {
+        $storage = new InMemoryStorage();
+        $transactions = new InMemoryTransactionManager($storage);
+        $cache = new InMemoryCacheRefresh($storage, $transactions);
+        $handler = $this->createStub(Traversal::class);
+        $handler->method('traverse')->willReturn(new TraversalResult(null, false));
+        $runReport = static fn(): bool => $cache->processOne(['report' => $handler], dependencies: ['report' => [
+            'facts',
+        ]]);
+        $cache->activate('report', 'report', 'all');
+        $cache->activate('a', 'facts', 'a');
+        $transactions->beginTransaction();
+        self::assertTrue($cache->processOne(['facts' => $handler]));
+        $transactions->rollBack();
+        self::assertFalse($runReport());
+
+        self::assertTrue($cache->processOne(['facts' => $handler]));
+        $cache->activate('b', 'facts', 'b', schedule: false);
+        $cache->invalidate([['work' => 'a']]);
+        self::assertTrue($cache->processOne(['facts' => $handler]));
+        self::assertFalse($runReport());
+
+        $transactions->beginTransaction();
+        $cache->activate('c', 'facts', 'c');
+        $transactions->rollBack();
+        $cache->invalidate([['work' => 'b']]);
+        self::assertTrue($cache->processOne(['facts' => $handler]));
+        self::assertTrue($runReport());
+    }
+
     public function test_the_worker_opens_a_transaction_only_when_it_finds_eligible_work(): void
     {
         $storage = new InMemoryStorage();

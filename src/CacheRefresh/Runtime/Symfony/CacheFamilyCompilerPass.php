@@ -20,6 +20,8 @@ use Ultra\CacheRefresh\Traversal;
 
 final class CacheFamilyCompilerPass implements CompilerPassInterface
 {
+    public const string PROJECTIONS = 'ultra.cache_refresh.projections';
+    public const string DEPENDENCIES = 'ultra.cache_refresh.dependencies';
     public const string TAG = 'ultra.cache_refresh.work';
     public const string MODES = 'ultra.cache_refresh.modes';
 
@@ -52,6 +54,9 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
         if (!is_array($modes)) {
             throw new \LogicException('Cache refresh modes must be indexed by family name.');
         }
+        $projections = $container->hasParameter(self::PROJECTIONS) ? $container->getParameter(self::PROJECTIONS) : [];
+        $sources = is_array($projections) ? $projections : [];
+        $dependencies = [];
         $routes = [];
         $consumers = [];
         $emits = [];
@@ -61,6 +66,9 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                 throw new \LogicException('Declare the class of cache family ' . $name);
             }
             $type = new \ReflectionClass($class);
+            if ($type->implementsInterface(Traversal::class)) {
+                $sources[$name] = true;
+            }
             $attribute = $type->getAttributes(CacheFamily::class)[0] ?? null;
             if (null === $attribute) {
                 continue;
@@ -83,6 +91,12 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
             }
             if ($family->initialTraversal && ($synchronous || !$type->implementsInterface(Traversal::class))) {
                 throw new \LogicException('An initial traversal requires an asynchronous Traversal handler.');
+            }
+            if ([] !== $family->dependsOn) {
+                if ($synchronous) {
+                    throw new \LogicException('Only asynchronous cache families can wait for dependencies: ' . $name);
+                }
+                $dependencies[$name] = self::dependencyNames($family->dependsOn);
             }
             $emits[$name] = $family->emits;
             $subscriptions = [];
@@ -127,7 +141,29 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
         if ([] !== $modes) {
             throw new \LogicException('Unknown cache family mode override: ' . array_key_first($modes));
         }
-        self::checkCycles($emits, $consumers);
+        foreach ($dependencies as $name => $required) {
+            foreach ($required as $source) {
+                if (!isset($sources[$source])) {
+                    throw new \LogicException(
+                        $name
+                        . ' must depend on a registered projection or a cache family implementing Traversal: '
+                        . $source,
+                    );
+                }
+            }
+        }
+        self::checkCycles($dependencies);
+        $container->setParameter(self::DEPENDENCIES, $dependencies);
+
+        $emissions = [];
+        foreach ($emits as $name => $tags) {
+            foreach ($tags as $tag) {
+                foreach ($consumers[$tag] ?? [] as $consumer) {
+                    $emissions[$name][] = $consumer;
+                }
+            }
+        }
+        self::checkCycles($emissions);
         $container
             ->register(Invalidations::class, Invalidations::class)
             ->setArguments([new Reference(CacheRefresh::class), $routes, $emits]);
@@ -193,14 +229,27 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
     }
 
     /**
-     * @param array<array-key, list<class-string>> $emits
-     * @param array<class-string, list<string>> $consumers
+     * @param array<array-key, mixed> $names
+     * @return list<string>
      */
-    private static function checkCycles(array $emits, array $consumers): void
+    private static function dependencyNames(array $names): array
+    {
+        if (
+            !array_is_list($names)
+            || !array_all($names, static fn(mixed $name): bool => is_string($name) && '' !== $name)
+        ) {
+            throw new \LogicException('CacheFamily dependsOn requires a list of non-empty family names.');
+        }
+        /** @var list<string> $names */
+        return array_values(array_unique($names));
+    }
+
+    /** @param array<array-key, list<string>> $edges */
+    private static function checkCycles(array $edges): void
     {
         $active = [];
         $done = [];
-        $visit = static function (string $family) use (&$visit, &$active, &$done, $emits, $consumers): void {
+        $visit = static function (string $family) use (&$visit, &$active, &$done, $edges): void {
             if (isset($done[$family])) {
                 return;
             }
@@ -208,15 +257,13 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                 throw new \LogicException('Cyclic cache dependencies through ' . $family);
             }
             $active[$family] = true;
-            foreach ($emits[$family] ?? [] as $tag) {
-                foreach ($consumers[$tag] ?? [] as $next) {
-                    $visit($next);
-                }
+            foreach ($edges[$family] ?? [] as $next) {
+                $visit($next);
             }
             unset($active[$family]);
             $done[$family] = true;
         };
-        foreach (array_keys($emits) as $family) {
+        foreach (array_keys($edges) as $family) {
             $visit((string) $family);
         }
     }

@@ -29,10 +29,14 @@ for tagged requests, [Traversal](../../src/CacheRefresh/Runtime/Traversal.php) f
 For targeted-only families, activate with `schedule: false` and send only tagged requests.
 A request for an unsupported operation fails the batch.
 
-Apply the schema change adding `cache_refresh_work.initial_traversal` before upgrading
-workers and producers. If retaining existing works, mark instances that have already
-started a traversal as `done` before enabling the option. A nullable cursor alone
-cannot identify them. Use a fresh instance for a new build.
+Workers and producers use the existing `cache_refresh_work.initial_traversal`
+column. Apply the updated PostgreSQL schema to install the partial index
+`cache_refresh_unfinished` on `family` for rows where `initial_traversal <> 'done'`.
+This lets workers check for unfinished instances without reading every completed one.
+When enabling `dependsOn` on an existing installation, finish any initial
+replays started by older workers first. Older workers could mark an ordinary
+traversal as `done` after the first page. Deploy the same dependency configuration
+to all workers. A nullable cursor alone cannot identify completed backfills.
 
 ```php
 use Ultra\CacheRefresh_Postgres\PostgresCacheRefresh;
@@ -175,14 +179,13 @@ request store remain the caller's responsibility.
 
 ### Build aggregates after a backfill
 
-Set `initialTraversal: true` on an asynchronous family that implements `Traversal`.
-Its first pass must read all relevant facts for the instance. For a two-pass import,
-run only the source projection while loading facts, then run the aggregate worker.
-The first invalidation makes the traversal runnable immediately. Ultra does not
-wait for an upstream checkpoint.
+When a projection loads facts in pages, declare its projection name in
+`dependsOn`. The worker waits for the last page before starting the aggregate
+cache. Use `initialTraversal: true` to replace early corrections with one full
+pass over the facts for each instance.
 
 ```php
-#[CacheFamily('course_totals', initialTraversal: true)]
+#[CacheFamily('course_totals', dependsOn: ['course_source'], initialTraversal: true)]
 #[RefreshOn(CourseChanged::class, scopeBy: 'courseId')]
 final readonly class CourseTotals implements RefreshWork
 {
@@ -207,20 +210,37 @@ Ultra checks initial progress per instance before encoding composite scopes
 or queuing corrections. Dynamic routes retain their tags until the lookup
 discovers the affected instances.
 
-With PostgreSQL's `RefreshWorker` or the in-memory `ultra.projection.refresh.consumer`,
-restrict the first pass to the source projection. Keep other workers from processing
-the aggregate family during the import.
+For preloaded history, [register the projection](../projections/README.md#postgresql-asynchronous-projections)
+before draining. The Symfony PostgreSQL worker and the in-memory projection consumer
+can both process the source and aggregates in a single call.
 
 ```php
-$worker->drain('course_source');
-$worker->drain('course_totals');
+$projectionRefresh->activate('course_source');
+$worker->drain();
 ```
 
-This example assumes a single worker and a successful source replay. On PostgreSQL,
-check for deferred retries and locked work before starting the second pass.
-`drain()` stops when no eligible batch is available.
+- `dependsOn` controls when an asynchronous instance can start. Name one or more
+  projections or cache families implementing `Traversal`. Each source must have
+  at least one registered instance and **all** its registered instances must have
+  committed their first traversal, even if they clear their cursor. Ensure those
+  traversals are scheduled. Declaring a dependency never activates a source or
+  emits an invalidation.
+- The worker skips blocked requests and can process other eligible families.
+  Locks, failed batches and retry deadlines can leave work queued when `drain()`
+  returns. A family filter or a receipt wait does not expand to include upstream
+  work. Receipts stay pending until the associated output commits.
+- After the first successful batch of a dependent instance, its continuations
+  and corrections run normally. Later source traversals, targeted requests and
+  newly registered source instances do not pause it.
+- `initialTraversal` controls which work is queued. Without it, ordinary corrections
+  remain queued individually while waiting. Without `dependsOn`, a first traversal
+  can start immediately. The compiler checks dependency names and rejects cycles
+  separately from the graph of emitted tags.
 
-The first typed invalidation registers the instance and schedules one traversal.
+Standalone callers supply the same map with `dependencies: ['course_totals' => ['course_source']]`
+to `PostgresCacheRefresh::worker()` or `InMemoryCacheRefresh::processOne()`.
+
+With `initialTraversal: true`, the first typed invalidation registers the instance and schedules one traversal.
 Before the worker reserves it, further invalidations share that request and their
 receipts follow it through retries and continuations. PostgreSQL holds a shared
 work lock until source commit. If the worker already holds the work or has advanced

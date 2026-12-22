@@ -33,6 +33,11 @@ final class PostgresCacheRefreshSchema
                 primaryKey: ['id'],
                 indexes: [
                     new IndexDefinition('cache_refresh_identity', columns: ['family', 'work_key'], unique: true),
+                    new IndexDefinition(
+                        'cache_refresh_unfinished',
+                        columns: ['family'],
+                        predicate: "initial_traversal <> 'done'",
+                    ),
                 ],
             ),
             new TableDefinition(

@@ -70,6 +70,7 @@ final class ProjectionCompilerPass implements CompilerPassInterface
             }
         }
 
+        $container->setParameter(CacheFamilyCompilerPass::PROJECTIONS, array_fill_keys(array_keys($definitions), true));
         $container
             ->register(ProjectionCatalog::class, ProjectionCatalog::class)
             ->setFactory([ProjectionCatalog::class, 'fromCompiled'])

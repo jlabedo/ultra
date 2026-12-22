@@ -25,8 +25,11 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
         parent::__construct($postgres, $transactions, $events, $catalog, $batchSize);
     }
 
-    /** @param array<array-key, TargetedRefresh|Traversal> $families */
-    public function worker(array $families = []): RefreshWorker
+    /**
+     * @param array<array-key, TargetedRefresh|Traversal> $families
+     * @param array<array-key, list<string>> $dependencies
+     */
+    public function worker(array $families = [], array $dependencies = []): RefreshWorker
     {
         $handlers = $this->handlers($this->catalog->definitions());
         foreach ($families as $family => $handler) {
@@ -35,6 +38,6 @@ final readonly class PostgresProjectionRefresh extends ProjectionRefresh
             }
             $handlers[$family] = $handler;
         }
-        return $this->postgres->worker($handlers);
+        return $this->postgres->worker($handlers, dependencies: $dependencies);
     }
 }

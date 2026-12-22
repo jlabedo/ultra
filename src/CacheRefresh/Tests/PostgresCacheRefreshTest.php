@@ -332,6 +332,40 @@ final class PostgresCacheRefreshTest extends TestCase
         );
     }
 
+    public function test_a_failed_source_and_an_uncommitted_retry_keep_the_dependent_receipt_pending(): void
+    {
+        $this->cache->activate('source', 'facts', 'all');
+        $tracking = $this->producer->tracking();
+        $receipt = $tracking->capture(fn() => $this->producer->activate(
+            'daily',
+            'counts',
+            'all',
+        ), expect: ['counts'])->receipt;
+        self::assertNotNull($receipt);
+        $worker = $this->cache->worker([
+            'facts' => $this->counts,
+            'counts' => $this->counts,
+        ], dependencies: ['counts' => ['facts']]);
+        $this->counts->afterRead = static function (): void {
+            throw new \RuntimeException('Retry source');
+        };
+        self::assertTrue($worker->processOne('facts'));
+        $this->counts->afterRead = null;
+        self::assertFalse($worker->processOne('counts'));
+        self::assertSame(RefreshWaitResult::TimedOut, $worker->tracking()->await($receipt, 20));
+
+        $this->db->executeStatement("UPDATE cache_refresh_request SET retry_at = now() WHERE work = 'source'");
+        $other = $this->producer->worker(['counts' => new DailyCounts($this->peer)], dependencies: ['counts' => [
+            'facts',
+        ]]);
+        $this->db->transactional(static function () use ($worker, $other): void {
+            self::assertTrue($worker->processOne('facts'));
+            self::assertFalse($other->processOne());
+        });
+        self::assertTrue($other->processOne());
+        self::assertSame(RefreshWaitResult::Reached, $tracking->await($receipt, 0));
+    }
+
     public function test_a_write_racing_the_first_page_is_corrected_after_the_initial_retry_and_continuation(): void
     {
         $instance = new RefreshInstance('counts', 'all', 'daily');

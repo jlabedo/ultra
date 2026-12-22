@@ -14,13 +14,17 @@ use Ultra\Transaction\TransactionManager;
 
 final readonly class InMemoryProjectionRefresh extends ProjectionRefresh
 {
-    /** @param array<array-key, TargetedRefresh|Traversal> $families */
+    /**
+     * @param array<array-key, TargetedRefresh|Traversal> $families
+     * @param array<array-key, list<string>> $dependencies
+     */
     public function __construct(
         private InMemoryCacheRefresh $memory,
         TransactionManager $transactions,
         EventStore $events,
         ProjectionCatalog $catalog,
         private array $families = [],
+        private array $dependencies = [],
     ) {
         parent::__construct($memory, $transactions, $events, $catalog);
     }
@@ -28,13 +32,13 @@ final readonly class InMemoryProjectionRefresh extends ProjectionRefresh
     public function processOne(?string $family = null): bool
     {
         $handlers = $this->handlers($this->catalog->definitions(enabledOnly: true)) + $this->families;
-        if (null === $family) {
-            return $this->memory->processOne($handlers);
-        }
-        if (!isset($handlers[$family])) {
+        if (null !== $family && !isset($handlers[$family])) {
             throw new \LogicException("Unknown refresh family: {$family}");
         }
-        return $this->memory->processOne([$family => $handlers[$family]]);
+        return $this->memory->processOne(
+            null === $family ? $handlers : [$family => $handlers[$family]],
+            dependencies: $this->dependencies,
+        );
     }
 
     public function drain(?string $family = null): int

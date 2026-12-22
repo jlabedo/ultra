@@ -63,7 +63,9 @@ bin/console ultra:projection:register account_balance
 
 Registration returns after commit. Repeating it preserves the read model and cursor.
 Each projection has one work in the family named by the projection, with key `[]`.
-Each tag is the exact partition identifier.
+Each tag is the exact partition identifier. Use the declared projection name in a
+cache family’s [`dependsOn` list](../cache-refresh/README.md#build-aggregates-after-a-backfill)
+to wait for the first replay to complete, including every continuation page.
 
 ### Run and verify replay
 

@@ -460,9 +460,12 @@ final readonly class PostgresCacheRefresh implements CacheRefresh
         }
     }
 
-    /** @param array<array-key, TargetedRefresh|Traversal> $families */
-    public function worker(array $families, int $batchSize = 100): RefreshWorker
+    /**
+     * @param array<array-key, TargetedRefresh|Traversal> $families
+     * @param array<array-key, list<string>> $dependencies
+     */
+    public function worker(array $families, int $batchSize = 100, array $dependencies = []): RefreshWorker
     {
-        return new RefreshWorker($this->unitOfWork, $families, $this, $batchSize);
+        return new RefreshWorker($this->unitOfWork, $families, $this, $batchSize, $dependencies);
     }
 }

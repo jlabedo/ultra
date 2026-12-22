@@ -65,7 +65,10 @@ final class PostgresProjectionServices
         $container
             ->register(RefreshWorker::class, RefreshWorker::class)
             ->setFactory([$refresh, 'worker'])
-            ->setArguments([CacheFamilyCompilerPass::handlers($container)])
+            ->setArguments([
+                CacheFamilyCompilerPass::handlers($container),
+                '%' . CacheFamilyCompilerPass::DEPENDENCIES . '%',
+            ])
             ->setPublic(true);
         $container->setAlias(ProjectionRefresh::class, PostgresProjectionRefresh::class);
         if (class_exists(Command::class)) {

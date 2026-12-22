@@ -62,6 +62,7 @@ final readonly class InMemoryProjectionImplementation implements ProjectionImple
                 new Reference(ProjectingEventStore::class . '.inner'),
                 new Reference(ProjectionCatalog::class),
                 CacheFamilyCompilerPass::handlers($container),
+                '%' . CacheFamilyCompilerPass::DEPENDENCIES . '%',
             ]);
         $container->setAlias(ProjectionRefresh::class, $refresh);
         $container->setAlias('ultra.projection.refresh.consumer', $refresh)->setPublic(true);

@@ -7,6 +7,7 @@ namespace Ultra\CacheRefresh_Postgres;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Ultra\CacheRefresh\InitialTraversal;
 use Ultra\CacheRefresh\RefreshExecutor;
 use Ultra\CacheRefresh\RefreshInstance;
 use Ultra\CacheRefresh\RefreshTracking;
@@ -40,19 +41,46 @@ final readonly class RefreshWorker
               )
           ))';
 
-    private Connection $connection;
+    // Limit both probes to one instance, even when many sources are still building.
+    private const string DEPENDENCIES_READY = <<<'SQL'
+         AND (w.initial_traversal NOT IN ('new', 'pending') OR w.family NOT IN (
+             SELECT d.consumer FROM jsonb_to_recordset(CAST(? AS jsonb)) AS d(consumer text, source text)
+             WHERE (SELECT 1 FROM cache_refresh_work WHERE family = d.source LIMIT 1) IS NULL
+                OR (SELECT 1 FROM cache_refresh_work WHERE family = d.source AND initial_traversal <> 'done' LIMIT 1) IS NOT NULL
+         ))
+        SQL;
 
-    /** @param array<array-key, TargetedRefresh|Traversal> $families */
+    private Connection $connection;
+    private ?string $dependencyFilter;
+
+    /**
+     * @param array<array-key, TargetedRefresh|Traversal> $families
+     * @param array<array-key, list<string>> $dependencies
+     */
     public function __construct(
         private DbalUnitOfWork $unitOfWork,
         private array $families,
         private PostgresCacheRefresh $cache,
         private int $batchSize = 100,
+        private array $dependencies = [],
     ) {
         $this->connection = $unitOfWork->connection();
+        $this->dependencyFilter = $this->dependenciesFor(array_keys($families));
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Batch size must be positive.');
         }
+    }
+
+    /** @param list<array-key> $families */
+    private function dependenciesFor(array $families): ?string
+    {
+        $edges = [];
+        foreach ($families as $family) {
+            foreach ($this->dependencies[$family] ?? [] as $source) {
+                $edges[] = ['consumer' => (string) $family, 'source' => $source];
+            }
+        }
+        return [] === $edges ? null : json_encode($edges, JSON_THROW_ON_ERROR);
     }
 
     /** Opt in to running local batches while waiting on receipts. */
@@ -113,6 +141,17 @@ final readonly class RefreshWorker
         }
         $parameters = [$families];
         $types = [ArrayParameterType::STRING];
+        $dependencyCondition = '';
+        if (null !== $this->dependencyFilter) {
+            $filter = $families === array_keys($this->families)
+                ? $this->dependencyFilter
+                : $this->dependenciesFor($families);
+            if (null !== $filter) {
+                $dependencyCondition = self::DEPENDENCIES_READY;
+                $parameters[] = $filter;
+                $types[] = ParameterType::STRING;
+            }
+        }
         $receiptCondition = '';
         if (null !== $receipt) {
             $receiptCondition = ' AND w.id IN (' . self::RECEIPT_WORKS . ')';
@@ -120,7 +159,7 @@ final readonly class RefreshWorker
             $types[] = ParameterType::STRING;
         }
         $selection =
-            "SELECT first.id AS request_id, w.id, w.family, w.work_key, encode(w.cursor, 'hex') AS cursor
+            "SELECT first.id AS request_id, w.id, w.family, w.work_key, w.initial_traversal, encode(w.cursor, 'hex') AS cursor
             FROM cache_refresh_work w
             JOIN LATERAL (
                 SELECT r.id FROM cache_refresh_request r
@@ -131,6 +170,7 @@ final readonly class RefreshWorker
                 ORDER BY r.id LIMIT 1
             ) first ON true
             WHERE w.family IN (?)'
+            . $dependencyCondition
             . $receiptCondition
             . ' ORDER BY first.id LIMIT 1 FOR NO KEY UPDATE OF w SKIP LOCKED';
         if (null === $receipt) {
@@ -224,6 +264,7 @@ final readonly class RefreshWorker
             $handler,
         );
         $cursor = null === $record['cursor'] ? null : pack('H*', (string) $record['cursor']);
+        $initial = InitialTraversal::from((string) $record['initial_traversal']);
         $ids = array_column($rows, 'id');
         // Child requests precede the parent's follow-up traversal or continuation.
         $queue = $this->cache->pending();
@@ -233,6 +274,11 @@ final readonly class RefreshWorker
             $schedule = $queue->isolated(fn() => $this->unitOfWork->runInTransaction(
                 static fn() => $executor->refreshScopes($tags, $cursor),
             ));
+            if (InitialTraversal::Unstarted === $initial && isset($this->dependencies[$record['family']])) {
+                $this->connection->executeStatement("UPDATE cache_refresh_work SET initial_traversal = 'started' WHERE id = ?", [
+                    $work,
+                ]);
+            }
             // Only tagged rows are consumed. They cannot affect the pending traversal check.
             $this->connection->executeStatement(
                 'WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
@@ -254,7 +300,7 @@ final readonly class RefreshWorker
                     DELETE FROM cache_refresh_request WHERE id IN (?) RETURNING receipts
                 ), advanced AS (
                     UPDATE cache_refresh_work SET cursor = decode(?, 'hex'),
-                        initial_traversal = CASE WHEN initial_traversal IN ('pending', 'running') THEN 'running' ELSE 'done' END
+                        initial_traversal = ?
                     WHERE id = ? RETURNING id
                 )
                 INSERT INTO cache_refresh_request (work, continuation, receipts)
@@ -265,16 +311,17 @@ final readonly class RefreshWorker
                 WHERE EXISTS (SELECT 1 FROM consumed)
                 SQL : <<<'SQL'
                 WITH consumed AS (DELETE FROM cache_refresh_request WHERE id IN (?))
-                UPDATE cache_refresh_work SET cursor = decode(?, 'hex'), initial_traversal = 'done' WHERE id = ?
+                UPDATE cache_refresh_work SET cursor = decode(?, 'hex'), initial_traversal = ? WHERE id = ?
                 SQL;
         $this->connection->executeStatement(
             $sql,
             [
                 $ids,
                 null === $progress->cursor ? null : bin2hex($progress->cursor),
+                ($progress->more ? $initial->start() : InitialTraversal::Completed)->value,
                 $work,
             ],
-            [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
+            [ArrayParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
         );
     }
 }
