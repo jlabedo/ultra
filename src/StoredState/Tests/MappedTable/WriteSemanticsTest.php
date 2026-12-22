@@ -454,6 +454,14 @@ final class WriteSemanticsTest extends RowSetTestCase
                     'invalid',
                     when: RowCondition::atLeast('status', 1),
                 )),
+                fn() => $row->update(new RowChanges()->set(
+                    'note',
+                    'invalid',
+                    when: RowCondition::any(
+                        RowCondition::equals('status', 'initial'),
+                        RowCondition::not(RowCondition::lessThan('note', 1)),
+                    ),
+                )),
             ] as $invalid) {
                 try {
                     $invalid();

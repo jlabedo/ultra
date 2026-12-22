@@ -689,12 +689,40 @@ All edits in `RowChanges` accept a `when:` predicate, including JSONB edits. Eac
 at its position, so an increase from two attempts to three enables review. A false predicate keeps
 the target's previous value. The instruction can still fire SQL update triggers.
 
-`RowCondition::equals()` accepts values supported by the tested column, including `null` on nullable
-columns. `RowCondition::atLeast()` accepts integer thresholds on columns mapped with `IntegerCodec`.
-Both accept `Column::ref()` for the right operand. Equality considers two stored nulls equal.
-An ordered comparison to a stored null is false.
+Combine predicates with `all()` (AND), `any()` (OR) and `not()` (negation). A group requires at
+least one condition. For example, flag an order for review when it is still open and either
+its priority is high or the retry limit has been reached.
 
-On creation, a predicate on an unset input is false. A skipped assignment leaves an unset target
+```php
+use Ultra\MappedTable\Column;
+use Ultra\MappedTable\RowChanges;
+use Ultra\MappedTable\RowCondition;
+
+$needsReview = RowCondition::all(
+    RowCondition::notEquals('status', 'Closed'),
+    RowCondition::any(
+        RowCondition::equals('priority', 'High'),
+        RowCondition::atLeast('attempts', Column::ref('retry_limit')),
+    ),
+);
+$orders->withKey($orderId)->update(
+    new RowChanges()->set('review_required', true, when: $needsReview),
+);
+```
+
+Each comparison accepts a literal or `Column::ref()` on the right. All parts of a group see
+the same row at that edit. Reusing the condition in a later edit sees the intervening changes.
+
+| Comparison | Accepted inputs | Result with SQL `NULL` |
+| --- | --- | --- |
+| `equals()`, `notEquals()` | Values supported by the column, including `null` for a nullable column | Two nulls are equal. A null and a non-null value are different. |
+| `lessThan()`, `atMost()`, `greaterThan()`, `atLeast()` | Integers on columns mapped with `IntegerCodec` | Always false if either operand is null. Negating the comparison with `not()` then gives true. |
+
+On creation, a comparison with an **unset** operand has an unknown result. Negation keeps
+it unknown. A true member settles `any()` and a false member settles `all()`, even if another
+member is unknown. Only a true result applies the edit. An explicit `null` uses the rules above.
+
+A skipped assignment leaves an unset target
 available for its database default. A skipped first increment supplies zero unless the schema
 declares a default. If a conditional assignment leaves a required target without a value or default,
 submission throws `LogicException`. Provide a value for that target in the same instruction.
@@ -1263,6 +1291,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Column operations use declared inputs and bind expressions on both adapters | [ColumnOperationTest](../../src/StoredState/Tests/MappedTable/ColumnOperationTest.php) | References, detached operands, nested inputs, invalid operations and optional merging. |
 | Long JSONB append sequences preserve order and can be released safely | [JsonAppendTest](../../src/StoredState/Tests/MappedTable/JsonAppendTest.php) | Ordered edits, separate updates and subprocess checks for flush and clear. |
 | Batched updates affect only rows present at their step and preserve condition inputs | [BatchedCompositionTest](../../src/StoredState/Tests/MappedTable/BatchedCompositionTest.php) | Mixed updates, merged and separate range checks, snapshots, lists and nested conditions in the buffer and after flush. |
+| Composed conditions see the row at their edit | [RowConditionTest](../../src/StoredState/Tests/MappedTable/RowConditionTest.php) | Nested predicates, integer boundaries, column references, explicit nulls and unset insert operands in both adapters. |
 | Writes have distinct insert, update, upsert, replacement and deletion semantics | [WriteSemanticsTest](../../src/StoredState/Tests/MappedTable/WriteSemanticsTest.php) | Preservation of unspecified values, conflicts, multiple deletions, replacement expectations, cancellation and merging. |
 | Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions and first-expectation retention. |
 | Reconciliation sets membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |

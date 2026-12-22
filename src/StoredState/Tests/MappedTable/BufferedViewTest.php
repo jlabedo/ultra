@@ -19,6 +19,24 @@ use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 #[CoversNamespace('Ultra\MappedTable')]
 final class BufferedViewTest extends RowSetTestCase
 {
+    public function test_a_reused_condition_sees_intervening_edits_without_reloading_a_known_row(): void
+    {
+        $storage = new RecordingRowSetStorage();
+        [$rows] = $storage->assemble(batched: true);
+        $row = $rows->withKey('local');
+        $row->insert(['status' => 'open', 'note' => null]);
+        $open = RowCondition::all(RowCondition::equals('status', 'open'), RowCondition::notEquals('note', 'blocked'));
+        $row->update(new RowChanges()->set('note', 'accepted', when: $open)->set('status', 'closed')->set(
+            'note',
+            'overwritten',
+            when: $open,
+        ));
+
+        static::assertSame(['note' => 'accepted'], $row->get(['note']));
+        static::assertSame([['note' => 'accepted']], $rows->getMany(['local'], ['note']));
+        static::assertSame(0, $storage->reads);
+    }
+
     public function test_batched_reads_fetch_only_the_original_inputs_or_a_key_to_resolve_presence(): void
     {
         $storage = new RecordingRowSetStorage();

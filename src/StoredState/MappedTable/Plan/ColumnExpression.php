@@ -10,6 +10,7 @@ use Ultra\MappedTable\Increment;
 use Ultra\MappedTable\MappedColumn;
 use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\PostgresExpression;
+use Ultra\Schema\Codec\BooleanCodec;
 use Ultra\Schema\Codec\IntegerCodec;
 use Ultra\Schema\Codec\TextCodec;
 
@@ -23,7 +24,8 @@ use Ultra\Schema\Codec\TextCodec;
  *     |array{kind: 'increment', base: self, delta: int, sqlType: 'integer'|'bigint'}
  *     |array{kind: 'copy', source: self}
  *     |array{kind: 'application', methods: ColumnOperationMethods, operands: list<self>, sql: PostgresExpression}
- *     |array{kind: 'comparison', operand: self, expected: self, atLeast: bool}
+ *     |array{kind: 'comparison', operand: self, expected: self, operator: Comparison}
+ *     |array{kind: 'logical', operator: 'all'|'any'|'not', operands: non-empty-list<self>}
  *     |array{kind: 'conditional', condition: self, ifTrue: self, otherwise: self}
  */
 final readonly class ColumnExpression
@@ -435,14 +437,33 @@ final readonly class ColumnExpression
         return new self($this->column, $this->type, $this->dependencies, $op);
     }
 
-    public function comparedTo(mixed $value, bool $atLeast = false): self
+    public function comparedTo(mixed $value, Comparison $operator): self
     {
+        static $boolean = new MappedColumn(false, new BooleanCodec(), 'boolean');
         $expected = $value instanceof self ? $value : self::literal($this->column, $this->type, $value);
-        return new self($this->column, $this->type, $this->dependencies + $expected->dependencies, [
+        return new self($this->column, $boolean, $this->dependencies + $expected->dependencies, [
             'kind' => 'comparison',
             'operand' => $this,
             'expected' => $expected,
-            'atLeast' => $atLeast,
+            'operator' => $operator,
+        ]);
+    }
+
+    /**
+     * @param 'all'|'any'|'not' $operator
+     * @param non-empty-list<self> $operands
+     */
+    public static function logical(string $operator, array $operands): self
+    {
+        $first = $operands[0];
+        $dependencies = [];
+        foreach ($operands as $operand) {
+            $dependencies += $operand->dependencies;
+        }
+        return new self($first->column, $first->type, $dependencies, [
+            'kind' => 'logical',
+            'operator' => $operator,
+            'operands' => $operands,
         ]);
     }
 
@@ -598,11 +619,25 @@ final readonly class ColumnExpression
                     return [];
                 }
 
-                return [
-                    $operation['atLeast']
-                        ? is_int($operand[0]) && is_int($expected[0]) && $operand[0] >= $expected[0]
-                        : $this->type->equivalent($operand[0], $expected[0]),
-                ];
+                return [$operation['operator']->matches($operation['operand']->type, $operand[0], $expected[0])];
+            case 'logical':
+                if ('not' === $operation['operator']) {
+                    $test = $operation['operands'][0]->cachedValue($row, $creating, $cache);
+                    return [] === $test ? [] : [!$test[0]];
+                }
+
+                // A missing operand is unknown unless another test settles the group.
+                $decisive = 'any' === $operation['operator'];
+                $unknown = false;
+                foreach ($operation['operands'] as $condition) {
+                    $test = $condition->cachedValue($row, $creating, $cache);
+                    if ([] === $test) {
+                        $unknown = true;
+                    } elseif ($decisive === $test[0]) {
+                        return [$decisive];
+                    }
+                }
+                return $unknown ? [] : [!$decisive];
             case 'conditional':
                 $test = $operation['condition']->cachedValue($row, $creating, $cache);
                 if ([] === $test && !$creating) {
@@ -705,7 +740,7 @@ final readonly class ColumnExpression
 
         $op = $this->operation;
         $canShare = match ($op['kind']) {
-            'stored', 'literal', 'comparison', 'conditional' => true,
+            'stored', 'literal', 'comparison', 'logical', 'conditional' => true,
             'copy' => !$this->type->codec instanceof IntegerCodec
                 || !$this->type->codec->int32
                 || $op['source']->type->codec instanceof IntegerCodec && $op['source']->type->codec->int32,
@@ -732,6 +767,7 @@ final readonly class ColumnExpression
             'copy' => [$op['source']],
             'application' => array_map(static fn(int $i): self => $op['operands'][$i], $op['sql']->positions),
             'comparison' => [$op['operand'], $op['expected']],
+            'logical' => $op['operands'],
             'conditional' => [$op['condition'], $op['ifTrue'], $op['otherwise']],
         };
     }
@@ -851,9 +887,16 @@ final readonly class ColumnExpression
             'comparison' => sprintf(
                 '(%s %s %s)',
                 $operation['operand']->renderSql($context, $references),
-                $operation['atLeast'] ? '>=' : 'IS NOT DISTINCT FROM',
+                $operation['operator']->value,
                 $operation['expected']->renderSql($context, $references),
             ),
+            // An ordered comparison against SQL NULL is false in a row condition.
+            'logical' => 'not' === $operation['operator']
+                ? '(' . $operation['operands'][0]->renderSql($context, $references) . ' IS NOT TRUE)'
+                : '(' . implode('all' === $operation['operator'] ? ' AND ' : ' OR ', array_map(
+                    static fn(self $condition): string => $condition->renderSql($context, $references),
+                    $operation['operands'],
+                )) . ')',
             'conditional' => sprintf(
                 'CASE WHEN %s THEN %s ELSE %s END',
                 $operation['condition']->renderSql($context, $references),

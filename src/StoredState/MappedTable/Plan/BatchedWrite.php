@@ -137,8 +137,6 @@ final class BatchedWrite
                 ? ColumnExpression::bindOperation($column, $mapping, $value, $read)
                 : ColumnExpression::literal($column, $type, $mapping->normalizeValue($column, $value));
 
-        return null === $when
-            ? $next
-            : $read($column)->withConditionalValue($when->bind($mapping, $read($when->column), $read), $next);
+        return null === $when ? $next : $read($column)->withConditionalValue($when->bind($mapping, $read), $next);
     }
 }

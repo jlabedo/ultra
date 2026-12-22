@@ -970,6 +970,28 @@ final class SqlInspectionTest extends TestCase
         return [$rows, $unit];
     }
 
+    public function test_compound_conditions_share_one_update_with_each_rows_own_operands(): void
+    {
+        [$rows, $unit] = $this->stock();
+        foreach (['a' => 19, 'c' => 30, 'd' => 41] as $id => $limit) {
+            $threshold = RowCondition::greaterThan('units', $limit);
+            $eligible = RowCondition::any(
+                RowCondition::all($threshold, RowCondition::notEquals('id', 'd')),
+                RowCondition::all(RowCondition::not($threshold), RowCondition::equals('id', 'c')),
+            );
+            $rows->withKey($id)->update(new RowChanges()->increment('event_count', 10, when: $eligible));
+        }
+        $this->connection->transactional($unit->flush(...));
+
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringStartsWith('UPDATE ', $sql[0]);
+        static::assertSame(
+            ['a' => 11, 'c' => 12, 'd' => 3],
+            $this->connection->fetchAllKeyValue('SELECT id, event_count FROM stock ORDER BY id'),
+        );
+    }
+
     public function test_upserts_share_a_conflict_calculation_until_a_key_repeats_or_an_operand_changes(): void
     {
         [$rows, $unit] = $this->stock();
