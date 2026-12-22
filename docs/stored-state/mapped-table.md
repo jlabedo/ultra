@@ -496,9 +496,11 @@ The merger keeps a calculation in PostgreSQL when its input is a JSONB default c
 a number decoded as a PHP float. This protects the original precision in storage. The
 [PHP numeric limits](#included-in-memory-adapter) still apply to buffered reads and in-memory writes.
 
-- A later assignment can replace an earlier calculation on its column. Expressions on
-  other columns keep their original inputs. A condition or copy that depends on an
-  intermediate result keeps the writes separate unless that result is known.
+- A literal assignment can replace an earlier value or calculation on its column.
+  For example, updates that each increment a counter and assign a `timestamptz` value to
+  `updated_at` can combine the increments and keep the last timestamp. Expressions on other
+  columns keep their original inputs. A condition or copy that depends on an intermediate
+  result keeps the writes separate unless that result is known.
 - With known inputs the row set can evaluate JSONB edits, conditions and
   [custom operations](#custom-column-operations) in memory. An input that PostgreSQL can
   transform, such as a timestamp subject to rounding, keeps the calculation in SQL.

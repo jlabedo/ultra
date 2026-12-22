@@ -37,10 +37,8 @@ final class BatchedAssignments
 
     public function merge(RowUpdatePlan $next): ?RowUpdatePlan
     {
+        // Replacing a literal leaves its final type conversion to the database.
         foreach ($next->setColumns as $name => $value) {
-            if (!$this->mapping->columns[$name]->canMerge) {
-                return null;
-            }
             $this->assign($name, $value);
         }
         foreach ($next->expressions as $name => $expression) {

@@ -15,6 +15,7 @@ use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\RowSetTestCase;
 use Ultra\Schema\ColumnDefinition;
+use Ultra\Time\Instant;
 
 /** @internal */
 #[CoversNamespace('Ultra\MappedTable')]
@@ -126,6 +127,31 @@ final class BatchedCompositionTest extends RowSetTestCase
         $fixture->seed(['id' => 'a', 'units' => 9, 'event_count' => 0]);
         $fixture->flush();
         static::assertSame(['units' => 100, 'event_count' => 12], $fixture->stored('a', $columns));
+    }
+
+    #[DataProvider('backends')]
+    public function test_timestamped_updates_combine_increments_and_keep_the_last_timestamp(string $backend): void
+    {
+        $fixture = $this->fixture(
+            $backend,
+            columnTypes: [
+                'units' => new ColumnDefinition('units', type: 'integer'),
+                'updated_at' => 'timestamptz',
+            ],
+            batched: true,
+        );
+        $fixture->seed(['id' => 'a', 'units' => 5]);
+        $row = $fixture->rows->withKey('a');
+        $last = '2026-01-01T10:00:02.123456Z';
+        $row->update(['units' => new Increment(2), 'updated_at' => '2026-01-01T10:00:01Z']);
+        $row->update(['units' => new Increment(3), 'updated_at' => $last]);
+
+        static::assertCount(1, $fixture->rows->updatePlan()->rowUpdates);
+        static::assertSame(['units' => 10, 'updated_at' => $last], $row->get(['units', 'updated_at']));
+        $fixture->flush();
+        $stored = $fixture->stored('a', ['units', 'updated_at']);
+        static::assertSame(10, $stored['units']);
+        static::assertTrue(Instant::parse($last)->equals(Instant::parse($stored['updated_at'])));
     }
 
     public function test_a_condition_on_a_timestamp_reads_the_value_rounded_by_postgres(): void
