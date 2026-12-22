@@ -21,6 +21,30 @@ use Ultra\Schema\ColumnDefinition;
 final class BatchedCompositionTest extends RowSetTestCase
 {
     #[DataProvider('backends')]
+    public function test_interleaved_creations_and_counter_updates_compact_by_key(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $fixture->seed(['id' => 'total', 'units' => 5, 'event_count' => 0]);
+        $rows = $fixture->rows;
+        for ($i = 1; $i <= 10; ++$i) {
+            $rows->withKey("item-$i")->insert(['units' => 0, 'event_count' => 0]);
+            $rows->withKey('total')->update(['units' => new Increment(1)]);
+            $rows->withKey('summary')->upsert(['event_count' => new Increment(1)], onInsert: ['units' => 0]);
+            $rows->withKey("item-$i")->update(['units' => $i]);
+        }
+        static::assertCount(12, $rows->updatePlan()->rowUpdates);
+        $keys = ['total', 'summary', 'item-10'];
+        $expected = [
+            ['units' => 15, 'event_count' => 0],
+            ['units' => 0, 'event_count' => 10],
+            ['units' => 10, 'event_count' => 0],
+        ];
+        static::assertSame($expected, $rows->getMany($keys, ['units', 'event_count']));
+        $fixture->flush();
+        static::assertSame($expected, $rows->getMany($keys, ['units', 'event_count']));
+    }
+
+    #[DataProvider('backends')]
     public function test_a_merged_map_reads_all_columns_before_any_of_its_assignments(string $backend): void
     {
         $fixture = $this->fixture($backend, batched: true);

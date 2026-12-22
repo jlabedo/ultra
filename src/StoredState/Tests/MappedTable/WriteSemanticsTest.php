@@ -364,7 +364,8 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertSame(['status' => 'original'], $fixture->stored('cancelled', ['status']));
         static::assertFalse($fixture->stored('removed'));
         static::assertSame(['status' => 'saved'], $fixture->stored('kept', ['status']));
-        static::assertSame(['insert', 'update', 'upsert', 'update'], array_column($snapshot->ordered, 'mode'));
+        static::assertSame(['insert', 'update', 'upsert'], array_column($snapshot->ordered, 'mode'));
+        static::assertSame([1], $snapshot->rowUpdates[0]->setColumns['payload']);
         static::assertSame($snapshot->rowUpdates, $snapshot->ordered);
     }
 

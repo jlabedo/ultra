@@ -197,7 +197,6 @@ final class MappedRowSetCompilerPass implements CompilerPassInterface
             $container->getParameterBag()->escapeValue($column->sqlType),
             $column->hasExplicitCollation,
             $container->getParameterBag()->escapeValue($column->defaultExpression),
-            $column->indexed,
         ]);
         if (null === $id) {
             return $definition;

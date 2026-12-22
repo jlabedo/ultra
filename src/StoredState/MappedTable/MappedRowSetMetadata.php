@@ -25,8 +25,7 @@ readonly class MappedRowSetMetadata
     public array $insertChecks;
     /** @var list<string> Defaults whose evaluation can observe earlier writes or advance a sequence. */
     private array $sqlDefaults;
-    public bool $mergeWrites;
-    /** Distinct keys can be scheduled independently without changing which defaults run first. */
+    /** Scoped conflicts still require submission order in the PostgreSQL adapter. */
     public bool $canReorderWrites;
 
     /**
@@ -59,7 +58,7 @@ readonly class MappedRowSetMetadata
         public array $scopeColumnSet,
         public array $unscopedKey,
         public array $incrementableColumnSet,
-        bool $mergeWrites,
+        public bool $mergeWrites,
         public bool $independentKeys,
     ) {
         $stored = [];
@@ -102,8 +101,7 @@ readonly class MappedRowSetMetadata
             $this->insertChecks,
             static fn(string $name): bool => $columns[$name]->hasDefault,
         ));
-        $this->mergeWrites = RowWriteMode::Batched === $writeMode && $mergeWrites && $independentKeys;
-        $this->canReorderWrites = $this->mergeWrites && [] === $scopeColumns && [] === $this->sqlDefaults;
+        $this->canReorderWrites = $mergeWrites && [] === $scopeColumns;
     }
 
     /** Even a conflict can evaluate defaults on the proposed insert. */

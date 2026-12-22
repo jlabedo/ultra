@@ -44,14 +44,15 @@ cannot be reproduced, both instructions stay in the journal.
 
 Replacing an immutable plan entry in both the journal and the per-key index leaves
 earlier snapshots intact. Each key remembers its latest journal position.
-Independent updates and simple upserts can reuse a position
-until the mode changes or an intervening operation needs to see each step. Membership cleanup
-always ends a run. Constraints that can inspect intermediate values disable this optimization.
+The default [Batched contract](../stored-state/mapped-table.md#batched-writes) lets
+compatible instructions reuse that position regardless of intervening writes to other
+keys. A membership cleanup ends merging for the table. The choice to preserve intermediate
+writes belongs to the caller. Ordered and optimistic plans retain schema-based checks
+for SQL grouping.
 
 When a key has multiple unmerged instructions, each position records its predecessor for
 that key. A delete walks those positions backwards, removing obsolete entries without
-scanning other keys. It stops at a previous delete, a membership cleanup or a creation
-that can consume an unknown SQL default. Positions stay stable until the row set builds a
+scanning other keys. It stops at a previous delete or a membership cleanup. Positions stay stable until the row set builds a
 dense snapshot. After a cancellation the read index still records absence until flush or clear.
 
 ### What carries over from RocksDB
@@ -70,8 +71,7 @@ removal can depend on the contents of the list and stays in order.
 An `insertIfAbsent()` followed by an increment illustrates why Ultra also tracks presence.
 On creation the counter starts at the supplied value or its constant integer default.
 On conflict the same increment still needs the stored counter. One upsert can carry both
-results. An omitted default such as `nextval()` must still run even if a later assignment
-replaces its result.
+results. Projections that need each call to `nextval()` use `mergeWrites: false`.
 
 ### Evaluating known inputs and combining deltas
 

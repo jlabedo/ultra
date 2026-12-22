@@ -9,23 +9,6 @@ use Ultra\MappedTable\MappedRowSetMetadata;
 /** @internal Decide whether two complete instructions can share one physical write. */
 final class BatchedWriteMerger
 {
-    /** Row-local updates and simple upserts can be interleaved within a run of the same kind. */
-    public static function independent(RowUpdatePlan $step, MappedRowSetMetadata $mapping): bool
-    {
-        // Updates can only observe their own key. A cross-key constraint already disables merging.
-        if (RowUpdatePlan::MODE_UPDATE === $step->mode) {
-            return true;
-        }
-
-        return (
-            RowUpdatePlan::MODE_UPSERT === $step->mode
-            && [] === $step->initialValues
-            && [] === $step->expressions
-            && [] === $mapping->scopeColumns
-            && self::completeCandidate($step, $mapping)
-        );
-    }
-
     /** The caller supplies plans for the same key with no intervening dependency. */
     public static function merge(
         RowUpdatePlan $previous,
@@ -39,6 +22,17 @@ final class BatchedWriteMerger
             }
         } elseif (RowUpdatePlan::MODE_UPDATE !== $next->mode) {
             return null;
+        } elseif (RowUpdatePlan::MODE_UPSERT === $previous->mode && [] !== $next->expressions) {
+            // UPDATE can bind different operands per row. Moving a new calculation into
+            // ON CONFLICT can turn one batch into a separate statement for every key.
+            foreach ($next->expressions as $name => $expression) {
+                if (
+                    !isset($previous->expressions[$name])
+                    && [] !== array_diff_key($expression->dependencies, $previous->setColumns)
+                ) {
+                    return null;
+                }
+            }
         }
 
         if (RowUpdatePlan::MODE_INSERT_IF_ABSENT === $previous->mode) {

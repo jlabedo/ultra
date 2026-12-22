@@ -123,34 +123,38 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
         yield 'partial index' => [['indexes' => [$partial]], false];
         yield 'row security' => [['rowLevelSecurity' => RowLevelSecurity::Enabled], false];
         yield 'policy' => [['policies' => ['visible' => new PostgresPolicyDefinition(using: 'quantity > 0')]], false];
-        yield 'opt out' => [['attributes' => [new BatchedRowMapping(mergeWrites: false)]], false];
-        yield 'optimistic' => [['attributes' => [new OptimisticRowMapping()]], false];
     }
 
     /** @param array<string, mixed> $options */
     #[DataProvider('mergeEligibility')]
-    public function test_compilation_preserves_intermediate_writes_when_the_schema_requires_them(
-        array $options,
-        bool $mergeWrites,
-    ): void {
-        $table = new TableDefinition(
-            'stock',
-            ...$options
-            + [
-                'columns' => [
-                    new ColumnDefinition('id', type: 'integer'),
-                    new ColumnDefinition('units', 'quantity', 'integer'),
-                ],
-                'primaryKey' => ['id'],
-                'attributes' => [new BatchedRowMapping()],
+    public function test_only_merging_projections_assume_independence(array $options, bool $independent): void
+    {
+        /** @var BatchedRowMapping $mapping */
+        $mapping = $options['attributes'][0] ?? new BatchedRowMapping();
+        unset($options['attributes']);
+        $options += [
+            'columns' => [
+                new ColumnDefinition('id', type: 'integer'),
+                new ColumnDefinition('units', 'quantity', 'integer'),
             ],
-        );
-        $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
-        $rows = $adapter->compileRowSet($table)();
-        self::assertSame($mergeWrites, $rows->mappingForCoordination()->mergeWrites);
+            'primaryKey' => ['id'],
+        ];
+        foreach ([
+            $mapping,
+            new BatchedRowMapping(scope: $mapping->scope, key: $mapping->key, mergeWrites: false),
+            new OptimisticRowMapping(scope: $mapping->scope, key: $mapping->key),
+        ] as $model) {
+            $table = new TableDefinition('stock', ...['attributes' => [$model]] + $options);
+            $adapter = new InMemoryMappedTableAdapter(new InMemoryRowDatabase());
+            $metadata = $adapter->compileRowSet($table)()->mappingForCoordination();
+            self::assertSame($mapping === $model, $metadata->mergeWrites);
+            self::assertSame($mapping === $model || $independent, $metadata->independentKeys);
+        }
     }
 
-    public function test_a_later_assignment_cannot_hide_a_text_index_entry_too_large_for_postgres(): void
+    #[TestWith([true], 'only the final value reaches the index')]
+    #[TestWith([false], 'the index checks both assignments')]
+    public function test_intermediate_text_index_checks_follow_the_merge_policy(bool $mergeWrites): void
     {
         $fixture = $this->fixture('postgres');
         $fixture->connection()->executeStatement('CREATE INDEX ON ' . $fixture->tableName . ' (status)');
@@ -164,12 +168,18 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
                 ],
                 primaryKey: ['id'],
                 indexes: [new IndexDefinition('state_idx', columns: ['state'])],
-                attributes: [new BatchedRowMapping()],
+                attributes: [new BatchedRowMapping(mergeWrites: $mergeWrites)],
             ),
         )();
         $row = $rows->withKey('a');
         $row->update(['status' => base64_encode(random_bytes(4_000))]);
         $row->update(['status' => 'done']);
+        if ($mergeWrites) {
+            self::assertCount(1, $rows->updatePlan()->ordered);
+            $fixture->flush($rows);
+            self::assertSame(['status' => 'done'], $fixture->stored('a', ['status']));
+            return;
+        }
         self::assertCount(2, $rows->updatePlan()->ordered);
 
         try {
@@ -194,7 +204,7 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
             columns: [new ColumnDefinition('id', type: 'text'), $units],
             primaryKey: ['id'],
             checks: $declared ? ['forbidden' => 'units <> 1'] : [],
-            attributes: [new BatchedRowMapping(mergeWrites: $declared)],
+            attributes: [new BatchedRowMapping(mergeWrites: false)],
         ))();
         $row = $rows->withKey('a');
         $row->update(['units' => new Increment(1)]);
@@ -435,8 +445,7 @@ final class SchemaRowSetCompilationTest extends RowSetTestCase
 
         self::assertCount(1, $counters->updatePlan()->rowUpdates);
         self::assertSame(['units' => 2], $counters->updatePlan()->rowUpdates[0]->increments);
-        // The explicit key of the other collection leaves its primary key writable.
-        self::assertFalse($container->get('public.test.children')->mappingForCoordination()->mergeWrites);
+        self::assertTrue($container->get('public.test.children')->mappingForCoordination()->mergeWrites);
     }
 
     public function test_an_uninitialized_child_still_protects_its_parent_from_replacement(): void

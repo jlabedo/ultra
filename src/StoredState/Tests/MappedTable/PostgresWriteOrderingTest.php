@@ -48,7 +48,36 @@ final class PostgresWriteOrderingTest extends TestCase
         }
     }
 
-    #[TestWith([new BatchedRowMapping()], 'journal order')]
+    public function test_independent_updates_share_one_statement_despite_an_unrelated_unique_index(): void
+    {
+        $this->connection->executeStatement(
+            'CREATE TEMP TABLE bookings (id INT PRIMARY KEY, seat INT UNIQUE NOT NULL, total INT NOT NULL)',
+        );
+        $this->connection->executeStatement('INSERT INTO bookings VALUES (1, 1, 0), (2, 2, 0)');
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'bookings',
+                columns: [
+                    new ColumnDefinition('id', type: 'integer'),
+                    new ColumnDefinition('seat', type: 'integer'),
+                    new ColumnDefinition('total', type: 'integer'),
+                ],
+                primaryKey: ['id'],
+                indexes: [new IndexDefinition('bookings_seat_key', columns: ['seat'], unique: true)],
+                attributes: [new BatchedRowMapping()],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['bookings' => $rows], $adapter);
+        $this->trace->clear();
+        $rows->withKey(1)->update(['total' => 1]);
+        $rows->withKey(2)->update(['total' => 2]);
+        $rows->withKey(1)->update(['total' => 3]);
+        $this->connection->transactional($unit->flush(...));
+        static::assertCount(1, array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertSame([3, 2], $this->connection->fetchFirstColumn('SELECT total FROM bookings ORDER BY id'));
+    }
+
     #[TestWith([new BatchedRowMapping(mergeWrites: false)], 'journal order without merging')]
     #[TestWith([new OptimisticRowMapping()], 'sorted optimistic plan')]
     public function test_a_unique_value_is_released_before_its_reassignment(BatchedRowMapping|OptimisticRowMapping $mapping): void
@@ -109,15 +138,17 @@ final class PostgresWriteOrderingTest extends TestCase
         static::assertSame([1, 2, 3], $this->connection->fetchFirstColumn('SELECT number FROM tickets ORDER BY id'));
     }
 
-    public function test_a_deleted_ticket_still_consumes_its_implicit_sequence_number(): void
+    #[TestWith([true, 1], 'cancel a transient creation')]
+    #[TestWith([false, 2], 'consume both sequence values in order')]
+    public function test_only_executed_insertions_consume_sequence_numbers(bool $mergeWrites, int $number): void
     {
         $this->connection->executeStatement('CREATE TEMP TABLE tickets (id INT PRIMARY KEY, number BIGSERIAL)');
-        [$tickets, $unit] = $this->tickets(new ColumnDefinition('number', type: 'bigserial'));
+        [$tickets, $unit] = $this->tickets(new ColumnDefinition('number', type: 'bigserial'), $mergeWrites);
         $tickets->withKey(1)->insert();
         $tickets->withKey(1)->delete();
         $tickets->withKey(2)->insert();
         $this->connection->transactional($unit->flush(...));
-        static::assertSame([[2, 2]], $this->connection->fetchAllNumeric('SELECT id, number FROM tickets'));
+        static::assertSame([[2, $number]], $this->connection->fetchAllNumeric('SELECT id, number FROM tickets'));
     }
 
     public function test_a_default_sees_an_update_to_a_row_deleted_later(): void
@@ -158,7 +189,7 @@ final class PostgresWriteOrderingTest extends TestCase
     }
 
     /** @return array{BatchedRowSet, MappedTableUnitOfWork} */
-    private function tickets(ColumnDefinition $number): array
+    private function tickets(ColumnDefinition $number, bool $mergeWrites = false): array
     {
         $adapter = new PostgresMappedTableAdapter($this->connection);
         $tickets = $adapter->compileRowSet(
@@ -166,7 +197,7 @@ final class PostgresWriteOrderingTest extends TestCase
                 'tickets',
                 columns: [new ColumnDefinition('id', type: 'integer'), $number],
                 primaryKey: ['id'],
-                attributes: [new BatchedRowMapping()],
+                attributes: [new BatchedRowMapping(mergeWrites: $mergeWrites)],
             ),
         )();
         static::assertInstanceOf(BatchedRowSet::class, $tickets);

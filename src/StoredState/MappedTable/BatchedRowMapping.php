@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-/** Declares a BatchedRowSet on a schema table. */
+/** By default the caller guarantees independent keys and valid intermediate writes. */
 final readonly class BatchedRowMapping
 {
     /**

@@ -30,10 +30,6 @@ final class MappedRowSetCompiler
             ));
         }
 
-        $indexed = array_fill_keys($table->primaryKey, true);
-        foreach ($table->indexes as $index) {
-            $indexed += array_fill_keys($index->columns, true);
-        }
         $columns = [];
         foreach ($table->columns as $column) {
             $codec = $column->mappingCodec();
@@ -51,7 +47,6 @@ final class MappedRowSetCompiler
                 $column->type->sql,
                 1 === preg_match('/\bcollate\b/i', implode(' ', $column->constraints)),
                 $column->defaultExpression,
-                isset($indexed[$column->id]),
             );
         }
 
@@ -99,6 +94,8 @@ final class MappedRowSetCompiler
         }
         ksort($targets, SORT_STRING);
 
+        // A merging projection guarantees independence. Ordered plans rely on schema checks.
+        $merge = $mapping instanceof BatchedRowMapping && $mapping->mergeWrites;
         return new MappedRowSetMapping(
             $table->name,
             $columns,
@@ -108,8 +105,8 @@ final class MappedRowSetCompiler
             $owner,
             $mapping->scope,
             array_keys($targets),
-            $mapping instanceof BatchedRowMapping && $mapping->mergeWrites,
-            self::independentKeys($table, $mapping),
+            $merge,
+            $merge || self::independentKeys($table, $mapping),
         );
     }
 

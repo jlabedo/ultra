@@ -15,7 +15,7 @@ use Ultra\Schema\JsonNull;
 final readonly class MappedColumn
 {
     public bool $hasDefault;
-    /** True when a normalized assignment has no further column-level checks at flush. */
+    /** Built-in types whose normalized values can be composed without a SQL conversion. */
     public bool $canMerge;
     public ?string $type;
     public ?string $keyType;
@@ -27,7 +27,6 @@ final readonly class MappedColumn
         public string $sqlType,
         public bool $hasExplicitCollation = false,
         public ?string $defaultExpression = null,
-        public bool $indexed = false,
     ) {
         // PostgreSQL expands serial pseudo-types into an integer with a nextval() default.
         $this->hasDefault =
@@ -41,9 +40,8 @@ final readonly class MappedColumn
             'integer' => $codec instanceof IntegerCodec && $codec->int32,
             'bigint' => $codec instanceof IntegerCodec && !$codec->int32,
             'boolean' => $codec instanceof BooleanCodec,
-            // Even a non-unique B-tree index can reject an oversized intermediate value.
-            'text' => !$indexed && $codec instanceof TextCodec,
-            'jsonb' => !$indexed && $codec instanceof JsonbCodec,
+            'text' => $codec instanceof TextCodec,
+            'jsonb' => $codec instanceof JsonbCodec,
             default => false,
         };
         $this->type = $codec::representation();
