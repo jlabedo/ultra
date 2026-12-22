@@ -23,6 +23,9 @@ readonly class MappedRowSetMetadata
     private array $encodedDefaults;
     /** @var list<string> Columns whose omission requires checking the insert candidate. */
     public array $insertChecks;
+    /** @var list<string> Defaults whose evaluation can observe earlier writes or advance a sequence. */
+    private array $sqlDefaults;
+    public bool $mergeWrites;
     /** Distinct keys can be scheduled independently without changing which defaults run first. */
     public bool $canReorderWrites;
 
@@ -56,7 +59,8 @@ readonly class MappedRowSetMetadata
         public array $scopeColumnSet,
         public array $unscopedKey,
         public array $incrementableColumnSet,
-        public bool $mergeWrites,
+        bool $mergeWrites,
+        public bool $independentKeys,
     ) {
         $stored = [];
         if (!$this->writeMode->isOptimistic()) {
@@ -73,7 +77,7 @@ readonly class MappedRowSetMetadata
             $column = $this->columns[$name];
             $parts = [];
             $sql = trim($column->defaultExpression ?? '');
-            if ('' === $sql || 'NULL' === strtoupper($sql)) {
+            if (!$column->hasDefault || 'NULL' === strtoupper($sql)) {
                 if ($column->nullable) {
                     $defaults[$name] = null;
                 }
@@ -94,11 +98,30 @@ readonly class MappedRowSetMetadata
         $this->defaults = $defaults;
         $this->encodedDefaults = $encoded;
         $this->insertChecks = array_keys(array_diff_key(array_fill_keys($nonKeyColumns, true), $defaults));
-        $this->canReorderWrites =
-            RowWriteMode::Batched === $writeMode
-            && $mergeWrites
-            && [] === $scopeColumns
-            && !array_any($this->insertChecks, static fn(string $name): bool => $columns[$name]->hasDefault);
+        $this->sqlDefaults = array_values(array_filter(
+            $this->insertChecks,
+            static fn(string $name): bool => $columns[$name]->hasDefault,
+        ));
+        $this->mergeWrites = RowWriteMode::Batched === $writeMode && $mergeWrites && $independentKeys;
+        $this->canReorderWrites = $this->mergeWrites && [] === $scopeColumns && [] === $this->sqlDefaults;
+    }
+
+    /** Even a conflict can evaluate defaults on the proposed insert. */
+    public function evaluatesSqlDefault(RowUpdatePlan $write): bool
+    {
+        if (
+            [] === $this->sqlDefaults
+            || RowUpdatePlan::MODE_UPDATE === $write->mode
+            || RowUpdatePlan::MODE_DELETE === $write->mode
+        ) {
+            return false;
+        }
+        foreach ($this->sqlDefaults as $name) {
+            if (!$write->supplies($name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

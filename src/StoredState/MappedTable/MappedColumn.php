@@ -29,7 +29,14 @@ final readonly class MappedColumn
         public ?string $defaultExpression = null,
         public bool $indexed = false,
     ) {
-        $this->hasDefault = null !== $defaultExpression;
+        // PostgreSQL expands serial pseudo-types into an integer with a nextval() default.
+        $this->hasDefault =
+            null !== $defaultExpression
+            || in_array(
+                strtolower(trim($sqlType)),
+                ['smallserial', 'serial', 'bigserial', 'serial2', 'serial4', 'serial8'],
+                true,
+            );
         $this->canMerge = match ($sqlType) {
             'integer' => $codec instanceof IntegerCodec && $codec->int32,
             'bigint' => $codec instanceof IntegerCodec && !$codec->int32,

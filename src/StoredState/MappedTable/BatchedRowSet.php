@@ -24,7 +24,8 @@ final class BatchedRowSet
     /** @var array<int, int> Preceding positions for unmerged writes to the same key. */
     private array $predecessors = [];
     private int $cursor = 0;
-    private int $afterCleanup = 0;
+    /** A cleanup or SQL default can observe writes to any key before this position. */
+    private int $mergeStart = 0;
 
     /** Journal positions from here can be combined across independent keys in the same mode. */
     private int $runStart = 0;
@@ -35,7 +36,7 @@ final class BatchedRowSet
         $this->journal = [];
         $this->predecessors = [];
         $this->cursor = 0;
-        $this->afterCleanup = 0;
+        $this->mergeStart = 0;
         $this->runStart = 0;
     }
 
@@ -84,8 +85,11 @@ final class BatchedRowSet
         $this->updates[$id] ??= $this->newUpdate($step->key);
         $update = $this->updates[$id];
         $cursor = $this->cursor;
-        if ($this->mapping->mergeWrites) {
-            if ($update->skips($step->mode) && BatchedWriteMerger::canDiscard($step, $this->mapping)) {
+        if ($this->mapping->evaluatesSqlDefault($step)) {
+            $this->mergeStart = $cursor + 1;
+            $this->predecessors = [];
+        } elseif ($this->mapping->mergeWrites) {
+            if ($update->skips($step->mode)) {
                 return;
             }
             if (RowUpdatePlan::MODE_DELETE === $step->mode) {
@@ -102,7 +106,11 @@ final class BatchedRowSet
 
             // An adjacent pair can have a local merge rule even when it cannot cross another key.
             $position = $update->position;
-            if (null !== $position && ($position === ($cursor - 1) || $position >= $this->runStart)) {
+            if (
+                null !== $position
+                && $position >= $this->mergeStart
+                && ($position === ($cursor - 1) || $position >= $this->runStart)
+            ) {
                 $previous = $this->journal[$position];
                 assert($previous instanceof RowUpdatePlan, 'A per-key position always points to a row write.');
                 $merged = BatchedWriteMerger::merge($previous, $step, $this->mapping);
@@ -120,19 +128,16 @@ final class BatchedRowSet
         $this->journal[$this->cursor++] = $step;
     }
 
-    /** Walk only this key's writes since the last membership cleanup. */
+    /** Walk only this key's writes since the last cleanup or database default. */
     private function appendDelete(BatchedRowUpdate $update, RowUpdatePlan $delete): void
     {
         $position = $update->position;
-        while (null !== $position && $position >= $this->afterCleanup) {
+        while (null !== $position && $position >= $this->mergeStart) {
             $step = $this->journal[$position];
             assert($step instanceof RowUpdatePlan, 'A predecessor always belongs to the same key.');
             if (RowUpdatePlan::MODE_DELETE === $step->mode) {
                 $update->markAbsent($position);
                 return;
-            }
-            if (!BatchedWriteMerger::canDiscard($step, $this->mapping)) {
-                break;
             }
             $previous = $this->predecessors[$position] ?? null;
             unset($this->journal[$position], $this->predecessors[$position]);
@@ -173,7 +178,7 @@ final class BatchedRowSet
             }
         }
         $this->journal[$this->cursor++] = new RowMembershipPlan($owner, null, [], array_values($keys));
-        $this->afterCleanup = $this->cursor;
+        $this->mergeStart = $this->cursor;
         $this->predecessors = [];
         foreach ($this->updates as $id => $update) {
             if (isset($keys[$id]) || !$this->belongsTo($update->key, $owner)) {

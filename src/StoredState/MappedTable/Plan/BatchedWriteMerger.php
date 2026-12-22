@@ -53,20 +53,6 @@ final class BatchedWriteMerger
         return new BatchedAssignments($previous, $mapping)->merge($next);
     }
 
-    /** A discarded creation can still have side effects through a default such as nextval(). */
-    public static function canDiscard(RowUpdatePlan $step, MappedRowSetMetadata $mapping): bool
-    {
-        if (RowUpdatePlan::MODE_UPDATE === $step->mode || RowUpdatePlan::MODE_DELETE === $step->mode) {
-            return true;
-        }
-        foreach ($mapping->insertChecks as $name) {
-            if ($mapping->columns[$name]->hasDefault && !$step->supplies($name)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /** Keep unknown defaults and missing required values visible to PostgreSQL. */
     private static function completeCandidate(RowUpdatePlan $step, MappedRowSetMetadata $mapping): bool
     {

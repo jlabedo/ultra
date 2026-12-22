@@ -264,6 +264,15 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
             return;
         }
 
+        // Even a single UPDATE FROM can visit rows in a different order than its input.
+        if (!$this->mapping->independentKeys) {
+            $statement = new PostgresWriteStatement($this->connection);
+            foreach ($writes as $write) {
+                $this->flushOne($write, $statement);
+            }
+            return;
+        }
+
         $statement = null;
         foreach ($this->writeBatches($writes) as $statementBatch) {
             $batch = $statementBatch->rows;
@@ -292,15 +301,13 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
     {
         $branches = [];
         $params = [];
+        $limit = $this->mapping->independentKeys ? self::MAX_RECONCILIATION_OWNERS : 1;
         foreach ($plan->memberships as $membership) {
             if (null === $membership->retainedRowKeys) {
                 continue;
             }
             [$predicate, $values] = $this->excludedRowPredicate($membership->retainedRowKeys, $membership->owner);
-            if (
-                count($branches) === self::MAX_RECONCILIATION_OWNERS
-                || (count($params) + count($values)) > PostgresWriteBatch::MAX_PARAMETERS
-            ) {
+            if (count($branches) === $limit || (count($params) + count($values)) > PostgresWriteBatch::MAX_PARAMETERS) {
                 $this->deleteExcludedBatch($branches, $params);
                 $branches = [];
                 $params = [];
@@ -435,23 +442,24 @@ final readonly class PostgresRowSetStorage implements RowSetStorage
         $previousShape = null;
         $seen = [];
         foreach ($updates as $index => $update) {
-            $expressions = null;
-            if ([] !== $update->expressions) {
-                if (!$this->canBatchExpressions(
+            if (
+                $this->mapping->evaluatesSqlDefault($update)
+                || [] !== $update->expressions
+                && !$this->canBatchExpressions(
                     $update,
                     null !== $batch && [] !== $batch->expressions,
                     $updates[$index + 1] ?? null,
-                )) {
-                    if (null !== $batch) {
-                        yield $batch;
-                        $batch = null;
-                    }
-                    yield new PostgresWriteBatch($this->mapping->writeMode, $update, null);
-                    continue;
+                )
+            ) {
+                if (null !== $batch) {
+                    yield $batch;
+                    $batch = null;
                 }
-                $expressions = $this->compileExpressions($update);
+                yield new PostgresWriteBatch($this->mapping->writeMode, $update, null);
+                continue;
             }
 
+            $expressions = [] === $update->expressions ? null : $this->compileExpressions($update);
             $shape = $this->batchKey($update, $expressions);
             $identity = $this->mapping->withoutScope($update->key)->fingerprint();
             if (

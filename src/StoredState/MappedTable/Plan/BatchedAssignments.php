@@ -38,7 +38,7 @@ final class BatchedAssignments
     public function merge(RowUpdatePlan $next): ?RowUpdatePlan
     {
         foreach ($next->setColumns as $name => $value) {
-            if (!$this->canAssign($name)) {
+            if (!$this->mapping->columns[$name]->canMerge) {
                 return null;
             }
             $this->assign($name, $value);
@@ -57,21 +57,6 @@ final class BatchedAssignments
         return $this->previous->withOperations($this->sets, $this->increments, $this->expressions, $this->initial);
     }
 
-    /** Supplying a previously omitted value must not suppress a database default. */
-    private function canAssign(string $name): bool
-    {
-        $type = $this->mapping->columns[$name];
-        return (
-            $type->canMerge
-            && (
-                RowUpdatePlan::MODE_UPDATE === $this->previous->mode
-                || !$type->hasDefault
-                || $this->previous->supplies($name)
-                || !in_array($name, $this->mapping->insertChecks, true)
-            )
-        );
-    }
-
     private function assign(string $name, mixed $value): void
     {
         $this->sets[$name] = $value;
@@ -86,7 +71,7 @@ final class BatchedAssignments
         if (null !== $delta) {
             return $this->increment($name, $delta);
         }
-        if (!$this->canAssign($name)) {
+        if (!$this->mapping->columns[$name]->canMerge) {
             return false;
         }
         $insert = RowUpdatePlan::MODE_INSERT === $this->previous->mode;

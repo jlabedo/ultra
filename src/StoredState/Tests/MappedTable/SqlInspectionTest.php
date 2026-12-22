@@ -852,10 +852,16 @@ final class SqlInspectionTest extends TestCase
         );
     }
 
-    public function test_reconciliations_share_statements_only_across_distinct_owners(): void
-    {
+    /** @param list<string> $commands */
+    #[TestWith([false, ['DELETE', 'INSERT']], 'independent owners')]
+    #[TestWith([true, ['DELETE', 'INSERT', 'DELETE', 'DELETE', 'INSERT']], 'constrained table')]
+    public function test_reconciliations_share_statements_only_across_independent_owners(
+        bool $constrained,
+        array $commands,
+    ): void {
+        $check = $constrained ? "CHECK (id <> '')" : '';
         $this->connection->executeStatement(
-            'CREATE TEMP TABLE reconciled_rows (owner TEXT, id TEXT, PRIMARY KEY (owner, id))',
+            "CREATE TEMP TABLE reconciled_rows (owner TEXT, id TEXT {$check}, PRIMARY KEY (owner, id))",
         );
         $this->connection->executeStatement(
             "INSERT INTO reconciled_rows VALUES
@@ -867,7 +873,7 @@ final class SqlInspectionTest extends TestCase
                 'reconciled_rows',
                 columns: [
                     new ColumnDefinition('owner', type: 'text'),
-                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('id', type: 'text', constraints: $constrained ? [$check] : []),
                 ],
                 primaryKey: ['owner', 'id'],
                 attributes: [new BatchedRowMapping(ownerColumns: ['owner'])],
@@ -881,9 +887,7 @@ final class SqlInspectionTest extends TestCase
         $this->connection->transactional($unit->flush(...));
 
         $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
-        static::assertCount(2, $sql);
-        static::assertStringStartsWith('DELETE', $sql[0]);
-        static::assertStringStartsWith('INSERT', $sql[1]);
+        static::assertSame($commands, array_map(static fn(string $query): string => explode(' ', $query, 2)[0], $sql));
         static::assertSame(
             [['a', 'keep'], ['c', 'keep'], ['d', 'new']],
             $this->connection->fetchAllNumeric('SELECT owner, id FROM reconciled_rows ORDER BY owner, id'),

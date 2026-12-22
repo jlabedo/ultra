@@ -108,13 +108,16 @@ final class MappedRowSetCompiler
             $owner,
             $mapping->scope,
             array_keys($targets),
-            $mapping instanceof BatchedRowMapping && $mapping->mergeWrites && self::canMergeWrites($table, $mapping),
+            $mapping instanceof BatchedRowMapping && $mapping->mergeWrites,
+            self::independentKeys($table, $mapping),
         );
     }
 
-    /** Intermediate rows may fail a constraint or change which rows a policy makes visible. */
-    private static function canMergeWrites(TableDefinition $table, BatchedRowMapping $mapping): bool
-    {
+    /** A write may affect another key through a constraint or change which rows a policy makes visible. */
+    private static function independentKeys(
+        TableDefinition $table,
+        BatchedRowMapping|OptimisticRowMapping $mapping,
+    ): bool {
         if (
             [] !== $table->checks
             || [] !== $table->policies
