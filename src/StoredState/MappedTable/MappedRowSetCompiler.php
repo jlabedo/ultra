@@ -6,6 +6,7 @@ namespace Ultra\MappedTable;
 
 use Ultra\Schema\ColumnCodec;
 use Ultra\Schema\ColumnDefinition;
+use Ultra\Schema\ForeignKeyAction;
 use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\RowLevelSecurity;
 use Ultra\Schema\SchemaDefinition;
@@ -144,6 +145,19 @@ final class MappedRowSetCompiler
         }
         foreach ($table->foreignKeys as $foreignKey) {
             if ([] !== array_diff_key($foreignKey->columns, $immutable)) {
+                return false;
+            }
+            // A cascade can remove other keys. A child kept for its SQL default can still need its parent.
+            if (
+                $foreignKey->table === $table->id
+                && (
+                    ForeignKeyAction::Cascade === $foreignKey->onDelete
+                    || array_any(
+                        $table->columns,
+                        static fn(ColumnDefinition $column): bool => null !== $column->defaultExpression,
+                    )
+                )
+            ) {
                 return false;
             }
         }

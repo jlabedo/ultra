@@ -30,6 +30,8 @@ use Ultra\MappedTable\RowCondition;
 use Ultra\MappedTable\Tests\Support\FlushSqlSnapshot;
 use Ultra\Schema\ColumnDefinition;
 use Ultra\Schema\ColumnType;
+use Ultra\Schema\ForeignKeyAction;
+use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SqlType;
 use Ultra\Schema\TableDefinition;
@@ -864,6 +866,101 @@ final class SqlInspectionTest extends TestCase
             [['a', 22, 5], ['b', 21, 2], ['c', 31, 6], ['d', 42, 8], ['e', 62, 6]],
             $this->connection->fetchAllNumeric('SELECT id, units, event_count FROM stock ORDER BY id'),
         );
+    }
+
+    #[TestWith([false], 'default')]
+    #[TestWith([true], 'single writer')]
+    public function test_a_delete_cancels_the_insert_without_sql_and_absorbs_updates_to_other_deleted_rows(bool $singleWriter): void
+    {
+        [$rows, $unit] = $this->stock($singleWriter);
+        $new = $rows->withKey('b');
+        $new->insert(['units' => 10, 'event_count' => 1]);
+        $new->update(['units' => new Increment(1)]);
+        $new->delete();
+        static::assertNull($new->get());
+        static::assertSame([null], $rows->getMany(['b']));
+        static::assertFalse($unit->hasPendingChanges());
+        $unit->flush();
+        static::assertSame([], $this->trace->entries());
+
+        $rows->withKey('a')->update(['units' => new Increment(PHP_INT_MAX)]);
+        $rows->withKey('c')->upsert(['units' => 10, 'event_count' => 1]);
+        $rows->withKey('d')->insertIfAbsent(['units' => 10, 'event_count' => 1]);
+        foreach (['a', 'c', 'd', 'a'] as $id) {
+            $rows->withKey($id)->delete();
+        }
+        $this->connection->transactional($unit->flush(...));
+        $sql = array_values(array_filter(array_column($this->trace->entries(), 'sql')));
+        static::assertCount(1, $sql);
+        static::assertStringStartsWith('DELETE', $sql[0]);
+        static::assertSame([], $this->connection->fetchFirstColumn('SELECT id FROM stock'));
+    }
+
+    public function test_a_delete_preserves_the_sequence_default_observed_by_the_next_insert(): void
+    {
+        $this->connection->executeStatement('CREATE TEMP TABLE tickets (id TEXT PRIMARY KEY, number BIGSERIAL)');
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'tickets',
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('number', type: 'bigint', defaultExpression: "nextval('tickets_number_seq')"),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping()],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['tickets' => $rows], $adapter);
+        $rows->withKey('a')->insert();
+        $rows->withKey('a')->delete();
+        $rows->withKey('b')->insert();
+        $this->connection->transactional($unit->flush(...));
+        static::assertSame([['b', 2]], $this->connection->fetchAllNumeric('SELECT id, number FROM tickets'));
+    }
+
+    #[TestWith([ForeignKeyAction::Cascade], 'the parent delete removes the child')]
+    #[TestWith([ForeignKeyAction::NoAction], 'the child consumes a sequence value before its delete')]
+    public function test_a_child_can_depend_on_a_temporary_parent_in_the_same_table(ForeignKeyAction $onDelete): void
+    {
+        $explicitDelete = ForeignKeyAction::NoAction === $onDelete;
+        $number = $explicitDelete ? ', number BIGSERIAL' : '';
+        $this->connection->executeStatement(
+            "CREATE TEMP TABLE nodes (id TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES nodes(id) ON DELETE {$onDelete->value}{$number})",
+        );
+        $this->connection->executeStatement("INSERT INTO nodes (id, parent) VALUES ('root', 'root')");
+        $adapter = new PostgresMappedTableAdapter($this->connection);
+        $columns = [new ColumnDefinition('id', type: 'text'), new ColumnDefinition('parent', type: 'text')];
+        if ($explicitDelete) {
+            $columns[] = new ColumnDefinition(
+                'number',
+                type: 'bigint',
+                defaultExpression: "nextval('nodes_number_seq')",
+            );
+        }
+        $rows = $adapter->compileRowSet(
+            new TableDefinition(
+                'nodes',
+                columns: $columns,
+                primaryKey: ['id'],
+                foreignKeys: ['parent' => new ForeignKeyDefinition('nodes', ['parent' => 'id'], onDelete: $onDelete)],
+                attributes: [new BatchedRowMapping(scope: ['parent'])],
+            ),
+        )();
+        $unit = new MappedTableUnitOfWork(['nodes' => $rows], $adapter);
+        $parent = $rows->withKey('p', ['parent' => 'root']);
+        $parent->insert($explicitDelete ? ['number' => 10] : []);
+        $child = $rows->withKey('c', ['parent' => 'p']);
+        $child->insert();
+        if ($explicitDelete) {
+            $child->delete();
+        }
+        $parent->delete();
+        $this->connection->transactional($unit->flush(...));
+        static::assertSame(['root'], $this->connection->fetchFirstColumn('SELECT id FROM nodes'));
+        if ($explicitDelete) {
+            static::assertSame(2, $this->connection->fetchOne("SELECT currval('nodes_number_seq')"));
+        }
     }
 
     public function test_a_batch_binds_identical_deltas_once_before_the_values_for_each_key(): void

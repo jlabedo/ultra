@@ -6,7 +6,7 @@ namespace Ultra\MappedTable;
 
 /**
  * An operation on its target followed by literal operands.
- * Combining two calls must preserve all results and failures for every starting value.
+ * Preserve the result for every starting value where both calls succeed.
  */
 interface MergeableColumnOperation extends ColumnOperation
 {

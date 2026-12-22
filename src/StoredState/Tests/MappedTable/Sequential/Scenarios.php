@@ -30,7 +30,15 @@ final class Scenarios
         foreach (['absent' => [], 'present' => [self::EXISTING]] as $state => $initial) {
             foreach (self::writes(['status' => 'A']) as $first => $a) {
                 foreach (self::writes(['note' => 'B']) as $second => $b) {
-                    yield "$state $first $second" => [$initial, [$a, $b]];
+                    $scenario = [$initial, [$a, $b]];
+                    if (
+                        'present' === $state
+                        && 'insert' === $first
+                        && in_array($second, ['delete', 'deleteIfPresent'], true)
+                    ) {
+                        $scenario['mergeWrites'] = false;
+                    }
+                    yield "$state $first $second" => $scenario;
                 }
             }
         }
@@ -106,6 +114,17 @@ final class Scenarios
                 ['reconcile', 'one', [self::ROW + ['note' => 'created']]],
             ],
         ];
+        yield 'cancel a temporary row and reuse its key while another owner changes' => [
+            [$other],
+            [
+                ['insert', $key, ['units' => 7]],
+                ['increment', ['two', 'a'], 2],
+                ['update', $key, ['status' => 'temporary'], ['units', 'atLeast', 5]],
+                ['delete', $key],
+                ['insert', $key, ['note' => 'fresh']],
+                ['increment', ['two', 'a'], 3],
+            ],
+        ];
         yield 'late conflict rolls back other key' => [
             [self::EXISTING],
             [
@@ -113,6 +132,7 @@ final class Scenarios
                 ['insert', $key, ['units' => 8]],
                 ['delete', $key],
             ],
+            'mergeWrites' => false,
         ];
     }
 

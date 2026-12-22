@@ -147,19 +147,38 @@ final class BatchedWriteMerger
         return $previous->withOperations($sets, $increments, $expressions, $initial);
     }
 
-    /** Keep unknown defaults and missing required values visible to PostgreSQL. */
-    private static function completeCandidate(RowUpdatePlan $step, MappedRowSetMetadata $mapping): bool
+    /** A discarded creation can still have side effects through a default such as nextval(). */
+    public static function canDiscardBeforeDelete(RowUpdatePlan $step, MappedRowSetMetadata $mapping): bool
     {
+        if (RowUpdatePlan::MODE_UPDATE === $step->mode) {
+            return true;
+        }
         foreach ($mapping->insertChecks as $name) {
-            if (
-                !isset($step->increments[$name])
-                && !array_key_exists($name, $step->setColumns)
-                && !array_key_exists($name, $step->initialValues)
-            ) {
+            if ($mapping->columns[$name]->hasDefault && !self::supplies($step, $name)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** Keep unknown defaults and missing required values visible to PostgreSQL. */
+    private static function completeCandidate(RowUpdatePlan $step, MappedRowSetMetadata $mapping): bool
+    {
+        foreach ($mapping->insertChecks as $name) {
+            if (!self::supplies($step, $name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function supplies(RowUpdatePlan $step, string $name): bool
+    {
+        return (
+            isset($step->increments[$name])
+            || array_key_exists($name, $step->setColumns)
+            || array_key_exists($name, $step->initialValues)
+        );
     }
 
     private static function incrementValue(MappedColumn $column, mixed $base, int $delta): ?int

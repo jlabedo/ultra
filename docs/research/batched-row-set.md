@@ -5,9 +5,10 @@ This note records why the design separates a sequence of instructions from calcu
 
 ## Why keep the journal
 
-Consider a row that was present before the batch. A strict insert followed by a delete fails at
-the insert. Collapsing the pair into a deletion loses the unique violation. Keeping the insert
-in the journal preserves the failure and lets the surrounding transaction roll back.
+Order determines the final row. A delete followed by an insert must create a fresh row with
+its own defaults. The reverse sequence can be cancelled because the strict insert could
+only have succeeded on an absent key. An upsert followed by a delete still needs a delete
+because the key may have existed before the upsert.
 
 A [BatchedRowSet](../../src/StoredState/MappedTable/BatchedRowSet.php) stores an ordered plan.
 A separate [per-key index](../../src/StoredState/MappedTable/Buffer/BatchedRowUpdate.php) can drop
@@ -15,7 +16,8 @@ obsolete values when a deletion determines the result of a read. Reads trace dep
 from the requested columns. A write never fetches a row to choose an execution path.
 
 The [sequential PostgreSQL comparison](../../src/StoredState/Tests/MappedTable/Sequential/README.md)
-runs each reference instruction independently and compares the complete transaction outcome.
+runs each reference instruction independently. Merging must preserve successful results.
+Tests that rely on a failure in a discarded instruction disable merging across calls.
 The [storage tests](../stored-state/mapped-table.md#test-ownership-and-maintenance) cover additional
 guarantees such as concurrent writes, projected reads and the exact SQL statements.
 
@@ -40,6 +42,12 @@ latest journal position. Independent assignments and increments can reuse a posi
 until the mode changes or an intervening operation needs to see each step. Membership cleanup
 always ends a run. Constraints that can inspect intermediate values disable this optimization.
 
+When a key has multiple unmerged instructions, each position records its predecessor for
+that key. A delete walks those positions backwards, removing obsolete entries without
+scanning other keys. It stops at a previous delete, a membership cleanup or a creation
+that can consume an unknown SQL default. Positions stay stable until the row set builds a
+dense snapshot. After a cancellation the read index still records absence until flush or clear.
+
 When all inputs are known, a [column expression](../../src/StoredState/MappedTable/Plan/ColumnExpression.php)
 can produce a literal. Setting a counter to ten and incrementing it ten times then binds twenty.
 Across instructions, the merger evaluates all assignments against the same snapshot of the
@@ -54,8 +62,8 @@ a valid insert candidate, even on conflict. Callers that need every individual r
 can [disable merging across calls](../stored-state/mapped-table.md#merging-repeated-writes).
 
 Applications can supply a [merge rule](../stored-state/mapped-table.md#custom-column-operations)
-for calculations on one column. They own the equivalence of the two evaluations, including
-intermediate failures. The row set owns presence, ordering and the decision to combine writes.
+for calculations on one column. They must preserve the result wherever the original sequence
+succeeds. The row set owns presence, ordering and the decision to combine writes.
 
 [Statement batching](../stored-state/mapped-table.md#statement-batching) then groups compatible
 entries for distinct keys. A shared `ON CONFLICT` calculation requires matching SQL and

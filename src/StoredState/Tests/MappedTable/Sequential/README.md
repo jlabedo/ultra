@@ -19,11 +19,12 @@ export. The step shapes are defined in
 [SequentialPostgres](SequentialPostgres.php). Add deterministic cases to [Scenarios](Scenarios.php).
 
 The reference always runs each step separately. Candidates use [write merging](../../../../../docs/stored-state/mapped-table.md#merging-repeated-writes)
-by default. Scenarios that require an intermediate integer overflow to abort an otherwise valid
-sum explicitly disable merging. Those cases still compare the exact SQLSTATE and rolled-back rows.
-Final overflows and overflows before a condition reads the counter run with merging enabled.
-[BatchedCompositionTest](../BatchedCompositionTest.php) checks how merging handles a zero net
-change that would overflow if written in separate steps.
+by default. Scenarios that require a transient integer overflow or a duplicate insert followed
+by a delete to abort the transaction explicitly disable merging. These cases still compare the
+exact SQLSTATE and rolled-back rows. Valid insert and delete pairs, final overflows and overflows
+before a condition reads the counter run with merging enabled.
+[BatchedCompositionTest](../BatchedCompositionTest.php) covers merged increments and
+[WriteSemanticsTest](../WriteSemanticsTest.php) covers cancellation of pending inserts.
 
 Each step is a separate instruction. An insert or upsert includes its fields. A subsequent update
 acts on the row visible at that point. A zero-row update or delete succeeds. Reconciliation deletes

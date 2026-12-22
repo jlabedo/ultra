@@ -49,6 +49,18 @@ final class BatchedInsertCandidateTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_a_cancelled_insert_never_reaches_the_required_column_check(string $backend): void
+    {
+        $fixture = $this->stock($backend);
+        $row = $fixture->rows->withKey('a');
+        $row->insert(['units' => 1]);
+        $row->delete();
+        static::assertFalse($fixture->rows->hasPendingChanges());
+        $fixture->flush();
+        static::assertFalse($fixture->stored('a'));
+    }
+
+    #[DataProvider('backends')]
     public function test_later_instructions_read_typed_constant_defaults_including_escaped_text_and_json(string $backend): void
     {
         $fixture = $this->fixture(

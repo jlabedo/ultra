@@ -223,21 +223,48 @@ final class WriteSemanticsTest extends RowSetTestCase
         static::assertSame(['status' => 'default', 'note' => 'later'], $fixture->stored('missing', ['status', 'note']));
     }
 
-    #[DataProvider('writeModels')]
-    public function test_a_later_upsert_preserves_an_earlier_insert_conflict(string $backend, bool $batched): void
+    #[DataProvider('backends')]
+    public function test_an_optimistic_upsert_preserves_an_earlier_insert_conflict(string $backend): void
     {
-        $fixture = $this->fixture($backend, batched: $batched);
+        $fixture = $this->fixture($backend);
         $row = $fixture->rows->withKey('late');
         $row->insert();
         $row->delete();
-        if ($batched) {
-            $row->upsert(['status' => 'new']);
-        } else {
-            $row->upsert()->setColumn('status', 'new');
-        }
+        $row->upsert()->setColumn('status', 'new');
         $fixture->seed(['id' => 'late', 'status' => 'concurrent']);
         $this->expectException(ConcurrencyException::class);
         $fixture->flush();
+    }
+
+    #[DataProvider('backends')]
+    public function test_disabling_merging_preserves_the_insert_conflict_after_a_delete(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $rows = $fixture->adapter->compileRowSet(
+            new TableDefinition(
+                $fixture->tableName,
+                columns: [
+                    new ColumnDefinition('id', type: 'text'),
+                    new ColumnDefinition('status', type: 'text', nullable: true),
+                ],
+                primaryKey: ['id'],
+                attributes: [new BatchedRowMapping(mergeWrites: false)],
+            ),
+        )();
+        $row = $rows->withKey('late');
+        $row->insert();
+        $row->delete();
+        $fixture->seed(['id' => 'late', 'status' => 'concurrent']);
+        try {
+            $fixture->flush($rows);
+            static::fail('The insert must still detect an occupied key.');
+        } catch (ConcurrencyException) {
+            static::assertSame(['status' => 'concurrent'], $fixture->stored('late', ['status']));
+        }
+
+        $row->upsert(['status' => 'new']);
+        $this->expectException(ConcurrencyException::class);
+        $fixture->flush($rows);
     }
 
     /** @return iterable<string, array{string, list<string>, bool}> */
@@ -245,8 +272,14 @@ final class WriteSemanticsTest extends RowSetTestCase
     {
         $prefixes = [
             [],
+            ['delete'],
+            ['delete', 'update'],
             ['update'],
             ['insert'],
+            ['insert', 'update'],
+            ['insert', 'update', 'upsert', 'insertIfAbsent'],
+            ['insert', 'delete'],
+            ['insert', 'delete', 'update'],
             ['insertIfAbsent'],
             ['upsert'],
             ['reconcile'],
@@ -274,7 +307,7 @@ final class WriteSemanticsTest extends RowSetTestCase
 
     /** @param list<string> $prefix */
     #[DataProvider('deletions')]
-    public function test_batched_delete_tolerates_absence_but_preserves_prior_failures(
+    public function test_batched_delete_cancels_a_strict_insert_or_removes_the_stored_row(
         string $backend,
         array $prefix,
         bool $stored,
@@ -292,19 +325,54 @@ final class WriteSemanticsTest extends RowSetTestCase
             };
         }
         $row->delete();
-        static::assertNull($row->get());
         if ($stored) {
             $fixture->seed(['id' => 'item', 'status' => 'original']);
         }
-        $conflict = $stored && ['insert'] === $prefix;
-        if ($conflict) {
-            $this->expectException(ConcurrencyException::class);
+        static::assertNull($row->get());
+        static::assertSame([null], $fixture->rows->getMany(['item']));
+        $cancelled = 'insert' === ($prefix[0] ?? null);
+        static::assertSame(!$cancelled, $fixture->rows->hasPendingChanges());
+        if (!in_array('reconcile', $prefix, true)) {
+            static::assertSame(
+                $cancelled ? [] : ['delete'],
+                array_column($fixture->rows->updatePlan()->ordered, 'mode'),
+            );
         }
-        try {
-            $fixture->flush();
-        } finally {
-            static::assertSame($conflict ? ['status' => 'original'] : false, $fixture->stored('item', ['status']));
-        }
+        $fixture->flush();
+        $expected = $cancelled && $stored ? ['status' => 'original'] : false;
+        static::assertSame($expected, $fixture->stored('item', ['status']));
+        static::assertSame($expected ?: null, $fixture->rows->withKey('item')->get(['status']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_deletion_compacts_interleaved_keys_without_changing_a_captured_plan(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $fixture->seed(['id' => 'removed', 'status' => 'draft']);
+        $fixture->seed(['id' => 'cancelled', 'status' => 'original']);
+        $rows = $fixture->rows;
+        $rows->withKey('cancelled')->insert(['status' => 'new']);
+        $rows->withKey('removed')->update(['status' => 'obsolete']);
+        $rows->withKey('kept')->upsert(['status' => 'saved']);
+        $rows->withKey('cancelled')->update(new RowChanges()->appendJsonValue('payload', 1));
+        $snapshot = $rows->updatePlan();
+
+        $rows->withKey('cancelled')->delete();
+        $rows->withKey('removed')->delete();
+        static::assertSame(
+            [null, ['status' => 'saved'], null],
+            $rows->getMany(['cancelled', 'kept', 'removed'], ['status']),
+        );
+        $plan = $rows->updatePlan();
+        static::assertCount(2, $plan->ordered);
+        static::assertTrue(array_is_list($plan->ordered));
+        static::assertSame($plan->rowUpdates, $plan->ordered);
+        $fixture->flush();
+        static::assertSame(['status' => 'original'], $fixture->stored('cancelled', ['status']));
+        static::assertFalse($fixture->stored('removed'));
+        static::assertSame(['status' => 'saved'], $fixture->stored('kept', ['status']));
+        static::assertSame(['insert', 'update', 'upsert', 'update'], array_column($snapshot->ordered, 'mode'));
+        static::assertSame($snapshot->rowUpdates, $snapshot->ordered);
     }
 
     #[DataProvider('backends')]

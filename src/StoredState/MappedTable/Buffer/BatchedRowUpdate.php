@@ -13,8 +13,8 @@ use Ultra\MappedTable\Plan\RowUpdatePlan;
  */
 final class BatchedRowUpdate
 {
-    /** Latest journal entry for this key, even when it has no effect on a read. */
-    public private(set) int $position;
+    /** A cancellation or a reconciliation can establish absence without a row instruction. */
+    public private(set) ?int $position = null;
 
     // Most keys have only one instruction. Allocate a history only for an unmerged predecessor.
     private ?RowUpdatePlan $last = null;
@@ -22,7 +22,7 @@ final class BatchedRowUpdate
     private array $previous = [];
     /** null means presence still depends on storage. */
     private ?bool $present;
-    private bool $startsAbsent;
+    public private(set) bool $startsAbsent;
 
     public function __construct(
         public readonly MappedKey $key,
@@ -38,7 +38,7 @@ final class BatchedRowUpdate
         $this->position = $position;
         switch ($step->mode) {
             case RowUpdatePlan::MODE_DELETE:
-                $this->excludeFromReconciliation();
+                $this->markAbsent($position);
                 return;
             case RowUpdatePlan::MODE_INSERT:
                 // A preview assumes that the strict insertion will succeed.
@@ -76,8 +76,9 @@ final class BatchedRowUpdate
         }
     }
 
-    public function excludeFromReconciliation(): void
+    public function markAbsent(?int $position = null): void
     {
+        $this->position = $position;
         $this->last = null;
         $this->previous = [];
         $this->startsAbsent = true;

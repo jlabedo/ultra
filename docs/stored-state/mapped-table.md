@@ -215,8 +215,8 @@ For existing batched callers, submit each complete instruction to the handle.
 | `$row->upsert()->setColumns($values)->insertIfAbsent()->setColumns($defaults)` | `$row->upsert($values, onInsert: $defaults)` for disjoint field maps |
 
 Review any reliance on strict updates, strict deletions or cancellation of a pending insert.
-Batched updates and deletes succeed on missing rows and earlier instructions still execute.
-Use optimistic rows for decisions that require presence.
+Batched updates and deletes succeed on missing rows. A [batched deletion](#deleting-a-batched-row)
+can cancel a pending insert. Use optimistic rows for decisions that require presence.
 
 ## Row scope
 
@@ -258,8 +258,8 @@ or `upsert()` raises `ConcurrencyException` at flush.
 
 Use one write scope per physical key per batch. While a write is pending, writing the same
 mapped key in another scope raises `ConcurrencyException` immediately. A batched deletion
-remains pending until flush or clear. On optimistic rows, cancelling an insertion frees the
-ID. Separate observations of absence can coexist.
+reserves its scope until flush or clear, even when it cancels an insertion. On optimistic rows,
+cancelling an insertion frees the ID. Separate observations of absence can coexist.
 
 Inserts take the scope from the key. Column writes cannot change it. PostgreSQL uses
 the mapped key as its conflict target and checks the scope on the conflicting row.
@@ -423,7 +423,7 @@ No write needs a preliminary read.
 
 | Instruction | Row absent at this step | Row present at this step |
 | --- | --- | --- |
-| `insert($values = [])` | Insert | Fail with `ConcurrencyException` |
+| `insert($values = [])` | Insert | Fail with `ConcurrencyException` if executed |
 | `insertIfAbsent($values = [])` | Insert | Keep its values |
 | `upsert($values = [], $onInsert = [])` | Insert using initial values and common changes | Apply only the common changes |
 | `update($changes)` | Leave absent | Apply changes |
@@ -433,10 +433,12 @@ These rules assume a matching [scope](#row-scope) and valid inputs. Empty insert
 rows. An empty update submits no work. Omitted columns keep their values on update and take their
 defaults on insertion. Supplying `null` explicitly writes SQL `NULL` to a nullable column.
 
-When the sequence succeeds on PostgreSQL, merging must produce the same final rows. An update before an
-insert affects only a row already present at the update. A delete followed by an insert creates
-a fresh row. An insert followed by a delete still fails if the key was occupied at the insert.
-An integer overflow confined to an intermediate value can disappear when increments merge.
+Submit sequences that would succeed when executed one instruction at a time on PostgreSQL.
+Merging preserves the final rows of those sequences. An update before an insert affects only a
+row already present at the update. A delete followed by an insert creates a fresh row.
+Errors from discarded instructions can disappear, including duplicate keys or missing required
+columns on cancelled inserts and overflows in intermediate values. The row set still validates
+supplied inputs at submission.
 Flush uses the [same transaction](#coordinated-flush) for the entire sequence. Compatible instructions
 on distinct keys can [share a statement](#statement-batching).
 
@@ -474,7 +476,8 @@ This needs no preliminary read and still leaves a missing row absent.
   If creation would overflow, the row set keeps separate upserts so a valid conflict path can succeed.
 - Runs of independent assignments and increments in the same mode can combine per key
   even when keys alternate. Scope checks on upsert and insert-only assignments can prevent merging across keys.
-- `insertIfAbsent()`, deletes and reconciliation cleanup keep their instruction boundaries.
+- A [deletion](#deleting-a-batched-row) can discard earlier writes to its key. Reconciliation
+  cleanup ends a run of compatible writes.
 
 For example, adding one and then subtracting one from the maximum `integer` can succeed
 as a single addition of zero. Two separate writes would fail on the first addition. Every
@@ -483,11 +486,35 @@ integer, the row set keeps separate additions to preserve precision.
 
 The compiler disables merging across instructions for declared checks, column constraints,
 unique, partial or raw indexes, row policies, row-level security and mutable primary or foreign
-keys. Set `attributes: [new BatchedRowMapping(mergeWrites: false)]` when triggers, constraints
-outside the definition or concurrent writers must observe each intermediate write, or when
-each increment must pass its own range check. Submit each step as a separate call.
+keys. A foreign key referencing the same table also disables merging if it cascades deletes
+or the table declares a column default. Set
+`attributes: [new BatchedRowMapping(mergeWrites: false)]` when triggers, constraints outside
+the definition or concurrent writers must observe each intermediate write, or when every
+instruction must run its own checks. Submit each step as a separate call.
 Edits inside one `RowChanges` still describe a single write.
 [Statement batching](#statement-batching) across different keys remains available.
+
+### Deleting a batched row
+
+With merging enabled, `delete()` discards earlier writes to the same key, even when writes
+to other keys intervene. The following examples assume a simple table with known defaults.
+
+| Instructions on one key | Work at flush |
+| --- | --- |
+| `insert()`, zero or more updates, `delete()` | None |
+| `update()`, `delete()` | One delete |
+| `insertIfAbsent()` or `upsert()`, then `delete()` | One delete |
+| `delete()`, `insert()`, `delete()` | The first delete |
+| `delete()`, then more updates or deletes | The first delete |
+
+A successful strict insert implies that the row was absent. Cancelling it leaves no SQL
+to run for that key. If the key was actually occupied, the stored row survives and the
+duplicate goes undetected. The buffer shows the key as absent until another creation,
+flush or clear. Use `mergeWrites: false` to detect the conflict.
+
+Cancellation stops at reconciliation cleanup or an insert candidate with an unknown default.
+For example, PostgreSQL may have to advance a sequence for the next row to receive the
+expected number.
 
 ### Inserting only absent rows
 
@@ -703,9 +730,9 @@ replaced by one instance of the same calculation. The first declared operand mus
 `Column::ref($target)` and the others must be literals. For two operations of the same class
 on the same column, `merge()` receives the two normalized, detached lists of literals, excluding
 the target. Return a new list of literal operands, or `null` to decline. Keep this method pure.
-The replacement must preserve both results and failures for **every** starting value. Its output
-can be merged again. The row set can use this rule within ordered edits and across compatible
-updates. Custom operations on an upsert retain their own insert candidates. Implement only
+The replacement must preserve the result for **every** starting value where both calls
+succeed. Its output can be merged again. The row set can use this rule within ordered edits
+and across compatible updates. Custom operations on an upsert retain their own insert candidates. Implement only
 `ColumnOperation` when there is no safe combination.
 
 ## Manual assembly and whole-table membership
@@ -1017,7 +1044,7 @@ Manual assembly and Symfony use the same setting.
 
 PostgreSQL can group consecutive compatible writes even when callers supply their columns in a
 different order. It retains the [same batching limits](#statement-batching), instruction order,
-transaction requirement and strict insert checks. Repeated keys remaining after merging start another statement.
+transaction requirement and strict insert checks for retained instructions. Repeated keys remaining after merging start another statement.
 Optimistic tables in the same unit of work keep their usual checks and locks. In-memory row sets
 accept the same definition and use their usual execution path.
 
@@ -1169,7 +1196,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Application codecs bind to individual columns | [ColumnCodecRegistrationTest](../../src/StoredState/Tests/MappedTable/ColumnCodecRegistrationTest.php) | Standalone and Symfony bindings, raw values beside a configured codec, and unknown column names. |
 | Supported values round-trip with matching key and expectation semantics | [ColumnValueRoundTripTest](../../src/StoredState/Tests/MappedTable/ColumnValueRoundTripTest.php) | UUID keys and object inputs, timestamp comparisons and precision, arrays and JSONB values. |
 | Reads expose the unit-of-work view without changing storage | [BufferedViewTest](../../src/StoredState/Tests/MappedTable/BufferedViewTest.php) | Committed projections and structured rows, minimal stored inputs, shared owner and direct overlays, check-only observations. |
-| Batched statements match sequential PostgreSQL results and roll back on failure | [BatchedReplayTest](../../src/StoredState/Tests/MappedTable/Sequential/BatchedReplayTest.php) | Compare final rows and errors with the [independent SQL reference](../../src/StoredState/Tests/MappedTable/Sequential/README.md). |
+| Batched statements preserve successful sequential results and roll back failed writes | [BatchedReplayTest](../../src/StoredState/Tests/MappedTable/Sequential/BatchedReplayTest.php) | Compare final rows and errors of executed instructions with the [independent SQL reference](../../src/StoredState/Tests/MappedTable/Sequential/README.md). |
 | Insert candidates satisfy required columns before conflict handling | [BatchedInsertCandidateTest](../../src/StoredState/Tests/MappedTable/BatchedInsertCandidateTest.php) | Inserts, upserts and insert-if-absent on present and missing keys, defaults and creation-only fields. |
 | Column operations use declared inputs and bind expressions on both adapters | [ColumnOperationTest](../../src/StoredState/Tests/MappedTable/ColumnOperationTest.php) | References, detached operands, nested inputs, invalid operations and optional merging. |
 | Batched updates affect only rows present at their step and preserve condition inputs | [BatchedCompositionTest](../../src/StoredState/Tests/MappedTable/BatchedCompositionTest.php) | Mixed updates, merged and separate range checks, snapshots, lists and nested conditions in the buffer and after flush. |
