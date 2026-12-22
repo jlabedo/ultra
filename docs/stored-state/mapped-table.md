@@ -437,9 +437,11 @@ defaults on insertion. Supplying `null` explicitly writes SQL `NULL` to a nullab
 
 By default, `BatchedRowMapping` assumes **independent keys**. The application guarantees
 that writes on distinct mapped keys can run in either order with the same final rows.
-Submit instructions that would succeed individually in sequence on PostgreSQL. Only the
-final persisted values should matter to the application. Intermediate writes, their side
-effects and the order in which the database visits different keys can change.
+Submit instructions that would succeed individually in sequence on PostgreSQL. With merging
+enabled, the application must also ensure that [merged insert candidates](#inserting-only-absent-rows)
+satisfy database constraints, even on conflict. Only the final persisted values should matter
+to the application. Intermediate writes, their side effects and the order in which the database
+visits different keys can change.
 
 The buffer preserves the logical order of calls. A read between two increments sees the
 first increment. If the application copies that result to another key, the second increment
@@ -587,8 +589,13 @@ The key, scope and literal `onInsert` values initialize the insert candidate **b
 changes. Both can target the same column. A conflict starts the common changes from the current
 stored row instead. PostgreSQL can reject the insert candidate before testing for a conflict.
 Supply all required values for each candidate, even if an earlier instruction created the row.
-For example, a negative increment can violate `CHECK (units >= 0)` on an upsert candidate even
-if adding it to the stored count would pass. Use `update()` to change only existing rows.
+
+An `update()` can change the insert candidate of an earlier `upsert()` or `insertIfAbsent()`
+when the buffer combines them. For example, with 100 units in storage, an upsert adding 1
+followed by an update subtracting 2 would leave 99 units in sequence. The merged upsert
+proposes inserting −1. PostgreSQL rejects that candidate under `CHECK (units >= 0)` before
+applying the conflict update. The buffer does not evaluate SQL checks. If the projection
+cannot guarantee valid merged candidates, set `mergeWrites: false` on its `BatchedRowMapping`.
 
 ### Field maps and ordered changes
 

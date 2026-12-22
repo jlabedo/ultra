@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Ultra\MappedTable;
 
-/** By default the caller guarantees independent keys and valid intermediate writes. */
+/**
+ * With merging enabled, callers guarantee independent keys, valid sequential writes
+ * and insert candidates that satisfy database constraints after merging.
+ */
 final readonly class BatchedRowMapping
 {
     /**

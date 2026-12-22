@@ -335,6 +335,26 @@ final class BufferedViewTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_batched_owner_reads_include_direct_inserts_before_and_after_the_first_read(string $backend): void
+    {
+        [, $rows] = $this->ownedRows($backend, batched: true);
+        $one = ['tenant' => 'one', 'owner' => 'order'];
+        $two = ['tenant' => 'two', 'owner' => 'order'];
+        $first = [...$one, 'id' => 'a'];
+        $second = [...$two, 'id' => 'a'];
+        $later = [...$two, 'id' => 'b'];
+
+        $rows->withKey($first)->insert();
+        $rows->withKey($second)->insert();
+        static::assertEquals([new MappedRow($first, [])], $rows->rowsForOwner($one, []));
+
+        $rows->withKey($later)->insert();
+        static::assertEquals([new MappedRow($second, []), new MappedRow($later, [])], $rows->rowsForOwner($two, []));
+        $rows->clear();
+        static::assertSame([], $rows->rowsForOwner($two, []));
+    }
+
+    #[DataProvider('backends')]
     public function test_owner_reads_and_direct_reads_share_the_pending_changes(string $backend): void
     {
         [$fixture, $rows] = $this->ownedRows($backend);

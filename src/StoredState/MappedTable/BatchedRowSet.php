@@ -22,15 +22,15 @@ final class BatchedRowSet
     /** @var array<int, RowUpdatePlan|RowMembershipPlan> Stable positions until the snapshot is built. */
     private array $journal = [];
 
-    /** @var array<string, array<string, BatchedRowUpdate>> Owner fingerprint to buffered rows by key. */
-    private array $byOwner = [];
+    /** @var array<string, array<string, BatchedRowUpdate>>|null Built on the first owner read or reconciliation. */
+    private ?array $byOwner = null;
 
     public function clear(): void
     {
         $this->clearRows();
         $this->compiler = null;
         $this->journal = [];
-        $this->byOwner = [];
+        $this->byOwner = null;
     }
 
     public function hasPendingChanges(): bool
@@ -78,7 +78,8 @@ final class BatchedRowSet
         $id = $step->key->fingerprint();
         $update = $this->updates[$id] ?? null;
         if (null === $update) {
-            $ownerId ??= $this->membershipIdForRow($step->key);
+            // Until the first owner operation, only a whole-table reconciliation can affect a new key.
+            $ownerId ??= null === $this->byOwner ? '' : $this->membershipIdForRow($step->key);
             $keys = $this->memberships[$ownerId]->reconciled ?? null;
             $update = new BatchedRowUpdate($step->key, $this->mapping, null !== $keys && !isset($keys[$id]));
             $this->updates[$id] = $update;
@@ -92,7 +93,16 @@ final class BatchedRowSet
     /** @return array<string, BatchedRowUpdate> */
     private function updatesForOwner(?MappedKey $owner): array
     {
-        return null === $owner ? $this->updates : $this->byOwner[$owner->fingerprint()] ?? [];
+        if (null === $owner) {
+            return $this->updates;
+        }
+        if (null === $this->byOwner) {
+            $this->byOwner = [];
+            foreach ($this->updates as $id => $update) {
+                $this->byOwner[$this->membershipIdForRow($update->key)][$id] = $update;
+            }
+        }
+        return $this->byOwner[$owner->fingerprint()] ?? [];
     }
 
     /** @param iterable<MappedRow> $rows */

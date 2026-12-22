@@ -16,7 +16,8 @@ tracks presence, merges or cancels writes and resolves reads. Reads trace depend
 from the requested columns. A write never fetches a row to choose an execution path.
 
 The [sequential PostgreSQL comparison](../../src/StoredState/Tests/MappedTable/Sequential/README.md)
-runs each reference instruction independently. Merging must preserve successful results.
+runs each reference instruction independently. Merging preserves successful results under
+the [Batched contract](../stored-state/mapped-table.md#batched-writes).
 Tests that rely on a failure in a discarded instruction disable merging across calls.
 The [storage tests](../stored-state/mapped-table.md#test-ownership-and-maintenance) cover additional
 guarantees such as concurrent writes, projected reads and the exact SQL statements.
@@ -51,10 +52,13 @@ can remove those entries without scanning the journal. Positions stay stable unt
 set builds a dense snapshot. After cancellation the buffer records absence until the next
 creation, flush or clear.
 
-An owner index points to the same buffered keys as direct lookups. Owner reads and
-reconciliation visit only that collection. A cleanup freezes its keys' journal positions.
-Retained rows still need the earlier values for reads and a later delete must remove any
-retained creation. A whole-table cleanup freezes every key.
+The first `rowsForOwner()` or `reconcileForOwner()` indexes all buffered keys by owner.
+Later writes add new keys to the index. Subsequent owner operations visit only the requested
+collection. Buffers used solely for direct key access never build the index.
+
+A cleanup freezes the journal positions of the affected keys. Retained rows still need
+the earlier values for reads and a later delete must remove any retained creation.
+A whole-table cleanup freezes every key.
 
 The compiler chooses a [statement grouping policy](../../src/StoredState/MappedTable/StatementGrouping.php)
 separately from in-memory merging. Independent writes can share SQL across intervening keys.
@@ -95,9 +99,9 @@ match no row. A strict insert still checks absence even when it absorbs a later 
 
 With an unknown base, [Increment](../../src/StoredState/MappedTable/Increment.php) combines
 deltas when their sum fits a PHP integer. For example, `+2, -5, +4, -1` becomes `+0`.
-The result matches every successful sequential execution. An intermediate integer overflow
-can disappear because the database checks only the retained sums. An upsert must also keep
-a valid insert candidate, even on conflict. Callers that need every individual range check
+An intermediate integer overflow can disappear because the database checks only the
+retained sums. The caller must ensure that [merged insert candidates](../stored-state/mapped-table.md#inserting-only-absent-rows)
+satisfy SQL constraints even on conflict. Callers that need every individual range check
 can [disable merging across calls](../stored-state/mapped-table.md#merging-repeated-writes).
 
 Applications can supply a [merge rule](../stored-state/mapped-table.md#custom-column-operations)
