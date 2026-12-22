@@ -78,6 +78,51 @@ final class RowConditionTest extends RowSetTestCase
     }
 
     #[DataProvider('backends')]
+    public function test_reusing_a_comparison_respects_prior_edits_to_its_right_operand(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $matches = RowCondition::equals('status', Column::ref('note'));
+        $keys = ['edited', 'original', 'edited_again'];
+        foreach ($keys as $id) {
+            $fixture->seed(['id' => $id, 'status' => 'a', 'note' => 'a', 'active' => null]);
+            $changes = new RowChanges();
+            if ('original' !== $id) {
+                $changes = $changes->set('note', 'b');
+            }
+            $fixture->rows->withKey($id)->update($changes->set('active', true, when: $matches));
+        }
+
+        $expected = [['active' => null], ['active' => true], ['active' => null]];
+        static::assertSame($expected, $fixture->rows->getMany($keys, ['active']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany($keys, ['active']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_a_reused_condition_captures_nested_json_at_each_submission(string $backend): void
+    {
+        $fixture = $this->fixture($backend, batched: true);
+        $keys = ['first', 'second'];
+        foreach ($keys as $id) {
+            $fixture->rows->withKey($id)->insert(['status' => 'open', 'payload' => [(object) ['tag' => 'a']]]);
+        }
+        $fixture->flush();
+
+        $item = (object) ['tag' => 'a'];
+        $matches = RowCondition::all(RowCondition::equals('status', 'open'), RowCondition::equals('payload', [$item]));
+        $changes = new RowChanges()->set('active', true, when: $matches);
+        $fixture->rows->withKey('first')->update($changes);
+        $item->tag = 'b';
+        $fixture->rows->withKey('second')->update($changes);
+        $item->tag = 'a';
+
+        $expected = [['active' => true], ['active' => null]];
+        static::assertSame($expected, $fixture->rows->getMany($keys, ['active']));
+        $fixture->flush();
+        static::assertSame($expected, $fixture->rows->getMany($keys, ['active']));
+    }
+
+    #[DataProvider('backends')]
     public function test_nested_conditions_see_the_counter_between_edits(string $backend): void
     {
         $fixture = $this->stock($backend);
@@ -91,20 +136,20 @@ final class RowConditionTest extends RowSetTestCase
                 )),
             ),
         );
-        $changes = new RowChanges()
-            ->set('active', false)
-            ->increment('units', 1)
-            ->set('active', true, when: $eligible)
-            ->set('units', 0);
         $inputs = [
-            'ready' => [1, 'open', null],
-            'early' => [0, 'open', null],
-            'late' => [4, 'open', null],
-            'override' => [4, 'open', 'override'],
-            'blocked' => [2, 'blocked', 'override'],
+            'ready' => [1, 1, 'open', null],
+            'early' => [0, 1, 'open', null],
+            'late' => [1, 4, 'open', null],
+            'override' => [4, 1, 'open', 'override'],
+            'blocked' => [2, 1, 'blocked', 'override'],
         ];
-        foreach ($inputs as $id => [$units, $status, $note]) {
+        foreach ($inputs as $id => [$units, $delta, $status, $note]) {
             $fixture->seed(compact('id', 'units', 'status', 'note') + ['event_count' => 0]);
+            $changes = new RowChanges()
+                ->set('active', false)
+                ->increment('units', $delta)
+                ->set('active', true, when: $eligible)
+                ->set('units', 0);
             $fixture->rows->withKey($id)->update($changes);
         }
         $keys = array_keys($inputs);

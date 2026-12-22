@@ -18,6 +18,8 @@ final class BatchedRowSet
         clear as private clearRows;
     }
 
+    private ?BatchedWrite $compiler = null;
+
     /** @var array<int, RowUpdatePlan|RowMembershipPlan> Stable positions until the snapshot is built. */
     private array $journal = [];
 
@@ -33,6 +35,7 @@ final class BatchedRowSet
     public function clear(): void
     {
         $this->clearRows();
+        $this->compiler = null;
         $this->journal = [];
         $this->predecessors = [];
         $this->cursor = 0;
@@ -72,7 +75,8 @@ final class BatchedRowSet
         ) {
             return;
         }
-        $step = BatchedWrite::compile($this->mapping, $key, $mode, $values, $onInsert);
+        $this->compiler ??= new BatchedWrite($this->mapping);
+        $step = $this->compiler->compile($key, $mode, $values, $onInsert);
         if (null !== $this->scopedWriters) {
             $this->claimWrite($key, $key->fingerprint());
         }
@@ -170,7 +174,8 @@ final class BatchedRowSet
                 throw new \InvalidArgumentException('Mapped row key does not belong to the declared owner.');
             }
             $keys[$key->fingerprint()] = $key;
-            $steps[] = BatchedWrite::compile($this->mapping, $key, RowUpdatePlan::MODE_UPSERT, $row->columns);
+            $this->compiler ??= new BatchedWrite($this->mapping);
+            $steps[] = $this->compiler->compile($key, RowUpdatePlan::MODE_UPSERT, $row->columns);
         }
         if (null !== $this->scopedWriters) {
             foreach ($keys as $fingerprint => $key) {

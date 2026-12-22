@@ -12,20 +12,23 @@ use Ultra\MappedTable\MappedRowSetMetadata;
 use Ultra\MappedTable\RowChanges;
 use Ultra\MappedTable\RowCondition;
 
-/** @internal Bind expressions once per instruction. No dependency can cross an instruction boundary. */
+/** @internal Compile writes for one row set. Only predicates on the original row can be shared. */
 final class BatchedWrite
 {
+    /** @var \WeakMap<RowCondition, ColumnExpression>|null */
+    private ?\WeakMap $conditions = null;
+
+    public function __construct(
+        private readonly MappedRowSetMetadata $mapping,
+    ) {}
+
     /**
      * @param array<string, mixed>|RowChanges $values
      * @param array<string, mixed> $onInsert
      */
-    public static function compile(
-        MappedRowSetMetadata $mapping,
-        MappedKey $key,
-        string $mode,
-        array|RowChanges $values,
-        array $onInsert = [],
-    ): RowUpdatePlan {
+    public function compile(MappedKey $key, string $mode, array|RowChanges $values, array $onInsert = []): RowUpdatePlan
+    {
+        $mapping = $this->mapping;
         /** @var array<string, ColumnExpression> $expressions */
         $expressions = [];
         $insert = RowUpdatePlan::MODE_INSERT === $mode;
@@ -43,7 +46,10 @@ final class BatchedWrite
                 return $expressions[$name] ?? $mapping->storedColumn($name);
             };
             foreach ($values->edits() as [$column, $operand, $when]) {
-                $expressions[$column] = self::bind($mapping, $column, $operand, $when, $read);
+                $next = $this->bind($column, $operand, $read);
+                $expressions[$column] = null === $when
+                    ? $next
+                    : $read($column)->withConditionalValue($this->condition($when, $expressions, $read), $next);
             }
         } else {
             // Map assignments all see the same input row, as in a PostgreSQL SET list.
@@ -57,7 +63,7 @@ final class BatchedWrite
                     || $value instanceof ColumnOperation
                     || $value instanceof BuiltinOperation
                 ) {
-                    $expressions[$column] = self::bind($mapping, $column, $value, null, $mapping->storedColumn(...));
+                    $expressions[$column] = $this->bind($column, $value, $mapping->storedColumn(...));
                 } else {
                     $sets[$column] = $mapping->normalizeWritableValue($column, $value);
                 }
@@ -121,22 +127,35 @@ final class BatchedWrite
     }
 
     /** @param \Closure(string): ColumnExpression $read */
-    private static function bind(
-        MappedRowSetMetadata $mapping,
-        string $column,
-        mixed $value,
-        ?RowCondition $when,
-        \Closure $read,
-    ): ColumnExpression {
+    private function bind(string $column, mixed $value, \Closure $read): ColumnExpression
+    {
+        $mapping = $this->mapping;
         $type = $mapping->column($column);
         if (isset($mapping->keyColumnSet[$column])) {
             throw new \InvalidArgumentException(sprintf('Mapped key column "%s" cannot be written.', $column));
         }
-        $next =
-            $value instanceof Column || $value instanceof ColumnOperation || $value instanceof BuiltinOperation
-                ? ColumnExpression::bindOperation($column, $mapping, $value, $read)
-                : ColumnExpression::literal($column, $type, $mapping->normalizeValue($column, $value));
+        return $value instanceof Column || $value instanceof ColumnOperation || $value instanceof BuiltinOperation
+            ? ColumnExpression::bindOperation($column, $mapping, $value, $read)
+            : ColumnExpression::literal($column, $type, $mapping->normalizeValue($column, $value));
+    }
 
-        return null === $when ? $next : $read($column)->withConditionalValue($when->bind($mapping, $read), $next);
+    /**
+     * @param array<string, ColumnExpression> $edits
+     * @param \Closure(string): ColumnExpression $read
+     */
+    private function condition(RowCondition $when, array $edits, \Closure $read): ColumnExpression
+    {
+        $cached = $this->conditions[$when] ?? null;
+        if (null !== $cached && ([] === $edits || [] === array_intersect_key($cached->dependencies, $edits))) {
+            return $cached;
+        }
+
+        $reusable = null === $cached;
+        $expression = $when->bind($this->mapping, $read, $reusable);
+        if ($reusable) {
+            $this->conditions ??= new \WeakMap();
+            $this->conditions[$when] = $expression;
+        }
+        return $expression;
     }
 }

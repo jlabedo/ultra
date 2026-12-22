@@ -6,7 +6,9 @@ namespace Ultra\MappedTable;
 
 use Ultra\MappedTable\Plan\ColumnExpression;
 use Ultra\MappedTable\Plan\Comparison;
+use Ultra\Schema\Codec\BooleanCodec;
 use Ultra\Schema\Codec\IntegerCodec;
+use Ultra\Schema\Codec\TextCodec;
 
 /** A predicate on the row visible at the current edit in RowChanges. */
 final readonly class RowCondition
@@ -17,7 +19,7 @@ final readonly class RowCondition
      */
     private function __construct(
         private Comparison|string $operator,
-        public ?string $column = null,
+        private ?string $column = null,
         private mixed $value = null,
         private array $conditions = [],
     ) {}
@@ -70,11 +72,13 @@ final readonly class RowCondition
     /**
      * @internal Bind all operands to the same snapshot of the row.
      * @param \Closure(string): ColumnExpression $read
+     * @param bool $reusable Cleared when any operand depends on this particular submission.
      * @param \SplObjectStorage<self, ColumnExpression>|null $bound Shared predicates within this edit only.
      */
     public function bind(
         MappedRowSetMetadata $mapping,
         \Closure $read,
+        bool &$reusable,
         ?\SplObjectStorage $bound = null,
     ): ColumnExpression {
         if (!$this->operator instanceof Comparison) {
@@ -82,7 +86,7 @@ final readonly class RowCondition
             /** @var \SplObjectStorage<self, ColumnExpression> $bound */
             $operands = [];
             foreach ($this->conditions as $condition) {
-                $bound[$condition] ??= $condition->bind($mapping, $read, $bound);
+                $bound[$condition] ??= $condition->bind($mapping, $read, $reusable, $bound);
                 $operands[] = $bound[$condition];
             }
             assert([] !== $operands, 'A logical condition has at least one operand.');
@@ -95,10 +99,24 @@ final readonly class RowCondition
         if ($this->operator->ordered() && !$type->codec instanceof IntegerCodec) {
             throw new \InvalidArgumentException('An ordered row condition requires the built-in integer codec.');
         }
-        $expected = $this->value instanceof Column
-            ? ColumnExpression::reference($column, $mapping, $this->value, $read)
-            : $mapping->normalizeValue($column, $this->value);
+        $operand = $read($column);
+        $reusable = $reusable && $operand === $mapping->storedColumn($column);
+        if ($this->value instanceof Column) {
+            $expected = ColumnExpression::reference($column, $mapping, $this->value, $read);
+            $reusable = $reusable && $expected === $mapping->storedColumn($this->value->name);
+        } else {
+            $expected = $mapping->normalizeValue($column, $this->value);
+            // Mutable literals and application codecs must be captured again on every submission.
+            $reusable =
+                $reusable
+                && (
+                    null === $this->value
+                    || $type->codec instanceof IntegerCodec
+                    || $type->codec instanceof BooleanCodec
+                    || $type->codec instanceof TextCodec
+                );
+        }
 
-        return $read($column)->comparedTo($expected, $this->operator);
+        return $operand->comparedTo($expected, $this->operator);
     }
 }

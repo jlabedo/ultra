@@ -713,6 +713,11 @@ $orders->withKey($orderId)->update(
 Each comparison accepts a literal or `Column::ref()` on the right. All parts of a group see
 the same row at that edit. Reusing the condition in a later edit sees the intervening changes.
 
+For a batch of similar writes, build the condition once and pass the same object to each
+write. The row set can share the expression when it reads unmodified columns and uses
+column references or built-in integer, boolean and text literals. Each row still evaluates
+the condition against its own values. Mutable literals are captured at each submission.
+
 | Comparison | Accepted inputs | Result with SQL `NULL` |
 | --- | --- | --- |
 | `equals()`, `notEquals()` | Values supported by the column, including `null` for a nullable column | Two nulls are equal. A null and a non-null value are different. |
@@ -1291,7 +1296,7 @@ same scenario exercises the in-memory and Postgres adapters.
 | Column operations use declared inputs and bind expressions on both adapters | [ColumnOperationTest](../../src/StoredState/Tests/MappedTable/ColumnOperationTest.php) | References, detached operands, nested inputs, invalid operations and optional merging. |
 | Long JSONB append sequences preserve order and can be released safely | [JsonAppendTest](../../src/StoredState/Tests/MappedTable/JsonAppendTest.php) | Ordered edits, separate updates and subprocess checks for flush and clear. |
 | Batched updates affect only rows present at their step and preserve condition inputs | [BatchedCompositionTest](../../src/StoredState/Tests/MappedTable/BatchedCompositionTest.php) | Mixed updates, merged and separate range checks, snapshots, lists and nested conditions in the buffer and after flush. |
-| Composed conditions see the row at their edit | [RowConditionTest](../../src/StoredState/Tests/MappedTable/RowConditionTest.php) | Nested predicates, integer boundaries, column references, explicit nulls and unset insert operands in both adapters. |
+| Composed conditions see the row at their edit | [RowConditionTest](../../src/StoredState/Tests/MappedTable/RowConditionTest.php) | Reuse across keys, mutable operands, nested predicates, integer boundaries, column references, explicit nulls and unset insert operands in both adapters. |
 | Writes have distinct insert, update, upsert, replacement and deletion semantics | [WriteSemanticsTest](../../src/StoredState/Tests/MappedTable/WriteSemanticsTest.php) | Preservation of unspecified values, conflicts, multiple deletions, replacement expectations, cancellation and merging. |
 | Optimistic expectations protect the values, presence and membership a decision observes | [OptimisticConcurrencyTest](../../src/StoredState/Tests/MappedTable/OptimisticConcurrencyTest.php) | Local versus committed expectations, immediate conflicts, check-only flushes, absence checks in the final plan, concurrent insertions/deletions and first-expectation retention. |
 | Reconciliation sets membership for its owner or the whole table | [MembershipReconciliationTest](../../src/StoredState/Tests/MappedTable/MembershipReconciliationTest.php) | Late rows, empty and successive sets, duplicate keys, retained columns, earlier expectations and later explicit operations. |
