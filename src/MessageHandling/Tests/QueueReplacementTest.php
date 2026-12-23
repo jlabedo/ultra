@@ -14,6 +14,7 @@ use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
+use Ultra\MessageHandling\Async\ScheduledQueueUnitOfWork;
 use Ultra\MessageHandling\MessageContext;
 use Ultra\MessageHandling\Tests\Support\QueueMessage;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
@@ -166,17 +167,21 @@ final class QueueReplacementTest extends QueueTestCase
         }
     }
 
-    /** @return iterable<string, array{bool}> */
+    /** @return iterable<string, array{bool, bool}> */
     public static function competingAlarmWrites(): iterable
     {
-        yield 'cancel' => [false];
-        yield 'replace' => [true];
+        yield 'cancel' => [false, false];
+        yield 'replace' => [true, false];
+        yield 'batched cancel' => [false, true];
+        yield 'batched replace' => [true, true];
     }
 
     #[Group('slow')]
     #[DataProvider('competingAlarmWrites')]
-    public function test_concurrent_write_waits_for_acknowledgement_and_applies_to_the_rescheduled_named_alarm(bool $replace): void
-    {
+    public function test_concurrent_write_waits_for_acknowledgement_and_applies_to_the_rescheduled_named_alarm(
+        bool $replace,
+        bool $batch,
+    ): void {
         $f = $this->fixture('postgres');
         $sender = $f->namedQueue('emails');
         $alarm = new AsyncEnqueueOptions(key: 'alarm', replace: true);
@@ -193,7 +198,7 @@ final class QueueReplacementTest extends QueueTestCase
             $holder->executeStatement("SET LOCAL lock_timeout = '4s'");
             $f->queue->acknowledge($delivery);
             $cluster = new Cluster(timeout: 8.0);
-            $worker = $cluster->spawn(static function () use ($dsn, $prefix, $replace, $now): void {
+            $worker = $cluster->spawn(static function () use ($dsn, $prefix, $replace, $now, $batch): void {
                 $connection = PostgresConnectionSupport::connection($dsn);
                 try {
                     $queue = new PostgresAsyncQueue(
@@ -208,13 +213,20 @@ final class QueueReplacementTest extends QueueTestCase
                     );
                     $connection->executeStatement("SET lock_timeout = '5s'");
                     checkpoint('ready', (int) $connection->fetchOne('SELECT pg_backend_pid()'));
+                    $sender = $batch ? new ScheduledQueueUnitOfWork($queue) : $queue;
+                    if ($batch) {
+                        $sender->cancel('another-key');
+                    }
                     if ($replace) {
-                        $queue->enqueue(
+                        $sender->enqueue(
                             new AsyncEnvelope(new QueueMessage('concurrent'), MessageContext::empty()),
                             new AsyncEnqueueOptions(key: 'alarm', replace: true),
                         );
                     } else {
-                        $queue->cancel('alarm');
+                        $sender->cancel('alarm');
+                    }
+                    if ($batch) {
+                        $sender->flush();
                     }
                 } finally {
                     $connection->close();

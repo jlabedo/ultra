@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling\Tests;
 
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\Container;
@@ -165,6 +166,31 @@ final class QueueTransactionTest extends QueueTestCase
             $f->connection->rollBack();
         }
         static::assertSame($commit ? null : $id->value, $f->queue->reserve()?->messageId->value);
+    }
+
+    public function test_failed_postgres_alarm_batch_restores_all_keys_and_keeps_the_outer_transaction_usable(): void
+    {
+        $f = $this->fixture('postgres');
+        $buffer = new ScheduledQueueUnitOfWork($f->queue);
+        $f->queue->enqueue($this->envelope('first'), new AsyncEnqueueOptions(key: 'a'));
+        $f->queue->enqueue($this->envelope('second'), new AsyncEnqueueOptions(key: 'b'));
+        $existing = $f->queue->enqueue($this->envelope('unrelated'));
+        $buffer->cancel('b');
+        $buffer->enqueue($this->envelope('replacement'), new AsyncEnqueueOptions(key: 'a', replace: true));
+        $buffer->enqueue($this->envelope('duplicate'), new AsyncEnqueueOptions(messageId: $existing));
+        $f->connection->beginTransaction();
+        try {
+            $buffer->flush();
+            static::fail('The last insert must conflict with the unrelated message.');
+        } catch (UniqueConstraintViolationException) {
+            static::assertSame(3, $buffer->pendingCount());
+            $buffer->clear();
+            static::assertSame(3, $f->count());
+            $f->connection->commit();
+        }
+        foreach (['first', 'second', 'unrelated'] as $value) {
+            static::assertSame($value, $f->queue->reserve()?->envelope->message->value);
+        }
     }
 
     public function test_acknowledge_is_buffered_until_flush(): void

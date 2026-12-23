@@ -352,6 +352,32 @@ Applications must still handle duplicate delivery.
 
 See [QueueWorker](../../src/MessageHandling/Runtime/Async/QueueWorker.php) and [PostgresAsyncQueue](../../src/MessageHandling/PostgresQueue/PostgresAsyncQueue.php).
 
+## Measure PostgreSQL alarm batches
+
+With multiple operations in one sender buffer, PostgreSQL implements the optional
+[`ScheduledMessageBatch`](../../src/MessageHandling/Runtime/Async/ScheduledMessageBatch.php)
+contract. A batch containing keyed operations takes one savepoint inside the flush transaction,
+acquires the distinct advisory locks in sorted order with one query, then applies writes in
+call order. The ordering applies within that batch. Locks held by earlier acknowledgements,
+other senders or application writes still need a consistent order across transactions.
+Unkeyed batches skip the schedule locks. Other transports use individual calls.
+
+Run the [benchmark](../../src/MessageHandling/Tests/Benchmark/alarms.php) from the repository
+root with `ULTRA_TEST_POSTGRES_DSN` set. Use the [direct Docker network](../development.md#direct-postgresql-benchmarks)
+for comparisons. Arguments are the batch size and an odd sample count.
+
+```sh
+php src/MessageHandling/Tests/Benchmark/alarms.php 100 1 --trace
+php src/MessageHandling/Tests/Benchmark/alarms.php 100 9
+php src/MessageHandling/Tests/Benchmark/alarms.php 500 9
+```
+
+The benchmark rotates unkeyed inserts, keyed inserts, replacements and cancellations.
+It seeds one message per key for the last two cases. Each sample checks the remaining IDs,
+keys, order and transaction completion. Timings cover one flush including commit and exclude
+setup, buffering, one warmup per case and validation. Trace mode counts driver calls excluding
+preparation, including transaction boundaries. It does not measure latency.
+
 ## Guarantee suites
 
 These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests), alongside the [routing and context guarantees](README.md#guarantee-suites).

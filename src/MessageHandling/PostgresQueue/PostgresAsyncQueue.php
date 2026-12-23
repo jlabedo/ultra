@@ -13,23 +13,18 @@ use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaders;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
-use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\DeadLetter;
 use Ultra\MessageHandling\Async\DeadLetterCursor;
 use Ultra\MessageHandling\Async\DeadLetterQueue;
-use Ultra\MessageHandling\Async\ScheduledMessageCanceller;
+use Ultra\MessageHandling\Async\ScheduledMessageBatch;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 /** @implements DeadLetterQueue<EncodedAsyncEnvelope> */
-final readonly class PostgresAsyncQueue implements
-    AsyncMessageSender,
-    ScheduledMessageCanceller,
-    AsyncMessageReceiver,
-    DeadLetterQueue
+final readonly class PostgresAsyncQueue implements ScheduledMessageBatch, AsyncMessageReceiver, DeadLetterQueue
 {
     public const string DEFAULT_TABLE_PREFIX = 'async_queue_';
 
@@ -51,24 +46,79 @@ final readonly class PostgresAsyncQueue implements
     {
         $options ??= new AsyncEnqueueOptions();
         $messageId = $options->messageId ?? AsyncMessageId::generate();
-        $encoded = $this->codec->encode($envelope);
-        $now = $this->clock->instant();
-        $availableAt =
-            $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
-
-        $this->insertMessage($messageId, $encoded, $options->key, $availableAt, $now, $options->replace);
+        if (null === $options->key) {
+            $this->insertMessage($messageId, $envelope, $options);
+        } else {
+            $this->connection->transactional(function () use ($messageId, $envelope, $options): void {
+                $this->lockScheduleKey($options->key);
+                $this->insertMessage($messageId, $envelope, $options);
+            });
+        }
 
         return $messageId;
     }
 
+    /** @param list<string|array{envelope: AsyncEnvelope, options: AsyncEnqueueOptions}> $operations */
+    public function writeBatch(array $operations): void
+    {
+        $keys = [];
+        foreach ($operations as $operation) {
+            $key = is_string($operation) ? $operation : $operation['options']->key;
+            if ('' === $key) {
+                throw new \InvalidArgumentException('Async cancellation requires a non-empty key.');
+            }
+            if (null !== $key) {
+                $keys[] = $key;
+            }
+        }
+        if ([] === $keys) {
+            $this->applyWrites($operations);
+            return;
+        }
+
+        // One savepoint protects the whole batch. Acquire distinct locks in a stable order
+        // before any DELETE so a waiter sees committed replacements under READ COMMITTED.
+        $this->connection->transactional(function () use ($operations, $keys): void {
+            $this->connection->fetchOne('SELECT count(pg_advisory_xact_lock(hashtext(?), lock_id))
+                 FROM (
+                    SELECT DISTINCT hashtext(value) AS lock_id
+                    FROM jsonb_array_elements_text(CAST(? AS JSONB))
+                    ORDER BY lock_id
+                 ) AS locks', [
+                $this->lockNamespace($this->queueName),
+                json_encode($keys, JSON_THROW_ON_ERROR),
+            ]);
+            $this->applyWrites($operations);
+        });
+    }
+
+    /** @param list<string|array{envelope: AsyncEnvelope, options: AsyncEnqueueOptions}> $operations */
+    private function applyWrites(array $operations): void
+    {
+        foreach ($operations as $operation) {
+            if (is_string($operation)) {
+                $this->deleteScheduled($operation);
+                continue;
+            }
+
+            $options = $operation['options'];
+            $this->insertMessage($options->messageId ?? AsyncMessageId::generate(), $operation['envelope'], $options);
+        }
+    }
+
     private function insertMessage(
         AsyncMessageId $messageId,
-        EncodedAsyncEnvelope $encoded,
-        ?string $key,
-        Instant $availableAt,
-        Instant $now,
-        bool $replace,
+        AsyncEnvelope $envelope,
+        AsyncEnqueueOptions $options,
     ): void {
+        $encoded = $this->codec->encode($envelope);
+        $now = $this->clock->instant();
+        $availableAt =
+            $options->availableAt ?? ($options->delay instanceof Duration ? $now->add($options->delay) : $now);
+        $key = $options->key;
+        if ($options->replace && null !== $key) {
+            $this->deleteScheduled($key);
+        }
         $table = $this->messagesTable();
         $insert = "INSERT INTO {$table} (
             id, queue_name, body, headers, attributes, schedule_key, available_at, created_at, updated_at, max_attempts, retry_delay_us
@@ -101,20 +151,7 @@ final readonly class PostgresAsyncQueue implements
             ParameterType::INTEGER,
             ParameterType::INTEGER,
         ];
-        $sql = "{$insert} VALUES ({$values})";
-        if (null === $key) {
-            $this->connection->executeStatement($sql, $parameters, $types);
-            return;
-        }
-
-        // A savepoint also keeps the caller's transaction usable if insertion fails after deletion.
-        $this->connection->transactional(function () use ($key, $replace, $sql, $parameters, $types): void {
-            $this->lockScheduleKey($key);
-            if ($replace) {
-                $this->deleteScheduled($key);
-            }
-            $this->connection->executeStatement($sql, $parameters, $types);
-        });
+        $this->connection->executeStatement("{$insert} VALUES ({$values})", $parameters, $types);
     }
 
     public function cancel(string $key): void

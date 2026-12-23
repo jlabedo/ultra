@@ -37,15 +37,19 @@ class AsyncQueueUnitOfWork implements AsyncMessageSender, UnitOfWorkParticipant
 
     public function flush(): void
     {
-        foreach ($this->pending as $operation) {
-            if (is_string($operation)) {
-                assert(
-                    $this->inner instanceof ScheduledMessageCanceller,
-                    'Only a scheduled queue can buffer cancellation.',
-                );
-                $this->inner->cancel($operation);
-            } else {
-                $this->inner->enqueue($operation['envelope'], $operation['options']);
+        if (count($this->pending) > 1 && $this->inner instanceof ScheduledMessageBatch) {
+            $this->inner->writeBatch($this->pending);
+        } else {
+            foreach ($this->pending as $operation) {
+                if (is_string($operation)) {
+                    assert(
+                        $this->inner instanceof ScheduledMessageCanceller,
+                        'Only a scheduled queue can buffer cancellation.',
+                    );
+                    $this->inner->cancel($operation);
+                } else {
+                    $this->inner->enqueue($operation['envelope'], $operation['options']);
+                }
             }
         }
 
