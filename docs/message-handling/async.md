@@ -100,11 +100,14 @@ $mediator->send(
 );
 ```
 
-When the reservation is confirmed, inject the matching
-[`AsyncMessageSender`](../../src/MessageHandling/Runtime/Async/AsyncMessageSender.php) and call
-`$sender->cancel($key)` in the same unit of work as the confirmation. The default sender targets
-the default queue. For a named route use its sender. Custom senders must implement
-`cancel(string $key): void`.
+When the reservation is confirmed, inject
+[`ScheduledMessageCanceller`](../../src/MessageHandling/Runtime/Async/ScheduledMessageCanceller.php)
+and call `$alarms->cancel($key)` in the same unit of work as the confirmation.
+`QueueExtension` aliases this interface to the default sender when its declared transport
+class supports cancellation. For a named route, explicitly bind the argument to that
+queue's sender. Both built-in queues support cancellation. A custom transport that only
+implements [`AsyncMessageSender`](../../src/MessageHandling/Runtime/Async/AsyncMessageSender.php)
+only needs to implement `enqueue()`.
 
 - `cancel` removes all active messages for that queue and key, including delayed retries and
   leased messages. Repeated cancellation is harmless. It leaves no marker blocking later sends.
@@ -271,7 +274,9 @@ anything, even with `--force`. A preview does not reserve the messages.
 
 ## Outbox and external effects
 
-`Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` buffers enqueues and cancellations.
+`Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` buffers enqueues. For manual assembly
+with a cancellable transport, use [`ScheduledQueueUnitOfWork`](../../src/MessageHandling/Runtime/Async/ScheduledQueueUnitOfWork.php)
+for both sending and cancellation. Register that same instance once as a participant.
 `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` buffers acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, both enqueues and cancellations commit atomically with those writes. Declaring a handler with `Asynchronous` alone does not establish this configuration.
 `QueueExtension` and `UnitOfWorkExtension` buffer the default sender and each tagged named
 sender. The compiled route and an injected named sender share one buffer per sender service.

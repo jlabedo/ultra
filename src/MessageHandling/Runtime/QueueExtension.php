@@ -6,6 +6,7 @@ namespace Ultra\MessageHandling;
 
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\Argument\ServiceLocatorArgument;
+use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -17,6 +18,8 @@ use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
+use Ultra\MessageHandling\Async\ScheduledMessageCanceller;
+use Ultra\MessageHandling\Async\ScheduledQueueUnitOfWork;
 use Ultra\MessageHandling\Command\DeadLetterCommand;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\Time\ClockInterface;
@@ -49,6 +52,15 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $this->ensureAsyncQueue($container);
+        if (self::supportsCancellation($container, AsyncMessageSender::class)) {
+            if ($container->hasDefinition(AsyncQueueUnitOfWork::class)) {
+                $container->getDefinition(AsyncQueueUnitOfWork::class)->setClass(ScheduledQueueUnitOfWork::class);
+            }
+            if (!$container->has(ScheduledMessageCanceller::class)) {
+                $container->setAlias(ScheduledMessageCanceller::class, AsyncMessageSender::class);
+            }
+        }
+
         $channels = self::indexedServices($container, TagNames::ASYNC_SENDER, 'channel');
         if ($container->hasDefinition(AsyncQueueUnitOfWork::class)) {
             $transports = [];
@@ -88,7 +100,10 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
     private function bufferNamedSender(ContainerBuilder $container, string $id): string
     {
         $buffer = self::bufferId($id);
-        $definition = $container->register($buffer, AsyncQueueUnitOfWork::class)->addTag(UnitOfWorkTags::UNIT_OF_WORK, [
+        $class = self::supportsCancellation($container, $id)
+            ? ScheduledQueueUnitOfWork::class
+            : AsyncQueueUnitOfWork::class;
+        $definition = $container->register($buffer, $class)->addTag(UnitOfWorkTags::UNIT_OF_WORK, [
             'priority' => -100,
         ]);
 
@@ -101,6 +116,17 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
         $inner = $buffer . '.inner';
         $definition->setDecoratedService($id)->setArguments([new Reference($inner)]);
         return $inner;
+    }
+
+    private static function supportsCancellation(ContainerBuilder $container, string $id): bool
+    {
+        $definition = $container->findDefinition($id);
+        while ($definition instanceof ChildDefinition && null === $definition->getClass()) {
+            $definition = $container->findDefinition($definition->getParent());
+        }
+        $class = $definition->getClass();
+
+        return null !== $class && is_a($class, ScheduledMessageCanceller::class, true);
     }
 
     private function ensureAsyncQueue(ContainerBuilder $container): void

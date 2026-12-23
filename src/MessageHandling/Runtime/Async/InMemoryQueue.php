@@ -28,7 +28,11 @@ use Ultra\Time\SystemClock;
  *     deadLetters: array<array-key, array{queue: string, policy: AsyncRetryPolicy, letter: DeadLetter<AsyncEnvelope>}>
  * }
  */
-final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, DeadLetterQueue
+final class InMemoryQueue implements
+    AsyncMessageSender,
+    ScheduledMessageCanceller,
+    AsyncMessageReceiver,
+    DeadLetterQueue
 {
     /** @var InMemoryArray<QueueState> */
     private readonly InMemoryArray $state;

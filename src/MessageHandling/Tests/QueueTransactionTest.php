@@ -21,6 +21,8 @@ use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
 use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
+use Ultra\MessageHandling\Async\ScheduledMessageCanceller;
+use Ultra\MessageHandling\Async\ScheduledQueueUnitOfWork;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\MediatorInterface;
@@ -127,7 +129,7 @@ final class QueueTransactionTest extends QueueTestCase
     public function test_buffer_preserves_alarm_order_and_clear_drops_cancellation(): void
     {
         $f = $this->fixture();
-        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $buffer = new ScheduledQueueUnitOfWork($f->queue);
         $alarm = new AsyncEnqueueOptions(key: 'alarm');
         $f->queue->enqueue($this->envelope('existing'), $alarm);
         $buffer->cancel('alarm');
@@ -152,7 +154,7 @@ final class QueueTransactionTest extends QueueTestCase
     {
         $f = $this->fixture('postgres');
         $id = $f->queue->enqueue($this->envelope('existing'), new AsyncEnqueueOptions(key: 'alarm'));
-        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $buffer = new ScheduledQueueUnitOfWork($f->queue);
         $buffer->cancel('alarm');
         $f->connection->beginTransaction();
         $buffer->flush();
@@ -208,7 +210,7 @@ final class QueueTransactionTest extends QueueTestCase
         $other = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
         try {
             $peer = $f->peer($other);
-            $buffer = new AsyncQueueUnitOfWork($f->queue);
+            $buffer = new ScheduledQueueUnitOfWork($f->queue);
             $id = $buffer->enqueue($this->envelope('outbox'));
             $f->connection->beginTransaction();
             $buffer->flush();
@@ -257,6 +259,7 @@ final class QueueTransactionTest extends QueueTestCase
             ->boot();
         $unit = $app->unitOfWork();
         $sender = $app->get('test.emails');
+        static::assertInstanceOf(ScheduledMessageCanceller::class, $sender);
         $schedule = AsyncDispatch::scheduledAt($f->clock->instant(), key: 'alarm', replace: true)->asContext();
         $send = static fn() => $app->mediator()->send(new NamedAlarm('alarm'), $schedule);
 

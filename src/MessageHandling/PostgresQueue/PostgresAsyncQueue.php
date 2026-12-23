@@ -18,13 +18,18 @@ use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\DeadLetter;
 use Ultra\MessageHandling\Async\DeadLetterCursor;
 use Ultra\MessageHandling\Async\DeadLetterQueue;
+use Ultra\MessageHandling\Async\ScheduledMessageCanceller;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
 use Ultra\Time\Instant;
 use Ultra\Time\SystemClock;
 
 /** @implements DeadLetterQueue<EncodedAsyncEnvelope> */
-final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMessageReceiver, DeadLetterQueue
+final readonly class PostgresAsyncQueue implements
+    AsyncMessageSender,
+    ScheduledMessageCanceller,
+    AsyncMessageReceiver,
+    DeadLetterQueue
 {
     public const string DEFAULT_TABLE_PREFIX = 'async_queue_';
 

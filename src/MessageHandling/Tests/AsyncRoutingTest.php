@@ -15,9 +15,12 @@ use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncHeaderNames;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
+use Ultra\MessageHandling\Async\ScheduledMessageCanceller;
 use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
+use Ultra\MessageHandling\MessageContext;
+use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\TagNames;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\EmptyMessage;
 use Ultra\MessageHandling_Compiler\Tests\Fixtures\FarewellMessage;
@@ -26,6 +29,8 @@ use Ultra\MessageHandling_Compiler\Tests\Fixtures\RecordedEvent;
 use Ultra\MessageHandling_Compiler\Tests\Support\MessageHandlingCompilerTestCase;
 use Ultra\Messages\Attribute\Command;
 use Ultra\Time\Instant;
+use Ultra\UnitOfWork\UnitOfWork;
+use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_Compiler')]
@@ -279,6 +284,26 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
         static::assertFalse($executed);
     }
 
+    public function test_a_buffered_send_only_transport_does_not_advertise_cancellation(): void
+    {
+        $builder = new ContainerBuilder();
+        new UnitOfWorkExtension()->build($builder);
+        new QueueExtension()->build($builder);
+        $builder->register(RecordingAsyncSender::class)->setPublic(true);
+        $builder->setAlias(AsyncMessageSender::class, RecordingAsyncSender::class)->setPublic(true);
+        $builder->getDefinition(UnitOfWork::class)->setPublic(true);
+        $builder->compile();
+
+        $sender = $builder->get(AsyncMessageSender::class);
+        self::assertNotInstanceOf(ScheduledMessageCanceller::class, $sender);
+        $raw = $builder->get(RecordingAsyncSender::class);
+        $envelope = new AsyncEnvelope(new EmptyMessage(), MessageContext::empty());
+        $sender->enqueue($envelope);
+        self::assertSame([], $raw->envelopes);
+        $builder->get(UnitOfWork::class)->flush();
+        self::assertSame([$envelope], $raw->envelopes);
+    }
+
     public function test_async_handlers_are_routed_to_their_named_sender_channel(): void
     {
         $sender = new RecordingAsyncSender();
@@ -385,11 +410,6 @@ final class RecordingAsyncSender implements AsyncMessageSender
     /** @var list<AsyncEnvelope> */
     public array $envelopes = [];
     public ?AsyncEnqueueOptions $options = null;
-
-    public function cancel(string $key): void
-    {
-        throw new \LogicException('Unexpected cancellation.');
-    }
 
     public function enqueue(AsyncEnvelope $envelope, ?AsyncEnqueueOptions $options = null): AsyncMessageId
     {
