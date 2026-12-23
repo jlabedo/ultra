@@ -130,6 +130,27 @@ only needs to implement `enqueue()`.
   its later release or acknowledgement from changing a new alarm. Check the current reservation
   status and deadline in the handler before expiring it, including after a reschedule.
 
+### Prevent an obsolete delivery from restarting a recurring alarm
+
+The [invoice reminder example](../../src/MessageHandling/Tests/Stateful/Example/Reminder)
+records a reminder every 24 hours while reminders are enabled. It counts occurrences in
+stored state so it can demonstrate retries without sending external email.
+
+1. Send `new SetInvoiceReminders($invoiceId, true)` to start or move the next reminder.
+   The [decision](../../src/MessageHandling/Tests/Stateful/Example/Reminder/SetInvoiceReminders.php)
+   advances the stored generation and replaces the alarm for that invoice.
+2. [ReminderDue](../../src/MessageHandling/Tests/Stateful/Example/Reminder/ReminderDue.php)
+   carries the generation. The handler ignores missing, disabled or superseded plans.
+   A current delivery records one occurrence, advances the generation and schedules the next one.
+3. Send `new SetInvoiceReminders($invoiceId, false)` to disable the plan and
+   [cancel the alarm](../../src/MessageHandling/Tests/Stateful/Example/Reminder/CancelReminder.php).
+   Keep the disabled row so re-enabling cannot reuse an old generation.
+
+A generation check covers changes committed before the handler reads the plan. If cancellation
+commits after that read, the [optimistic expectation](stateful.md#consistency-responsibilities)
+on the plan fails at flush before the worker can enqueue its next occurrence. This requires
+the plan and queue to share a transaction. The queue key alone does not enforce this rule.
+
 ## Consume a queue
 
 The worker reserves a delivery, executes the handler and acknowledges it.
@@ -349,6 +370,7 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Standalone type names and reverse lookup | [MessageTypeMapTest](../../src/MessageHandling/Tests/MessageTypeMapTest.php) |
 | Missing and conflicting message types at compilation | [CompilationContractTest](../../src/MessageHandling/Tests/CompilationContractTest.php) |
 | Stable message types across builds, persistent bodies, headers and propagated attributes | [EnvelopeRepresentationTest](../../src/MessageHandling/Tests/EnvelopeRepresentationTest.php) |
+| Recurring reminders, stale deliveries and a concurrent cancellation | [ReminderTest](../../src/MessageHandling/Tests/Stateful/ReminderTest.php) |
 | Default and named sender buffers, cancellation, acknowledgement and rollback visibility | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
 
 Run `bin/phpunit --group slow src/MessageHandling/Tests/QueueReplacementTest.php` for the
