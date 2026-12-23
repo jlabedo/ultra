@@ -234,7 +234,9 @@ final class InMemoryTestSessionTest extends TestCase
     {
         $key = new MappedKey(['id' => 'ddd']);
         $this->service(InMemoryRowDatabase::class)->seedRow('courses', 'id', $key->values);
-        $this->service(MediatorInterface::class)->send(new SessionNotification('ada'));
+        $this->service(UnitOfWork::class)->run(function (): void {
+            $this->service(MediatorInterface::class)->send(new SessionNotification('ada'));
+        });
 
         $this->reboot();
         self::assertSame($key->values, $this->service(InMemoryRowDatabase::class)->rowByKey('courses', $key));
@@ -254,6 +256,8 @@ final class InMemoryTestSessionTest extends TestCase
 
     public function test_unflushed_work_is_discarded_with_the_container(): void
     {
+        $this->service(MediatorInterface::class)->send(new SessionNotification('pending'));
+        self::assertSame(0, $this->service(QueueWorker::class)->drain('notifications'));
         $this->service(EventStore::class)->append([
             new Event('testing.session.event', ['name' => 'pending'], ['course' => 'ddd']),
         ]);

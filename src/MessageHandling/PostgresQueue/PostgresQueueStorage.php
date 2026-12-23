@@ -47,11 +47,11 @@ final readonly class PostgresQueueStorage implements ContainerExtension
         $container->setAlias(AsyncMessageReceiver::class, PostgresAsyncQueue::class);
     }
 
-    /** The raw sender participates directly in the producer's DBAL transaction. */
+    /** Application sender, buffered when the queue and unit-of-work extensions are installed. */
     public static function sender(ContainerBuilder $container, string $name): Reference
     {
         if ('default' === $name) {
-            return new Reference(PostgresAsyncQueue::class);
+            return new Reference(AsyncMessageSender::class);
         }
         $id = 'ultra.queue.postgres.' . $name;
         if (!$container->has($id)) {
@@ -59,6 +59,22 @@ final readonly class PostgresQueueStorage implements ContainerExtension
                 ->setDefinition($id, new ChildDefinition(PostgresAsyncQueue::class))
                 ->replaceArgument(2, $name)
                 ->addTag(TagNames::ASYNC_SENDER, ['channel' => $name]);
+        }
+        return new Reference($id);
+    }
+
+    /** Infrastructure producers that already own the DBAL transaction can bypass the application buffer. */
+    public static function rawSender(ContainerBuilder $container, string $name): Reference
+    {
+        if ('default' === $name) {
+            return new Reference(PostgresAsyncQueue::class);
+        }
+
+        // Register the channel for routing and worker selection even when only the raw sender is injected.
+        self::sender($container, $name);
+        $id = 'ultra.queue.raw_postgres.' . $name;
+        if (!$container->has($id)) {
+            $container->setDefinition($id, new ChildDefinition(PostgresAsyncQueue::class))->replaceArgument(2, $name);
         }
         return new Reference($id);
     }

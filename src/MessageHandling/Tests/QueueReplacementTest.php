@@ -8,12 +8,22 @@ use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use Ultra\Mapper\UltraNormalizer;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
+use Ultra\MessageHandling\Async\AsyncEnvelope;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
+use Ultra\MessageHandling\MessageContext;
+use Ultra\MessageHandling\Tests\Support\QueueMessage;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
+use Ultra\MessageHandling_PostgresQueue\MapperAsyncEnvelopeCodec;
+use Ultra\MessageHandling_PostgresQueue\PostgresAsyncQueue;
+use Ultra\Messages\MessageTypeMap;
+use Ultra\Testing\Concurrent\Cluster;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Time\Duration;
+use Ultra\Time\StatickClock;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
@@ -153,6 +163,86 @@ final class QueueReplacementTest extends QueueTestCase
             static::assertSame($id->value, $f->queue->reserve()?->messageId->value);
         } finally {
             $other->close();
+        }
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function competingAlarmWrites(): iterable
+    {
+        yield 'cancel' => [false];
+        yield 'replace' => [true];
+    }
+
+    #[Group('slow')]
+    #[DataProvider('competingAlarmWrites')]
+    public function test_concurrent_write_waits_for_acknowledgement_and_applies_to_the_rescheduled_named_alarm(bool $replace): void
+    {
+        $f = $this->fixture('postgres');
+        $sender = $f->namedQueue('emails');
+        $alarm = new AsyncEnqueueOptions(key: 'alarm', replace: true);
+        $sender->enqueue($this->envelope('first'), $alarm);
+        $delivery = $f->queue->reserve();
+        static::assertNotNull($delivery);
+        $holder = $f->connection;
+        $dsn = (string) getenv('ULTRA_TEST_POSTGRES_DSN');
+        $prefix = $f->tablePrefix;
+        $now = (string) $f->clock->instant();
+        $worker = null;
+        $holder->beginTransaction();
+        try {
+            $holder->executeStatement("SET LOCAL lock_timeout = '4s'");
+            $f->queue->acknowledge($delivery);
+            $cluster = new Cluster(timeout: 8.0);
+            $worker = $cluster->spawn(static function () use ($dsn, $prefix, $replace, $now): void {
+                $connection = PostgresConnectionSupport::connection($dsn);
+                try {
+                    $queue = new PostgresAsyncQueue(
+                        $connection,
+                        new MapperAsyncEnvelopeCodec(
+                            new UltraNormalizer(),
+                            new MessageTypeMap(['test.message' => QueueMessage::class]),
+                        ),
+                        queueName: 'emails',
+                        tablePrefix: $prefix,
+                        clock: new StatickClock(new \DateTimeImmutable($now)),
+                    );
+                    $connection->executeStatement("SET lock_timeout = '5s'");
+                    checkpoint('ready', (int) $connection->fetchOne('SELECT pg_backend_pid()'));
+                    if ($replace) {
+                        $queue->enqueue(
+                            new AsyncEnvelope(new QueueMessage('concurrent'), MessageContext::empty()),
+                            new AsyncEnqueueOptions(key: 'alarm', replace: true),
+                        );
+                    } else {
+                        $queue->cancel('alarm');
+                    }
+                } finally {
+                    $connection->close();
+                }
+            });
+            $pid = $worker->awaitCheckpoint('ready')->payload;
+            $worker->release('ready');
+            $deadline = microtime(true) + 3;
+            do {
+                $blocked = (int) $holder->fetchOne('SELECT (pg_backend_pid() = ANY(pg_blocking_pids(?)))::int', [$pid]);
+                if (1 === $blocked || null !== $worker->outcome()) {
+                    break;
+                }
+                usleep(1000);
+            } while (microtime(true) < $deadline);
+            static::assertSame(1, $blocked, 'The competing write must wait for the worker transaction.');
+            $sender->enqueue($this->envelope('next'), $alarm);
+            static::assertSame(1, $f->count());
+            $holder->commit();
+            $outcome = $worker->join();
+            static::assertTrue($outcome->isSuccess(), $outcome->exceptionMessage());
+            static::assertSame($replace ? 1 : 0, $f->count());
+            if ($replace) {
+                static::assertSame('concurrent', $f->queue->reserve()?->envelope->message->value);
+            }
+        } finally {
+            PostgresConnectionSupport::resetSharedConnection($holder);
+            $worker?->stop();
         }
     }
 

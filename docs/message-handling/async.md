@@ -114,10 +114,15 @@ the default queue. For a named route use its sender. Custom senders must impleme
   call order at flush. Clearing the buffer discards pending cancellations too.
 - On PostgreSQL at `READ COMMITTED`, keyed enqueues, replacements and cancellations take a
   transaction-level advisory lock per table, queue and key, even when the key is absent.
+  Acknowledgement of a keyed delivery takes that same lock for the originating queue before
+  deleting the leased row. A worker can acknowledge and reschedule the same key in one
+  transaction while another writer waits. The waiting writer sees the replacement after commit.
   The lock lasts through the outer transaction. Concurrent writers take effect in lock order.
   A cancellation after a replacement removes it. A replacement after cancellation schedules
   a new alarm. Use a consistent order when touching multiple keys to reduce deadlocks.
   This ordering guarantee requires all writers to use the protocol and the stated isolation level.
+  As in `QueueWorker`, reserve before opening the handler transaction. Reserving inside it
+  would hold the row lock before acknowledgement acquires the key lock.
 - A worker that already reserved the message may still execute it. Removing the lease prevents
   its later release or acknowledgement from changing a new alarm. Check the current reservation
   status and deadline in the handler before expiring it, including after a reschedule.
@@ -268,6 +273,19 @@ anything, even with `--force`. A preview does not reserve the messages.
 
 `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` buffers enqueues and cancellations.
 `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` buffers acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, both enqueues and cancellations commit atomically with those writes. Declaring a handler with `Asynchronous` alone does not establish this configuration.
+`QueueExtension` and `UnitOfWorkExtension` buffer the default sender and each tagged named
+sender. The compiled route and an injected named sender share one buffer per sender service.
+Operations keep their call order within that buffer. There is no ordering guarantee across
+different senders. A handler failure before flush discards pending operations. A rollback
+after flush undoes the writes on the shared transaction connection.
+
+For PostgreSQL, use [`PostgresQueueStorage::sender($container, $name)`](../../src/MessageHandling/PostgresQueue/PostgresQueueStorage.php)
+to register and inject an application sender. Infrastructure that already controls its DBAL
+transaction can use `PostgresQueueStorage::rawSender($container, $name)` to write immediately
+on that connection. Dead letter commands also access the underlying transport directly.
+With synthetic services supplied after container compilation, only the compiled route uses
+the buffer. A direct reference to the supplied object still accesses the raw transport.
+
 `QueueWorker` requires the same `UnitOfWork` as the compiled handlers. It runs each
 handler and its acknowledgement in a single `run()` call, including with an in-memory queue.
 A failed handler or flush releases the delivery for retry. If the handler catches a nested
@@ -322,11 +340,14 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Reservation ownership, expiry, renewal, stale deliveries and concurrent reservations | [QueueLeaseTest](../../src/MessageHandling/Tests/QueueLeaseTest.php) |
 | Relative/absolute scheduling, release delay and invalid options | [QueueSchedulingTest](../../src/MessageHandling/Tests/QueueSchedulingTest.php) |
 | Queue-name isolation for replacement, reservation and acknowledgement | [QueueIsolationTest](../../src/MessageHandling/Tests/QueueIsolationTest.php) |
-| Replacement, cancellation and concurrent writes by schedule key | [QueueReplacementTest](../../src/MessageHandling/Tests/QueueReplacementTest.php) |
+| Replacement, cancellation and concurrent writes during acknowledgement and rescheduling | [QueueReplacementTest](../../src/MessageHandling/Tests/QueueReplacementTest.php) |
 | Standalone type names and reverse lookup | [MessageTypeMapTest](../../src/MessageHandling/Tests/MessageTypeMapTest.php) |
 | Missing and conflicting message types at compilation | [CompilationContractTest](../../src/MessageHandling/Tests/CompilationContractTest.php) |
 | Stable message types across builds, persistent bodies, headers and propagated attributes | [EnvelopeRepresentationTest](../../src/MessageHandling/Tests/EnvelopeRepresentationTest.php) |
-| Buffered enqueues, cancellations and acknowledgements, transaction visibility and assembly with the unit of work | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
+| Default and named sender buffers, cancellation, acknowledgement and rollback visibility | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
+
+Run `bin/phpunit --group slow src/MessageHandling/Tests/QueueReplacementTest.php` for the
+two-process PostgreSQL races with a competing cancellation or replacement.
 
 Lease, scheduling and replacement cases run against memory and Postgres through providers. Persistence cases use independent connections to observe transaction visibility and competing reservations. Transaction ordering and EventStore behavior remain owned by their respective contexts; these suites verify queue participation in that composition.
 

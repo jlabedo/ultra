@@ -171,7 +171,9 @@ after a reboot. Keep dependencies such as clocks and connections on the adapter.
 
 For named queues, define each test transport under the service ID used by the application's
 sender and worker. Give each queue a distinct `$name` in the shared storage and keep the
-sender tag so the compiled router can select the channel.
+sender tag so the compiled router can select the channel. Like the default sender, a named
+sender buffers work until flush. Complete the [unit of work](../message-handling/async.md#outbox-and-external-effects)
+before rebooting the kernel to keep those messages in the session.
 
 ```yaml
 services:

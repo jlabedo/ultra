@@ -7,11 +7,15 @@ namespace Ultra\MessageHandling\Tests;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\Container;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Ultra\Container\ContainerExtension;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\Mapper\UltraNormalizer;
+use Ultra\MessageHandling\Async\AsyncDispatch;
 use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
 use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
@@ -23,11 +27,14 @@ use Ultra\MessageHandling\MediatorInterface;
 use Ultra\MessageHandling\MessageHandlingExtension;
 use Ultra\MessageHandling\QueueExtension;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
+use Ultra\MessageHandling_PostgresQueue\PostgresQueueStorage;
 use Ultra\Messages\Attribute\Command;
 use Ultra\Testing\PostgresConnectionSupport;
 use Ultra\Testing\UltraLight;
 use Ultra\Testing\UltraLightContainer;
 use Ultra\Testing\UltraLightContainerFactoryInterface;
+use Ultra\Transaction\DbalTransactionManager;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
@@ -63,6 +70,14 @@ final class NoopEventStore implements EventStore
     }
 
     public function append(array $events, AppendCondition ...$appendConditions): void {}
+}
+
+#[Command('alarm.named')]
+final readonly class NamedAlarm
+{
+    public function __construct(
+        public string $name,
+    ) {}
 }
 
 #[Command]
@@ -214,12 +229,87 @@ final class QueueTransactionTest extends QueueTestCase
         }
     }
 
+    public function test_named_dispatch_and_cancellation_share_the_flush_and_rollback_boundary(): void
+    {
+        $f = $this->fixture('postgres');
+        $app = $this
+            ->ultraLight()
+            ->withBundle(new PostgresQueueStorage(tablePrefix: $f->tablePrefix), new class implements
+                ContainerExtension {
+                public function build(ContainerBuilder $container): void
+                {
+                    $container
+                        ->setAlias('test.raw', (string) PostgresQueueStorage::rawSender($container, 'emails'))
+                        ->setPublic(true);
+                    $container
+                        ->setAlias('test.emails', (string) PostgresQueueStorage::sender($container, 'emails'))
+                        ->setPublic(true);
+                }
+            })
+            ->withService($f->connection, 'database_connection')
+            ->withService(new DbalTransactionManager($f->connection), TransactionManager::class)
+            ->withService(new UltraNormalizer())
+            ->withService(new class {
+                #[Handles]
+                #[Asynchronous('alarm.email', channel: 'emails')]
+                public function handle(NamedAlarm $message): void {}
+            })
+            ->boot();
+        $unit = $app->unitOfWork();
+        $sender = $app->get('test.emails');
+        $schedule = AsyncDispatch::scheduledAt($f->clock->instant(), key: 'alarm', replace: true)->asContext();
+        $send = static fn() => $app->mediator()->send(new NamedAlarm('alarm'), $schedule);
+
+        $send();
+        static::assertSame(0, $f->count());
+        $unit->flush();
+        static::assertSame(1, $f->count());
+        try {
+            $unit->run(static function () use ($sender): void {
+                $sender->cancel('alarm');
+                throw new \RuntimeException('aborted');
+            });
+            static::fail('The failed handler must abort the unit of work.');
+        } catch (\RuntimeException $error) {
+            static::assertSame('aborted', $error->getMessage());
+        }
+        static::assertSame(1, $f->count());
+        $other = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
+        try {
+            $f->connection->beginTransaction();
+            $app->get('test.raw')->cancel('alarm');
+            static::assertSame(0, $f->count());
+            static::assertFalse($unit->hasPendingChanges());
+            $f->connection->rollBack();
+            static::assertSame(1, $f->count());
+            $f->connection->beginTransaction();
+            $unit->run(static fn() => $sender->cancel('alarm'));
+            static::assertSame(0, $f->count());
+            static::assertSame(1, (int) $other->fetchOne('SELECT count(*) FROM ' . $f->tablePrefix . 'messages'));
+            $f->connection->rollBack();
+            static::assertSame(1, $f->count());
+            $unit->run(static function () use ($send, $sender): void {
+                $send();
+                $sender->cancel('alarm');
+            });
+            static::assertSame(0, $f->count());
+            $unit->run(static function () use ($send, $sender): void {
+                $sender->cancel('alarm');
+                $send();
+            });
+            static::assertSame(1, $app->queueWorker()->drain('emails'));
+        } finally {
+            $other->close();
+        }
+    }
+
     public function test_async_messages_are_only_visible_after_unit_of_work_flush(): void
     {
         $executed = false;
 
         $container = $this
             ->ultraLight()
+            ->withAlias('test.queue', InMemoryQueue::class)
             ->withClass(NoopEventStore::class)
             ->withAlias(EventStore::class, NoopEventStore::class)
             ->withService(new class($executed) {
@@ -270,7 +360,6 @@ final class QueueTransactionTest extends QueueTestCase
             ->withContainerFactory($containerFactory)
             ->withBundle(new UnitOfWorkExtension(), new MessageHandlingExtension(), new QueueExtension())
             ->withAlias('test.mediator', MediatorInterface::class)
-            ->withAlias('test.queue', InMemoryQueue::class)
             ->withAlias('test.queue_worker', QueueWorker::class)
             ->withAlias('test.unit_of_work', UnitOfWork::class);
     }

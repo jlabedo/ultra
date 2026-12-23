@@ -124,12 +124,17 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
         });
     }
 
+    private function lockNamespace(string $queue): string
+    {
+        return serialize([$this->messagesTable(), $queue]);
+    }
+
     private function lockScheduleKey(string $key): void
     {
         // Lock even absent keys. A separate statement gives the following DELETE a fresh READ COMMITTED snapshot.
         $this->connection->executeStatement(
             'SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))',
-            [serialize([$this->messagesTable(), $this->queueName]), $key],
+            [$this->lockNamespace($this->queueName), $key],
             [ParameterType::STRING, ParameterType::STRING],
         );
     }
@@ -181,13 +186,31 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
 
     public function acknowledge(AsyncDelivery $delivery): void
     {
+        // Acquire the schedule lock before DELETE takes a row lock. A later enqueue in this
+        // transaction can then reuse the key without waiting on a competing cancellation.
+        $table = $this->messagesTable();
         $this->connection->executeStatement(
-            sprintf(
-                'DELETE FROM %s WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL',
-                $this->messagesTable(),
-            ),
-            [$delivery->messageId->value, $delivery->queueName, $delivery->leaseId],
-            [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
+            "WITH leased AS MATERIALIZED (
+                SELECT id, pg_advisory_xact_lock(hashtext(?), hashtext(schedule_key))
+                FROM {$table}
+                WHERE id = ? AND queue_name = ? AND lease_id = ? AND failed_at IS NULL
+            )
+            DELETE FROM {$table}
+            WHERE id = (SELECT id FROM leased) AND lease_id = ? AND failed_at IS NULL",
+            [
+                $this->lockNamespace($delivery->queueName),
+                $delivery->messageId->value,
+                $delivery->queueName,
+                $delivery->leaseId,
+                $delivery->leaseId,
+            ],
+            [
+                ParameterType::STRING,
+                ParameterType::STRING,
+                ParameterType::STRING,
+                ParameterType::STRING,
+                ParameterType::STRING,
+            ],
         );
     }
 

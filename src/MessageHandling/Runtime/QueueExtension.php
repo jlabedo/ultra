@@ -14,11 +14,13 @@ use Ultra\Container\ContainerExtension;
 use Ultra\InMemory\InMemoryStorage;
 use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
+use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
 use Ultra\MessageHandling\Command\DeadLetterCommand;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\Time\ClockInterface;
+use Ultra\UnitOfWork\TagNames as UnitOfWorkTags;
 use Ultra\UnitOfWork\UnitOfWork;
 
 final class QueueExtension implements ContainerExtension, CompilerPassInterface
@@ -47,7 +49,15 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $this->ensureAsyncQueue($container);
-        $channels = self::senderChannels($container);
+        $channels = self::indexedServices($container, TagNames::ASYNC_SENDER, 'channel');
+        if ($container->hasDefinition(AsyncQueueUnitOfWork::class)) {
+            $transports = [];
+            foreach (array_unique($channels) as $id) {
+                $transports[$id] = $this->bufferNamedSender($container, $id);
+            }
+            $channels = array_map(static fn(string $id) => $transports[$id], $channels);
+        }
+        $channels += ['default' => AsyncMessageSender::class];
         if (class_exists(Command::class)) {
             // Resolve the queue before the unit of work decorates the sender interface.
             if ($channels['default'] === AsyncMessageSender::class && $container->hasAlias(AsyncMessageSender::class)) {
@@ -72,6 +82,25 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
                 ])
                 ->setPublic(true);
         }
+    }
+
+    /** Return the underlying transport ID for dead letter commands. */
+    private function bufferNamedSender(ContainerBuilder $container, string $id): string
+    {
+        $buffer = self::bufferId($id);
+        $definition = $container->register($buffer, AsyncQueueUnitOfWork::class)->addTag(UnitOfWorkTags::UNIT_OF_WORK, [
+            'priority' => -100,
+        ]);
+
+        // Synthetic transports are supplied after compilation and cannot be decorated.
+        if ($container->getDefinition($id)->isSynthetic()) {
+            $definition->setArguments([new Reference($id)]);
+            return $id;
+        }
+
+        $inner = $buffer . '.inner';
+        $definition->setDecoratedService($id)->setArguments([new Reference($inner)]);
+        return $inner;
     }
 
     private function ensureAsyncQueue(ContainerBuilder $container): void
@@ -106,10 +135,17 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
      */
     public static function senderChannels(ContainerBuilder $container): array
     {
-        return (
-            self::indexedServices($container, TagNames::ASYNC_SENDER, 'channel')
-            + ['default' => AsyncMessageSender::class]
-        );
+        $channels = self::indexedServices($container, TagNames::ASYNC_SENDER, 'channel');
+        if ($container->hasDefinition(AsyncQueueUnitOfWork::class)) {
+            $channels = array_map(self::bufferId(...), $channels);
+        }
+
+        return $channels + ['default' => AsyncMessageSender::class];
+    }
+
+    private static function bufferId(string $id): string
+    {
+        return AsyncQueueUnitOfWork::class . '.' . $id;
     }
 
     /** @return array<string, string> */
