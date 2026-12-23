@@ -13,7 +13,17 @@ final class IdentifierParts
         if (!array_is_list($parts) || !array_all($parts, static fn(mixed $id): bool => is_string($id))) {
             throw new \InvalidArgumentException('A cache identifier must be an ordered list of strings.');
         }
-        return json_encode($parts, JSON_THROW_ON_ERROR);
+        /** @var list<string> $parts */
+        return self::encodeSelected($parts);
+    }
+
+    /**
+     * RefreshOn captures each selected part as a string at emission.
+     * @param string|list<string> $parts
+     */
+    public static function encodeSelected(string|array $parts): string
+    {
+        return is_string($parts) ? $parts : json_encode($parts, JSON_THROW_ON_ERROR);
     }
 
     /** @param string|list<string> $scope */

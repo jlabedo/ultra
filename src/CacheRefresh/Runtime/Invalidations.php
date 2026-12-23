@@ -33,13 +33,20 @@ final readonly class Invalidations
                 throw new \LogicException($source . ' did not declare emission of ' . $input::class);
             }
             foreach ($this->routes[$input::class] ?? [] as $route) {
+                $tags = $queue->tags();
                 if (null !== $route->method) {
-                    $queue->tags()->lookup($route, $input);
+                    $tags->lookup($route, $input);
                     continue;
                 }
-                $key = [] === $route->instanceBy
-                    ? '[]'
-                    : IdentifierParts::encode(self::parts($input, $route->instanceBy));
+                $key = '[]';
+                $instance = $route->instanceBy;
+                if (is_string($instance)) {
+                    // @mago-expect analysis:ambiguous-object-property-access
+                    // @mago-expect analysis:string-member-selector
+                    $key = $tags->instanceKey((string) $input->{$instance});
+                } elseif (null !== $instance) {
+                    $key = IdentifierParts::encodeSelected(self::parts($input, $instance));
+                }
                 $scope = $route->scopeBy;
                 if (is_string($scope)) {
                     // @mago-expect analysis:ambiguous-object-property-access
@@ -48,7 +55,7 @@ final readonly class Invalidations
                 } elseif (null !== $scope) {
                     $scope = self::parts($input, $scope);
                 }
-                $queue->tags()->add($route, $key, $scope);
+                $tags->add($route, $key, $scope);
             }
         }
     }

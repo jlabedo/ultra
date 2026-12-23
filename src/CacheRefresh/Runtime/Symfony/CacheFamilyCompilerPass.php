@@ -116,13 +116,17 @@ final class CacheFamilyCompilerPass implements CompilerPassInterface
                 }
                 self::validateSelector($tag, $on->instanceBy);
                 self::validateSelector($tag, $on->scopeBy);
-                $subscriptions[] = [$on->tag, (array) ($on->instanceBy ?? []), $on->scopeBy, null];
+                $instanceBy = $on->instanceBy;
+                if (is_array($instanceBy) && 1 === count($instanceBy)) {
+                    $instanceBy = $instanceBy[0];
+                }
+                $subscriptions[] = [$on->tag, $instanceBy, $on->scopeBy, null];
             }
             foreach ($type->getMethods() as $method) {
                 foreach ($method->getAttributes(Route::class) as $route) {
                     $tag = $route->newInstance()->tag;
                     self::validateRoute($method, new \ReflectionClass($tag));
-                    $subscriptions[] = [$tag, [], null, $method->name];
+                    $subscriptions[] = [$tag, null, null, $method->name];
                 }
             }
             foreach ($subscriptions as [$tag, $instanceBy, $scopeBy, $method]) {

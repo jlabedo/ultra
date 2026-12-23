@@ -6,6 +6,7 @@ namespace Ultra\Projection\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\Uid\Uuid;
 use Ultra\CacheRefresh\Attribute\CacheFamily;
 use Ultra\CacheRefresh\Attribute\RefreshOn;
 use Ultra\CacheRefresh\Attribute\Route;
@@ -306,6 +307,41 @@ final class CacheFamilyIntegrationTest extends ProjectionTestCase
         $work->run(static fn() => $tags->invalidate(new ShopChanged('01', 'north/é')));
         self::assertSame(1, $worker->drain());
         self::assertSame([[['01', 'north/é'], ['a,"b', '02'], 'applied']], $sales->passes);
+    }
+
+    #[DataProvider('backends')]
+    public function test_repeated_uuid_instances_keep_distinct_composite_scopes(string $backend): void
+    {
+        $fixture = $this->fixture($backend);
+        $postgres = null === $fixture->connection ? null : new PostgresProjectionImplementation($fixture->connection);
+        $container = $this
+            ->projectionUltraLight($fixture->store, $postgres)
+            ->withExtension(new UnitOfWorkExtension())
+            ->withService($fixture->transactions, TransactionManager::class)
+            ->withClass(DailySales::class)
+            ->withAlias('sales', DailySales::class)
+            ->withAlias('tags', Invalidations::class)
+            ->withAlias('work', UnitOfWork::class)
+            ->boot();
+        $worker = $container->get(null === $postgres ? 'ultra.projection.refresh.consumer' : RefreshWorker::class);
+        $company = Uuid::v4();
+        $other = Uuid::v4();
+        $product = Uuid::v4();
+        $tags = $container->get('tags');
+        $container->get('work')->run(static function () use ($tags, $company, $other, $product): void {
+            $tags->invalidate(new CompanySale($company, 'sale', $product));
+            $tags->invalidate(new CompanySale($other, 'sale', $product));
+            $tags->invalidate(new CompanySale(Uuid::fromString((string) $company), 'return', $product));
+            $tags->invalidate(new CompanySale($company, 'sale', $product));
+        });
+        self::assertSame(2, $worker->drain());
+        $byCompany = [];
+        foreach ($container->get('sales')->batches as [[$instance], $scopes]) {
+            sort($scopes);
+            $byCompany[$instance] = $scopes;
+        }
+        self::assertSame([['return', (string) $product], ['sale', (string) $product]], $byCompany[(string) $company]);
+        self::assertSame([['sale', (string) $product]], $byCompany[(string) $other]);
     }
 
     public function test_omitting_scope_schedules_global_and_single_key_traversals(): void
@@ -611,7 +647,17 @@ final readonly class ShopChanged
     ) {}
 }
 
+final readonly class CompanySale
+{
+    public function __construct(
+        public Uuid $company,
+        public string $kind,
+        public Uuid $product,
+    ) {}
+}
+
 #[CacheFamily('sales')]
+#[RefreshOn(CompanySale::class, instanceBy: 'company', scopeBy: ['kind', 'product'])]
 #[RefreshOn(SaleChanged::class, instanceBy: ['company', 'shop'], scopeBy: ['product', 'day'])]
 #[RefreshOn(ShopChanged::class, instanceBy: ['company', 'shop'])]
 final class DailySales implements TargetedRefresh, Traversal

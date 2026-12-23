@@ -9,14 +9,14 @@ final readonly class RefreshRoute
 {
     /**
      * @param \Closure(): (TargetedRefresh|Traversal) $handler
-     * @param list<string> $instanceBy
+     * @param non-empty-list<string>|string|null $instanceBy
      * @param non-empty-list<string>|string|null $scopeBy
      */
     public function __construct(
         public string $family,
         public bool $synchronous,
         public \Closure $handler,
-        public array $instanceBy,
+        public array|string|null $instanceBy,
         public array|string|null $scopeBy,
         public ?string $method,
         public bool $initialTraversal = false,

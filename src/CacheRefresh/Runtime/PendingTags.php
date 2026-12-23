@@ -19,6 +19,15 @@ final class PendingTags
      */
     private array $targets = [];
 
+    /** @var array<array-key, string> */
+    private array $instanceKeys = [];
+
+    /** Reuse the canonical key across all selectors in this wave, without retaining tags. */
+    public function instanceKey(string $id): string
+    {
+        return $this->instanceKeys[$id] ??= IdentifierParts::encodeSelected([$id]);
+    }
+
     public function lookup(RefreshRoute $route, object $tag): void
     {
         $id = spl_object_id($route);
@@ -96,7 +105,7 @@ final class PendingTags
             $executor = $route->synchronous ? new RefreshExecutor($cache, $work, $handler) : null;
             $cache->pending()->enqueue(
                 $work->id,
-                array_map(IdentifierParts::scope(...), $request['scopes']),
+                array_map(IdentifierParts::encodeSelected(...), $request['scopes']),
                 $executor,
             );
         }
