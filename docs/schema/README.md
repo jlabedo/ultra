@@ -249,9 +249,9 @@ recorded delete action are read as `NoAction`.
 
 Declare named table-level `CHECK` constraints in `TableDefinition::checks`. Values are SQL expressions that
 can refer to multiple columns. Fragments can contribute different check names and must agree on the expression
-for a shared name. PostgreSQL generation emits the checks at table creation. On retained tables,
-the reconciler drops obsolete or replaced checks before changing columns and adds new or replacement
-checks once the target columns and functions are in place. Dropping or replacing a named check on a
+for a shared name. On retained tables, the reconciler drops obsolete or replaced checks before changing
+columns. For both new and retained tables, it adds new or replacement checks with `ALTER TABLE`
+once the target columns and functions are in place. Dropping or replacing a named check on a
 retained table requires `--allow-destructive`. PostgreSQL validates added checks against existing rows.
 
 A `CreateTable` operation generates the table and its declared indexes. The table is created before its indexes,
@@ -387,7 +387,7 @@ The tests live together under [src/Schema/Tests](../../src/Schema/Tests), organi
 | Fragments combine by identity, preserve explicit names and ordered attributes, reject conflicting definitions and keep consumer metadata out of migrations | [DefinitionCompositionTest](../../src/Schema/Tests/DefinitionCompositionTest.php) |
 | Comparison preserves index identities and rejects unsupported changes to primary keys and inline column constraints | [SchemaComparisonTest](../../src/Schema/Tests/SchemaComparisonTest.php) |
 | Column changes have minimal inspectable payloads; renames preserve stored rows; dependent operations address resolved names; generated SQL applies types, defaults, constraints, indexes and management comments | [ExecutableMigrationTest](../../src/Schema/Tests/ExecutableMigrationTest.php) |
-| Composite keys resolve column IDs to physical names, foreign keys enforce the declared timing and delete action, and named table checks can be added and replaced when tables and columns change | [RelationalConstraintsTest](../../src/Schema/Tests/RelationalConstraintsTest.php) |
+| Composite keys resolve column IDs to physical names, foreign keys enforce the declared timing and delete action, and named checks can call functions created in the same migration and follow table and column renames | [RelationalConstraintsTest](../../src/Schema/Tests/RelationalConstraintsTest.php) |
 | Static fragments compose at compilation and tagged service methods contribute to the migration target when the Symfony command runs | [SymfonySchemaDiscoveryTest](../../src/Schema/Tests/SymfonySchemaDiscoveryTest.php) |
 | PostgreSQL functions are replaceable at the same signature, and dropping a function preserves its other overloads. Signature changes require explicit migrations | [PostgresFunctionMigrationTest](../../src/Schema/Tests/PostgresFunctionMigrationTest.php) |
 | Policies can be deployed before activation, enforce reads and writes for application roles, and can be replaced around structural changes. Forced RLS applies to the owner and disabling RLS preserves policies | [PostgresPolicyMigrationTest](../../src/Schema/Tests/PostgresPolicyMigrationTest.php) |

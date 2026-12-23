@@ -158,6 +158,11 @@ final readonly class TableDefinition
         return $matches;
     }
 
+    public function withoutChecks(): self
+    {
+        return [] === $this->checks ? $this : clone($this, ['checks' => []]);
+    }
+
     /**
      * @return ColumnMap
      */

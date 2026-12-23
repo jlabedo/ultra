@@ -62,7 +62,7 @@ final class SchemaReconciler
             $currentTable = $currentTables[$tableId] ?? null;
 
             if (null === $currentTable) {
-                $operations[] = new CreateTable($targetTable);
+                $operations[] = new CreateTable($targetTable->withoutChecks());
 
                 continue;
             }
@@ -130,10 +130,8 @@ final class SchemaReconciler
         $securityChanges = [];
         foreach ($targetTables as $tableId => $targetTable) {
             $currentTable = $currentTables[$tableId] ?? null;
-            if (null !== $currentTable) {
-                foreach (array_diff_assoc($targetTable->checks, $currentTable->checks) as $name => $expression) {
-                    $operations[] = new AddCheck($targetTable->name, $name, $expression);
-                }
+            foreach (array_diff_assoc($targetTable->checks, $currentTable->checks ?? []) as $name => $expression) {
+                $operations[] = new AddCheck($targetTable->name, $name, $expression);
             }
             foreach ($targetTable->policies as $name => $policy) {
                 if ($policy->equivalentTo($currentTable->policies[$name] ?? null)) {

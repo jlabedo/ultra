@@ -15,6 +15,7 @@ use Ultra\Schema\ForeignKeyAction;
 use Ultra\Schema\ForeignKeyDefinition;
 use Ultra\Schema\ForeignKeyTiming;
 use Ultra\Schema\Migration\MigrationGenerator;
+use Ultra\Schema\PostgresFunctionDefinition;
 use Ultra\Schema\SchemaDefinition;
 use Ultra\Schema\SchemaReconciler;
 use Ultra\Schema\TableDefinition;
@@ -24,7 +25,7 @@ use Ultra\Schema\Tests\Support\MigrationTestCase;
 #[CoversNamespace('Ultra\Schema')]
 final class RelationalConstraintsTest extends MigrationTestCase
 {
-    public function test_named_table_checks_from_fragments_enforce_rules_across_columns(): void
+    public function test_named_checks_on_new_tables_can_call_functions_from_the_same_migration(): void
     {
         $schema = SchemaDefinition::merge(
             new SchemaDefinition([new TableDefinition('limits', columns: [
@@ -32,8 +33,15 @@ final class RelationalConstraintsTest extends MigrationTestCase
                 new ColumnDefinition('upper_bound', type: ColumnType::Int32),
             ])]),
             new SchemaDefinition([new TableDefinition('limits', checks: [
-                'ordered"bounds' => 'lower_bound <= upper_bound',
-            ])]),
+                'ordered"bounds' => 'bounds_are_ordered(lower_bound, upper_bound)',
+            ])], functions: [new PostgresFunctionDefinition(
+                'bounds_are_ordered',
+                'bounds_are_ordered',
+                ['lo' => 'integer', 'hi' => 'integer'],
+                'boolean',
+                'sql',
+                'SELECT lo <= hi',
+            )]),
         );
         $this->execute(new SchemaReconciler()->reconcile(new SchemaDefinition([]), $schema));
         self::assertSame('ordered"bounds', $this->connection->fetchOne(<<<'SQL'
