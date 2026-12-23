@@ -17,8 +17,20 @@ final class InMemoryEventStore implements EventStore
     /** @var InMemoryArray<array{sequences: list<int>, events: list<Event>}> */
     private readonly InMemoryArray $events;
 
-    public function __construct(?InMemoryStorage $storage = null, string $name = 'default')
+    protected function defaultBatchSize(): int
     {
+        return $this->defaultBatchSize;
+    }
+
+    public function __construct(
+        ?InMemoryStorage $storage = null,
+        string $name = 'default',
+        private readonly int $defaultBatchSize = EventStore::DEFAULT_BATCH_SIZE,
+    ) {
+        if ($defaultBatchSize < 1) {
+            throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
+        }
+
         /** @var array{sequences: list<int>, events: list<Event>} $events */
         $events = ['sequences' => [], 'events' => []];
         $this->events = $storage?->array(self::class . ':' . $name, $events) ?? new InMemoryArray($events);
@@ -28,8 +40,9 @@ final class InMemoryEventStore implements EventStore
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
+        $batchSize ??= $this->defaultBatchSize;
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
         }

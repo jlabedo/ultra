@@ -48,12 +48,17 @@ final class EventSourcedEntityLoaderGenerator
                     return {$queryCode};
                 }
 
-                /** @param iterable<\\Ultra\\EventStore\\Event> \$events */
-                public function hydrate(iterable \$events, \\Ultra\\EventStore\\DomainIdentifier ...\$identifiers): {$entityClassName}
+                public function create(): {$entityClassName}
                 {
-                    \$query = \$this->query(...\$identifiers);
-                    \$state = new \\{$definition->entityClass}();
+                    return new {$entityClassName}();
+                }
 
+                /**
+                 * @param {$entityClassName} \$state
+                 * @param iterable<\\Ultra\\EventStore\\Event> \$events
+                 */
+                public function apply(object \$state, iterable \$events, \\Ultra\\EventStore\\StreamQuery \$query): void
+                {
                     foreach (\$events as \$event) {
                         if (! \$query->matches(\$event)) {
                             continue;
@@ -61,8 +66,6 @@ final class EventSourcedEntityLoaderGenerator
 
             {$dispatchCode}
                     }
-
-                    return \$state;
                 }
             }
             PHP;

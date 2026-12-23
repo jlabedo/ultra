@@ -145,8 +145,10 @@ final readonly class BookRoom
   events still gives the initial state. Properties and parameterless methods must always supply a valid ID.
 - Any state depending on a nullable state must itself be nullable. When the source is `null`, Ultra skips the
   dependent ID method and passes `null` for that state too.
-- Event-sourced states: each nonempty decision round is one `load()`, and every round’s append condition guards the final append, so
-  a concurrent change to a source stream (the member moved company) makes the append fail.
+- Event-sourced states: each nonempty decision round shares one query across its states. Ultra
+  [replays every page](../event-sourcing/states.md#replay-across-pages) before resolving dependent IDs.
+  Each round’s final checkpoint [guards the decision’s writes](stateful.md#consistency-responsibilities),
+  so a concurrent change to a source stream (the member moved company) invalidates the decision.
 - State-store states: when a source state is missing (`null`), the dependent state is `null` too, without being
   loaded or expected. Every loaded state is
   expected, and the expectation is checked at flush even if the state is not saved, so a concurrent change to a

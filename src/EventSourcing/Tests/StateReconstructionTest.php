@@ -23,7 +23,10 @@ use Ultra\EventSourcedState\Tests\Support\EventSourcedStateFunctionalTestCase;
 use Ultra\EventSourcedState\Tests\Support\EventSourcedStateTestContainer;
 use Ultra\EventStore\DomainIdentifier as StreamIdentifier;
 use Ultra\EventStore\Event as StoredEvent;
+use Ultra\EventStore\EventStore;
 use Ultra\EventStore\EventStoreUnitOfWork;
+use Ultra\EventStore\Exception\ConcurrencyException;
+use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
 use Ultra\EventStore\Tests\Support\PageLifetimeEventStore;
 use Ultra\Testing\UltraLight;
@@ -120,13 +123,55 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
         static::assertSame(['matched'], $state->statuses);
     }
 
+    public function test_an_empty_load_many_needs_no_read_and_guards_no_stream(): void
+    {
+        $journal = new PageLifetimeEventStore(new InMemoryEventStore());
+        [$states, $condition] = new EventSourcedStateStore([], $journal)->loadMany([]);
+
+        static::assertSame([], $states);
+        static::assertSame(0, $journal->loads);
+        static::assertTrue($condition->query->isEmpty());
+    }
+
+    public function test_load_many_shares_pages_and_guards_the_final_checkpoint_for_all_keys(): void
+    {
+        $journal = new PageLifetimeEventStore(new InMemoryEventStore(defaultBatchSize: 2));
+        $events = new EventStoreUnitOfWork($journal);
+        $store = $this->subscriptionStateStore($events);
+        $event = static fn(string $student, string $status): StoredEvent => new StoredEvent(
+            'subscription.pair_confirmed',
+            ['courseId' => 'math', 'studentId' => $student, 'status' => $status],
+            ['course' => 'math', 'student' => $student],
+        );
+        $journal->append([$event('ada', 'first'), $event('bob', 'second'), $event('ada', 'third')]);
+        $events->append([$event('bob', 'pending')]);
+        $course = new StreamIdentifier('course', 'math');
+        $ada = [$course, new StreamIdentifier('student', 'ada')];
+        $bob = [$course, new StreamIdentifier('student', 'bob')];
+
+        [$states, $condition] = $store->loadMany([
+            'first' => [SubscriptionPairStatusState::class, $ada],
+            7 => [SubscriptionPairStatusState::class, $bob],
+        ]);
+
+        static::assertSame(2, $journal->loads);
+        static::assertSame(0, $journal->maxRetainedEvents);
+        static::assertSame(['first', 7], array_keys($states));
+        static::assertSame(['first', 'third'], $states['first']->statuses);
+        static::assertSame(['second', 'pending'], $states[7]->statuses);
+        static::assertEquals($store->load(SubscriptionPairStatusState::class, ...$ada), $states['first']);
+        $journal->append([$event('other', 'unrelated')]);
+        $journal->append([], $condition);
+        $journal->append([$event('bob', 'changed')]);
+        $this->expectException(ConcurrencyException::class);
+        $journal->append([], $condition);
+    }
+
     #[DataProvider('stateHistories')]
     public function test_it_reconstructs_states_in_batches_and_applies_pending_events_once(
         int $persistedCount,
         int $pendingCount,
     ): void {
-        $container = $this->ultraLight()->withClass(SubscriptionPairStatusState::class)->boot();
-
         $persistedEvents = [];
         $pendingEvents = [];
         $statuses = [];
@@ -143,19 +188,14 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
                 $pendingEvents[] = $event;
             }
         }
-        $container->eventStore()->append($persistedEvents);
-
-        $eventStore = new PageLifetimeEventStore($container->eventStore());
+        $eventStore = new PageLifetimeEventStore(new InMemoryEventStore(defaultBatchSize: 2));
+        $eventStore->append($persistedEvents);
         $loadingStore = $eventStore;
         if (0 < $pendingCount) {
             $loadingStore = new EventStoreUnitOfWork($eventStore);
             $loadingStore->append($pendingEvents);
         }
-        $stateStore = new EventSourcedStateStore([
-            SubscriptionPairStatusState::class => $container
-                ->eventSourcedStateStore()
-                ->loader(SubscriptionPairStatusState::class),
-        ], $loadingStore);
+        $stateStore = $this->subscriptionStateStore($loadingStore);
 
         $state = $stateStore->load(
             SubscriptionPairStatusState::class,
@@ -164,24 +204,23 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
         );
 
         static::assertSame($statuses, $state->statuses);
-        // The loader's foreach may still reference the last event when it asks the generator for the next page.
-        static::assertLessThanOrEqual(1, $eventStore->maxRetainedEvents);
+        static::assertSame(0, $eventStore->maxRetainedEvents);
     }
 
     /** @return iterable<string, array{int, int}> */
     public static function stateHistories(): iterable
     {
         yield 'empty stream' => [0, 0];
-        yield 'partial first page' => [999, 0];
-        yield 'full first page' => [1000, 0];
-        yield 'partial second page' => [1001, 0];
-        yield 'full second page' => [2000, 0];
-        yield 'partial third page' => [2001, 0];
-        yield 'pending events only beyond a page' => [0, 1001];
-        yield 'pending event fills the first page' => [999, 1];
-        yield 'pending events after a full page' => [1000, 2];
-        yield 'pending events after two full pages' => [2000, 2];
-        yield 'pending events after a partial third page' => [2001, 2];
+        yield 'partial first page' => [1, 0];
+        yield 'full first page' => [2, 0];
+        yield 'partial second page' => [3, 0];
+        yield 'full second page' => [4, 0];
+        yield 'partial third page' => [5, 0];
+        yield 'pending events only beyond a page' => [0, 3];
+        yield 'pending event fills the first page' => [1, 1];
+        yield 'pending events after a full page' => [2, 2];
+        yield 'pending events after two full pages' => [4, 2];
+        yield 'pending events after a partial third page' => [5, 2];
     }
 
     public function test_it_loads_events_matched_through_a_tag_alias_with_the_value_of_the_aliased_tag(): void
@@ -233,10 +272,12 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
                 return StreamQuery::forStream(new StreamIdentifier('course', 'course-1'));
             }
 
-            public function hydrate(iterable $events, StreamIdentifier ...$identifiers): object
+            public function create(): object
             {
                 return new \stdClass();
             }
+
+            public function apply(object $state, iterable $events, StreamQuery $query): void {}
         };
 
         $stateStore = new EventSourcedStateStore([
@@ -267,6 +308,17 @@ final class StateReconstructionTest extends EventSourcedStateFunctionalTestCase
         $this->expectException(UnknownEventSourcedEntityException::class);
 
         $stateStore->load($unknownStateClass::class);
+    }
+
+    private function subscriptionStateStore(EventStore $events): EventSourcedStateStore
+    {
+        return $this
+            ->ultraLight()
+            ->withClass(SubscriptionPairStatusState::class)
+            ->withService($events)
+            ->withAlias(EventStore::class, $events::class)
+            ->boot()
+            ->eventSourcedStateStore();
     }
 
     /** @return UltraLight<EventSourcedStateTestContainer> */

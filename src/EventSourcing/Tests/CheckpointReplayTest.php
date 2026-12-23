@@ -26,6 +26,34 @@ use Ultra\Testing\SqlTraceMiddleware;
 #[CoversNamespace('Ultra\EventStore_Postgres')]
 final class CheckpointReplayTest extends StorageTestCase
 {
+    #[DataProvider('backends')]
+    public function test_the_store_shares_its_default_budget_and_honors_explicit_limits(string $backend): void
+    {
+        $store = new \Ultra\EventStore\EventStoreUnitOfWork($this->fixture($backend, defaultBatchSize: 2)->store);
+        $store->append(array_fill(0, 3, self::event('created', ['course' => 'one'])));
+        $store->flush();
+        $query = StreamQuery::all();
+        $first = $store->load($query);
+        static::assertCount(2, $first->events);
+        static::assertTrue($first->hasMore);
+        static::assertCount(1, $store->load($query, $first->checkpoint)->events);
+        static::assertCount(3, $store->load($query, batchSize: 3)->events);
+        $reads = [new StreamRead($query), new StreamRead($query)];
+        foreach ($store->loadMany($reads) as $page) {
+            static::assertCount(1, $page->events);
+        }
+        foreach ($store->loadMany($reads, batchSize: 2) as $page) {
+            static::assertCount(2, $page->events);
+        }
+    }
+
+    #[DataProvider('backends')]
+    public function test_the_store_rejects_a_non_positive_default_batch_size(string $backend): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->fixture($backend, defaultBatchSize: 0);
+    }
+
     #[DataProvider('postgresBackends')]
     public function test_interleaved_appends_resume_late_commits_once_and_preserve_the_original_snapshot(string $backend): void
     {

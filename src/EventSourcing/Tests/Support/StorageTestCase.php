@@ -29,10 +29,13 @@ abstract class StorageTestCase extends EventStoreTestCase
         yield 'query-streams' => ['query-streams'];
     }
 
-    protected function fixture(string $backend, ?Configuration $configuration = null): EventStoreFixture
-    {
+    protected function fixture(
+        string $backend,
+        ?Configuration $configuration = null,
+        int $defaultBatchSize = InMemoryEventStore::DEFAULT_BATCH_SIZE,
+    ): EventStoreFixture {
         if ('memory' === $backend) {
-            return new EventStoreFixture(new InMemoryEventStore());
+            return new EventStoreFixture(new InMemoryEventStore(defaultBatchSize: $defaultBatchSize));
         }
 
         $dsn = getenv('ULTRA_TEST_POSTGRES_DSN');
@@ -52,7 +55,12 @@ abstract class StorageTestCase extends EventStoreTestCase
         }
 
         return new EventStoreFixture(
-            PostgresTestSupport::storeForImplementation($connection, $prefix, $backend),
+            PostgresTestSupport::storeForImplementation(
+                $connection,
+                $prefix,
+                $backend,
+                defaultBatchSize: $defaultBatchSize,
+            ),
             $connection,
             $prefix,
         );

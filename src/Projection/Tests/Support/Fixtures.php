@@ -183,7 +183,7 @@ final class CallbackEventStore implements EventStore
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
         if (null !== $this->beforeLoad) {
             ($this->beforeLoad)();

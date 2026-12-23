@@ -82,14 +82,20 @@ abstract class PostgresEventStore implements EventStore
         protected readonly string $tablePrefix = PostgresEventStoreSchema::DEFAULT_TABLE_PREFIX,
         private readonly LoggerInterface $logger = new NullLogger(),
         private readonly LockStrategy $lockStrategy = new BucketLockStrategy(),
-    ) {}
+        private readonly int $defaultBatchSize = EventStore::DEFAULT_BATCH_SIZE,
+    ) {
+        if ($defaultBatchSize < 1) {
+            throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
+        }
+    }
 
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
+        $batchSize ??= $this->defaultBatchSize;
         if ($batchSize < 1) {
             throw new \InvalidArgumentException('Event-store batch size must be at least 1.');
         }
@@ -111,7 +117,7 @@ abstract class PostgresEventStore implements EventStore
 
     public function loadMany(array $reads, ?int $batchSize = null): array
     {
-        $limit = StreamRead::pageSize(count($reads), $batchSize);
+        $limit = StreamRead::pageSize(count($reads), $batchSize, $this->defaultBatchSize);
         if (1 === count($reads)) {
             $key = array_key_first($reads);
             return [$key => $this->load($reads[$key]->query, $reads[$key]->from, batchSize: $limit)];

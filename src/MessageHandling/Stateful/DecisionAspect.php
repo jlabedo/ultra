@@ -83,7 +83,7 @@ final readonly class DecisionAspect
         }
 
         $result = $proceed(provided: $states);
-        $returnedObjects = [];
+        $stateEffects = [];
         $personalEffects = [];
         $storedEvents = [];
         $dispatches = [];
@@ -103,7 +103,7 @@ final readonly class DecisionAspect
                 if (null === $this->storedStates) {
                     throw new \LogicException('Deleting returned states requires a state store.');
                 }
-                $returnedObjects[] = $effect;
+                $stateEffects[] = $effect;
                 continue;
             }
 
@@ -124,7 +124,9 @@ final readonly class DecisionAspect
                 continue;
             }
 
-            $returnedObjects[] = $effect;
+            if ($this->storedStates?->isMapped($effect)) {
+                $stateEffects[] = $effect;
+            }
             if (null === $registry || null === ($name = $registry->getName($effect::class))) {
                 continue;
             }
@@ -148,27 +150,35 @@ final readonly class DecisionAspect
             $dispatches[] = [$effect, $context, false];
         }
 
-        $guardSends = [] === $storedEvents && null !== $commandParent && [] !== $appendConditions;
+        $guardEffects =
+            [] === $storedEvents
+            && [] !== $appendConditions
+            && (null !== $commandParent || [] !== $stateEffects || [] !== $personalEffects);
         $store = null;
-        if ([] !== $storedEvents || $guardSends) {
+        if ([] !== $storedEvents || $guardEffects) {
             $store = $this->eventStore ?? throw new \LogicException(
                 'Persisting returned events requires an event store.',
             );
         }
 
+        if ($guardEffects) {
+            $store?->append([], ...$appendConditions);
+        }
         foreach ($personalEffects as $effect) {
             ($this->personalData ?? throw new \LogicException(
                 'Returning Record or Erase requires PersonalData.',
             ))->apply($effect);
         }
-        foreach ($returnedObjects as $effect) {
+        foreach ($stateEffects as $effect) {
             $this->storedStates?->apply($effect);
         }
-        $store?->append($storedEvents, ...$appendConditions);
+        if ([] !== $storedEvents) {
+            $store?->append($storedEvents, ...$appendConditions);
+        }
         foreach ($dispatches as [$effect, $context, $send]) {
             if ($send) {
                 // A direct append can commit before dispatch. Recheck at the child decision's write.
-                if ($guardSends && !$store instanceof EventStoreUnitOfWork) {
+                if ($guardEffects && !$store instanceof EventStoreUnitOfWork) {
                     $context = $context->withLocal(self::PARENT_CONDITIONS, $appendConditions);
                 }
                 $this->mediator?->send($effect, $context);

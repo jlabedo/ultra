@@ -156,6 +156,31 @@ final readonly class InspectPartiallyBoundMultiTagActivity
     }
 }
 
+#[Query]
+final readonly class ReadMemberActivity
+{
+    public function __construct(
+        public string $courseId,
+        public string $memberId,
+    ) {}
+
+    public function studentId(DependentMemberState $member): string
+    {
+        return $member->companyId;
+    }
+
+    /** @return array{int, int} */
+    #[Handles]
+    #[StateReader]
+    public function read(
+        DependentMemberState $member,
+        CourseStudentActivityState $activity,
+        CourseStudentPairState $pair,
+    ): array {
+        return [$activity->subscriptionDelta, $pair->subscriptions];
+    }
+}
+
 #[Command]
 final readonly class InspectDependentMultiTagActivity
 {

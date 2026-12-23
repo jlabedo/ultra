@@ -76,8 +76,15 @@ Ultra's stores expose `LoadResult::$sequences` alongside events in replay order.
 The buffered store reports null for pending events that have yet to receive a sequence.
 An adapter that does not report sequences leaves the entire property null.
 
-`batchSize` limits persisted events. With `EventStoreUnitOfWork`, the final catch-up page also includes all matching
-pending events and can exceed that size.
+Set a positive `defaultBatchSize` on `InMemoryEventStore`, `PostgresEventStoreArray` or
+`PostgresEventStoreQueryStreams` to change the page size for that instance. The default is
+`EventStore::DEFAULT_BATCH_SIZE` (1,000 persisted events). For example,
+`new InMemoryEventStore(defaultBatchSize: 2)` requires two calls to `load()` for three matching events.
+A positive `batchSize` overrides the limit for one call. Omitting it or passing `null` uses
+the store setting. Custom stores must accept `?int $batchSize = null` in `load()`.
+Decorators forward the nullable argument to the underlying store.
+With `EventStoreUnitOfWork`, the final catch-up page also includes all matching pending
+events and can exceed that size.
 
 `append()` can validate zero, one, or many append conditions in the same write. That lets a store acquire locks once, validate every relevant stream snapshot, and insert once.
 Passing `append([], ...$conditions)` checks the conditions without inserting an event.
@@ -101,11 +108,12 @@ continue with `new StreamRead($page->baseQuery, $page->checkpoint)`. The unit of
 work adds matching pending events only on the final page of each read.
 
 An explicit positive `batchSize` applies to each read. By default the store divides
-1,000 persisted events equally among input reads, rounding down with a minimum
+its configured page budget equally among input reads, rounding down with a minimum
 of one per read. Calling again with fewer active reads increases their share.
 Use `load()` for replay with an upper bound.
 
 Custom stores can use the `LoadsStreamsIndividually` trait to delegate to `load()`.
+Override the trait’s `defaultBatchSize()` when the store uses a custom page budget.
 Callers cannot assume a shared snapshot across reads.
 
 ## Checkpoint Semantics

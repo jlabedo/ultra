@@ -6,8 +6,12 @@ namespace Ultra\StatefulMessageHandling\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\Event;
+use Ultra\EventStore\EventStore;
+use Ultra\EventStore\EventStoreUnitOfWork;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
+use Ultra\EventStore\Tests\Support\PageLifetimeEventStore;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\StatefulMessageHandling\Exception\InvariantViolation;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
@@ -32,6 +36,44 @@ final class DependentStateLoadingTest extends DecisionTestCase
         static::assertNull($mediator->send($query));
         $mediator->send(new JoinDependentCompany('ada', 'acme'));
         static::assertSame(0, $mediator->send($query));
+    }
+
+    public function test_reader_shares_each_page_in_a_dependent_round_without_registering_conditions(): void
+    {
+        $journal = new PageLifetimeEventStore(new InMemoryEventStore(defaultBatchSize: 2));
+        $events = new EventStoreUnitOfWork($journal);
+        $container = $this
+            ->multiTagApplication(ReadMemberActivity::class)
+            ->withService($events)
+            ->withAlias(EventStore::class, EventStoreUnitOfWork::class)
+            ->boot();
+        $journal->append([
+            new Event(
+                'dependent_binding.member_joined',
+                ['memberId' => 'member', 'companyId' => 'ada'],
+                ['member' => 'member'],
+            ),
+            new Event(
+                'student.subscribed',
+                ['courseId' => 'course', 'studentId' => 'ada'],
+                ['course' => 'course', 'student' => 'ada'],
+            ),
+            new Event(
+                'student.subscribed',
+                ['courseId' => 'other', 'studentId' => 'ada'],
+                ['course' => 'other', 'student' => 'ada'],
+            ),
+            new Event(
+                'student.subscribed',
+                ['courseId' => 'course', 'studentId' => 'grace'],
+                ['course' => 'course', 'student' => 'grace'],
+            ),
+        ]);
+
+        static::assertSame([3, 1], $container->get('test.mediator')->send(new ReadMemberActivity('course', 'member')));
+        // One member page, then two pages shared by the activity and pair.
+        static::assertSame(3, $journal->loads);
+        static::assertFalse($events->hasPendingChanges());
     }
 
     #[DataProvider('multiTagBindings')]

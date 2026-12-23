@@ -470,11 +470,14 @@ final class StateInjectionTest extends DecisionTestCase
 
     public function test_reader_replays_only_the_requested_course_without_a_state_store(): void
     {
-        $container = $this->courseApplication(IsCourseFull::class)->boot();
+        $container = $this
+            ->courseApplication(IsCourseFull::class)
+            ->withService(new InMemoryEventStore(defaultBatchSize: 2), InMemoryEventStore::class)
+            ->boot();
         $mediator = $container->get('test.mediator');
-        $mediator->send(new CreateCourseCommand('course', 'Math', 1000));
+        $mediator->send(new CreateCourseCommand('course', 'Math', 2));
         $events = [];
-        for ($index = 0; $index < 1000; ++$index) {
+        for ($index = 0; $index < 2; ++$index) {
             $events[] = new \Ultra\EventStore\Event(
                 'student.subscribed',
                 ['courseId' => 'course', 'studentId' => (string) $index],

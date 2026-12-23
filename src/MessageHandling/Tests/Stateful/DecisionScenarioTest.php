@@ -98,7 +98,7 @@ final class DecisionScenarioTest extends DecisionTestCase
     public function test_history_and_new_appends_can_each_span_several_store_pages(): void
     {
         $before = $after = [];
-        for ($i = 0; $i < 1001; ++$i) {
+        for ($i = 0; $i < 3; ++$i) {
             $before[] = new StudentSubscribed('old', (string) $i);
             $after[] = new StudentSubscribed('new', (string) $i);
         }
@@ -210,7 +210,12 @@ final class DecisionScenarioTest extends DecisionTestCase
                 InMemoryEventStore::class,
                 DecisionScenario::class,
             ], database: $database)
-            ->withBundle(new EventsExtension(), new EventSourcedStateExtension(), new UnitOfWorkExtension())
+            ->withBundle(
+                new EventsExtension(),
+                new EventSourcedStateExtension(),
+                new UnitOfWorkExtension(),
+                $this->smallEventPages(),
+            )
             ->withService($listener)
             ->withService($storage)
             ->withService(new InMemoryTransactionManager($storage, $database), TransactionManager::class)

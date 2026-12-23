@@ -12,11 +12,37 @@ The companion `ultra/event-sourced-state-compiler` package analyzes event-source
 
 ## Replay across pages
 
-`EventSourcedStateStore::load()` follows [event-store pagination](event-store.md#eventstore-interface)
-through `hasMore` and the returned checkpoints, passing a lazy event generator to `EventSourcedEntityLoader::hydrate(iterable $events, ...)`.
-The compiled loader creates one state and folds each page as it arrives, releasing the page before loading the next.
-Each persisted page is read once. Replay memory is bounded by the current page; the state and pending buffer retain their own data.
-With `EventStoreUnitOfWork`, the final page includes matching pending events, applied once after the persisted history.
+`EventSourcedStateStore::load()` reconstructs a single state. Use `loadMany()` to
+reconstruct several states from one combined query. Each request pairs a state class
+with its list of identifiers. The returned states keep the request keys.
+
+```php
+use Ultra\EventStore\DomainIdentifier;
+
+[$states, $condition] = $stateStore->loadMany([
+    'from' => [RoomDayScheduleState::class, [new DomainIdentifier('roomDay', $previousRoomDayId)]],
+    'to' => [RoomDayScheduleState::class, [new DomainIdentifier('roomDay', $roomDayId)]],
+]);
+```
+
+Both methods follow [event-store pagination](event-store.md#eventstore-interface) through
+`hasMore` and the returned checkpoints. The store reads each page once and applies it to
+each state before releasing it. Replay memory is bounded by the current page. The states
+and pending buffer retain their own data. With `EventStoreUnitOfWork`, matching pending
+events are applied once after the persisted history.
+
+`loadMany()` also returns one `AppendCondition` for the combined query at its final checkpoint.
+Pass it to `append()` to protect a write based on those states. To inspect the query
+for one state, pass a single request to `loadMany()` and read `$condition->query`.
+The store resolves loaders internally. An empty request returns
+an empty array and a condition that matches no streams, without reading the journal.
+[Decisions](../message-handling/decisions.md#dependent-states) call `loadMany()` once per
+nonempty loading round and retain each condition.
+
+Compiled loaders implement `query()`, `create()` and `apply()`. The store calls `create()`
+once per request, including for an empty history. Each `apply()` filters the shared events
+using the individual state's query and updates that same instance. Regenerate compiled
+loaders after upgrading and replace `hydrate()` in custom loaders with `create()` and `apply()`.
 
 For command-side identifiers, see [decision bindings](../message-handling/decisions.md#multi-tag-states).
 

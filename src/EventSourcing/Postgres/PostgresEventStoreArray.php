@@ -27,8 +27,9 @@ final class PostgresEventStoreArray extends PostgresEventStore
         LoggerInterface $logger = new NullLogger(),
         LockStrategy $lockStrategy = new BucketLockStrategy(),
         private readonly array $scopeKeys = [],
+        int $defaultBatchSize = self::DEFAULT_BATCH_SIZE,
     ) {
-        parent::__construct($connection, $tablePrefix, $logger, $lockStrategy);
+        parent::__construct($connection, $tablePrefix, $logger, $lockStrategy, $defaultBatchSize);
     }
 
     protected function identifierFilters(IdentifierPartition $partition): ?array

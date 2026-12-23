@@ -67,16 +67,24 @@ final class PostgresTestSupport
         string $implementation,
         LoggerInterface $logger = new NullLogger(),
         string $lockStrategy = 'bucket',
+        int $defaultBatchSize = EventStore::DEFAULT_BATCH_SIZE,
     ): EventStore {
         $strategy = self::lockStrategy($lockStrategy);
 
         return match ($implementation) {
-            'array' => new PostgresEventStoreArray($connection, $tablePrefix, $logger, $strategy),
+            'array' => new PostgresEventStoreArray(
+                $connection,
+                $tablePrefix,
+                $logger,
+                $strategy,
+                defaultBatchSize: $defaultBatchSize,
+            ),
             'query-streams' => new PostgresEventStoreQueryStreams(
                 connection: $connection,
                 tablePrefix: $tablePrefix,
                 logger: $logger,
                 lockStrategy: $strategy,
+                defaultBatchSize: $defaultBatchSize,
             ),
             default => throw new \InvalidArgumentException(sprintf(
                 'Unsupported Postgres event store implementation "%s". Expected one of: array, query-streams.',

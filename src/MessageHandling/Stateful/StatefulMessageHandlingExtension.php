@@ -35,7 +35,6 @@ final class StatefulMessageHandlingExtension implements ContainerExtension
                 if ($container->has(EventSourcedStateStore::class)) {
                     $eventSourced = new Definition(EventSourcedDecisionStates::class, [
                         new Reference(EventSourcedStateStore::class),
-                        new Reference(EventStore::class),
                     ]);
                 }
 

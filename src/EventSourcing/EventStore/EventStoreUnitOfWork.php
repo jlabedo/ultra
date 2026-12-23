@@ -28,7 +28,7 @@ final class EventStoreUnitOfWork implements EventStore, UnitOfWorkParticipant
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
         $baseResult = $this->inner->load($query, $from, $to, $batchSize);
         return null === $to ? $this->withPending($baseResult) : $baseResult;

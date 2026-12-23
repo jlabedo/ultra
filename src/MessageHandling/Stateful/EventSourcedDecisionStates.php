@@ -8,8 +8,6 @@ use Ultra\EventSourcedState\Attribute\EventSourcedEntity;
 use Ultra\EventSourcedState\EventSourcedStateStore;
 use Ultra\EventStore\AppendCondition;
 use Ultra\EventStore\DomainIdentifier;
-use Ultra\EventStore\EventStore;
-use Ultra\EventStore\StreamQuery;
 use Ultra\MessageHandling\Attribute\HandlerMatchContext;
 
 /** @phpstan-import-type Plan from StateBindings */
@@ -17,7 +15,6 @@ final readonly class EventSourcedDecisionStates
 {
     public function __construct(
         private EventSourcedStateStore $stateStore,
-        private EventStore $eventStore,
     ) {}
 
     /** @return Plan|null */
@@ -37,55 +34,27 @@ final readonly class EventSourcedDecisionStates
      */
     public function load(array $config, object $message): array
     {
-        // One load per round; every round's append condition guards the final append, so a concurrent change to a
-        // source state (whose content decided a dependent id) makes the append fail.
         $appendConditions = [];
         $states = StateBindings::load($config, $message, function (array $ids) use (
             $config,
             &$appendConditions,
         ): array {
-            /** @var array<int, array{\Ultra\EventSourcedState\EventSourcedEntityLoader<object>, list<DomainIdentifier>, StreamQuery}> $prepared */
-            $prepared = [];
+            $requests = [];
             foreach ($ids as $position => $tagValues) {
                 $binding = $config['bindings'][$position];
-                $identifiers = self::identifiers($binding['parameterName'], $tagValues);
-                $loader = $this->stateStore->loader($binding['stateClass']);
-                $prepared[$position] = [$loader, $identifiers, $loader->query(...$identifiers)];
+                $requests[$position] = [
+                    $binding['stateClass'],
+                    self::identifiers($binding['parameterName'], $tagValues),
+                ];
             }
 
-            $loadResult = $this->eventStore->load(StreamQuery::anyOf(...array_map(
-                static fn(array $state): StreamQuery => $state[2],
-                $prepared,
-            )));
-            $appendConditions[] = $loadResult->appendCondition();
-
-            return array_map(static fn(array $state): object => $state[0]->hydrate(
-                $loadResult->events,
-                ...$state[1],
-            ), $prepared);
-        });
-
-        return [$states, $appendConditions];
-    }
-
-    /**
-     * @param Plan $config
-     * @return list<?object>
-     */
-    public function read(array $config, object $message): array
-    {
-        return StateBindings::load($config, $message, function (array $ids) use ($config): array {
-            $states = [];
-            foreach ($ids as $position => $tagValues) {
-                $binding = $config['bindings'][$position];
-                $states[$position] = $this->stateStore->load($binding['stateClass'], ...self::identifiers(
-                    $binding['parameterName'],
-                    $tagValues,
-                ));
-            }
+            [$states, $condition] = $this->stateStore->loadMany($requests);
+            $appendConditions[] = $condition;
 
             return $states;
         });
+
+        return [$states, $appendConditions];
     }
 
     /**

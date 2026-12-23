@@ -75,6 +75,11 @@ final readonly class StoredStates
         });
     }
 
+    public function isMapped(object $effect): bool
+    {
+        return $this->metadataRegistry->has($effect::class);
+    }
+
     public function apply(object $effect): void
     {
         if ($effect instanceof Delete) {
@@ -87,9 +92,7 @@ final readonly class StoredStates
             return;
         }
 
-        if ($this->metadataRegistry->has($effect::class)) {
-            $this->stateStore->save($effect);
-        }
+        $this->stateStore->save($effect);
     }
 
     private static function stateId(string $parameterName, mixed $id): int|string|object

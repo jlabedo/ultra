@@ -30,7 +30,7 @@ final readonly class ProjectingEventStore implements EventStore
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
         return $this->inner->load($query, $from, $to, $batchSize);
     }

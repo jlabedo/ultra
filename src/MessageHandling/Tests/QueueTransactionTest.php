@@ -67,7 +67,7 @@ final class NoopEventStore implements EventStore
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
         return new LoadResult([], $to ?? $from ?? Checkpoint::beginning(), $query);
     }

@@ -11,22 +11,24 @@ use Ultra\EventStore\Exception\ConcurrencyException;
  */
 interface EventStore
 {
+    public const int DEFAULT_BATCH_SIZE = 1000;
+
     /**
      * Load events matching the query.
      *
-     * batchSize bounds persisted events; a unit of work can add pending events to the final page.
+     * A null batchSize uses the store default. The limit bounds persisted events; a unit of work can add pending events to the final page.
      * Use LoadResult::hasMore to decide whether to continue from the returned checkpoint.
      */
     public function load(
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult;
 
     /**
      * Load one catch-up page per input, preserving keys. An explicit batch size applies per read.
-     * By default the 1,000-event budget is divided between reads, with at least one event each.
+     * By default the store's page budget is divided between reads, with at least one event each.
      * @template K of array-key
      * @param array<K, StreamRead> $reads
      * @return array<K, LoadResult>

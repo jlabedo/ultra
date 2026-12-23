@@ -17,16 +17,23 @@ The signature can declare event-sourced states, stored states, or neither. An ev
 
 ## Consistency responsibilities
 
-For `#[Decision]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. Append conditions from all event-sourced loading rounds guard the event batch or, when there is no batch, [returned commands](#commands-as-decision-effects). Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
+For `#[Decision]`, the signature identifies injected states whose reads receive automatic optimistic concurrency protection. Each event-sourced loading round contributes one append condition from its final page.
+Ultra checks these conditions with the event batch. When there are no events to append,
+Ultra still checks them for stored-state saves and deletions, [personal data effects](#personal-data-effects)
+and [returned commands](#commands-as-decision-effects). A shared unit of work checks them at
+flush and rolls back all writes in the same transaction on conflict. A direct event store checks
+them before applying these effects. Use a shared transaction for atomicity across stores.
+
+Stored-state decisions register expectations for loaded or missing states, including states that are not subsequently saved.
 
 If a decision can observe a missing state without creating it, set
 [`protectAbsentKeys: true`](../stored-state/mapped-table.md#protecting-absent-keys) on the table's `OptimisticRowMapping`.
 
 Use `#[StateReader]` on a `#[Handles]` method to read event-sourced states, stored states, or both.
 The reader uses the same [identifier bindings](decisions.md#dependent-states) as a decision.
-It [replays each event-sourced state across pages](../event-sourcing/states.md#replay-across-pages)
-and returns the handler result directly. It registers no stored-state expectations and passes no
-append conditions to commands. Enroll those dependencies explicitly when a reader participates in a decision.
+In each loading round, all event-sourced states [share one paginated query](../event-sourcing/states.md#replay-across-pages).
+The reader discards the append conditions, registers no stored-state expectations and returns
+the handler result directly. Enroll those dependencies explicitly when a reader participates in a decision.
 
 For example, a query can bind `courseId` to the `course` tag without installing a stored-state backend.
 

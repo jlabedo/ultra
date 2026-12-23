@@ -15,6 +15,7 @@ final class PageLifetimeEventStore implements EventStore
 {
     use \Ultra\EventStore\LoadsStreamsIndividually;
 
+    public int $loads = 0;
     public int $maxRetainedEvents = 0;
 
     /** @var list<\WeakReference<Event>> */
@@ -28,8 +29,9 @@ final class PageLifetimeEventStore implements EventStore
         StreamQuery $query,
         ?Checkpoint $from = null,
         ?Checkpoint $to = null,
-        int $batchSize = 1000,
+        ?int $batchSize = null,
     ): LoadResult {
+        ++$this->loads;
         $retainedEvents = 0;
         foreach ($this->previousPage as $reference) {
             if (null === $reference->get()) {

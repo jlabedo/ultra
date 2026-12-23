@@ -7,11 +7,16 @@ namespace Ultra\StatefulMessageHandling\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Ultra\Events\EventsExtension;
 use Ultra\EventSourcedState\EventSourcedStateExtension;
+use Ultra\EventSourcedState\EventSourcedStateStore;
+use Ultra\EventSourcedState\Tests\Example\State\CourseStudentActivityState;
 use Ultra\EventStore\DomainIdentifier;
+use Ultra\EventStore\Event;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\Exception\ConcurrencyException as EventConcurrencyException;
 use Ultra\EventStore\InMemoryEventStore;
 use Ultra\EventStore\StreamQuery;
+use Ultra\InMemory\InMemoryStorage;
+use Ultra\InMemory\InMemoryTransactionManager;
 use Ultra\MappedTable\InMemoryRowDatabase;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
@@ -19,19 +24,124 @@ use Ultra\MessageHandling\Attribute\Asynchronous;
 use Ultra\MessageHandling\Attribute\Handles;
 use Ultra\MessageHandling\EventBusInterface;
 use Ultra\MessageHandling\QueueExtension;
+use Ultra\PersonalData\InMemoryPersonalDataStorage;
+use Ultra\PersonalData\PersonalData;
 use Ultra\StatefulMessageHandling\Delete;
 use Ultra\StatefulMessageHandling\DeleteIfPresent;
 use Ultra\StatefulMessageHandling\Send;
 use Ultra\StatefulMessageHandling\Tests\Example\Shipment\ShipOrder;
 use Ultra\StatefulMessageHandling\Tests\Support\DecisionTestCase;
+use Ultra\Transaction\TransactionManager;
 use Ultra\UnitOfWork\Exception\ConcurrencyException;
 use Ultra\UnitOfWork\UnitOfWork;
 use Ultra\UnitOfWork\UnitOfWorkExtension;
 
 final class ReadConsistencyTest extends DecisionTestCase
 {
+    public function test_a_shared_decision_round_replays_the_same_history_as_a_direct_load(): void
+    {
+        $container = $this
+            ->multiTagApplication(InspectMultiTagActivity::class)
+            ->withService(new InMemoryEventStore(defaultBatchSize: 2), InMemoryEventStore::class)
+            ->withAlias('test.states', EventSourcedStateStore::class)
+            ->boot();
+        $subscription = new Event(
+            'student.subscribed',
+            ['courseId' => 'course', 'studentId' => 'ada'],
+            ['course' => 'course', 'student' => 'ada'],
+        );
+        $container->get(InMemoryEventStore::class)->append(array_fill(0, 3, $subscription));
+        $activity = $container->get('test.states')->load(
+            CourseStudentActivityState::class,
+            new DomainIdentifier('course', 'course'),
+            new DomainIdentifier('student', 'ada'),
+        );
+        static::assertSame(3, $activity->subscriptionDelta);
+        static::assertSame(
+            [0, false, 3, 3, 0],
+            $container->get('test.mediator')->send(new InspectMultiTagActivity('course', 'ada')),
+        );
+    }
+
+    private static function membership(string $company): Event
+    {
+        return new Event(
+            'dependent_binding.member_joined',
+            ['memberId' => 'ada', 'companyId' => $company],
+            ['member' => 'ada'],
+        );
+    }
+
+    public function test_a_command_after_a_long_history_uses_the_final_checkpoint(): void
+    {
+        $container = $this->delegationApplication()->withClass(JoinDependentCompany::class)->boot();
+        $journal = $container->get('test.journal');
+        $journal->append(array_fill(0, 3, self::membership('acme')));
+        $container->get('test.mediator')->send(new DelegateForMember('ada', new JoinDependentCompany('ada', 'globex')));
+        static::assertSame('globex', $journal->load(StreamQuery::all(), batchSize: 4)->events[3]->payload['companyId']);
+    }
+
+    public static function standaloneWrites(): iterable
+    {
+        yield 'stored state' => [false, false];
+        yield 'personal data' => [true, false];
+        yield 'stale stored state' => [false, true];
+        yield 'stale personal data' => [true, true];
+    }
+
+    #[DataProvider('standaloneWrites')]
+    public function test_a_standalone_write_requires_current_event_history(bool $personal, bool $concurrent): void
+    {
+        $memory = new InMemoryStorage();
+        $database = new InMemoryRowDatabase();
+        $data = new PersonalData(new InMemoryPersonalDataStorage($memory));
+        $container = $this
+            ->delegationApplication($database)
+            ->withClass(SaveMemberCompany::class, DependentMemberRow::class)
+            ->withBundle(new UnitOfWorkExtension())
+            ->withService(new InMemoryTransactionManager($memory, $database), TransactionManager::class)
+            ->withService($data)
+            ->withAlias('test.work', UnitOfWork::class)
+            ->boot();
+        $journal = $container->get('test.journal');
+        $journal->append(array_fill(0, 2, self::membership('acme')));
+        if (!$concurrent) {
+            $journal->append([self::membership('globex')]);
+        }
+        $effect = null;
+        try {
+            $container->get('test.work')->run(function () use (
+                $container,
+                $personal,
+                $journal,
+                $concurrent,
+                &$effect,
+            ): void {
+                $effect = $container->get('test.mediator')->send(new SaveMemberCompany('ada', $personal));
+                if ($concurrent) {
+                    $journal->append([self::membership('globex')]);
+                }
+            });
+            static::assertFalse($concurrent, 'A change before flush must invalidate the write.');
+        } catch (EventConcurrencyException) {
+            static::assertTrue($concurrent);
+        }
+        if ($personal) {
+            if ($concurrent) {
+                $this->expectException(\UnexpectedValueException::class);
+                $this->expectExceptionMessage('Unknown personal data reference.');
+            }
+            static::assertSame(['id' => 'globex'], $data->resolve($effect->reference));
+        } else {
+            static::assertSame(
+                $concurrent ? false : ['company_id' => 'globex'],
+                $database->row('dependent_members', 'member_id', 'ada', ['company_id']),
+            );
+        }
+    }
+
     /** @return \Ultra\Testing\UltraLight<\Ultra\Testing\UltraLightContainer> */
-    private function delegationApplication(): \Ultra\Testing\UltraLight
+    private function delegationApplication(?InMemoryRowDatabase $database = null): \Ultra\Testing\UltraLight
     {
         return $this
             ->application([
@@ -41,8 +151,8 @@ final class ReadConsistencyTest extends DecisionTestCase
                 DependentMemberJoined::class,
                 DependentSeatTaken::class,
                 InMemoryEventStore::class,
-            ])
-            ->withBundle(new EventsExtension(), new EventSourcedStateExtension())
+            ], database: $database)
+            ->withBundle(new EventsExtension(), new EventSourcedStateExtension(), $this->smallEventPages())
             ->withService(new DecisionEventBus(), EventBusInterface::class)
             ->withAlias('test.journal', InMemoryEventStore::class)
             ->withAlias(EventStore::class, InMemoryEventStore::class);

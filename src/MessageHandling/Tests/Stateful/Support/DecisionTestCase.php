@@ -87,6 +87,16 @@ abstract class DecisionTestCase extends TestCase
         return $application;
     }
 
+    protected function smallEventPages(): \Ultra\Container\ContainerExtension
+    {
+        return new class implements \Ultra\Container\ContainerExtension {
+            public function build(\Symfony\Component\DependencyInjection\ContainerBuilder $container): void
+            {
+                $container->getDefinition(InMemoryEventStore::class)->setArgument('$defaultBatchSize', 2);
+            }
+        };
+    }
+
     protected function mapperExtension(): MapperExtension
     {
         return new MapperExtension(

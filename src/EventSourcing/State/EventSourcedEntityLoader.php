@@ -13,9 +13,13 @@ interface EventSourcedEntityLoader
 {
     public function query(DomainIdentifier ...$identifiers): StreamQuery;
 
+    /** @return TState */
+    public function create(): object;
+
     /**
+     * Apply only the events matching this state's query.
+     * @param TState $state
      * @param iterable<Event> $events
-     * @return TState
      */
-    public function hydrate(iterable $events, DomainIdentifier ...$identifiers): object;
+    public function apply(object $state, iterable $events, StreamQuery $query): void;
 }

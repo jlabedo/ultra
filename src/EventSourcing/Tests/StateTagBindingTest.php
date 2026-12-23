@@ -84,19 +84,21 @@ final class StateTagBindingTest extends EventSourcedStateFunctionalTestCase
 
     public function test_scope_and_tag_with_similar_names_stay_distinct_in_every_branch(): void
     {
-        $query = $this
+        $store = $this
             ->eventSourcedStateUltraLight([Support\CompilerTenantMovedEvent::class])
             ->withClass(Support\CompilerScopedTenantState::class)
             ->boot()
-            ->eventSourcedStateStore()
-            ->loader(Support\CompilerScopedTenantState::class)
-            ->query(new DomainIdentifier('tenant-id', 'org'), new DomainIdentifier('tenant_id', 'tenant'));
+            ->eventSourcedStateStore();
+        [, $condition] = $store->loadMany([[
+            Support\CompilerScopedTenantState::class,
+            [new DomainIdentifier('tenant-id', 'org'), new DomainIdentifier('tenant_id', 'tenant')],
+        ]]);
 
         foreach (['tenant_id', 'previousTenant'] as $tag) {
             $match = new Event('compiler.tenant_moved', [], ['tenant-id' => 'org', $tag => 'tenant']);
             $foreign = new Event('compiler.tenant_moved', [], ['tenant-id' => 'other', $tag => 'tenant']);
-            static::assertTrue($query->matches($match));
-            static::assertFalse($query->matches($foreign));
+            static::assertTrue($condition->query->matches($match));
+            static::assertFalse($condition->query->matches($foreign));
         }
     }
 
@@ -108,6 +110,8 @@ final class StateTagBindingTest extends EventSourcedStateFunctionalTestCase
             ->boot();
         $store = $container->eventSourcedStateStore();
         $identifier = new DomainIdentifier('roomDay', 'r1@2026-09-28');
+        [, $aliased] = $store->loadMany([[CompilerAliasedRoomDayState::class, [$identifier]]]);
+        [, $sameDay] = $store->loadMany([[CompilerSameDayMoveState::class, [$identifier]]]);
 
         static::assertEquals(
             StreamQuery::anyOf(
@@ -116,13 +120,13 @@ final class StateTagBindingTest extends EventSourcedStateFunctionalTestCase
                 ),
                 StreamQuery::forStream($identifier)->ofTypes('compiler.room_day_booked', 'compiler.room_day_moved'),
             ),
-            $store->loader(CompilerAliasedRoomDayState::class)->query($identifier),
+            $aliased->query,
         );
         static::assertEquals(
             StreamQuery::forStream($identifier, new DomainIdentifier('previousRoomDay', $identifier->value))->ofTypes(
                 'compiler.room_day_moved',
             ),
-            $store->loader(CompilerSameDayMoveState::class)->query($identifier),
+            $sameDay->query,
         );
     }
 }

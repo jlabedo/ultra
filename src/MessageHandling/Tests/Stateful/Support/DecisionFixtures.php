@@ -265,6 +265,29 @@ final readonly class TakeDependentSeat
 }
 
 #[Command]
+final readonly class SaveMemberCompany
+{
+    public function __construct(
+        public string $memberId,
+        public bool $personal,
+    ) {}
+
+    #[Decision]
+    public function decide(DependentMemberState $member): DependentMemberRow|\Ultra\PersonalData\Record
+    {
+        return (
+            $this->personal
+                ? new \Ultra\PersonalData\Record(
+                    new \Ultra\PersonalData\Subject('member', $this->memberId),
+                    'company',
+                    ['id' => $member->companyId],
+                )
+                : new DependentMemberRow($this->memberId, $member->companyId)
+        );
+    }
+}
+
+#[Command]
 final readonly class DelegateForMember
 {
     /** @param object|list<object> $effects */

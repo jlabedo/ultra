@@ -39,7 +39,7 @@ final readonly class StateReaderAspect
             $eventSourced = $this->eventSourcedStates ?? throw new \LogicException(
                 'Event-sourced readers require an event store.',
             );
-            $states = $eventSourced->read($config['eventSourced'], $message);
+            [$states] = $eventSourced->load($config['eventSourced'], $message);
         }
         if (null !== $config['stored']) {
             $stored = $this->storedStates ?? throw new \LogicException('Stored-state readers require a state store.');
