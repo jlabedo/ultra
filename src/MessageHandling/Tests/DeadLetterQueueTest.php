@@ -153,10 +153,59 @@ final class DeadLetterQueueTest extends QueueTestCase
         static::assertCount(2, $firstPage);
         static::assertSame('a', $firstPage[0]->messageId->value);
         static::assertSame('b', $firstPage[1]->messageId->value);
-        $secondPage = $f->queue->listFailed(limit: 2, offset: 2);
+        $afterFirst = $f->queue->listFailed(limit: 1, after: $firstPage[0]->cursor());
+        static::assertCount(1, $afterFirst);
+        static::assertSame('b', $afterFirst[0]->messageId->value);
+
+        $other = $f->namedQueue('other');
+        static::assertFalse($other->discardFailed($firstPage[0]->messageId));
+        static::assertTrue($f->queue->discardFailed($firstPage[0]->messageId));
+        static::assertFalse($f->queue->discardFailed($firstPage[0]->messageId));
+        static::assertFalse($f->queue->replayFailed($firstPage[0]->messageId));
+        $remaining = $f->queue->listFailed(after: $firstPage[0]->cursor());
+        static::assertSame('b', $remaining[0]->messageId->value);
+
+        static::assertTrue($f->queue->replayFailed($firstPage[1]->messageId));
+        static::assertFalse($f->queue->discardFailed($firstPage[1]->messageId));
+        $secondPage = $f->queue->listFailed(limit: 2, after: $firstPage[1]->cursor());
         static::assertCount(1, $secondPage);
         static::assertSame('0-first-id', $secondPage[0]->messageId->value);
-        static::assertSame([], $f->queue->listFailed(offset: 3));
+        static::assertSame([], $f->queue->listFailed(after: $secondPage[0]->cursor()));
+        static::assertSame('b', $f->queue->reserve()?->messageId->value);
+    }
+
+    #[DataProvider('backends')]
+    public function test_purge_removes_only_older_failures_in_bounded_queue_local_batches(string $backend): void
+    {
+        $f = $this->fixture($backend, new AsyncRetryPolicy(maxAttempts: 1));
+        foreach (['b', 'a', 'c', 'boundary'] as $value) {
+            if ('boundary' === $value) {
+                $f->clock->sleep(Duration::seconds(1));
+            }
+            $f->queue->enqueue($this->envelope($value), new AsyncEnqueueOptions(messageId: new AsyncMessageId($value)));
+            $delivery = $f->queue->reserve();
+            static::assertNotNull($delivery);
+            $f->queue->release($delivery);
+        }
+
+        $active = $f->queue->enqueue($this->envelope('active'));
+        $before = $f->clock->instant();
+        static::assertSame(0, $f->namedQueue('other')->purgeFailedBefore($before));
+        static::assertSame(2, $f->queue->purgeFailedBefore($before, limit: 2));
+        static::assertSame('c', $f->queue->listFailed()[0]->messageId->value);
+        static::assertSame(1, $f->queue->purgeFailedBefore($before));
+        static::assertSame(0, $f->queue->purgeFailedBefore($before));
+        static::assertSame(1, $f->queue->countFailed());
+        static::assertSame('boundary', $f->queue->listFailed()[0]->messageId->value);
+        static::assertSame($active->value, $f->queue->reserve()?->messageId->value);
+    }
+
+    #[DataProvider('backends')]
+    public function test_purge_rejects_non_positive_limits(string $backend): void
+    {
+        $f = $this->fixture($backend);
+        $this->expectException(\InvalidArgumentException::class);
+        $f->queue->purgeFailedBefore($f->clock->instant(), limit: 0);
     }
 
     #[DataProvider('backends')]

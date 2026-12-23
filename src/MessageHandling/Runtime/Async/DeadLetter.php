@@ -18,4 +18,9 @@ final readonly class DeadLetter
         public ?string $failureClass,
         public string $failureMessage,
     ) {}
+
+    public function cursor(): DeadLetterCursor
+    {
+        return new DeadLetterCursor($this->failedAt, $this->messageId);
+    }
 }

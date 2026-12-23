@@ -255,25 +255,22 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     }
 
     /** @return list<DeadLetter<AsyncEnvelope>> */
-    public function listFailed(int $limit = 100, int $offset = 0): array
+    public function listFailed(int $limit = 100, ?DeadLetterCursor $after = null): array
     {
-        if ($limit < 1 || $offset < 0) {
-            throw new \InvalidArgumentException(
-                'Dead letter pagination requires a positive limit and a non-negative offset.',
-            );
+        if ($limit < 1) {
+            throw new \InvalidArgumentException('Dead letter limit must be positive.');
         }
 
-        $letters = array_column(
-            array_filter($this->state->values['deadLetters'], fn(array $d) => $d['queue'] === $this->name),
-            'letter',
-        );
-        usort($letters, static function (DeadLetter $a, DeadLetter $b): int {
-            $byFailureTime = $a->failedAt <=> $b->failedAt;
+        $letters = [];
+        foreach ($this->state->values['deadLetters'] as $entry) {
+            $letter = $entry['letter'];
+            if ($entry['queue'] === $this->name && (null === $after || $letter->cursor()->compareTo($after) > 0)) {
+                $letters[] = $letter;
+            }
+        }
+        usort($letters, static fn(DeadLetter $a, DeadLetter $b): int => $a->cursor()->compareTo($b->cursor()));
 
-            return 0 === $byFailureTime ? strcmp($a->messageId->value, $b->messageId->value) : $byFailureTime;
-        });
-
-        return array_slice($letters, $offset, $limit);
+        return array_slice($letters, 0, $limit);
     }
 
     /** @return DeadLetter<AsyncEnvelope>|null */
@@ -294,6 +291,30 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         unset($this->state->values['deadLetters'][$messageId->value]);
 
         return true;
+    }
+
+    public function discardFailed(AsyncMessageId $messageId): bool
+    {
+        if (null === $this->inspectFailed($messageId)) {
+            return false;
+        }
+        unset($this->state->values['deadLetters'][$messageId->value]);
+
+        return true;
+    }
+
+    public function purgeFailedBefore(Instant $before, int $limit = 1000): int
+    {
+        $deleted = 0;
+        foreach ($this->listFailed($limit) as $letter) {
+            if ($letter->failedAt >= $before) {
+                break;
+            }
+            unset($this->state->values['deadLetters'][$letter->messageId->value]);
+            ++$deleted;
+        }
+
+        return $deleted;
     }
 
     private function storeMessage(

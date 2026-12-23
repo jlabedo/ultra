@@ -16,6 +16,7 @@ use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Async\DeadLetter;
+use Ultra\MessageHandling\Async\DeadLetterCursor;
 use Ultra\MessageHandling\Async\DeadLetterQueue;
 use Ultra\Time\ClockInterface;
 use Ultra\Time\Duration;
@@ -213,20 +214,25 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
     }
 
     /** @return list<DeadLetter<EncodedAsyncEnvelope>> */
-    public function listFailed(int $limit = 100, int $offset = 0): array
+    public function listFailed(int $limit = 100, ?DeadLetterCursor $after = null): array
     {
-        if ($limit < 1 || $offset < 0) {
-            throw new \InvalidArgumentException('Dead-letter limit must be positive and offset must be non-negative.');
+        if ($limit < 1) {
+            throw new \InvalidArgumentException('Dead letter limit must be positive.');
         }
 
+        $filter = null === $after ? '' : 'AND (failed_at, id) > (CAST(? AS TIMESTAMPTZ), ?)';
         $rows = $this->connection->fetchAllAssociative(
             sprintf('SELECT id, body, headers, attributes, attempts, failed_at, failure_class, failure_message
                  FROM %s
-                 WHERE queue_name = ? AND failed_at IS NOT NULL
+                 WHERE queue_name = ? AND failed_at IS NOT NULL %s
                  ORDER BY failed_at ASC, id ASC
-                 LIMIT ? OFFSET ?', $this->messagesTable()),
-            [$this->queueName, $limit, $offset],
-            [ParameterType::STRING, ParameterType::INTEGER, ParameterType::INTEGER],
+                 LIMIT ?', $this->messagesTable(), $filter),
+            null === $after
+                ? [$this->queueName, $limit]
+                : [$this->queueName, (string) $after->failedAt, $after->messageId->value, $limit],
+            null === $after
+                ? [ParameterType::STRING, ParameterType::INTEGER]
+                : [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::INTEGER],
         );
 
         return array_map($this->readDeadLetter(...), $rows);
@@ -268,6 +274,36 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             ),
             [(string) $now, (string) $now, $this->queueName, $messageId->value],
             [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::STRING],
+        );
+    }
+
+    public function discardFailed(AsyncMessageId $messageId): bool
+    {
+        return 1 === (int) $this->connection->executeStatement(
+            sprintf('DELETE FROM %s WHERE queue_name = ? AND id = ? AND failed_at IS NOT NULL', $this->messagesTable()),
+            [$this->queueName, $messageId->value],
+            [ParameterType::STRING, ParameterType::STRING],
+        );
+    }
+
+    public function purgeFailedBefore(Instant $before, int $limit = 1000): int
+    {
+        if ($limit < 1) {
+            throw new \InvalidArgumentException('Dead letter limit must be positive.');
+        }
+
+        $table = $this->messagesTable();
+        return (int) $this->connection->executeStatement(
+            "WITH expired AS (
+                SELECT id FROM {$table}
+                WHERE queue_name = ? AND failed_at < CAST(? AS TIMESTAMPTZ)
+                ORDER BY failed_at ASC, id ASC
+                LIMIT ?
+                FOR UPDATE
+            )
+            DELETE FROM {$table} AS q USING expired WHERE q.id = expired.id",
+            [$this->queueName, (string) $before, $limit],
+            [ParameterType::STRING, ParameterType::STRING, ParameterType::INTEGER],
         );
     }
 

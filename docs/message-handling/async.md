@@ -165,12 +165,20 @@ Use the [`DeadLetterQueue`](../../src/MessageHandling/Runtime/Async/DeadLetterQu
 
 ```php
 $count = $queue->countFailed();
-$page = $queue->listFailed(limit: 25, offset: 0);
+$page = $queue->listFailed(limit: 25);
+if ([] !== $page) {
+    $next = $queue->listFailed(limit: 25, after: $page[array_key_last($page)]->cursor());
+}
 $letter = $queue->inspectFailed(new AsyncMessageId($messageId));
 $replayed = $queue->replayFailed(new AsyncMessageId($messageId));
 ```
 
-Lists are ordered by failure time and message ID. Each dead letter carries the message ID, attempt count,
+Lists are ordered by failure time and message ID. Pass the last letter’s cursor as `after` to continue
+strictly after that pair. The cursor works even if earlier letters or the cursor row have been replayed
+or deleted. Each page reads the current queue. A new failure at or before the cursor will only appear
+on a fresh scan. The default page size is 100.
+
+Each dead letter carries the message ID, attempt count,
 failure time, failure message and exception class when available. Postgres exposes the stored body,
 headers and propagated attributes without calling the application decoder. In memory, inspection exposes
 the original envelope. `inspectFailed()` returns `null` when the ID is absent from the queue's dead letters.
@@ -178,6 +186,13 @@ the original envelope. `inspectFailed()` returns `null` when the ID is absent fr
 Replay atomically returns one dead letter to the original queue with its original ID and envelope. It is
 available immediately with a fresh attempt budget and no schedule key. `replayFailed()` returns `true`
 when it requeues the message and `false` if the ID is absent from the queue's dead letters.
+
+To permanently discard one failure, call `$queue->discardFailed($messageId)` with an `AsyncMessageId`.
+It returns `true` only if it deleted a dead letter from this queue. For application-managed retention,
+`$queue->purgeFailedBefore($before, limit: 1000)` deletes up to 1000 letters by default, oldest first,
+and returns the number deleted. Only failures strictly earlier than the supplied `Instant` qualify.
+Repeat the call for further batches. Both listing and purging require a positive limit.
+Neither operation removes active messages. Ultra schedules no automatic purge.
 
 Use [Time](../time/README.md) values to schedule a message. `AsyncDispatch::scheduledAt()` and
 `AsyncEnqueueOptions::$availableAt` take an `Instant`. For a relative delay use
@@ -238,7 +253,7 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Deferred single dispatch, mixed event subscriptions, stable routes across builds and sender channels | [AsyncRoutingTest](../../src/MessageHandling/Tests/AsyncRoutingTest.php) |
 | Dispatch versus execution advice for inline and queued handlers | [AdvicePhasesTest](../../src/MessageHandling/Tests/AdvicePhasesTest.php) |
 | Release and exception propagation; drain stops on lookup, execution or acknowledgement failure | [DeliveryOutcomeTest](../../src/MessageHandling/Tests/DeliveryOutcomeTest.php) |
-| Bounded retries, quarantine and replay | [DeadLetterQueueTest](../../src/MessageHandling/Tests/DeadLetterQueueTest.php) |
+| Bounded retries, quarantine, pagination, replay and removal | [DeadLetterQueueTest](../../src/MessageHandling/Tests/DeadLetterQueueTest.php) |
 | Reservation ownership, expiry, renewal, stale deliveries and concurrent reservations | [QueueLeaseTest](../../src/MessageHandling/Tests/QueueLeaseTest.php) |
 | Relative/absolute scheduling, release delay and invalid options | [QueueSchedulingTest](../../src/MessageHandling/Tests/QueueSchedulingTest.php) |
 | Queue-name isolation for replacement, reservation and acknowledgement | [QueueIsolationTest](../../src/MessageHandling/Tests/QueueIsolationTest.php) |
