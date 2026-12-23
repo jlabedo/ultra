@@ -18,7 +18,7 @@
         "ultra/unit-of-work": "self.version"
     },
     "suggest": {
-        "symfony/console": "Provides the queue drain command.",
+        "symfony/console": "Provides queue draining and dead letter commands.",
         "ultra/in-memory-storage": "Required to use InMemoryQueue."
     },
     "autoload": {

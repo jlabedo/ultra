@@ -117,7 +117,7 @@ with `ultra.message_async_sender` and use its logical queue name for the `channe
 A reservation carries its originating queue and lease token through acknowledgement,
 renewal and release. A separate store or codec requires its own deployment of the worker.
 
-UltraBundle loads `QueueExtension` and `UnitOfWorkExtension` automatically. In a standalone container, register both extensions to supply the receiver, worker, command and shared unit of work. Install `MessageHandlingExtension` when the application also uses compiled message routes.
+UltraBundle loads `QueueExtension` and `UnitOfWorkExtension` automatically. In a standalone container, register both extensions to supply the receiver, worker, commands and shared unit of work. Install `MessageHandlingExtension` when the application also uses compiled message routes.
 
 With Symfony Console, `bin/console ultra:queue:drain` calls the same worker.
 Pass queue names as positional arguments to restrict consumption, for example
@@ -201,6 +201,34 @@ instant. `AsyncDelivery::$leasedUntil` is the `Instant` through which the reserv
 The message becomes eligible for redelivery once the clock passes that instant.
 `DeadLetter::$failedAt` records the failure as an `Instant`.
 
+### Manage dead letters from Symfony Console
+
+With Symfony Console installed, `QueueExtension` registers five commands. Each targets one
+registered sender implementing `DeadLetterQueue`. Omit `--queue` for `default`. An unknown queue
+or a sender without dead letter support is rejected. In-memory queues only contain messages
+from the current process.
+
+```bash
+bin/console ultra:queue:failed:list --queue=emails --limit=25 --format=json
+bin/console ultra:queue:failed:list --queue=emails --limit=25 --after="$cursor"
+bin/console ultra:queue:failed:show "$id" --queue=emails
+bin/console ultra:queue:failed:replay "$id" --queue=emails
+bin/console ultra:queue:failed:discard "$id" --queue=emails
+bin/console ultra:queue:failed:purge --queue=emails --before=2026-01-01T00:00:00Z --limit=100 --dry-run
+```
+
+All commands default to text output. Use `--format=json` for a single JSON object.
+`list` returns up to 100 summaries by default. Pass its `nextCursor` unchanged as `--after`
+on the same queue. A null JSON cursor means there is no further page. Only `show` includes
+the envelope, which can contain sensitive data. PostgreSQL exposes the stored body without
+decoding the application message. `replay` immediately requeues the message for a worker.
+
+`discard` and `purge` prompt before deleting. Pass `--force` to skip confirmation, required
+for deletion in non-interactive or JSON mode. `purge` requires an ISO timestamp with an
+explicit offset or Z. Each invocation deletes one batch strictly before that instant, oldest
+first, with a default limit of 1000. Use `--dry-run` to see the count and IDs without deleting
+anything, even with `--force`. A preview does not reserve the messages.
+
 ## Outbox and external effects
 
 MessageHandling provides `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` for enqueues and `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` for acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `Asynchronous` alone does not establish this configuration.
@@ -253,6 +281,7 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Deferred single dispatch, mixed event subscriptions, stable routes across builds and sender channels | [AsyncRoutingTest](../../src/MessageHandling/Tests/AsyncRoutingTest.php) |
 | Dispatch versus execution advice for inline and queued handlers | [AdvicePhasesTest](../../src/MessageHandling/Tests/AdvicePhasesTest.php) |
 | Release and exception propagation; drain stops on lookup, execution or acknowledgement failure | [DeliveryOutcomeTest](../../src/MessageHandling/Tests/DeliveryOutcomeTest.php) |
+| Dead letter commands, queue selection, pagination and confirmation | [DeadLetterCommandTest](../../src/MessageHandling/Tests/DeadLetterCommandTest.php) |
 | Bounded retries, quarantine, pagination, replay and removal | [DeadLetterQueueTest](../../src/MessageHandling/Tests/DeadLetterQueueTest.php) |
 | Reservation ownership, expiry, renewal, stale deliveries and concurrent reservations | [QueueLeaseTest](../../src/MessageHandling/Tests/QueueLeaseTest.php) |
 | Relative/absolute scheduling, release delay and invalid options | [QueueSchedulingTest](../../src/MessageHandling/Tests/QueueSchedulingTest.php) |

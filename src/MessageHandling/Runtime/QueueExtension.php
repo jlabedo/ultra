@@ -16,6 +16,7 @@ use Ultra\MessageHandling\Async\AsyncMessageReceiver;
 use Ultra\MessageHandling\Async\AsyncMessageSender;
 use Ultra\MessageHandling\Async\InMemoryQueue;
 use Ultra\MessageHandling\Async\QueueWorker;
+use Ultra\MessageHandling\Command\DeadLetterCommand;
 use Ultra\MessageHandling\Command\DrainQueueCommand;
 use Ultra\Time\ClockInterface;
 use Ultra\UnitOfWork\UnitOfWork;
@@ -31,6 +32,12 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
                 ->register(DrainQueueCommand::class, DrainQueueCommand::class)
                 ->setArguments([new Reference(QueueWorker::class)])
                 ->addTag('console.command');
+            foreach (DeadLetterCommand::DESCRIPTIONS as $name => $description) {
+                $container
+                    ->register($name, DeadLetterCommand::class)
+                    ->setArgument(0, $name)
+                    ->addTag('console.command', ['command' => $name, 'description' => $description]);
+            }
         }
 
         // Collect execution handlers after the router compiler has registered them.
@@ -40,6 +47,17 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
     public function process(ContainerBuilder $container): void
     {
         $this->ensureAsyncQueue($container);
+        $channels = self::senderChannels($container);
+        if (class_exists(Command::class)) {
+            // Resolve the queue before the unit of work decorates the sender interface.
+            if ($channels['default'] === AsyncMessageSender::class && $container->hasAlias(AsyncMessageSender::class)) {
+                $channels['default'] = (string) $container->getAlias(AsyncMessageSender::class);
+            }
+            $queues = new ServiceLocatorArgument(array_map(static fn(string $id) => new Reference($id), $channels));
+            foreach (DeadLetterCommand::DESCRIPTIONS as $name => $_) {
+                $container->getDefinition($name)->setArgument(1, $queues);
+            }
+        }
         if (!$container->has(QueueWorker::class)) {
             $container
                 ->register(QueueWorker::class, QueueWorker::class)
@@ -50,7 +68,7 @@ final class QueueExtension implements ContainerExtension, CompilerPassInterface
                         self::indexedServices($container, TagNames::ASYNC_HANDLER, 'route'),
                     )),
                     new Reference(UnitOfWork::class),
-                    array_map(strval(...), array_keys(self::senderChannels($container))),
+                    array_map(strval(...), array_keys($channels)),
                 ])
                 ->setPublic(true);
         }
