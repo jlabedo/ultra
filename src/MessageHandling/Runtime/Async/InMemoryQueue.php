@@ -23,7 +23,7 @@ use Ultra\Time\SystemClock;
  *         leasedUntil: null|Instant,
  *         attempts: int
  *     }>,
- *     idsByKey: array<array-key, AsyncMessageId>,
+ *     idsByKey: array<string, array<array-key, AsyncMessageId>>,
  *     keysById: array<array-key, array<array-key, bool>>,
  *     deadLetters: array<array-key, array{queue: string, policy: AsyncRetryPolicy, letter: DeadLetter<AsyncEnvelope>}>
  * }
@@ -60,27 +60,30 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
         if (null !== $existing && $existing['queue'] !== $this->name) {
             throw new \InvalidArgumentException('Message ID belongs to another queue.');
         }
-        $key = null === $options->key ? null : serialize([$this->name, $options->key]);
-        if (null !== $key) {
-            $existingId = $this->state->values['idsByKey'][$key] ?? null;
-            if (null !== $existingId) {
-                if ($options->replace) {
-                    unset($this->state->values['messages'][$existingId->value]);
-                }
-                if ($existingId->value !== $messageId->value) {
-                    unset($this->state->values['keysById'][$existingId->value][$key]);
-                    if ([] === $this->state->values['keysById'][$existingId->value]) {
-                        unset($this->state->values['keysById'][$existingId->value]);
-                    }
-                }
+        if (null !== $options->key) {
+            if ($options->replace) {
+                $this->cancel($options->key);
             }
-            $this->state->values['idsByKey'][$key] = $messageId;
+            $key = serialize([$this->name, $options->key]);
+            $this->state->values['idsByKey'][$key][$messageId->value] = $messageId;
             $this->state->values['keysById'][$messageId->value][$key] = true;
         }
 
         $this->storeMessage($messageId, $envelope, $availableAt, $this->retryPolicy);
 
         return $messageId;
+    }
+
+    public function cancel(string $key): void
+    {
+        if ('' === $key) {
+            throw new \InvalidArgumentException('Async cancellation requires a non-empty key.');
+        }
+        $index = serialize([$this->name, $key]);
+        foreach ($this->state->values['idsByKey'][$index] ?? [] as $messageId) {
+            unset($this->state->values['messages'][$messageId->value]);
+            $this->removeKeysFor($messageId);
+        }
     }
 
     /** @param list<string> $queues Empty selects all queues in this store. */
@@ -351,7 +354,10 @@ final class InMemoryQueue implements AsyncMessageSender, AsyncMessageReceiver, D
     private function removeKeysFor(AsyncMessageId $messageId): void
     {
         foreach ($this->state->values['keysById'][$messageId->value] ?? [] as $key => $_) {
-            unset($this->state->values['idsByKey'][$key]);
+            unset($this->state->values['idsByKey'][$key][$messageId->value]);
+            if ([] === $this->state->values['idsByKey'][$key]) {
+                unset($this->state->values['idsByKey'][$key]);
+            }
         }
         unset($this->state->values['keysById'][$messageId->value]);
     }

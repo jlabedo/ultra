@@ -96,33 +96,54 @@ final readonly class PostgresAsyncQueue implements AsyncMessageSender, AsyncMess
             ParameterType::INTEGER,
             ParameterType::INTEGER,
         ];
-        if (!$replace) {
-            $this->connection->executeStatement("{$insert} VALUES ({$values})", $parameters, $types);
-
+        $sql = "{$insert} VALUES ({$values})";
+        if (null === $key) {
+            $this->connection->executeStatement($sql, $parameters, $types);
             return;
         }
 
-        // Consume the complete DELETE result before inserting so the replacement can reuse a deleted ID.
-        $sql = "WITH removed AS (
-            DELETE FROM {$table} WHERE queue_name = ? AND schedule_key = ? AND failed_at IS NULL
-            RETURNING 1
-        )
-        {$insert}
-        SELECT {$values}
-        WHERE (SELECT count(*) FROM removed) >= 0";
-        $parameters = [$this->queueName, $key, ...$parameters];
-        $types = [ParameterType::STRING, ParameterType::STRING, ...$types];
+        // A savepoint also keeps the caller's transaction usable if insertion fails after deletion.
+        $this->connection->transactional(function () use ($key, $replace, $sql, $parameters, $types): void {
+            $this->lockScheduleKey($key);
+            if ($replace) {
+                $this->deleteScheduled($key);
+            }
+            $this->connection->executeStatement($sql, $parameters, $types);
+        });
+    }
 
-        // A failed replacement must leave the caller's transaction usable.
-        if (!$this->connection->isAutoCommit() || $this->connection->isTransactionActive()) {
-            $this->connection->transactional(function () use ($sql, $parameters, $types): void {
-                $this->connection->executeStatement($sql, $parameters, $types);
-            });
-
-            return;
+    public function cancel(string $key): void
+    {
+        if ('' === $key) {
+            throw new \InvalidArgumentException('Async cancellation requires a non-empty key.');
         }
 
-        $this->connection->executeStatement($sql, $parameters, $types);
+        $this->connection->transactional(function () use ($key): void {
+            $this->lockScheduleKey($key);
+            $this->deleteScheduled($key);
+        });
+    }
+
+    private function lockScheduleKey(string $key): void
+    {
+        // Lock even absent keys. A separate statement gives the following DELETE a fresh READ COMMITTED snapshot.
+        $this->connection->executeStatement(
+            'SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))',
+            [serialize([$this->messagesTable(), $this->queueName]), $key],
+            [ParameterType::STRING, ParameterType::STRING],
+        );
+    }
+
+    private function deleteScheduled(string $key): void
+    {
+        $this->connection->executeStatement(
+            sprintf(
+                'DELETE FROM %s WHERE queue_name = ? AND schedule_key = ? AND failed_at IS NULL',
+                $this->messagesTable(),
+            ),
+            [$this->queueName, $key],
+            [ParameterType::STRING, ParameterType::STRING],
+        );
     }
 
     /** @param list<string> $queues Empty selects all queues in this store. */

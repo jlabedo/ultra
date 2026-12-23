@@ -87,6 +87,41 @@ The in-memory and PostgreSQL queues measure the delay from enqueue time. With a
 use `AsyncDispatch::scheduledAt($datePoint)`. A worker can reserve the message once it is
 due and committed. Delivery can happen later, so check the current state before acting.
 
+### Reschedule or cancel an alarm
+
+Use the same non-empty key and queue for every operation on an alarm. For example, schedule
+a reservation expiry on the default queue, then repeat the send with a new deadline to move it.
+
+```php
+$key = 'reservation-expiry:' . $orderId;
+$mediator->send(
+    new ExpireReservation($orderId),
+    AsyncDispatch::scheduledAt($deadline, key: $key, replace: true)->asContext(),
+);
+```
+
+When the reservation is confirmed, inject the matching
+[`AsyncMessageSender`](../../src/MessageHandling/Runtime/Async/AsyncMessageSender.php) and call
+`$sender->cancel($key)` in the same unit of work as the confirmation. The default sender targets
+the default queue. For a named route use its sender. Custom senders must implement
+`cancel(string $key): void`.
+
+- `cancel` removes all active messages for that queue and key, including delayed retries and
+  leased messages. Repeated cancellation is harmless. It leaves no marker blocking later sends.
+  Dead letters and replays without a key are unaffected.
+- `replace: true` performs the same removal and inserts the new message atomically. Without
+  replacement, several messages can share a key. The buffered sender applies operations in
+  call order at flush. Clearing the buffer discards pending cancellations too.
+- On PostgreSQL at `READ COMMITTED`, keyed enqueues, replacements and cancellations take a
+  transaction-level advisory lock per table, queue and key, even when the key is absent.
+  The lock lasts through the outer transaction. Concurrent writers take effect in lock order.
+  A cancellation after a replacement removes it. A replacement after cancellation schedules
+  a new alarm. Use a consistent order when touching multiple keys to reduce deadlocks.
+  This ordering guarantee requires all writers to use the protocol and the stated isolation level.
+- A worker that already reserved the message may still execute it. Removing the lease prevents
+  its later release or acknowledgement from changing a new alarm. Check the current reservation
+  status and deadline in the handler before expiring it, including after a reschedule.
+
 ## Consume a queue
 
 The worker reserves a delivery, executes the handler and acknowledges it.
@@ -231,7 +266,8 @@ anything, even with `--force`. A preview does not reserve the messages.
 
 ## Outbox and external effects
 
-MessageHandling provides `Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` for enqueues and `Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` for acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, enqueues commit atomically with those writes and become visible to workers after commit. Declaring a handler with `Asynchronous` alone does not establish this configuration.
+`Ultra\MessageHandling\Async\AsyncQueueUnitOfWork` buffers enqueues and cancellations.
+`Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork` buffers acknowledgements. Compose them with application writes in the same unit of work and transaction connection. With PostgresAsyncQueue, both enqueues and cancellations commit atomically with those writes. Declaring a handler with `Asynchronous` alone does not establish this configuration.
 `QueueWorker` requires the same `UnitOfWork` as the compiled handlers. It runs each
 handler and its acknowledgement in a single `run()` call, including with an in-memory queue.
 A failed handler or flush releases the delivery for retry. If the handler catches a nested
@@ -286,11 +322,11 @@ These suites belong to [MessageHandling/Tests](../../src/MessageHandling/Tests),
 | Reservation ownership, expiry, renewal, stale deliveries and concurrent reservations | [QueueLeaseTest](../../src/MessageHandling/Tests/QueueLeaseTest.php) |
 | Relative/absolute scheduling, release delay and invalid options | [QueueSchedulingTest](../../src/MessageHandling/Tests/QueueSchedulingTest.php) |
 | Queue-name isolation for replacement, reservation and acknowledgement | [QueueIsolationTest](../../src/MessageHandling/Tests/QueueIsolationTest.php) |
-| Replacing a pending message by key | [QueueReplacementTest](../../src/MessageHandling/Tests/QueueReplacementTest.php) |
+| Replacement, cancellation and concurrent writes by schedule key | [QueueReplacementTest](../../src/MessageHandling/Tests/QueueReplacementTest.php) |
 | Standalone type names and reverse lookup | [MessageTypeMapTest](../../src/MessageHandling/Tests/MessageTypeMapTest.php) |
 | Missing and conflicting message types at compilation | [CompilationContractTest](../../src/MessageHandling/Tests/CompilationContractTest.php) |
 | Stable message types across builds, persistent bodies, headers and propagated attributes | [EnvelopeRepresentationTest](../../src/MessageHandling/Tests/EnvelopeRepresentationTest.php) |
-| Buffered enqueues/acknowledgements, transaction visibility and assembly with the unit of work | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
+| Buffered enqueues, cancellations and acknowledgements, transaction visibility and assembly with the unit of work | [QueueTransactionTest](../../src/MessageHandling/Tests/QueueTransactionTest.php) |
 
 Lease, scheduling and replacement cases run against memory and Postgres through providers. Persistence cases use independent connections to observe transaction visibility and competing reservations. Transaction ordering and EventStore behavior remain owned by their respective contexts; these suites verify queue participation in that composition.
 

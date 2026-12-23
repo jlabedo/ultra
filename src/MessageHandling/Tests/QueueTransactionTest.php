@@ -12,6 +12,7 @@ use Ultra\EventStore\Checkpoint;
 use Ultra\EventStore\EventStore;
 use Ultra\EventStore\LoadResult;
 use Ultra\EventStore\StreamQuery;
+use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncQueueUnitOfWork;
 use Ultra\MessageHandling\Async\AsyncReceiverUnitOfWork;
 use Ultra\MessageHandling\Async\InMemoryQueue;
@@ -106,6 +107,47 @@ final class QueueTransactionTest extends QueueTestCase
 
         static::assertSame(0, $queue->pendingCount());
         static::assertSame(0, $inner->count());
+    }
+
+    public function test_buffer_preserves_alarm_order_and_clear_drops_cancellation(): void
+    {
+        $f = $this->fixture();
+        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $alarm = new AsyncEnqueueOptions(key: 'alarm');
+        $f->queue->enqueue($this->envelope('existing'), $alarm);
+        $buffer->cancel('alarm');
+        static::assertTrue($buffer->hasPendingChanges());
+        $buffer->clear();
+        $buffer->flush();
+        static::assertSame(1, $f->count());
+
+        $buffer->enqueue($this->envelope('obsolete'), $alarm);
+        $buffer->cancel('alarm');
+        $id = $buffer->enqueue($this->envelope('latest'), $alarm);
+        static::assertSame(3, $buffer->pendingCount());
+        static::assertSame(1, $f->count());
+        $buffer->flush();
+        static::assertFalse($buffer->hasPendingChanges());
+        static::assertSame(1, $f->count());
+        static::assertSame($id->value, $f->queue->reserve()?->messageId->value);
+    }
+
+    #[DataProvider('transactionOutcomes')]
+    public function test_buffered_cancel_participates_in_the_callers_transaction(bool $commit): void
+    {
+        $f = $this->fixture('postgres');
+        $id = $f->queue->enqueue($this->envelope('existing'), new AsyncEnqueueOptions(key: 'alarm'));
+        $buffer = new AsyncQueueUnitOfWork($f->queue);
+        $buffer->cancel('alarm');
+        $f->connection->beginTransaction();
+        $buffer->flush();
+        static::assertSame(0, $f->count());
+        if ($commit) {
+            $f->connection->commit();
+        } else {
+            $f->connection->rollBack();
+        }
+        static::assertSame($commit ? null : $id->value, $f->queue->reserve()?->messageId->value);
     }
 
     public function test_acknowledge_is_buffered_until_flush(): void

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ultra\MessageHandling\Tests;
 
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\Attributes\CoversNamespace;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -11,6 +12,8 @@ use Ultra\MessageHandling\Async\AsyncEnqueueOptions;
 use Ultra\MessageHandling\Async\AsyncMessageId;
 use Ultra\MessageHandling\Async\AsyncRetryPolicy;
 use Ultra\MessageHandling\Tests\Support\QueueTestCase;
+use Ultra\Testing\PostgresConnectionSupport;
+use Ultra\Time\Duration;
 
 #[CoversNamespace('Ultra\\MessageHandling')]
 #[CoversNamespace('Ultra\\MessageHandling_PostgresQueue')]
@@ -31,17 +34,19 @@ final class QueueReplacementTest extends QueueTestCase
         static::assertNull($f->queue->reserve());
     }
 
-    /** @return iterable<string, array{bool}> */
+    /** @return iterable<string, array{string, bool}> */
     public static function replacementIds(): iterable
     {
-        yield 'generated ID' => [false];
-        yield 'reused ID' => [true];
+        foreach (self::backends() as $name => [$backend]) {
+            yield $name . ' generated ID' => [$backend, false];
+            yield $name . ' reused ID' => [$backend, true];
+        }
     }
 
     #[DataProvider('replacementIds')]
-    public function test_postgres_replacement_removes_all_pending_messages_for_the_same_key(bool $reuseId): void
+    public function test_replacement_removes_all_pending_messages_for_the_same_key(string $backend, bool $reuseId): void
     {
-        $f = $this->fixture('postgres');
+        $f = $this->fixture($backend);
         $key = new AsyncEnqueueOptions(key: 'refresh');
         $previousId = $f->queue->enqueue($this->envelope('leased'), $key);
         static::assertSame($previousId->value, $f->queue->reserve()?->messageId->value);
@@ -59,6 +64,96 @@ final class QueueReplacementTest extends QueueTestCase
         static::assertSame(($reuseId ? $previousId : $id)->value, $replacement->messageId->value);
         static::assertSame('replacement', $replacement->envelope->message->value);
         static::assertSame(1, $replacement->attempts);
+    }
+
+    #[DataProvider('backends')]
+    public function test_cancel_removes_all_matching_alarms_and_retries_only_in_the_target_queue(string $backend): void
+    {
+        $f = $this->fixture($backend);
+        $key = 'order:42';
+        $delay = Duration::seconds(30);
+        $alarm = new AsyncEnqueueOptions(delay: $delay, key: $key);
+        $f->queue->enqueue($this->envelope('retry'), new AsyncEnqueueOptions(key: $key));
+        $retry = $f->queue->reserve();
+        static::assertNotNull($retry);
+        $f->queue->release($retry, $delay);
+        $f->queue->enqueue($this->envelope('scheduled'), $alarm);
+        $other = $f->namedQueue('other')->enqueue($this->envelope('other queue'), $alarm);
+        $different = $f->queue->enqueue($this->envelope('other key'), new AsyncEnqueueOptions(key: 'order:43'));
+        $f->queue->cancel($key);
+        $f->queue->cancel($key);
+        $unrelated = $f->queue->reserve();
+        static::assertNotNull($unrelated);
+        static::assertSame($different->value, $unrelated->messageId->value);
+        $f->queue->acknowledge($unrelated);
+        $f->clock->sleep($delay);
+        static::assertSame($other->value, $f->queue->reserve()?->messageId->value);
+        static::assertNull($f->queue->reserve(queues: ['default']));
+    }
+
+    #[DataProvider('backends')]
+    public function test_cancel_invalidates_a_lease_without_affecting_a_later_alarm_with_the_same_id(string $backend): void
+    {
+        $f = $this->fixture($backend);
+        $id = $f->queue->enqueue($this->envelope('first'), new AsyncEnqueueOptions(key: 'alarm'));
+        $old = $f->queue->reserve();
+        static::assertNotNull($old);
+        $f->queue->cancel('alarm');
+        static::assertSame(0, $f->count());
+        $f->queue->enqueue($this->envelope('later'), new AsyncEnqueueOptions(messageId: $id, key: 'alarm'));
+        $new = $f->queue->reserve();
+        static::assertNotNull($new);
+        $f->queue->release($old);
+        $f->queue->acknowledge($old);
+        static::assertSame(1, $f->count());
+        static::assertNull($f->queue->reserve());
+        $f->queue->acknowledge($new);
+        static::assertSame(0, $f->count());
+    }
+
+    #[DataProvider('backends')]
+    public function test_cancel_rejects_an_empty_key(string $backend): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->fixture($backend)->queue->cancel('');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function keyedWrites(): iterable
+    {
+        yield 'enqueue' => [false];
+        yield 'replace' => [true];
+    }
+
+    #[DataProvider('keyedWrites')]
+    public function test_postgres_cancel_locks_an_absent_key_until_commit_and_allows_later_rescheduling(bool $replace): void
+    {
+        $f = $this->fixture('postgres');
+        $other = PostgresConnectionSupport::connection(getenv('ULTRA_TEST_POSTGRES_DSN'));
+        try {
+            $peer = $f->peer($other);
+            $alarm = new AsyncEnqueueOptions(key: 'alarm', replace: $replace);
+            $f->connection->beginTransaction();
+            $f->queue->cancel('alarm');
+            $other->beginTransaction();
+            $other->executeStatement("SET LOCAL lock_timeout = '100ms'");
+            try {
+                $f->peer($other, 'other')->enqueue($this->envelope('independent'), $alarm);
+                try {
+                    $peer->enqueue($this->envelope('competing'), $alarm);
+                    static::fail('A keyed enqueue must wait for cancellation even when the key is absent.');
+                } catch (DriverException $e) {
+                    static::assertSame('55P03', $e->getSQLState());
+                }
+            } finally {
+                $other->rollBack();
+            }
+            $f->connection->commit();
+            $id = $peer->enqueue($this->envelope('later'), $alarm);
+            static::assertSame($id->value, $f->queue->reserve()?->messageId->value);
+        } finally {
+            $other->close();
+        }
     }
 
     public function test_in_memory_acknowledgement_clears_all_keys_for_a_message_id(): void

@@ -218,8 +218,11 @@ final class DeadLetterQueueTest extends QueueTestCase
         static::assertNotNull($delivery);
         $f->queue->release($delivery, reason: new \RuntimeException('failed'));
 
+        $f->queue->cancel('refresh');
+        static::assertNotNull($f->queue->inspectFailed($failedId));
         $f->queue->enqueue($this->envelope('first replacement'), $replace);
         static::assertTrue($f->queue->replayFailed($failedId));
+        $f->queue->cancel('refresh');
         $replacementId = $f->queue->enqueue($this->envelope('final replacement'), $replace);
 
         $ids = [];

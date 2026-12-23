@@ -253,10 +253,28 @@ final class AsyncRoutingTest extends MessageHandlingCompilerTestCase
 
         $container->mediator()->send(
             new EmptyMessage(),
-            AsyncDispatch::scheduledAt(Instant::parse('3000-01-01T00:00:00Z'))->asContext(),
+            AsyncDispatch::scheduledAt(
+                Instant::parse('3000-01-01T00:00:00Z'),
+                key: 'alarm',
+                replace: true,
+            )->asContext(),
         );
 
         static::assertSame(1, $container->asyncQueue()->count());
+        static::assertSame(0, $container->queueWorker()->drain());
+        static::assertFalse($executed);
+
+        $container->mediator()->send(
+            new EmptyMessage(),
+            AsyncDispatch::scheduledAt(
+                Instant::parse('2000-01-01T00:00:00Z'),
+                key: 'alarm',
+                replace: true,
+            )->asContext(),
+        );
+        static::assertSame(1, $container->asyncQueue()->count());
+        $container->asyncQueue()->cancel('alarm');
+        static::assertSame(0, $container->asyncQueue()->count());
         static::assertSame(0, $container->queueWorker()->drain());
         static::assertFalse($executed);
     }
@@ -367,6 +385,11 @@ final class RecordingAsyncSender implements AsyncMessageSender
     /** @var list<AsyncEnvelope> */
     public array $envelopes = [];
     public ?AsyncEnqueueOptions $options = null;
+
+    public function cancel(string $key): void
+    {
+        throw new \LogicException('Unexpected cancellation.');
+    }
 
     public function enqueue(AsyncEnvelope $envelope, ?AsyncEnqueueOptions $options = null): AsyncMessageId
     {

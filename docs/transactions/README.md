@@ -172,7 +172,7 @@ those protocols and the [ADR](../adr/0003-defer-transactions-to-ordered-flush.md
 ## Priority
 
 Symfony collects participants by descending tag priority. The event store runs at **10**,
-Mapped Table at **0**, queue acknowledgements at **-90** and enqueues at **-100**.
+Mapped Table at **0**, queue acknowledgements at **-90** and buffered enqueues and cancellations at **-100**.
 When one participant produces work for another, give the producer the higher priority.
 Manually assembled units use the order supplied to the constructor.
 
