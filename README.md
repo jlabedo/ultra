@@ -18,7 +18,7 @@ Symfony is the reference integration. Packages can also run independently.
 | Inspect standalone Symfony command wiring | [Mapper](examples/symfony-mapper/src/MapValueCommand.php) and [message handling](examples/symfony-message-handling/src/RunCommand.php) |
 | Compare the same decision over events and rows | Terms of Use with [event sourcing](examples/terms-of-use/README.md) or [stored state](examples/terms-of-use-state-store/README.md) |
 | Compare booking invariants across four implementations | [Coworking](examples/coworking/README.md) |
-| See how a narrow state over a shared row can bypass an invariant | [Shared table invariant](examples/shared-table-invariant/README.md) |
+| See how mapping too few or too many columns of a shared row bypasses an invariant or causes false conflicts | [Shared table invariant](examples/shared-table-invariant/README.md) |
 | Reserve workshop seats using owner collections and query guards | [MappedTable with Symfony](examples/mapped-table-symfony/README.md) |
 | Trace buffered operations through PostgreSQL | [MappedTable SQL](examples/mapped-table-sql/README.md) |
 | Project order events into a mapped table | [Symfony event sourcing](examples/symfony-event-sourcing/README.md) |

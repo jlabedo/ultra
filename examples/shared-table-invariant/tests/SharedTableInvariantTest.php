@@ -10,51 +10,18 @@ use App\Concert\Write\ChangeCapacity;
 use App\Concert\Write\ReserveSeats;
 use App\Concert\Write\ResizeVenue;
 use App\Concert\Write\ScheduleConcert;
-use App\Kernel;
-use Doctrine\DBAL\Connection;
-use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
-use Ultra\MessageHandling\MediatorInterface;
-use Ultra\StateStore\StateStore;
-use Ultra\UnitOfWork\Exception\ConcurrencyException;
-use Ultra\UnitOfWork\UnitOfWork;
 
 /**
  * Invariant: `seats_sold <= capacity`. Two teams write the same `concerts` row:
  *  - box office:  ReserveSeats, ChangeCapacity  through ConcertState  (capacity + seats_sold)
  *  - venue ops:   ResizeVenue                   through CapacityState (capacity only)
  *
- * The competitor runs in a second kernel (its own container, connection and unit of work), like
- * another PHP worker. Inside UnitOfWork::run() our decision is decided and buffered; the competitor
- * commits; then our flush runs.
- *
  * The first two tests assert the violation, which is what actually happens. The others show the fixes.
  *
  * @internal
  */
-final class SharedTableInvariantTest extends KernelTestCase
+final class SharedTableInvariantTest extends ConcertTestCase
 {
-    private ?Kernel $otherKernel = null;
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-        self::bootKernel();
-        self::getContainer()->get(ConcertSchema::class)->reset();
-    }
-
-    protected function tearDown(): void
-    {
-        $this->otherKernel?->shutdown();
-        $this->otherKernel = null;
-        parent::tearDown();
-        restore_exception_handler();
-    }
-
-    protected static function getKernelClass(): string
-    {
-        return Kernel::class;
-    }
-
     /**
      * Story 1, no concurrency: the fire inspector lowers the room limit to 5 after 8 tickets were sold.
      * Venue ops enters it on their settings screen.
@@ -156,30 +123,6 @@ final class SharedTableInvariantTest extends KernelTestCase
         self::assertSame(['capacity' => 10, 'seats_sold' => 8], $this->row('c1'));
     }
 
-    private function send(object $command): mixed
-    {
-        return self::getContainer()->get(MediatorInterface::class)->send($command);
-    }
-
-    /** A second application instance: its commands commit on their own connection. */
-    private function otherWorker(): MediatorInterface
-    {
-        $this->otherKernel = new Kernel('test', true);
-        $this->otherKernel->boot();
-
-        return $this->otherKernel->getContainer()->get('test.service_container')->get(MediatorInterface::class);
-    }
-
-    private function assertConflict(callable $work): void
-    {
-        try {
-            $this->unitOfWork()->run($work);
-        } catch (ConcurrencyException) {
-            return;
-        }
-        self::fail('The first decision should have lost the race.');
-    }
-
     private function assertCheckViolation(callable $work): void
     {
         try {
@@ -190,26 +133,5 @@ final class SharedTableInvariantTest extends KernelTestCase
             return;
         }
         self::fail('The overbooked row should have been rejected by the CHECK constraint.');
-    }
-
-    /** @return array{capacity: int, seats_sold: int} */
-    private function row(string $concertId): array
-    {
-        $row = self::getContainer()
-            ->get(Connection::class)
-            ->fetchAssociative('SELECT capacity, seats_sold FROM concerts WHERE concert_id = ?', [$concertId]);
-        self::assertIsArray($row);
-
-        return ['capacity' => (int) $row['capacity'], 'seats_sold' => (int) $row['seats_sold']];
-    }
-
-    private function unitOfWork(): UnitOfWork
-    {
-        return self::getContainer()->get(UnitOfWork::class);
-    }
-
-    private function stateStore(): StateStore
-    {
-        return self::getContainer()->get(StateStore::class);
     }
 }

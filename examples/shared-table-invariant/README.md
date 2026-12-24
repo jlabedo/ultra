@@ -1,11 +1,17 @@
 # Shared table invariant example
 
 StateStore lets [several state classes map the same table](../../docs/stored-state/README.md), each with only
-the columns one decision needs. That is safe for reading. For writing, it moves the ownership of an invariant
-from one class to every decision that touches its columns. This example shows how a narrow state can commit a
-row that breaks a rule another decision enforces, and two ways to close the gap.
+the columns one decision needs. Every mapped optimistic column a decision reads is checked at flush, and only
+those. So the columns a state maps must match what its decision depends on, in both directions:
 
-## The setup
+- **Too few, for a writer:** the decision cannot enforce an invariant and does not observe its other columns.
+  It can commit a row that breaks a rule another decision enforces. See [the invariant gap](#the-invariant-gap).
+- **Too many, for any decision:** a concurrent change to a column the rule ignores fails the flush. The retry
+  reaches the same decision. See [false conflicts](#false-conflicts).
+
+## The invariant gap
+
+### The setup
 
 The invariant is `seats_sold <= capacity`. Two teams write the same `concerts` row:
 
@@ -28,7 +34,7 @@ UPDATE concerts SET capacity = 7, name = 'Jazz Night', seats_sold = 6
    AND name IS NOT DISTINCT FROM 'Jazz Night' AND seats_sold IS NOT DISTINCT FROM 6
 ```
 
-## What the tests show
+### What the tests show
 
 The [scenario tests](tests/SharedTableInvariantTest.php) run the competitor in a second kernel, with its own
 container, connection and unit of work, like another PHP worker.
@@ -44,7 +50,7 @@ container, connection and unit of work, like another PHP worker.
 Whether the invariant holds in a race depends on which flush lands last: it is only as strong as the read set
 of the weakest writer.
 
-## Closing the gap
+### Closing the gap
 
 1. **Every decision that writes a column reads all columns of the invariants that column takes part in.**
    Those columns are then checked by the decision and observed at flush. Keep them optimistic.
@@ -54,6 +60,31 @@ of the weakest writer.
    [query guards](../../docs/stored-state/query-guards.md) instead.
 
 Narrow states remain useful for reads and for decisions that write columns outside any shared invariant.
+
+## False conflicts
+
+A decision that only reads the `concerts` row is still protected: each injected state is
+[observed](../../docs/stored-state/README.md#reads-and-observations), and its mapped optimistic columns are
+checked at flush even if the state is never saved. The rule here raises a low seats alert, written to
+another table, when 2 seats or fewer are left. It depends on `capacity` and `seats_sold`, not on `name`.
+
+| Command | State | Columns checked at flush |
+|---|---|---|
+| [`WarnLowSeats`](src/Concert/Write/WarnLowSeats.php) | [`ConcertState`](src/Concert/State/ConcertState.php) | `name`, `capacity`, `seats_sold` |
+| [`WarnLowSeatsFromAvailability`](src/Concert/Write/WarnLowSeatsFromAvailability.php) | [`SeatAvailabilityState`](src/Concert/State/SeatAvailabilityState.php) | `capacity`, `seats_sold` |
+
+The [read-only decision tests](tests/ReadOnlyDecisionConflictTest.php) race each command against another
+worker, with 8 of 10 seats sold:
+
+| Scenario | Result |
+|---|---|
+| `WarnLowSeats`; another worker renames the concert before the flush | `ConcurrencyException`, the alert is rolled back. The retry raises the same alert. |
+| `WarnLowSeatsFromAvailability`, same rename | The alert commits: `name` is not observed. |
+| `WarnLowSeatsFromAvailability`; another worker sells 1 seat | `ConcurrencyException`. The retry records 1 seat left. |
+
+To avoid false conflicts, give each decision a state limited to the columns its rule reads. Mark a column
+`optimistic: false` only when no decision depends on it, such as a timestamp: it is then excluded from every
+state's checks.
 
 ## Run
 
@@ -65,4 +96,4 @@ composer install
 composer test
 ```
 
-Set `DATABASE_URL` to use another PostgreSQL database. The tests drop and recreate the `concerts` table.
+Set `DATABASE_URL` to use another PostgreSQL database. The tests drop and recreate the `concerts` and `low_seats_alerts` tables.

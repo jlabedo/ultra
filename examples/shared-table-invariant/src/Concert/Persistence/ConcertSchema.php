@@ -15,7 +15,8 @@ use Ultra\Schema\SchemaReconciler;
 use Ultra\Schema\TableDefinition;
 
 /**
- * One `concerts` row, mapped by two state classes (ConcertState and CapacityState).
+ * One `concerts` row, mapped by several state classes (ConcertState, CapacityState and
+ * SeatAvailabilityState), and the `low_seats_alerts` table written by the low seats decisions.
  *
  * The invariant `seats_sold <= capacity` can also be declared as a CHECK constraint. It is optional
  * here so the tests can show the application both without it (the gap) and with it (the backstop).
@@ -23,6 +24,7 @@ use Ultra\Schema\TableDefinition;
 final readonly class ConcertSchema
 {
     public const string TABLE = 'concerts';
+    public const string ALERTS_TABLE = 'low_seats_alerts';
     public const string NOT_OVERBOOKED = 'concerts_not_overbooked';
 
     public function __construct(
@@ -32,7 +34,7 @@ final readonly class ConcertSchema
     #[DefineSchema]
     public static function definition(): SchemaDefinition
     {
-        return new SchemaDefinition([self::table(withInvariantCheck: false)]);
+        return new SchemaDefinition([self::table(withInvariantCheck: false), self::alertsTable()]);
     }
 
     public static function table(bool $withInvariantCheck): TableDefinition
@@ -51,17 +53,34 @@ final readonly class ConcertSchema
         );
     }
 
-    /** Drops and recreates the table, with or without the CHECK constraint. */
+    public static function alertsTable(): TableDefinition
+    {
+        return new TableDefinition(
+            self::ALERTS_TABLE,
+            columns: [
+                new ColumnDefinition('concert_id', type: ColumnType::Text),
+                new ColumnDefinition('seats_left', type: ColumnType::Int32),
+            ],
+            primaryKey: ['concert_id'],
+            attributes: [new OptimisticRowMapping()],
+        );
+    }
+
+    /** Drops and recreates the tables, with or without the CHECK constraint. */
     public function reset(bool $withInvariantCheck = false): void
     {
-        $schema = new SchemaDefinition([self::table($withInvariantCheck)]);
+        $schema = new SchemaDefinition([self::table($withInvariantCheck), self::alertsTable()]);
         $statements = new PostgresSqlGenerator()->generate(new SchemaReconciler()->reconcile(
             new SchemaDefinition([]),
             $schema,
         ));
 
         $this->connection->transactional(static function (Connection $connection) use ($statements): void {
-            $connection->executeStatement('DROP TABLE IF EXISTS ' . self::TABLE . ' CASCADE');
+            $connection->executeStatement(sprintf(
+                'DROP TABLE IF EXISTS %s, %s CASCADE',
+                self::TABLE,
+                self::ALERTS_TABLE,
+            ));
             foreach ($statements as $statement) {
                 $connection->executeStatement($statement);
             }
